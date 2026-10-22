@@ -26,6 +26,7 @@ if ! git merge -q "origin/$MAIN_BRANCH" >/dev/null 2>&1; then
 fi
 if ! at_run_tests; then echo "TESTS FAILED $i (TEST_CMD)"; exit 1; fi
 if ! at_fresh_clone_check; then echo "BOOT CHECK FAILED $i (BOOT_CHECK_CMD in a fresh clone)"; exit 1; fi
+bash "$AT_DIR/at-msg-leakcheck.sh" "$PWD" || { echo "ABORT: channel topic would be pushed"; exit 1; }
 git push -qu origin HEAD 2>&1 | grep -v remote
 if [ "$PRIVATE" = 1 ]; then
   body="$b
