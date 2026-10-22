@@ -15,7 +15,7 @@ echo "Installing into $TARGET"
 
 mkdir -p "$TARGET/tools/agents/accounts" "$TARGET/docs/agents"
 # scripts, prompt, service templates, README: refreshed
-( cd "$T/tools/agents" && find . -type f ! -path './accounts/*' ) | while read -r f; do
+( cd "$T/tools/agents" && find . -type f ! -path './accounts/*' | sed 's|^\./||' ) | while read -r f; do
   mkdir -p "$TARGET/tools/agents/$(dirname "$f")"
   if [ -f "$TARGET/tools/agents/$f" ] && cmp -s "$T/tools/agents/$f" "$TARGET/tools/agents/$f"; then continue; fi
   cp -p "$T/tools/agents/$f" "$TARGET/tools/agents/$f"; echo "  updated tools/agents/$f"

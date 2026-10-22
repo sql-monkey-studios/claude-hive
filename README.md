@@ -32,7 +32,7 @@ Full rules: `template/docs/agents/autotriage.md`.
 ## Quick start (10 minutes)
 
 ```sh
-git clone git@github.com:tkneeland/claude-autotriage.git
+git clone <url-of-this-repo> claude-autotriage
 cd claude-autotriage
 ./install.sh /path/to/your/repo
 ```
