@@ -51,7 +51,7 @@ REPO_PATHS=${REPO_PATHS:-$ROOT}
 _rp=""; for _p in $REPO_PATHS; do case $_p in /*) _rp+="$_p ";; *) _rp+="$AT_ROOT/$_p ";; esac; done; REPO_PATHS=${_rp% }; export REPO_PATHS
 # per repo and account local state, so several accounts or repos on one machine never collide
 AT_SLUG=${PROJECT:-${REPO:-$(basename "$AT_ROOT")}}; AT_SLUG=${AT_SLUG//\//__}
-AT_STATE=$HOME/.claude/at/$AT_SLUG/$AT_ACCOUNT
+AT_STATE=${AT_STATE_DIR:-$HOME/.claude/at/$AT_SLUG/$AT_ACCOUNT}   # AT_STATE_DIR: scratch state for tests
 mkdir -p "$AT_STATE"; export AT_STATE ROOT AT_SLUG
 AT_OUTBOX=$AT_STATE/outbox.log
 

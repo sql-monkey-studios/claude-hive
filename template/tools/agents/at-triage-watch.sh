@@ -9,11 +9,14 @@
 #                      night the low end of NIGHT_PREFERRED_AGENTS); skipped when the weekly budget says stop
 #   PEER_QUEUE_LOW <n> <peer>  (triagemaster only) hourly: a peer has fewer than PEER_QUEUE_MIN ready dev tickets; Claude files and assigns more
 #   <hook line>        the first non-empty stdout line of any WATCH_HOOKS command (run every poll, zero tokens)
+#   MSG <TYPE> ...     a fresh CLAIM/ASK/FIRE from the private channel (at-msg.sh listen -> msg-wake.txt); checked every AT_TICK (10) s
 #   MODE_MT            at-mode.sh says MT: stop watching
 # TRACKER=local: UNTRIAGED <ids> = in-scope needs-triage tickets, MYTICKET <id> = in-scope ready-for-agent ticket while no
 # work package is active. GitHub is not polled at all (no FEATURES?/PEER_* lines).
 . "$(dirname "$0")/at-env.sh" || exit 1
 SEEN=$AT_STATE/.triage-seen; touch "$SEEN"
+# first run: a channel wake file older than this watcher counts as handled
+[ -f "$AT_STATE/.msg-wake-handled" ] || at_mtime "$AT_STATE/msg-wake.txt" > "$AT_STATE/.msg-wake-handled" 2>/dev/null
 SKIP_NUMS="$BEACON_ISSUE $DECISIONS_ISSUE $META_TICKETS"   # never untriaged work, never a dev queue
 run_hooks() {  # WATCH_HOOKS: ';'-separated commands, run from the install root
   local h out IFS=';'; for h in $WATCH_HOOKS; do
@@ -75,5 +78,14 @@ while true; do
       done
     fi
   fi
-  sleep "${WATCH_INTERVAL:-600}"
+  # idle in short ticks so a channel message (at-msg.sh listen -> msg-wake.txt) wakes us within AT_TICK seconds
+  tick=0
+  while [ "$tick" -lt "${WATCH_INTERVAL:-600}" ]; do
+    sleep "${AT_TICK:-10}"; tick=$((tick + ${AT_TICK:-10}))
+    # new = wake file modified since the last one handled (so an identical repeat message still wakes)
+    wm=$(at_mtime "$AT_STATE/msg-wake.txt")
+    if [ -n "$wm" ] && [ -s "$AT_STATE/msg-wake.txt" ] && [ "$wm" != "$(cat "$AT_STATE/.msg-wake-handled" 2>/dev/null)" ]; then
+      echo "$wm" > "$AT_STATE/.msg-wake-handled"; head -n 1 "$AT_STATE/msg-wake.txt"; exit 0
+    fi
+  done
 done
