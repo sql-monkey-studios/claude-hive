@@ -1,17 +1,29 @@
 #!/bin/bash
 # Usage: install.sh <target-repo-path>
+#        install.sh --private <workspace-dir> <client-checkout>...
 # Installs autonomous triage (AT mode) into a git repo. Idempotent; safe to re-run to pick up script updates.
 #   - tools/agents/        scripts, prompt and service templates are refreshed from this template (they are vendored);
 #                          accounts/*.conf you created are never touched; missing example/shared confs are added
 #   - docs/agents/*.md     copied only when missing (your team owns them after install); a differing copy is kept
 #   - autotriage.conf      written from the template only when missing; never overwritten
+# --private: private client mode. Installs into a workspace dir that is NOT inside any git repo (refuses otherwise) and
+# drives the listed client checkouts from there: local markdown tracker, single account, nothing about AT on GitHub.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=$HERE/template
-[ $# -eq 1 ] || { sed -n '2,2p' "$0"; exit 2; }
+PRIV=0; [ "${1:-}" = --private ] && { PRIV=1; shift; }
+if [ $PRIV = 1 ]; then [ $# -ge 2 ] || { sed -n '3,3p' "$0"; exit 2; }; else [ $# -eq 1 ] || { sed -n '2,3p' "$0"; exit 2; }; fi
 [ -d "$1" ] || { echo "install: $1 is not a directory" >&2; exit 1; }
-TARGET=$(cd "$1" && pwd)
-git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 || { echo "install: $TARGET is not a git repo" >&2; exit 1; }
-echo "Installing into $TARGET"
+TARGET=$(cd "$1" && pwd); shift
+if [ $PRIV = 1 ]; then
+  git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 && { echo "install: --private target $TARGET is inside a git repo; AT would be committable there. Use a plain workspace dir." >&2; exit 1; }
+  RP=""; for r in "$@"; do
+    [ -d "$r" ] && git -C "$r" rev-parse --git-dir >/dev/null 2>&1 || { echo "install: $r is not a git checkout" >&2; exit 1; }
+    a=$(cd "$r" && pwd); case $a in "$TARGET"/*) RP+="${a#$TARGET/} ";; *) RP+="$a ";; esac
+  done; RP=${RP% }
+else
+  git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 || { echo "install: $TARGET is not a git repo" >&2; exit 1; }
+fi
+echo "Installing into $TARGET$([ $PRIV = 1 ] && echo " (private client mode: $RP)")"
 
 mkdir -p "$TARGET/tools/agents/accounts" "$TARGET/docs/agents"
 # scripts, prompt, service templates, README: refreshed
@@ -35,11 +47,32 @@ for f in "$T"/docs/agents/*.md; do
 done
 # autotriage.conf: only when missing
 if [ ! -e "$TARGET/autotriage.conf" ]; then
-  slug=$(git -C "$TARGET" remote get-url origin 2>/dev/null | sed -E 's#^.*[:/]([^/:]+/[^/]+)$#\1#; s#\.git$##' || true)
-  sed "s#{{REPO}}#${slug:-owner/name}#" "$T/autotriage.conf.template" > "$TARGET/autotriage.conf"
-  echo "  wrote autotriage.conf (REPO=${slug:-owner/name})"
+  if [ $PRIV = 1 ]; then
+    sed -e "s#{{REPO}}##" -e "s#{{TRACKER}}#local#" -e "s#{{TRACKER_DIR}}#.scratch#" -e "s#{{PRIVATE}}#1#g" -e "s#{{REPO_PATHS}}#$RP#" "$T/autotriage.conf.template" > "$TARGET/autotriage.conf"
+    mkdir -p "$TARGET/.scratch"; echo "  wrote autotriage.conf (private, TRACKER=local, REPO_PATHS=$RP)"
+  else
+    slug=$(git -C "$TARGET" remote get-url origin 2>/dev/null | sed -E 's#^.*[:/]([^/:]+/[^/]+)$#\1#; s#\.git$##' || true)
+    sed -e "s#{{REPO}}#${slug:-owner/name}#" -e "s#{{TRACKER}}#github#" -e "s#{{TRACKER_DIR}}##" -e "s#{{PRIVATE}}#0#g" -e "s#{{REPO_PATHS}}##" "$T/autotriage.conf.template" > "$TARGET/autotriage.conf"
+    echo "  wrote autotriage.conf (REPO=${slug:-owner/name})"
+  fi
 else echo "  kept autotriage.conf"; fi
 chmod +x "$TARGET"/tools/agents/*.sh
+
+if [ $PRIV = 1 ]; then cat <<MSG
+
+Done (private client mode). Nothing was written inside the client checkouts. Remaining manual steps:
+
+1. Edit $TARGET/autotriage.conf: MAIN_BRANCH (the branch AT merges into), SCOPE_FILTER, WATCH_HOOKS, STATUS_HOOK, TEST_CMD,
+   REQUIRE_CI. Tickets go in $TARGET/.scratch/<feature>/issues/NN-slug.md with a "Status: needs-triage" line.
+2. Copy tools/agents/accounts/example-triagemaster.conf to tools/agents/accounts/<your-github-handle>.conf.
+3. Status line: add to $TARGET/.claude/settings.local.json (needs jq):
+     "statusLine": { "type": "command", "command": "AT_ACCOUNT=<handle> bash $TARGET/tools/agents/statusline.sh" }
+4. Add to $TARGET/CLAUDE.md (the workspace one, never a client repo's):
+     ### Autonomous triage (private)
+     AT mode rules: docs/agents/autotriage.md. Confidential: never mention AT or tools/agents in client repos, PRs or client-facing text.
+5. Keep $TARGET out of any repo and any client-shared folder. Check: AT_ACCOUNT=<handle> bash tools/agents/at-mode.sh
+MSG
+exit 0; fi
 
 cat <<MSG
 

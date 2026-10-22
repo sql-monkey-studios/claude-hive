@@ -4,6 +4,17 @@
 # mine first, then "  #N title (peer)" for each peer agent (an issue branch a peer pushed to in the last PEER_ACTIVE_HOURS).
 . "$(dirname "$0")/at-env.sh" || exit 1
 R=$ROOT; out=$AT_STATE/status-cache.txt
+if [ "$TRACKER" = local ]; then
+  # Line 2: agents n/min · triage N · ready N · doing N · review N · PRs N; then one line per active Atlas work package
+  c() { at_tickets "$1" | wc -l | tr -d ' '; }
+  if [ "$(at_daynight)" = day ]; then min=$DAY_MIN_AGENTS; else min=$NIGHT_PREFERRED_AGENTS; fi
+  prs=0; for rp in $REPO_PATHS; do k=$(cd "$rp" 2>/dev/null && gh pr list --author @me --json number -q length 2>/dev/null); prs=$((prs+${k:-0})); done
+  agents=""; for f in "$R"/.claude/atlas-state/*.json; do [ -e "$f" ] || continue; agents+=$'\n'"  $(basename "$f" .json)"; done
+  extra=""; [ -n "${STATUS_HOOK:-}" ] && extra=" · $(cd "$AT_ROOT" && bash -c "$STATUS_HOOK" 2>/dev/null | head -1)"
+  printf 'agents %s/%s · triage %s · ready %s · doing %s · review %s · PRs %s%s%s\n' "$(at_active_packages)" "$min" "$(c needs-triage)" "$(c ready-for-agent)" \
+    "$(c 'planning|plan-review|in-progress|ai-review')" "$(c 'human-review|ready-for-human')" "$prs" "$extra" "$agents" > "$out.tmp" && mv "$out.tmp" "$out"
+  exit 0
+fi
 bash "$AT_DIR/at-succession.sh" --post >/dev/null 2>&1   # keeps $AT_STATE/triagemaster current
 iss=$(gh api "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null) || exit 0
 ready_for() { echo "$iss" | jq --arg h "$1" '[.[]|select(.pull_request==null)|select(any(.labels[];.name=="ready-for-agent"))|select(any(.assignees[];.login==$h))]|length'; }

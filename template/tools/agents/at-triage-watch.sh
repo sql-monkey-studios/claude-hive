@@ -8,11 +8,29 @@
 #   IDLE_SLOTS <n>/<min>  hourly: fewer active work packages than the mode's minimum (day DAY_MIN_AGENTS,
 #                      night the low end of NIGHT_PREFERRED_AGENTS); skipped when the weekly budget says stop
 #   PEER_QUEUE_LOW <n> <peer>  (triagemaster only) hourly: a peer has fewer than PEER_QUEUE_MIN ready dev tickets; Claude files and assigns more
+#   <hook line>        the first non-empty stdout line of any WATCH_HOOKS command (run every poll, zero tokens)
+#   MODE_MT            at-mode.sh says MT: stop watching
+# TRACKER=local: UNTRIAGED <ids> = in-scope needs-triage tickets, MYTICKET <id> = in-scope ready-for-agent ticket while no
+# work package is active. GitHub is not polled at all (no FEATURES?/PEER_* lines).
 . "$(dirname "$0")/at-env.sh" || exit 1
 SEEN=$AT_STATE/.triage-seen; touch "$SEEN"
 SKIP_NUMS="$BEACON_ISSUE $DECISIONS_ISSUE $META_TICKETS"   # never untriaged work, never a dev queue
+run_hooks() {  # WATCH_HOOKS: ';'-separated commands, run from the install root
+  local h out IFS=';'; for h in $WATCH_HOOKS; do
+    [ -n "${h// /}" ] || continue
+    out=$(cd "$AT_ROOT" && bash -c "$h" 2>/dev/null | sed '/^[[:space:]]*$/d' | head -1)
+    [ -n "$out" ] && { echo "$out"; return 0; }
+  done; return 1; }
 while true; do
-  issues=$(gh api "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null)
+  [ "$(bash "$AT_DIR/at-mode.sh")" = MT ] && { echo MODE_MT; exit 0; }
+  run_hooks && exit 0
+  issues=""
+  if [ "$TRACKER" = local ]; then
+    u=$(at_tickets needs-triage | tr '\n' ' '); [ -n "${u// /}" ] && { echo "UNTRIAGED $u"; exit 0; }
+    if [ "$(at_active_packages)" = 0 ]; then
+      r=$(at_tickets ready-for-agent | head -1); [ -n "$r" ] && { echo "MYTICKET $r"; exit 0; }
+    fi
+  else issues=$(gh api "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null); fi
   if [ -n "$issues" ]; then
     if at_is_triagemaster; then
       u=$(echo "$issues" | jq -r --arg skip "$SKIP_NUMS" '($skip|split(" ")|map(select(length>0)|tonumber)) as $s | .[] | select(.pull_request==null and (.number|IN($s[])|not)) | select(((.labels|map(.name)|map(test("^p[123]$"))|any)|not) or ((.assignees|length)==0)) | .number' | tr '\n' ' ')
@@ -34,7 +52,7 @@ while true; do
       done
     fi
   fi
-  if [ -n "${BEACON_ISSUE:-}" ]; then
+  if [ -n "${BEACON_ISSUE:-}" ] && [ "$SINGLE_ACCOUNT" != 1 ]; then
     for peer in $(at_peers); do
       grep -qx "beacon-$peer" "$SEEN" && continue
       t=$(gh api "repos/$REPO/issues/$BEACON_ISSUE/comments" --jq ".[] | select(.user.login==\"$peer\") | .body" 2>/dev/null | sed -n 's/.*usage @ \([0-9TZ:-]*\).*/\1/p' | head -1)
@@ -48,14 +66,14 @@ while true; do
   if [ $(( $(date +%s) - last )) -ge 3600 ]; then
     date +%s > "$AT_STATE/.slots-last"
     if [ "$(at_daynight)" = day ]; then min=$DAY_MIN_AGENTS; else min=${NIGHT_PREFERRED_AGENTS%%-*}; fi
-    active=$(ls "$ROOT"/.claude/atlas-state/*.json 2>/dev/null | wc -l | tr -d ' ')
+    active=$(at_active_packages)
     if at_budget_ok && [ "$active" -lt "$min" ]; then echo "IDLE_SLOTS $active/$min active work packages"; exit 0; fi
-    if at_is_triagemaster && at_budget_ok; then
+    if [ -n "$issues" ] && [ "$SINGLE_ACCOUNT" != 1 ] && at_is_triagemaster && at_budget_ok; then
       for peer in $(at_peers); do
         aq=$(echo "$issues" | jq --arg p "$peer" --arg m "$SKIP_NUMS" '[.[] | select(.pull_request==null and (.number|IN($m|split(" ")|map(select(length>0)|tonumber)[])|not)) | select(any(.assignees[]; .login==$p)) | select(any(.labels[]; .name=="ready-for-agent"))] | length' 2>/dev/null || echo 99)
         [ "${aq:-99}" -lt "$PEER_QUEUE_MIN" ] && { echo "PEER_QUEUE_LOW $aq $peer"; exit 0; }
       done
     fi
   fi
-  sleep 600
+  sleep "${WATCH_INTERVAL:-600}"
 done

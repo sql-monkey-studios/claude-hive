@@ -1,7 +1,7 @@
 #!/bin/bash
 # Deterministic Atlas bookkeeping, so the model does not hand-roll it.
 #   at-atlas.sh accept <wp> <Dnnn> <sha> [verdict]   mark a deliverable accepted in .claude/atlas-state/<wp>.json
-#   at-atlas.sh closeout <wp> <pr> <fixsha> "<test summary line>" <issue>...
+#   at-atlas.sh closeout <wp> <pr> <fixsha> "<test summary line>" <issue-or-local-id>...
 #                                                    [AI CODE REVIEW]+[CLOSEOUT] comment, ready-for-agent -> ready-for-human, log it
 set -euo pipefail
 . "$(dirname "$0")/at-env.sh"
@@ -18,6 +18,10 @@ case "${1:-}" in
   closeout)
     wp=$2 pr=$3 fix=$4 suite=$5; shift 5
     for i in "$@"; do
+      if [ "$TRACKER" = local ]; then
+        at_set_status "$i" "$CLOSEOUT_STATUS" "[AI CODE REVIEW] Aggregate two-axis review (correctness, contract) of work package $wp; all findings fixed in $fix. [CLOSEOUT] Delivered in PR #$pr. $suite. Evidence: test-results/$wp/verification.md."
+        echo -n "$i "; continue
+      fi
       gh issue comment "$i" -R "$REPO" --body "[AI CODE REVIEW] Aggregate two-axis review (correctness, contract) of work package $wp; all findings fixed in $fix. [CLOSEOUT] Delivered in PR #$pr. $suite. Evidence: test-results/$wp/verification.md." >/dev/null
       gh issue edit "$i" -R "$REPO" --remove-label ready-for-agent --add-label ready-for-human >/dev/null
       echo -n "$i "
