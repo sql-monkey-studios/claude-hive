@@ -1,0 +1,23 @@
+# autotriage.conf: every project-specific setting for AT mode. Shell-sourceable. Lives at the repo root.
+# Per-account settings are in tools/agents/accounts/<handle>.conf; shared thresholds in accounts/_shared.conf.
+
+# --- Required ---------------------------------------------------------------------------------------------
+REPO="{{REPO}}"                 # GitHub slug, owner/name
+BEACON_ISSUE=                   # issue number of the usage-beacon issue (each account keeps one comment on it)
+DECISIONS_ISSUE=                # issue number where owner decisions accumulate; the morning digest reads it
+
+# --- Optional ---------------------------------------------------------------------------------------------
+REPO_PATH=""                    # main checkout (not a worktree); empty = the checkout these scripts live in
+MAIN_BRANCH=main
+MERGE_METHOD=merge              # merge | squash | rebase
+HOT_FILES=""                    # space-separated hot shared files; editing one (not appending) makes a ticket conflict-risk
+TEST_CMD=""                     # full test suite; run by at-ship.sh before it pushes. Empty = skip
+BOOT_CHECK_CMD=""               # fresh-clone boot check. Runs inside a throwaway clone of the committed branch
+                                # ($FRESH_CLONE is its path). Non-zero exit = failed. Empty = skip
+INSTALL_CMD=""                  # run in REPO_PATH after each merge to the main branch (e.g. rebuild a local app). Empty = skip
+FEATURE_DOC=""                  # optional doc a player-facing or user-facing PR must update (e.g. docs/FEATURES.md)
+FEATURE_PATHS=""                # regex of paths that require FEATURE_DOC to change (e.g. '^(src|app)/'); empty = no check
+DUPE_PATHS=""                   # space-separated paths at-dupe-check.sh searches; empty = the whole repo
+META_TICKETS=""                 # space-separated issue numbers that never count as a peer's dev queue
+DISCORD=0                       # 1 = the AT session also watches a Discord channel; 0 = outbox only
+DISCORD_STATE_DIR=""            # only with DISCORD=1: state dir of the Discord channel plugin for this repo
