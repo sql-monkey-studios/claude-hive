@@ -42,7 +42,7 @@ while true; do
     printf -v q '%q' "$(build_prompt)"
     extra=""; [ "$DISCORD" = 1 ] && extra="--channels plugin:discord@claude-plugins-official"
     dsd=""; [ "$DISCORD" = 1 ] && [ -n "${DISCORD_STATE_DIR:-}" ] && dsd="export DISCORD_STATE_DIR=$(printf '%q' "$DISCORD_STATE_DIR");"
-    screen -dmS "$SESSION" bash -lc "export AT_ACCOUNT=$AT_ACCOUNT; $dsd cd $(printf '%q' "$AT_ROOT") && claude $q $extra"
+    screen -dmS "$SESSION" bash -lc "export AT_ACCOUNT=$AT_ACCOUNT; $dsd cd $(printf '%q' "$ROOT") && claude $q $extra"
     misses=0
   elif [ "$DISCORD" = 1 ]; then
     if pgrep -f 'bun server.ts' >/dev/null; then misses=0
