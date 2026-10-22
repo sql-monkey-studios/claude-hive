@@ -44,7 +44,7 @@ Then, in your repo:
 2. Create the `conflict-risk` and `review-blocked` labels and the two issues (the installer prints the `gh` commands).
 3. Copy `tools/agents/accounts/example-triagemaster.conf` and `example-dev.conf` to `accounts/<github-handle>.conf`, one per
    account, and commit them with `autotriage.conf` and `docs/agents/`.
-4. Add the `statusLine` command to `~/.claude/settings.json` (printed by the installer). This is what writes the usage beacon.
+4. Add the `statusLine` command to `<your repo>/.claude/settings.local.json` (printed by the installer). This is what writes the usage beacon. Keep it project-scoped: in the global `~/.claude/settings.json` it would show this repo's AT state, and post its beacon, from every other project too.
 5. Check it: `AT_ACCOUNT=<handle> bash tools/agents/at-mode.sh` prints `AT·day` or `AT·night`.
 6. Start the background session: `AT_ACCOUNT=<handle> bash tools/agents/at-keepalive.sh` (or install the launchd or systemd template
    so it survives reboots). Attach with `screen -r at-<repo>-<handle>`.

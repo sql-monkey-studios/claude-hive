@@ -56,8 +56,9 @@ Done. Remaining manual steps:
    needs-triage needs-info ready-for-agent ready-for-human wontfix p1 p2 p3.)
 3. Copy tools/agents/accounts/example-triagemaster.conf (one account) and example-dev.conf (the others) to
    tools/agents/accounts/<github-handle>.conf. Commit them with autotriage.conf and docs/agents/*.md.
-4. Status line: add to ~/.claude/settings.json (needs jq):
+4. Status line: add to $TARGET/.claude/settings.local.json (project-scoped, so other projects keep their own; needs jq):
      "statusLine": { "type": "command", "command": "AT_ACCOUNT=<handle> bash $TARGET/tools/agents/statusline.sh" }
+   Not ~/.claude/settings.json: a global status line shows (and beacons) this repo's AT state in every project.
 5. Add to the repo's CLAUDE.md:
      ### Autonomous triage
      AT mode rules, scripts and per-account settings: read docs/agents/autotriage.md (team debrief: autotriage-debrief.md).
