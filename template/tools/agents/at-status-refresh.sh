@@ -1,6 +1,7 @@
 #!/bin/bash
 # Background cache for the status line (lines 2+). Run by statusline.sh at most every 60 s.
-# Line 2: agents n/min · ready me N / <peer> N · PRs · last merge · tm <triagemaster>; then "  #N title" per running agent.
+# Line 2: agents n/min · ready me N / <peer> N · PRs · last merge · tm <triagemaster>; then "  #N title" per running agent,
+# mine first, then "  #N title (peer)" for each peer agent (an issue branch a peer pushed to in the last PEER_ACTIVE_HOURS).
 . "$(dirname "$0")/at-env.sh" || exit 1
 R=$ROOT; out=$AT_STATE/status-cache.txt
 bash "$AT_DIR/at-succession.sh" --post >/dev/null 2>&1   # keeps $AT_STATE/triagemaster current
@@ -21,4 +22,15 @@ for b in $(git -C "$R" worktree list --porcelain | awk '/^branch /{sub("refs/hea
   [ -z "$t" ] && continue   # issue closed: stale worktree, not a running agent
   n=$((n+1)); agents+=$'\n'"  #$i $t"
 done
+# peer agents run on other machines: an issue branch a peer pushed to recently, issue still open
+peers=$(at_peers | jq -R . | jq -sc .)
+peer=$(gh api graphql -f query="{repository(owner:\"${REPO%/*}\",name:\"${REPO#*/}\"){refs(refPrefix:\"refs/heads/\",first:100,query:\"issue-\"){nodes{name target{... on Commit{committedDate author{user{login}}}}}}}}" \
+  --jq ".data.repository.refs.nodes[]|select(.target.author.user.login|IN($peers[]))|select((.target.committedDate|fromdate) > (now-${PEER_ACTIVE_HOURS:-3}*3600))|\"\\(.name) \\(.target.author.user.login)\"" 2>/dev/null)
+while read -r b who; do
+  [ -z "$b" ] && continue
+  i=$(echo "$b" | sed -E 's/.*issue-([0-9]+).*/\1/')
+  t=$(echo "$iss" | jq -r ".[]|select(.number==$i and .pull_request==null)|.title" | cut -c1-55)
+  [ -z "$t" ] && continue
+  agents+=$'\n'"  #$i $t ($who)"
+done <<< "$peer"
 printf 'agents %d/%s · %s · PRs %s · last merge #%s %s · tm %s%s\n' "$n" "$min" "$rd" "$prs" "${lm%% *}" "$ago" "$tm" "$agents" > "$out.tmp" && mv "$out.tmp" "$out"
