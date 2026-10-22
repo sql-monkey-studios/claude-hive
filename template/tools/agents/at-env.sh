@@ -15,7 +15,8 @@ at_desktop_notify() {  # title message; best effort
   else command -v notify-send >/dev/null && notify-send "$1" "$2" 2>/dev/null; fi; return 0; }
 
 # ---- account and conf ------------------------------------------------------------------------------------
-AT_ROOT=$(dirname "$(git -C "$AT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")
+# AT_ROOT: the main checkout these scripts live in; for a private install outside any repo, the install dir (tools/agents/../..)
+AT_ROOT=$(git -C "$AT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && AT_ROOT=$(dirname "$AT_ROOT") || AT_ROOT=$(cd "$AT_DIR/../.." && pwd)
 AT_CONF=${AT_CONF:-$AT_ROOT/autotriage.conf}
 if [ ! -f "$AT_CONF" ]; then echo "at-env: no autotriage.conf at $AT_CONF (copy it from the template, or set AT_CONF)" >&2; return 1 2>/dev/null || exit 1; fi
 if [ -z "${AT_ACCOUNT:-}" ]; then
@@ -33,13 +34,23 @@ export AT_ACCOUNT AT_DIR
 : "${HANDOFF_WEEKLY_USED:=85}" "${RESET_GRACE_HOURS:=24}" "${DAY_MIN_AGENTS:=3}" "${NIGHT_PREFERRED_AGENTS:=1-2}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${NIGHT_START:=20}" "${NIGHT_END:=9}"
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
-if [ -z "${REPO:-}" ]; then echo "at-env: REPO is not set in $AT_CONF" >&2; return 1 2>/dev/null || exit 1; fi
+: "${TRACKER:=github}" "${PRIVATE:=0}" "${SINGLE_ACCOUNT:=0}" "${SCOPE_FILTER:=}" "${WATCH_HOOKS:=}" "${CLOSEOUT_STATUS:=ready-for-human}"
+[ "$PRIVATE" = 1 ] && SINGLE_ACCOUNT=1 && BEACON_ISSUE= && DECISIONS_ISSUE=   # private: nothing about AT ever lands on GitHub
+if [ "$TRACKER" = local ]; then
+  TRACKER_DIR=${TRACKER_DIR:-$AT_ROOT/.scratch}
+  case $TRACKER_DIR in /*) ;; *) TRACKER_DIR=$AT_ROOT/$TRACKER_DIR;; esac
+  [ -d "$TRACKER_DIR" ] || { echo "at-env: TRACKER_DIR $TRACKER_DIR does not exist" >&2; return 1 2>/dev/null || exit 1; }
+  export TRACKER_DIR
+elif [ -z "${REPO:-}" ]; then echo "at-env: REPO is not set in $AT_CONF" >&2; return 1 2>/dev/null || exit 1; fi
 [ -n "${TZ:-}" ] && export TZ
 export REPO
 : "${TZ_LABEL:=$(date +%Z)}"
 ROOT=${REPO_PATH:-$AT_ROOT}
+# REPO_PATHS: every checkout AT ships to (private installs can drive several client repos); default the one ROOT
+REPO_PATHS=${REPO_PATHS:-$ROOT}
+_rp=""; for _p in $REPO_PATHS; do case $_p in /*) _rp+="$_p ";; *) _rp+="$AT_ROOT/$_p ";; esac; done; REPO_PATHS=${_rp% }; export REPO_PATHS
 # per repo and account local state, so several accounts or repos on one machine never collide
-AT_SLUG=${REPO//\//__}
+AT_SLUG=${PROJECT:-${REPO:-$(basename "$AT_ROOT")}}; AT_SLUG=${AT_SLUG//\//__}
 AT_STATE=$HOME/.claude/at/$AT_SLUG/$AT_ACCOUNT
 mkdir -p "$AT_STATE"; export AT_STATE ROOT AT_SLUG
 AT_OUTBOX=$AT_STATE/outbox.log
@@ -50,7 +61,38 @@ at_rank_of() { sed -n 's/^SUCCESSION_RANK=\([0-9]*\).*/\1/p' "$AT_DIR/accounts/$
 at_rank1() { for h in $(at_handles); do [ "$(at_rank_of "$h")" = 1 ] && echo "$h"; done | head -1; }
 at_peers() { if [ -n "${WATCH_PEERS:-}" ]; then echo $WATCH_PEERS; else for h in $(at_handles); do [ "$h" = "$AT_ACCOUNT" ] || echo "$h"; done; fi; }
 at_triagemaster() { cat "$AT_STATE/triagemaster" 2>/dev/null || at_rank1; }
-at_is_triagemaster() { [ "$(at_triagemaster)" = "$AT_ACCOUNT" ]; }
+at_is_triagemaster() { [ "$SINGLE_ACCOUNT" = 1 ] || [ "$(at_triagemaster)" = "$AT_ACCOUNT" ]; }
+[ "$SINGLE_ACCOUNT" = 1 ] && { at_peers() { :; }; at_triagemaster() { echo "$AT_ACCOUNT"; }; }
+
+# ---- tracker (TRACKER=github: GitHub Issues; TRACKER=local: TRACKER_DIR/<feature>/issues/NN-slug.md, one "Status:" line) ----
+# Local ticket ids are "<feature>/<NN>", e.g. ipad/01. SCOPE_FILTER (ERE) limits AT to tickets whose file or body matches it.
+at_ticket_file() { ls "$TRACKER_DIR/${1%%/*}/issues/${1#*/}"-*.md 2>/dev/null | head -1; }
+at_ticket_status() { sed -n 's/^Status: *\([A-Za-z-]*\).*/\1/p' "$(at_ticket_file "$1")" | head -1; }
+at_ticket_title() { sed -n '1s/^# *//p' "$(at_ticket_file "$1")" | cut -c1-60; }
+at_in_scope() { [ -z "$SCOPE_FILTER" ] || grep -qE "$SCOPE_FILTER" "$1"; }   # file
+# at_tickets <status-ERE>: in-scope local ticket ids whose Status matches
+at_tickets() {
+  local f id; for f in "$TRACKER_DIR"/*/issues/[0-9]*-*.md; do
+    [ -e "$f" ] || continue
+    grep -qE "^Status: *($1)([^A-Za-z-]|$)" "$f" || continue
+    at_in_scope "$f" || continue
+    id=${f#$TRACKER_DIR/}; id=${id%%/issues/*}/$(basename "$f" | cut -d- -f1); echo "$id"
+  done
+}
+# at_set_status <id> <status> ["comment"]: rewrites the Status line and appends a dated comment under ## Comments
+at_set_status() {
+  local f; f=$(at_ticket_file "$1") || return 1; [ -n "$f" ] || return 1
+  awk -v s="$2" '!d && /^Status:/ {print "Status: " s; d=1; next} {print}' "$f" > "$f.at-tmp" && mv "$f.at-tmp" "$f"   # first Status line only
+  if [ -n "${3:-}" ]; then grep -q '^## Comments' "$f" || printf '\n## Comments\n' >> "$f"; printf '\n- %s (AT) %s\n' "$(date +%F)" "$3" >> "$f"; fi
+}
+# active work packages: Atlas state files (removed at closeout)
+at_active_packages() { ls "$ROOT"/.claude/atlas-state/*.json 2>/dev/null | wc -l | tr -d ' '; }
+# PRs AT may act on: private mode only touches PRs this account opened
+at_pr_author_flag() { [ "$PRIVATE" = 1 ] && echo "--author @me"; }
+# review-blocked marker: a GitHub label normally; a local file in private mode (no labels on client repos)
+at_review_blocked() { # <repo-slug> <pr>
+  if [ "$PRIVATE" = 1 ]; then [ -f "$AT_STATE/review-blocked/${1//\//__}-$2" ]; else gh pr view "$2" -R "$1" --json labels -q '.labels[].name' 2>/dev/null | grep -qx review-blocked; fi; }
+at_slug_of() { git -C "$1" remote get-url origin 2>/dev/null | sed -E 's#^.*[:/]([^/:]+/[^/]+)$#\1#; s#\.git$##'; }
 
 # ---- budget, day/night ----------------------------------------------------------------------------------
 at_weekly_used()  { jq -r '.rate_limits.seven_day.used_percentage // 0 | floor' "$AT_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }

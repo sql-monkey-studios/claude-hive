@@ -52,6 +52,20 @@ Then, in your repo:
 
 Re-running `install.sh` is safe: scripts are refreshed, while your `autotriage.conf`, account confs and edited docs are kept.
 
+## Private client mode
+
+For contract work in someone else's repo, where AT has to stay invisible:
+
+```sh
+./install.sh --private ~/client-workspace ~/client-workspace/app ~/client-workspace/backend
+```
+
+The workspace must not be inside a git repo. AT runs from there with a local markdown tracker (`.scratch/<feature>/issues/NN-slug.md`, one
+`Status:` line each) and a single account. On GitHub it only ever opens and merges its own PRs, with plain bodies: no issues, labels,
+comments, beacons or usage sections. `SCOPE_FILTER` limits AT to part of the backlog (for example the current contract), and
+`WATCH_HOOKS` adds non-GitHub wake events. `bash tests/private-mode.sh` checks these guarantees against a stubbed `gh`. Details:
+"Private client mode" in `template/docs/agents/autotriage.md`.
+
 ## How it works
 
 ```

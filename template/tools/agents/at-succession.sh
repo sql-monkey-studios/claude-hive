@@ -5,7 +5,7 @@
 # The role returns on its own once the original holder's weekly resets. Beacons are comments on BEACON_ISSUE.
 # With --post, the stand-in itself posts "[TRIAGEMASTER] <handle> until <reset ISO>" on BEACON_ISSUE when it takes over.
 . "$(dirname "$0")/at-env.sh" || exit 1
-[ -n "${BEACON_ISSUE:-}" ] || { at_triagemaster; exit 0; }
+{ [ -n "${BEACON_ISSUE:-}" ] && [ "$SINGLE_ACCOUNT" != 1 ]; } || { at_triagemaster; exit 0; }
 now=$(date +%s); fresh=$(( BEACON_FRESH_HOURS * 3600 ))
 comments=$(gh api "repos/$REPO/issues/$BEACON_ISSUE/comments?per_page=100" 2>/dev/null) || { at_triagemaster; exit 0; }
 beacon() {  # sets b_age b_used b_reset for handle $1

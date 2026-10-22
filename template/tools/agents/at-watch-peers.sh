@@ -8,6 +8,7 @@
 . "$(dirname "$0")/at-env.sh" || exit 1
 LOCK=$AT_STATE/watch-peers.lock
 IDLE_HOURS=${IDLE_HOURS:-8}
+[ "$SINGLE_ACCOUNT" = 1 ] && { echo "single-account mode: no peers to watch"; exit 0; }
 PEERS=$(at_peers)
 [ -n "$PEERS" ] || { echo "no peers to watch (add accounts/<handle>.conf files or set WATCH_PEERS)"; exit 0; }
 if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2>/dev/null; then

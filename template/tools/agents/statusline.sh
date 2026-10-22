@@ -16,7 +16,7 @@ cat "$AT_STATE/status-cache.txt" 2>/dev/null
 c=$AT_STATE/status-cache.txt
 if [ ! -f "$c" ] || [ $(( $(date +%s) - $(at_mtime "$c" || echo 0) )) -ge 60 ]; then touch "$c"; (bash "$AT_DIR/at-status-refresh.sh" >/dev/null 2>&1 &); fi
 # Usage beacon: keep this account's comment current, at most every 15 min, in the background.
-[ -n "${BEACON_ISSUE:-}" ] || exit 0
+[ -n "${BEACON_ISSUE:-}" ] && [ "$SINGLE_ACCOUNT" != 1 ] || exit 0
 stamp=$AT_STATE/.beacon-stamp
 if [ ! -f "$stamp" ] || [ $(( $(date +%s) - $(at_mtime "$stamp" || echo 0) )) -ge 900 ]; then
   touch "$stamp"

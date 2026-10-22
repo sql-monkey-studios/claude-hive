@@ -70,3 +70,14 @@ Hot shared files (`HOT_FILES`): keep an edit minimal and local (add, don't restr
 `REPO`, `BEACON_ISSUE`, `DECISIONS_ISSUE` (required); `REPO_PATH`, `MAIN_BRANCH`, `MERGE_METHOD`, `HOT_FILES`, `TEST_CMD`,
 `BOOT_CHECK_CMD`, `INSTALL_CMD`, `FEATURE_DOC`, `FEATURE_PATHS`, `DUPE_PATHS`, `META_TICKETS`, `DISCORD`, `DISCORD_STATE_DIR`
 (optional; empty means skip). Details are in the comments of the file itself.
+
+## Private client mode (`PRIVATE=1`, `TRACKER=local`)
+
+This mode is for contract work in a repo you don't own, where AT must leave no trace. Install it with `install.sh --private <workspace> <checkout>...` into a plain directory that is not inside any git repo; the installer refuses otherwise. It drives every checkout in `REPO_PATHS` from there.
+
+- **No footprint.** No beacon or decision issues, labels or comments. PR bodies are only the summary, with no "Closes #" and no Resource Usage. Only this account's PRs are merged. `review-blocked` is a local marker in `$AT_STATE/review-blocked/<owner__repo>-<pr>`, not a label. Never mention AT, `tools/agents`, the outbox or usage in client repo files, commits, PRs or client-facing text. `tests/private-mode.sh` (in the claude-autotriage repo) proves the scripts make no other GitHub writes.
+- **Local tracker.** Tickets are `TRACKER_DIR/<feature>/issues/NN-slug.md`, each with one `Status:` line. Ids are `<feature>/<NN>`. `at_tickets <status-ERE>` lists them, `at_set_status <id> <status> "<comment>"` moves one, and `at-atlas.sh closeout ... <id>` moves it to `CLOSEOUT_STATUS`. Untriaged means `needs-triage`; ready means `ready-for-agent`.
+- **Single account.** `SINGLE_ACCOUNT=1` (implied by `PRIVATE=1`): no beacon, succession or peer watching. This account is the triagemaster, and the budget comes from the local usage snapshot.
+- **Scope.** `SCOPE_FILTER` is an ERE matched against the ticket file, for example `^Contract: Contract 2([^.0-9]|$)`. Tickets outside it are never triaged or dispatched by AT; they wait for the owner.
+- **Extra wake events.** `WATCH_HOOKS` is a `;`-separated list of zero-token commands the watcher runs each poll. The first non-empty stdout line becomes the wake line, for example a client-message checker printing `CLIENT_MSG 2`. `STATUS_HOOK` adds one item to status line 2, such as build freshness.
+- **Branches.** `MAIN_BRANCH` is the branch AT merges into, usually an integration branch, never the client's release branch. `REQUIRE_CI=0` treats a PR with no checks as green, for repos without CI. Run the reviewer gate (rule 12) regardless.
