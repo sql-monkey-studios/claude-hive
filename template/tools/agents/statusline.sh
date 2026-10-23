@@ -26,6 +26,7 @@ if [ ! -f "$stamp" ] || [ $(( $(date +%s) - $(at_mtime "$stamp" || echo 0) )) -g
     id=$(cat "$AT_STATE/.beacon-comment-id" 2>/dev/null)
     if [ -n "$id" ]; then gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null 2>&1
     else gh api "repos/$REPO/issues/$BEACON_ISSUE/comments" -f body="$body" -q .id > "$AT_STATE/.beacon-comment-id" 2>/dev/null; fi
-    # also push it on the private channel (best effort; a no-op without msg.conf)
-    bash "$AT_DIR/at-msg.sh" send USAGE "$(jq -r '"\(.rate_limits.five_hour.used_percentage // 0|floor)% \(.rate_limits.seven_day.used_percentage // 0|floor)% \(.rate_limits.seven_day.resets_at // 0|floor|todate)"' "$AT_STATE/usage-snapshot.json")" ) >/dev/null 2>&1 &
+    # also push it on the private channel (best effort; a no-op without msg.conf). Peers read the newest USAGE
+    # message first ("<5h>% <7d>% <7d reset> r5=<5h reset> agents=<n>") and fall back to the beacon comment.
+    bash "$AT_DIR/at-msg.sh" send USAGE "$(jq -r --arg ag "${ag:-0}" '"\(.rate_limits.five_hour.used_percentage // 0|floor)% \(.rate_limits.seven_day.used_percentage // 0|floor)% \(.rate_limits.seven_day.resets_at // 0|floor|todate) r5=\(.rate_limits.five_hour.resets_at // 0|floor|todate) agents=\($ag)"' "$AT_STATE/usage-snapshot.json")" ) >/dev/null 2>&1 &
 fi
