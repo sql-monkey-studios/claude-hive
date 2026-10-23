@@ -5,8 +5,8 @@
 #   MYTICKET <n>       ready-for-agent ticket assigned to this account and no worktree in progress
 #   FEATURES? PR <n>   (triagemaster only, needs FEATURE_DOC + FEATURE_PATHS) PR touches those paths without FEATURE_DOC (once per PR)
 #   PEER_BEACON <h>    a peer account's usage beacon became fresh (once)
-#   IDLE_SLOTS <n>/<min>  hourly: fewer active work packages than the mode's minimum (day DAY_MIN_AGENTS,
-#                      night the low end of NIGHT_PREFERRED_AGENTS); skipped when the weekly budget says stop
+#   IDLE_SLOTS <n>/<target>  hourly: fewer active work packages than at_worker_target (day DAY_AGENTS, night
+#                      NIGHT_AGENTS, 1 past FIVE_H_SLOW_USED, 0 past FIVE_H_STOP_USED or the weekly stop)
 #   PEER_QUEUE_LOW <n> <peer>  (triagemaster only) hourly: a peer has fewer than PEER_QUEUE_MIN ready dev tickets; Claude files and assigns more
 #   <hook line>        the first non-empty stdout line of any WATCH_HOOKS command (run every poll, zero tokens)
 #   MSG <TYPE> ...     a fresh CLAIM/ASK/FIRE from the private channel (at-msg.sh listen -> msg-wake.txt); checked every AT_TICK (10) s
@@ -68,9 +68,9 @@ while true; do
   last=$(cat "$AT_STATE/.slots-last" 2>/dev/null || echo 0)
   if [ $(( $(date +%s) - last )) -ge 3600 ]; then
     date +%s > "$AT_STATE/.slots-last"
-    if [ "$(at_daynight)" = day ]; then min=$DAY_MIN_AGENTS; else min=${NIGHT_PREFERRED_AGENTS%%-*}; fi
+    min=$(at_worker_target)
     active=$(at_active_packages)
-    if at_budget_ok && [ "$active" -lt "$min" ]; then echo "IDLE_SLOTS $active/$min active work packages"; exit 0; fi
+    if [ "$active" -lt "$min" ]; then echo "IDLE_SLOTS $active/$min active work packages"; exit 0; fi
     if [ -n "$issues" ] && [ "$SINGLE_ACCOUNT" != 1 ] && at_is_triagemaster && at_budget_ok; then
       for peer in $(at_peers); do
         aq=$(echo "$issues" | jq --arg p "$peer" --arg m "$SKIP_NUMS" '[.[] | select(.pull_request==null and (.number|IN($m|split(" ")|map(select(length>0)|tonumber)[])|not)) | select(any(.assignees[]; .login==$p)) | select(any(.labels[]; .name=="ready-for-agent"))] | length' 2>/dev/null || echo 99)

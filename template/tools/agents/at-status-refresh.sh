@@ -7,7 +7,7 @@ R=$ROOT; out=$AT_STATE/status-cache.txt
 if [ "$TRACKER" = local ]; then
   # Line 2: agents n/min · triage N · ready N · doing N · review N · PRs N; then one line per active Atlas work package
   c() { at_tickets "$1" | wc -l | tr -d ' '; }
-  if [ "$(at_daynight)" = day ]; then min=$DAY_MIN_AGENTS; else min=$NIGHT_PREFERRED_AGENTS; fi
+  min=$(at_worker_target)
   prs=0; for rp in $REPO_PATHS; do k=$(cd "$rp" 2>/dev/null && gh pr list --author @me --json number -q length 2>/dev/null); prs=$((prs+${k:-0})); done
   agents=""; for f in "$R"/.claude/atlas-state/*.json; do [ -e "$f" ] || continue; agents+=$'\n'"  $(basename "$f" .json)"; done
   extra=""; [ -n "${STATUS_HOOK:-}" ] && extra=" · $(cd "$AT_ROOT" && bash -c "$STATUS_HOOK" 2>/dev/null | head -1)"
@@ -24,7 +24,7 @@ prs=$(echo "$iss" | jq '[.[]|select(.pull_request!=null)]|length')
 lm=$(gh pr list -R "$REPO" -s merged -L 1 --json number,mergedAt -q '.[0]|"\(.number) \(.mergedAt)"' 2>/dev/null)
 ago=""; if [ -n "$lm" ]; then t=$(at_iso2epoch "${lm#* }"); m=$(( ($(date +%s)-t)/60 )); [ $m -ge 60 ] && ago="$((m/60))h ago" || ago="${m}m ago"; fi
 tm=$(at_triagemaster)
-if [ "$(at_daynight)" = day ]; then min=$DAY_MIN_AGENTS; else min=$NIGHT_PREFERRED_AGENTS; fi
+min=$(at_worker_target)
 # running agents = worktrees on an issue branch
 agents=""; n=0
 for b in $(git -C "$R" worktree list --porcelain | awk '/^branch /{sub("refs/heads/","",$2);print $2}' | grep -E "issue-[0-9]+"); do
