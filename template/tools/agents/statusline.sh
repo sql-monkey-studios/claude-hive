@@ -20,7 +20,9 @@ if [ ! -f "$c" ] || [ $(( $(date +%s) - $(at_mtime "$c" || echo 0) )) -ge 60 ]; 
 stamp=$AT_STATE/.beacon-stamp
 if [ ! -f "$stamp" ] || [ $(( $(date +%s) - $(at_mtime "$stamp" || echo 0) )) -ge 900 ]; then
   touch "$stamp"
-  ( body=$(jq -r --arg a "$AT_ACCOUNT" '"\($a) usage @ \(now|todate)\n5h: \(.rate_limits.five_hour.used_percentage // "?")% (resets \(.rate_limits.five_hour.resets_at // 0|todate))\n7d: \(.rate_limits.seven_day.used_percentage // "?")% (resets \(.rate_limits.seven_day.resets_at // 0|todate))"' "$AT_STATE/usage-snapshot.json")
+  # running worker agents = this checkout's worktrees on an issue branch
+  ag=$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | grep -cE '^branch refs/heads/.*issue-[0-9]+')
+  ( body=$(jq -r --arg a "$AT_ACCOUNT" --argjson ag "${ag:-0}" '"\($a) usage @ \(now|todate)\n5h: \(.rate_limits.five_hour.used_percentage // "?")% (resets \(.rate_limits.five_hour.resets_at // 0|todate))\n7d: \(.rate_limits.seven_day.used_percentage // "?")% (resets \(.rate_limits.seven_day.resets_at // 0|todate))\nagents: \($ag)"' "$AT_STATE/usage-snapshot.json")
     id=$(cat "$AT_STATE/.beacon-comment-id" 2>/dev/null)
     if [ -n "$id" ]; then gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null 2>&1
     else gh api "repos/$REPO/issues/$BEACON_ISSUE/comments" -f body="$body" -q .id > "$AT_STATE/.beacon-comment-id" 2>/dev/null; fi
