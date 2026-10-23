@@ -31,7 +31,7 @@ export AT_ACCOUNT AT_DIR
 . "$AT_CONF"
 [ -f "$AT_DIR/accounts/_shared.conf" ] && . "$AT_DIR/accounts/_shared.conf"
 . "$AT_DIR/accounts/$AT_ACCOUNT.conf"
-: "${HANDOFF_WEEKLY_USED:=85}" "${RESET_GRACE_HOURS:=24}" "${DAY_MIN_AGENTS:=3}" "${NIGHT_PREFERRED_AGENTS:=1-2}"
+: "${HANDOFF_WEEKLY_USED:=85}" "${RESET_GRACE_HOURS:=24}" "${DAY_AGENTS:=3}" "${NIGHT_AGENTS:=2}" "${FIVE_H_SLOW_USED:=70}" "${FIVE_H_STOP_USED:=90}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${NIGHT_START:=20}" "${NIGHT_END:=9}"
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
 : "${TRACKER:=github}" "${PRIVATE:=0}" "${SINGLE_ACCOUNT:=0}" "${SCOPE_FILTER:=}" "${WATCH_HOOKS:=}" "${CLOSEOUT_STATUS:=ready-for-human}"
@@ -101,6 +101,15 @@ at_weekly_reset() { jq -r '.rate_limits.seven_day.resets_at // 0 | floor' "$AT_S
 at_budget_ok() {
   [ "$(at_weekly_used)" -lt "$HANDOFF_WEEKLY_USED" ] && return 0
   r=$(at_weekly_reset); [ "$r" -gt 0 ] && [ $(( r - $(date +%s) )) -le $(( RESET_GRACE_HOURS * 3600 )) ]
+}
+at_five_h_used() { jq -r '.rate_limits.five_hour.used_percentage // 0 | floor' "$AT_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+# worker target right now: the mode's DAY_AGENTS / NIGHT_AGENTS, 1 once the 5h window reaches FIVE_H_SLOW_USED,
+# 0 at FIVE_H_STOP_USED or when the weekly budget says stop. Start workers only while running < target; never above it.
+at_worker_target() {
+  at_budget_ok || { echo 0; return; }
+  local f; f=$(at_five_h_used)
+  if [ "$f" -ge "$FIVE_H_STOP_USED" ]; then echo 0; elif [ "$f" -ge "$FIVE_H_SLOW_USED" ]; then echo 1
+  elif [ "$(at_daynight)" = day ]; then echo "$DAY_AGENTS"; else echo "$NIGHT_AGENTS"; fi
 }
 # prints "day" or "night" (ignores MT mode)
 at_daynight() {

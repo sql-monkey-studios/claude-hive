@@ -4,7 +4,7 @@
 
 ## For your human
 
-**What changed.** The team's autonomous triage setup now lives in the repo (`tools/agents/`), so every account can use it. In AT mode your Claude watches GitHub, keeps a few worker agents busy on your tickets, and merges your green PRs on its own. Daytime means at least `DAY_MIN_AGENTS` workers (3 by default); at night it prefers 1 or 2 when that costs less for the same result. It stops dispatching at `HANDOFF_WEEKLY_USED` (85%) of your weekly limit, except in the last `RESET_GRACE_HOURS` (24) before the weekly reset, when it spends what is left.
+**What changed.** The team's autonomous triage setup now lives in the repo (`tools/agents/`), so every account can use it. In AT mode your Claude watches GitHub, keeps a few worker agents busy on your tickets, and merges your green PRs on its own. It runs a fixed number of workers: `DAY_AGENTS` by day (3 by default) and `NIGHT_AGENTS` at night (2), never more. Past 70% of the 5-hour window it runs one at a time, and past 90% it starts none until the window resets. It stops dispatching at `HANDOFF_WEEKLY_USED` (85%) of your weekly limit, except in the last `RESET_GRACE_HOURS` (24) before the weekly reset, when it spends what is left.
 
 **Your settings** live in `tools/agents/accounts/<your-handle>.conf`. Edit it and commit it like any file:
 - `TZ`: your timezone. Day/night and every printed time follow it.
