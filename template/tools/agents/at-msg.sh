@@ -1,7 +1,7 @@
 #!/bin/bash
 # Private account-to-account doorbell over an ntfy topic. The channel only nudges; verify everything on GitHub.
 #   at-msg.sh init                  create $AT_STATE/msg.conf with a random secret topic (never commit it)
-#   at-msg.sh send <TYPE> <text>    TYPE: CLAIM RELEASE USAGE ASK ANSWER FIRE HELLO
+#   at-msg.sh send <TYPE> <text>    TYPE: CLAIM RELEASE USAGE ASK ANSWER INFO FIRE HELLO
 #   at-msg.sh claim|release <n>     send CLAIM / RELEASE <n>
 #   at-msg.sh listen                long-lived: appends to msg-inbox.log, writes fresh CLAIM/ASK/FIRE lines to msg-wake.txt
 #   at-msg.sh claimed <n>           exit 0 when another account CLAIMed <n> in the last 24h and has not RELEASEd it
@@ -23,7 +23,7 @@ load_conf() {  # reads the conf without sourcing it, tolerating CRLF and quotes
 }
 send() {  # send <TYPE> <text...>
   local type=$1; shift
-  case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|FIRE|HELLO) ;; *) echo "at-msg: bad type '$type'" >&2; return 2;; esac
+  case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|INFO|FIRE|HELLO) ;; *) echo "at-msg: bad type '$type'" >&2; return 2;; esac
   load_conf || { echo "at-msg: no topic configured (run at-msg.sh init); not sent" >&2; return 0; }
   case "$*" in *"$AT_MSG_TOPIC"*) echo "at-msg: refusing to send text containing the topic" >&2; return 1;; esac
   curl -sf -m 5 -d "$AT_ACCOUNT $type $*" "$AT_MSG_SERVER/$AT_MSG_TOPIC" >/dev/null 2>&1 || return 1
