@@ -47,7 +47,8 @@ Then, in your repo:
 4. Add the `statusLine` command to `<your repo>/.claude/settings.local.json` (printed by the installer). This is what writes the usage beacon. Keep it project-scoped: in the global `~/.claude/settings.json` it would show this repo's AT state, and post its beacon, from every other project too.
 5. Check it: `AT_ACCOUNT=<handle> bash tools/agents/at-mode.sh` prints `AT·day` or `AT·night`.
 6. Start the background session: `AT_ACCOUNT=<handle> bash tools/agents/at-keepalive.sh` (or install the launchd or systemd template
-   so it survives reboots). Attach with `screen -r at-<repo>-<handle>`.
+   so it survives reboots). Attach with `screen -r at-<repo>-<handle>`. A session parked on a usage limit is nudged to carry on once the limit resets. If you also run AT work from
+   your own terminal, install `launchd/at-resume.plist.template` too: it restarts work stalled on a limit (every 10 min, zero tokens).
 7. In your main terminal, run `bash tools/agents/at-outbox-wait.sh` in the background; it prints new outbox lines as they arrive.
 
 Re-running `install.sh` is safe: scripts are refreshed, while your `autotriage.conf`, account confs and edited docs are kept.

@@ -21,6 +21,7 @@ or `gh api user -q .login`. macOS first (BSD `date`/`stat`); `at-env.sh` shims G
 - `at-status-refresh.sh`: background cache for status-line lines 2+; run by `statusline.sh`.
 - `at-notify.sh <TAG> "<text>"`: appends a tagged line to the outbox.
 - `at-outbox-wait.sh`: main terminal; blocks until the outbox grows, prints the new lines, exits.
-- `at-keepalive.sh`: keeps the background AT session alive in `screen`; fills `at-session-prompt.md` from config. `--print-prompt` shows the result.
+- `at-keepalive.sh`: keeps the background AT session alive in `screen`; fills `at-session-prompt.md` from config. `--print-prompt` shows the result. A session parked on a usage limit is nudged to continue once it has been idle `STALL_MINUTES` (default 15).
+- `at-resume.sh`: the same restart for AT work that is not under the keepalive (an interactive terminal): when `at_limit_stalled`, it starts one headless resume run and reports to the outbox. Run every 10 min via `launchd/at-resume.plist.template`.
 - `at-session-prompt.md`: the background session's prompt template (`{{PLACEHOLDERS}}`).
 - `launchd/at-keepalive.plist.template`, `systemd/at-keepalive.service.template`: run the keepalive at login.
