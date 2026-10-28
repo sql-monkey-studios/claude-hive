@@ -35,7 +35,7 @@ build_prompt() {
 [ "${1:-}" = "--print-prompt" ] && { build_prompt; echo; exit 0; }
 
 session_up() { screen -ls 2>/dev/null | grep -q "\.$SESSION[[:space:]]"; }
-misses=0
+misses=0; nudged=0
 while true; do
   if ! session_up; then
     echo "$(date '+%F %T %Z') starting $SESSION"
@@ -44,7 +44,13 @@ while true; do
     dsd=""; [ "$DISCORD" = 1 ] && [ -n "${DISCORD_STATE_DIR:-}" ] && dsd="export DISCORD_STATE_DIR=$(printf '%q' "$DISCORD_STATE_DIR");"
     screen -dmS "$SESSION" bash -lc "export AT_ACCOUNT=$AT_ACCOUNT; $dsd cd $(printf '%q' "$ROOT") && claude $q $extra"
     misses=0
-  elif [ "$DISCORD" = 1 ]; then
+  elif at_limit_stalled && [ $(( $(date +%s) - nudged )) -ge $(( STALL_MINUTES * 60 )) ]; then
+    # session is up but parked on a usage limit: once the limit resets, a plain message makes it carry on
+    echo "$(date '+%F %T %Z') $SESSION stalled on a usage limit; nudging it to continue"
+    screen -S "$SESSION" -X stuff $'Usage limit should have reset: continue AT work (resume any agents that died on the limit).\r'
+    nudged=$(date +%s)
+  fi
+  if session_up && [ "$DISCORD" = 1 ]; then
     if pgrep -f 'bun server.ts' >/dev/null; then misses=0
     elif (( ++misses >= 3 )); then
       echo "$(date '+%F %T %Z') Discord bot not running; restarting $SESSION"
