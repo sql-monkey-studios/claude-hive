@@ -148,13 +148,16 @@ at_outbox() { printf '[%s] %s\n' "$1" "$2" >> "$AT_OUTBOX"; }
 # ---- usage-limit stall ------------------------------------------------------------------------------------
 # A Claude session stopped on a usage/session limit stays open but does nothing, so "is it running" is not enough.
 # at_limit_stalled: true when AT mode is on, no transcript for ROOT changed in STALL_MINUTES, and the newest one ends
-# on a limit error. Covers subagent transcripts too (they live under the same project dir).
+# on a limit error. Only the main session's transcript is checked (see below).
 : "${STALL_MINUTES:=15}"
 at_project_dir() { echo "$HOME/.claude/projects/$(printf '%s' "$ROOT" | sed 's#[^A-Za-z0-9]#-#g')"; }
 at_limit_stalled() {
   [ "$(cat "$AT_STATE/at-mode" 2>/dev/null || echo AT)" = AT ] || return 1
   local d; d=$(at_project_dir); [ -d "$d" ] || return 1
   [ -n "$(find "$d" -name '*.jsonl' -mmin -"$STALL_MINUTES" 2>/dev/null | head -1)" ] && return 1
-  local newest; newest=$(find "$d" -name '*.jsonl' -mtime -2 -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -1)
+  # Only a stuck MAIN session counts. A subagent that died on a limit under a live main session is that
+  # session's job to resume; restarting it from here too runs the same work twice. Main transcripts sit
+  # directly in the project dir; subagent ones live under <session>/subagents/.
+  local newest; newest=$(find "$d" -maxdepth 1 -name '*.jsonl' -mtime -2 -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -1)
   [ -n "$newest" ] && tail -c 20000 "$newest" | grep -qE 'hit your (session|usage|weekly) limit|usage limit reached|"rate_limit"'
 }
