@@ -99,6 +99,8 @@ Done. Remaining manual steps:
      macOS: fill tools/agents/launchd/at-keepalive.plist.template, save to ~/Library/LaunchAgents/, launchctl load it.
      Linux: fill tools/agents/systemd/at-keepalive.service.template, save to ~/.config/systemd/user/, systemctl --user enable --now.
      Or by hand: AT_ACCOUNT=<handle> bash tools/agents/at-keepalive.sh
+   Watcher guard (Claude Code Stop hook; blocks going idle while AT is on and the watcher isn't running):
+     .claude/settings.local.json: "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "AT_ACCOUNT=<handle> bash $TARGET/tools/agents/at-watch-guard.sh"}]}]}
    Restart after usage limits (needed if AT ever runs outside the keepalive, e.g. in your own terminal):
      macOS: fill tools/agents/launchd/at-resume.plist.template the same way, save, launchctl load it (runs every 10 min, zero tokens).
 7. Check: AT_ACCOUNT=<handle> bash tools/agents/at-mode.sh   (prints AT·day or AT·night)
