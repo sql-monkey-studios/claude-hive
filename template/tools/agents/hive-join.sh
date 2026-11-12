@@ -50,7 +50,7 @@ start_unix() {
   restarted="$restarted $kind"
 }
 # any running `hive-msg.sh listen` (bare, launchd, keepalive or our supervisor) is alive: never start a second one
-listener_running() { pgrep -f 'hive-msg.sh listen' >/dev/null 2>&1 || ps -ax -o command 2>/dev/null | grep -q '[h]ive-msg.sh listen' \
+listener_running() { LC_ALL=C pgrep -f 'hive-msg.sh listen' >/dev/null 2>&1 || ps -ax -o command 2>/dev/null | grep -q '[h]ive-msg.sh listen' \
   || ps -W 2>/dev/null | grep -q '[h]ive-msg.sh listen'; }
 # pid_alive <pid>: Git Bash-safe (ps -W lists Windows pids); unknown when neither tool works counts as alive
 pid_alive() { [ -n "$1" ] || return 1; kill -0 "$1" 2>/dev/null && return 0

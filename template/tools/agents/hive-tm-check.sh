@@ -43,7 +43,7 @@ if [ "${HIVE_TM_CHECK_SKIP_PROCS:-0}" != 1 ]; then
   if [ "$SINGLE_ACCOUNT" = 1 ]; then :
   elif [ "$a" -lt 300 ]; then say PASS "private channel listener alive (supervisor ${a}s ago)"
   else say FAIL "private channel listener not supervised (msg-status.json stale): $(start_cmd msg) (rule 17: never stays down)"; fi
-  if pgrep -f "HIVE_ACCOUNT=$HIVE_ACCOUNT.*hive-automerge" >/dev/null 2>&1 || [ "$(age "$HIVE_STATE/automerge-status.json")" -lt 86400 ]; then say PASS "automerge supervised"
+  if LC_ALL=C pgrep -f "HIVE_ACCOUNT=$HIVE_ACCOUNT.*hive-automerge" >/dev/null 2>&1 || [ "$(age "$HIVE_STATE/automerge-status.json")" -lt 86400 ]; then say PASS "automerge supervised"
   else say WARN "automerge not seen: green review-passed PRs wait ($(start_cmd automerge))"; fi
 fi
 if [ "$SINGLE_ACCOUNT" = 1 ]; then say INFO "single-account mode: no private channel or peers"

@@ -64,7 +64,10 @@ Then, in your repo:
    `bash tools/agents/hive.sh status` shows every account.
 7. Start the background session: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh` (or install the launchd or
    systemd template so it survives reboots; on Windows, `tools/agents/windows/README.md`). Attach with
-   `screen -r hive-<repo>-<handle>`.
+   `screen -r hive-<repo>-<handle>`. A session parked on a usage limit is nudged to carry on once the limit resets. If
+   you also run AT work from your own terminal, install `launchd/hive-resume.plist.template` too: it restarts work stalled
+   on a limit (every 10 min, zero tokens). On the machine whose session runs AT, the installer also prints an optional
+   Stop hook (`hive-watch-guard.sh`) that stops that session going idle while the triage watcher isn't running.
 8. In your main terminal, run `bash tools/agents/hive-outbox-wait.sh` in the background; it prints new outbox lines as they arrive.
 
 Re-running `install.sh` is safe: scripts are refreshed, while your `hive.conf`, account confs, settings and edited docs are kept.

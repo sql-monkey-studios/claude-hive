@@ -35,7 +35,8 @@ mkdir -p "$TARGET/tools/agents/accounts" "$TARGET/docs/agents"
 # claude-autotriage leftovers: the vendored scripts and templates it installed (never accounts/ or docs, which are yours)
 OLD="at-atlas.sh at-automerge.sh at-dupe-check.sh at-env.sh at-keepalive.sh at-mode.sh at-msg-leakcheck.sh at-msg.sh
   at-notify.sh at-outbox-wait.sh at-rate.sh at-session-prompt.md at-ship.sh at-status-refresh.sh at-succession.sh
-  at-triage-watch.sh at-watch-peers.sh launchd/at-keepalive.plist.template systemd/at-keepalive.service.template"
+  at-triage-watch.sh at-watch-peers.sh at-resume.sh at-watch-guard.sh launchd/at-keepalive.plist.template
+  launchd/at-resume.plist.template systemd/at-keepalive.service.template"
 removed=0; for f in $OLD; do
   [ -f "$TARGET/tools/agents/$f" ] && { rm -f "$TARGET/tools/agents/$f"; echo "  removed tools/agents/$f (renamed hive-*)"; removed=1; }
 done
@@ -124,8 +125,12 @@ if [ $removed = 1 ] || [ -f "$TARGET/autotriage.conf" ]; then
   note "State: ~/.claude/at/<repo>/<handle>/ moves to ~/.claude/hive/<repo>/<handle>/ by itself the first time a hive script runs on each machine (mode, outbox, inbox, msg.conf, usage snapshot carry over). Stop the old at-* screen sessions first (screen -ls | grep at-), then start the hive ones."
   note "Status line: in .claude/settings.local.json (each machine) change AT_ACCOUNT= to HIVE_ACCOUNT= in the statusLine command."
   for p in "$HOME"/Library/LaunchAgents/*at-keepalive*.plist "$HOME"/.config/systemd/user/*at-keepalive*.service; do
-    [ -e "$p" ] && note "Old keepalive job $p still runs tools/agents/at-keepalive.sh: unload and delete it, then install the hive-keepalive template (step 6)."
+    [ -e "$p" ] && note "Old keepalive job $p still runs tools/agents/at-keepalive.sh: unload and delete it, then install the hive-keepalive template (step 7)."
   done
+  for p in "$HOME"/Library/LaunchAgents/*at-resume*.plist; do
+    [ -e "$p" ] && note "Old resume job $p still runs tools/agents/at-resume.sh: unload and delete it, then install launchd/hive-resume.plist.template (step 7)."
+  done
+  note "Watcher guard: if a machine's .claude/settings.local.json has a Stop hook running at-watch-guard.sh, change it to HIVE_ACCOUNT=<handle> bash <repo>/tools/agents/hive-watch-guard.sh."
 fi
 [ -n "$NOTES" ] && printf '\nUpgrade notes:\n%s' "$NOTES"
 
@@ -143,6 +148,9 @@ Done (private client mode). Nothing was written inside the client checkouts. Rem
      AT mode rules: docs/agents/hive.md. Confidential: never mention AT or tools/agents in client repos, PRs or client-facing text.
 5. Keep $TARGET out of any repo and any client-shared folder. Check: HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh
    Private mode never uses the private channel, Discord, beacons or reserve sessions.
+6. Optional: the watcher guard (Stop hook in $TARGET/.claude/settings.local.json running
+   HIVE_ACCOUNT=<handle> bash $TARGET/tools/agents/hive-watch-guard.sh) and, on macOS, launchd/hive-resume.plist.template
+   to restart work stalled on a usage limit (every 10 min, zero tokens).
 MSG
 exit 0; fi
 
@@ -178,6 +186,12 @@ Done. Remaining manual steps:
      Linux: fill tools/agents/systemd/hive-keepalive.service.template, save to ~/.config/systemd/user/, systemctl --user enable --now.
      Windows (Git Bash): tools/agents/windows/README.md.
      Or by hand: HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh
+   A session parked on a usage limit is nudged to carry on once the limit resets (STALL_MINUTES, default 15).
+   Watcher guard, on the machine whose session runs AT (Claude Code Stop hook; blocks going idle while AT is on and the
+   triage watcher isn't running; not for a control-panel terminal):
+     .claude/settings.local.json: "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "HIVE_ACCOUNT=<handle> bash $TARGET/tools/agents/hive-watch-guard.sh"}]}]}
+   Restart after usage limits (needed if AT ever runs outside the keepalive, e.g. in your own terminal):
+     macOS: fill tools/agents/launchd/hive-resume.plist.template the same way, save, launchctl load it (every 10 min, zero tokens).
    Reserve account: HIVE_ACCOUNT=<handle> bash tools/agents/hive-reserve.sh --install on its machine.
 8. Windows teammates: add to .gitattributes so Git Bash never sees CRLF scripts:
      tools/agents/** text eol=lf
