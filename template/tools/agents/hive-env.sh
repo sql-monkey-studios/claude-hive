@@ -1,0 +1,284 @@
+# Source me (bash). Resolves the account and loads hive.conf, accounts/_shared.conf and accounts/<handle>.conf.
+# Account: env HIVE_ACCOUNT, else `gh api user -q .login` (cached 1 h). Exports HIVE_ACCOUNT, HIVE_DIR, HIVE_STATE (per repo and
+# account local state dir), REPO, ROOT (main checkout), TZ, HIVE_TZ and every conf setting. Defines the hive_* helpers below.
+# Runs on macOS (BSD date/stat, bash 3.2), Linux and Git Bash on Windows (GNU date/stat): the shims below pick the form.
+HIVE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
+HIVE_OS=$(uname -s)
+if date --version >/dev/null 2>&1; then HIVE_GNU=1; else HIVE_GNU=0; fi
+
+# ---- portable date/stat/sed/jq shims ---------------------------------------------------------------------
+hive_fmt()       { local e=${1%.*}; if [ "$HIVE_GNU" = 1 ]; then date -d "@$e" "$2"; else date -r "$e" "$2"; fi; }   # epoch '+fmt'
+hive_epoch_fmt() { hive_fmt "$@"; }
+hive_mtime()     { if [ "$HIVE_GNU" = 1 ]; then stat -c %Y "$1" 2>/dev/null; else stat -f %m "$1" 2>/dev/null; fi; }   # file mtime, epoch s
+# 2026-10-22T15:00:42Z -> epoch. hive_iso2epoch prints 0 on bad input; hive_iso_to_epoch fails instead.
+hive_iso_to_epoch() { if [ "$HIVE_GNU" = 1 ]; then date -u -d "$1" +%s 2>/dev/null; else date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null; fi; }
+hive_iso2epoch() { hive_iso_to_epoch "$1" || echo 0; }
+hive_sed_i()     { if [ "$HIVE_OS" = Darwin ]; then sed -i '' "$@"; else sed -i "$@"; fi; }
+hive_desktop_notify() {  # title message; best effort
+  if command -v osascript >/dev/null 2>&1; then osascript -e "display notification \"$2\" with title \"$1\"" 2>/dev/null
+  elif command -v notify-send >/dev/null 2>&1; then notify-send "$1" "$2" 2>/dev/null; fi; return 0; }
+# Windows jq.exe ends lines with CRLF, which survives $(...) and breaks every comparison; --binary turns that off. Only wrapped when needed.
+case "$(command jq -n -r '"x","y"' 2>/dev/null)" in *$'\r'*) jq() { command jq -b "$@"; };; esac
+# hive_posix_tz <zone>: Git Bash (MSYS) has no zoneinfo and silently falls back to UTC for IANA names. On GNU date, when the
+# zone prints as GMT, translate the common ones to POSIX rules (correct on every platform). Anything else passes through.
+hive_posix_tz() {
+  [ "$HIVE_GNU" = 1 ] && [ -n "$1" ] && [ "$(TZ=$1 date +%Z)" = GMT ] || { echo "$1"; return; }
+  case $1 in
+    America/New_York|America/Detroit|America/Toronto|US/Eastern) echo EST5EDT,M3.2.0,M11.1.0;;
+    America/Chicago|US/Central) echo CST6CDT,M3.2.0,M11.1.0;;
+    America/Denver|US/Mountain) echo MST7MDT,M3.2.0,M11.1.0;;
+    America/Los_Angeles|US/Pacific) echo PST8PDT,M3.2.0,M11.1.0;;
+    America/Phoenix) echo MST7;;
+    Europe/London|Europe/Dublin|Europe/Lisbon) echo GMT0BST,M3.5.0/1,M10.5.0;;
+    Europe/Berlin|Europe/Paris|Europe/Madrid|Europe/Rome|Europe/Amsterdam|Europe/Stockholm|Europe/Warsaw|CET) echo CET-1CEST,M3.5.0,M10.5.0/3;;
+    Asia/Kolkata) echo IST-5:30;;
+    Asia/Tokyo) echo JST-9;;
+    Australia/Sydney|Australia/Melbourne) echo AEST-10AEDT,M10.1.0,M4.1.0/3;;
+    *) echo "$1";;
+  esac
+}
+
+# ---- account and conf ------------------------------------------------------------------------------------
+# HIVE_ROOT: the main checkout these scripts live in; for a private install outside any repo, the install dir (tools/agents/../..)
+HIVE_ROOT=$(git -C "$HIVE_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && HIVE_ROOT=$(dirname "$HIVE_ROOT") || HIVE_ROOT=$(cd "$HIVE_DIR/../.." && pwd)
+HIVE_CONF=${HIVE_CONF:-$HIVE_ROOT/hive.conf}
+if [ ! -f "$HIVE_CONF" ]; then echo "hive-env: no hive.conf at $HIVE_CONF (copy it from the template, or set HIVE_CONF)" >&2; return 1 2>/dev/null || exit 1; fi
+if [ -z "${HIVE_ACCOUNT:-}" ]; then
+  _c=$HOME/.claude/hive/.account-cache; _m=$(hive_mtime "$_c" || echo 0)
+  if [ -f "$_c" ] && [ $(( $(date +%s) - ${_m:-0} )) -lt 3600 ]; then HIVE_ACCOUNT=$(cat "$_c")
+  else HIVE_ACCOUNT=$(gh api user -q .login 2>/dev/null); [ -n "$HIVE_ACCOUNT" ] && { mkdir -p "$HOME/.claude/hive"; echo "$HIVE_ACCOUNT" > "$_c"; }; fi
+fi
+if [ ! -f "$HIVE_DIR/accounts/${HIVE_ACCOUNT:-none}.conf" ]; then
+  echo "hive-env: no tools/agents/accounts/${HIVE_ACCOUNT:-<unknown>}.conf (set HIVE_ACCOUNT or add the conf)" >&2; return 1 2>/dev/null || exit 1
+fi
+export HIVE_ACCOUNT HIVE_DIR
+. "$HIVE_CONF"
+[ -f "$HIVE_DIR/accounts/_shared.conf" ] && . "$HIVE_DIR/accounts/_shared.conf"
+. "$HIVE_DIR/accounts/$HIVE_ACCOUNT.conf"
+: "${HANDOFF_WEEKLY_USED:=85}" "${HANDOFF_HARD_WEEKLY_USED:=95}" "${RESET_GRACE_HOURS:=24}" "${DAY_AGENTS:=3}" "${NIGHT_AGENTS:=2}" "${FIVE_H_SLOW_USED:=70}" "${FIVE_H_STOP_USED:=90}"
+: "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${NIGHT_START:=20}" "${NIGHT_END:=9}"
+: "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
+: "${TRACKER:=github}" "${PRIVATE:=0}" "${SINGLE_ACCOUNT:=0}" "${SCOPE_FILTER:=}" "${WATCH_HOOKS:=}" "${CLOSEOUT_STATUS:=ready-for-human}"
+: "${PROJECT_NAME:=}" "${OWNER:=}" "${DECISIONS_ISSUE:=}" "${REQUIRE_REVIEW_PASS:=1}" "${TRUSTED_TICKET_AUTHORS:=}" "${RESERVE:=0}"
+: "${DISCORD_BUGS_NAME:=change-requests}" "${DISCORD_DEV_NAME:=hive}" "${DISCORD_DEV_ROLE:=Dev}" "${TICKETMAKER_CHANNEL:=}"
+# private: nothing about AT ever lands on GitHub, Discord or the channel
+[ "$PRIVATE" = 1 ] && SINGLE_ACCOUNT=1 && DECISIONS_ISSUE= && DISCORD=0
+if [ "$TRACKER" = local ]; then
+  TRACKER_DIR=${TRACKER_DIR:-$HIVE_ROOT/.scratch}
+  case $TRACKER_DIR in /*) ;; *) TRACKER_DIR=$HIVE_ROOT/$TRACKER_DIR;; esac
+  [ -d "$TRACKER_DIR" ] || { echo "hive-env: TRACKER_DIR $TRACKER_DIR does not exist" >&2; return 1 2>/dev/null || exit 1; }
+  export TRACKER_DIR
+elif [ -z "${REPO:-}" ]; then echo "hive-env: REPO is not set in $HIVE_CONF" >&2; return 1 2>/dev/null || exit 1; fi
+[ -n "${TZ:-}" ] && { TZ=$(hive_posix_tz "$TZ"); export TZ; }
+export REPO
+: "${TZ_LABEL:=$(date +%Z)}"
+# HIVE_TZ: the one zone every hive-wide time is shown in (status, asks, #hive posts), so accounts in different zones agree.
+# Default: this account's TZ. HIVE_TZ_LABEL is printed after those times.
+HIVE_TZ=$(hive_posix_tz "${HIVE_TZ:-${TZ:-}}"); : "${HIVE_TZ_LABEL:=$(TZ=${HIVE_TZ:-$TZ} date +%Z)}"; export HIVE_TZ HIVE_TZ_LABEL
+hive_tzfmt() { TZ=${HIVE_TZ:-${TZ:-}} hive_fmt "$@"; }   # hive_tzfmt <epoch> <+format>: a time in HIVE_TZ
+# PROJECT_NAME: the hive's voice (Discord posts, notifications); default the repo name
+[ -n "$PROJECT_NAME" ] || { PROJECT_NAME=${REPO#*/}; PROJECT_NAME=${PROJECT_NAME:-$(basename "$HIVE_ROOT")}; }
+ROOT=${REPO_PATH:-$HIVE_ROOT}
+# REPO_PATHS: every checkout AT ships to (private installs can drive several client repos); default the one ROOT
+REPO_PATHS=${REPO_PATHS:-$ROOT}
+_rp=""; for _p in $REPO_PATHS; do case $_p in /*) _rp+="$_p ";; *) _rp+="$HIVE_ROOT/$_p ";; esac; done; REPO_PATHS=${_rp% }; export REPO_PATHS
+# per repo and account local state, so several accounts or repos on one machine never collide
+HIVE_SLUG=${PROJECT:-${REPO:-$(basename "$HIVE_ROOT")}}; HIVE_SLUG=${HIVE_SLUG//\//__}
+HIVE_STATE=${HIVE_STATE_DIR:-$HOME/.claude/hive/$HIVE_SLUG/$HIVE_ACCOUNT}   # HIVE_STATE_DIR: scratch state for tests
+# One-time move from the claude-autotriage layout (~/.claude/at/<repo>/<handle>): same file names, so the mode, outbox,
+# inbox, msg.conf and usage snapshot carry over on every machine that pulls the rename, not only the installer's.
+if [ -z "${HIVE_STATE_DIR:-}" ] && [ ! -e "$HIVE_STATE" ] && [ -d "$HOME/.claude/at/$HIVE_SLUG/$HIVE_ACCOUNT" ]; then
+  mkdir -p "${HIVE_STATE%/*}" && mv "$HOME/.claude/at/$HIVE_SLUG/$HIVE_ACCOUNT" "$HIVE_STATE" 2>/dev/null &&
+    echo "hive-env: moved state ~/.claude/at/$HIVE_SLUG/$HIVE_ACCOUNT -> $HIVE_STATE" >&2
+fi
+mkdir -p "$HIVE_STATE"; export HIVE_STATE ROOT HIVE_SLUG
+HIVE_OUTBOX=$HIVE_STATE/outbox.log
+
+# ---- accounts and the triagemaster role -----------------------------------------------------------------
+hive_handles() { for f in "$HIVE_DIR"/accounts/*.conf; do [ -e "$f" ] || continue; b=$(basename "$f" .conf); case $b in _*|example-*) ;; *) echo "$b";; esac; done; }
+hive_rank_of() { sed -n 's/^SUCCESSION_RANK=\([0-9]*\).*/\1/p' "$HIVE_DIR/accounts/$1.conf" | head -n 1; }
+hive_conf_of() { sed -n "s/^$2=//p" "$HIVE_DIR/accounts/$1.conf" 2>/dev/null | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//' | head -n 1; }   # <handle> <KEY>
+hive_is_reserve() { [ "$(hive_conf_of "$1" RESERVE)" = 1 ]; }
+hive_display_name() { local n; n=$(hive_conf_of "$1" DISPLAY_NAME); hive_is_reserve "$1" && n="${n:-$1} (reserve)"; [ -n "$n" ] && echo "$n ($1)" || echo "$1"; }
+hive_rank1() { for h in $(hive_handles); do [ "$(hive_rank_of "$h")" = 1 ] && echo "$h"; done | head -1; }
+hive_peers() { if [ -n "${WATCH_PEERS:-}" ]; then echo $WATCH_PEERS; else for h in $(hive_handles); do [ "$h" = "$HIVE_ACCOUNT" ] || echo "$h"; done; fi; }
+hive_triagemaster() { cat "$HIVE_STATE/triagemaster" 2>/dev/null || hive_rank1; }
+hive_is_triagemaster() { [ "$SINGLE_ACCOUNT" = 1 ] || [ "$(hive_triagemaster)" = "$HIVE_ACCOUNT" ]; }
+[ "$SINGLE_ACCOUNT" = 1 ] && { hive_peers() { :; }; hive_triagemaster() { echo "$HIVE_ACCOUNT"; }; }
+
+# ---- tracker (TRACKER=github: GitHub Issues; TRACKER=local: TRACKER_DIR/<feature>/issues/NN-slug.md, one "Status:" line) ----
+# Local ticket ids are "<feature>/<NN>", e.g. ipad/01. SCOPE_FILTER (ERE) limits AT to tickets whose file or body matches it.
+hive_ticket_file() { ls "$TRACKER_DIR/${1%%/*}/issues/${1#*/}"-*.md 2>/dev/null | head -1; }
+hive_ticket_status() { sed -n 's/^Status: *\([A-Za-z-]*\).*/\1/p' "$(hive_ticket_file "$1")" | head -1; }
+hive_ticket_title() { sed -n '1s/^# *//p' "$(hive_ticket_file "$1")" | cut -c1-60; }
+hive_in_scope() { [ -z "$SCOPE_FILTER" ] || grep -qE "$SCOPE_FILTER" "$1"; }   # file
+# hive_tickets <status-ERE>: in-scope local ticket ids whose Status matches
+hive_tickets() {
+  local f id; for f in "$TRACKER_DIR"/*/issues/[0-9]*-*.md; do
+    [ -e "$f" ] || continue
+    grep -qE "^Status: *($1)([^A-Za-z-]|$)" "$f" || continue
+    hive_in_scope "$f" || continue
+    id=${f#$TRACKER_DIR/}; id=${id%%/issues/*}/$(basename "$f" | cut -d- -f1); echo "$id"
+  done
+}
+# hive_set_status <id> <status> ["comment"]: rewrites the Status line and appends a dated comment under ## Comments
+hive_set_status() {
+  local f; f=$(hive_ticket_file "$1") || return 1; [ -n "$f" ] || return 1
+  awk -v s="$2" '!d && /^Status:/ {print "Status: " s; d=1; next} {print}' "$f" > "$f.hive-tmp" && mv "$f.hive-tmp" "$f"   # first Status line only
+  if [ -n "${3:-}" ]; then grep -q '^## Comments' "$f" || printf '\n## Comments\n' >> "$f"; printf '\n- %s (AT) %s\n' "$(date +%F)" "$3" >> "$f"; fi
+}
+# active work packages: Atlas state files (removed at closeout)
+hive_active_packages() { ls "$ROOT"/.claude/atlas-state/*.json 2>/dev/null | wc -l | tr -d ' '; }
+# PRs AT may act on: private mode only touches PRs this account opened
+hive_pr_author_flag() { [ "$PRIVATE" = 1 ] && echo "--author @me"; }
+# review-blocked marker: a GitHub label normally; a local file in private mode (no labels on client repos)
+hive_review_blocked() { # <repo-slug> <pr>
+  if [ "$PRIVATE" = 1 ]; then [ -f "$HIVE_STATE/review-blocked/${1//\//__}-$2" ]; else gh pr view "$2" -R "$1" --json labels -q '.labels[].name' 2>/dev/null | grep -qx review-blocked; fi; }
+# review-passed marker (REQUIRE_REVIEW_PASS=1: hive-automerge.sh and hive-ship.sh merge only PRs that carry it): the
+# review-passed label normally; a local file in private mode. hive_mark_review <slug> <pr> passed|blocked|clear sets it.
+hive_review_passed() { # <repo-slug> <pr>
+  [ "$REQUIRE_REVIEW_PASS" = 1 ] || return 0
+  if [ "$PRIVATE" = 1 ]; then [ -f "$HIVE_STATE/review-passed/${1//\//__}-$2" ]; else gh pr view "$2" -R "$1" --json labels -q '.labels[].name' 2>/dev/null | grep -qx review-passed; fi; }
+hive_mark_review() { # <repo-slug> <pr> passed|blocked|clear
+  local k=${1//\//__}-$2 d
+  if [ "$PRIVATE" = 1 ]; then
+    rm -f "$HIVE_STATE/review-passed/$k" "$HIVE_STATE/review-blocked/$k"
+    case $3 in passed|blocked) d=$HIVE_STATE/review-$3; mkdir -p "$d"; date +%s > "$d/$k";; esac; return 0
+  fi
+  case $3 in
+    passed) gh pr edit "$2" -R "$1" --add-label review-passed --remove-label review-blocked >/dev/null;;
+    blocked) gh pr edit "$2" -R "$1" --add-label review-blocked --remove-label review-passed >/dev/null;;
+    *) gh pr edit "$2" -R "$1" --remove-label review-passed --remove-label review-blocked >/dev/null;;
+  esac
+}
+hive_slug_of() { git -C "$1" remote get-url origin 2>/dev/null | sed -E 's#^.*[:/]([^/:]+/[^/]+)$#\1#; s#\.git$##'; }
+
+# ---- budget, day/night ----------------------------------------------------------------------------------
+hive_weekly_used()  { jq -r '.rate_limits.seven_day.used_percentage // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+hive_weekly_reset() { jq -r '.rate_limits.seven_day.resets_at // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+# 0 when dispatching is allowed: under HANDOFF_WEEKLY_USED, or inside the last RESET_GRACE_HOURS before the weekly reset
+hive_budget_ok() {
+  [ "$(hive_weekly_used)" -lt "$HANDOFF_WEEKLY_USED" ] && return 0
+  r=$(hive_weekly_reset); [ "$r" -gt 0 ] && [ $(( r - $(date +%s) )) -le $(( RESET_GRACE_HOURS * 3600 )) ]
+}
+# hive_live_agents: issue numbers (one per line, deduped) of this checkout's worktrees on an issue branch (issue-N or
+# <type>/N-) whose issue is still open and that something wrote to in the last 30 min. Idle leftovers don't count.
+hive_live_agents() {   # optional $1: the open issue numbers (space separated) when the caller already has them
+  local open; open=" ${1:-$(gh issue list -R "$REPO" --state open -L 300 --json number -q '.[].number' 2>/dev/null | tr '\n' ' ')} "
+  git -C "$ROOT" worktree list --porcelain | awk '/^worktree /{w=$2} /^branch /{sub("refs/heads/","",$2); print w, $2}' |
+  while read -r wt b; do
+    i=$(echo "$b" | sed -nE 's/.*issue-([0-9]+).*/\1/p; s#^[a-z]+/([0-9]+)-.*#\1#p' | head -1); [ -n "$i" ] || continue
+    case "$open" in *" $i "*) ;; *) continue;; esac
+    gd=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)
+    { [ -n "$(find "$gd/index" "$gd/HEAD" -mmin -30 2>/dev/null)" ] ||
+      [ -n "$(find "$wt" -path "$wt/.git" -prune -o -path "$wt/node_modules" -prune -o -type f -mmin -30 -print 2>/dev/null | head -1)" ]; } && echo "$i"
+  done | sort -un
+}
+hive_five_h_used() { jq -r '.rate_limits.five_hour.used_percentage // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+# worker target right now: the mode's DAY_AGENTS / NIGHT_AGENTS, 1 once the 5h window reaches FIVE_H_SLOW_USED,
+# 0 at FIVE_H_STOP_USED or when the weekly budget says stop. Start workers only while running < target; never above it.
+hive_worker_target() {
+  hive_budget_ok || { echo 0; return; }
+  local f; f=$(hive_five_h_used)
+  if [ "$f" -ge "$FIVE_H_STOP_USED" ]; then echo 0; elif [ "$f" -ge "$FIVE_H_SLOW_USED" ]; then echo 1
+  elif [ "$(hive_daynight)" = day ]; then echo "$DAY_AGENTS"; else echo "$NIGHT_AGENTS"; fi
+}
+# prints "day" or "night" (ignores MT mode)
+hive_daynight() {
+  h=$(date +%H); h=$((10#$h)); u=$(cat "$HIVE_STATE/day-until" 2>/dev/null || echo 0)
+  if [ "$(date +%s)" -lt "$u" ] || { [ "$h" -ge "$NIGHT_END" ] && [ "$h" -lt "$NIGHT_START" ]; }; then echo day; else echo night; fi
+}
+
+# ---- repo helpers ---------------------------------------------------------------------------------------
+hive_merge_flag() { case $MERGE_METHOD in squash) echo --squash;; rebase) echo --rebase;; *) echo --merge;; esac; }
+# Run BOOT_CHECK_CMD in a throwaway clone of the current checkout's committed HEAD. Returns its exit status; 0 if unset.
+hive_fresh_clone_check() {
+  [ -n "${BOOT_CHECK_CMD:-}" ] || return 0
+  local d rc; d=$(mktemp -d "${TMPDIR:-/tmp}/hive-fresh.XXXXXX") || return 1
+  git clone -q "$PWD" "$d/clone" || { rm -rf "$d"; return 1; }
+  ( cd "$d/clone" && FRESH_CLONE="$d/clone" bash -c "$BOOT_CHECK_CMD" ); rc=$?
+  rm -rf "$d"; return $rc
+}
+hive_run_tests() { [ -n "${TEST_CMD:-}" ] || return 0; bash -c "$TEST_CMD"; }
+hive_run_install() { [ -n "${INSTALL_CMD:-}" ] && ( cd "$ROOT" && bash -c "$INSTALL_CMD" ); return 0; }
+# Append one tagged line to the outbox the main terminal watches: hive_outbox FIRE "text"
+hive_outbox() { printf '[%s] %s\n' "$1" "$2" >> "$HIVE_OUTBOX"; }
+
+# ---- the private channel: usage beacons, heartbeats, claude_at (hive-msg.sh fills $HIVE_STATE/msg-inbox.log) ----------------
+# Inbox lines are "epoch|from|TYPE|rest". A USAGE line's rest is "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n>
+# at=<snapshot ISO> [claude_at=<ISO>]" (hive-beacon.sh sends it). Nothing here touches GitHub.
+HIVE_INBOX=$HIVE_STATE/msg-inbox.log
+# hive_beacon <handle>: sets b_age (s, 999999 if none) b_p5 b_r5 b_used b_reset (7d) b_at (ISO stamp) from the handle's newest
+# USAGE line, or from this account's own usage-snapshot.json. Percent values are floored and empty when unknown ("?", or a
+# 1970 reset). The age is from at= (when the snapshot was taken) when present. Run hive_usage_backfill first so a machine
+# that was off does not decide on an empty or stale inbox.
+hive_beacon() {
+  local line rest ts e w p7 r7; b_age=999999; b_p5=""; b_r5=""; b_used=""; b_reset=""; b_at=""
+  if [ "$1" = "$HIVE_ACCOUNT" ]; then
+    local snap=$HIVE_STATE/usage-snapshot.json; [ -s "$snap" ] || return 0
+    e=$(hive_mtime "$snap") || return 0
+    rest=$(jq -r '"\(.rate_limits.five_hour.used_percentage // "?"|if type=="number" then floor else . end)% \(.rate_limits.seven_day.used_percentage // "?"|if type=="number" then floor else . end)% \(.rate_limits.seven_day.resets_at // 0|floor|todate) r5=\(.rate_limits.five_hour.resets_at // 0|floor|todate)"' "$snap" 2>/dev/null) || return 0
+  else
+    line=$(awk -F'|' -v h="$1" '$2==h && $3=="USAGE" && $1+0>=m {m=$1+0; l=$0} END {print l}' "$HIVE_INBOX" 2>/dev/null)
+    [ -n "$line" ] || return 0
+    e=${line%%|*}; e=${e%.*}; rest=${line#*|*|*|}
+    ts=$(echo "$rest" | sed -n 's/.* at=\([0-9TZ:-]*\).*/\1/p'); [ -n "$ts" ] && { w=$(hive_iso_to_epoch "$ts") && e=$w; }
+  fi
+  b_age=$(( $(date +%s) - e )); b_at=$(TZ=UTC hive_fmt "$e" +%Y-%m-%dT%H:%M:%SZ)
+  read -r b_p5 p7 r7 _ <<EOT
+$rest
+EOT
+  b_p5=${b_p5%\%}; b_p5=${b_p5%.*}; p7=${p7%\%}; p7=${p7%.*}
+  b_r5=$(echo "$rest" | sed -n 's/.*r5=\([0-9TZ:-]*\).*/\1/p')
+  case $b_p5 in ''|*[!0-9]*) b_p5="";; esac
+  case $b_r5 in 1970-01-01*) b_p5=""; b_r5="";; esac
+  case $p7 in ''|*[!0-9]*) p7="";; esac
+  case $r7 in 1970-01-01*|'') p7=""; r7="";; esac
+  b_used=$p7; b_reset=$r7
+}
+# hive_usage_backfill: when the inbox's newest USAGE line is missing or 30+ min old (listener down, machine was off; a live
+# listener gets one every 15 min per account), fills it from the channel's cache (hive-msg.sh backfill: ntfy poll of the
+# last 12h) before anyone reads beacons. At most one poll per 15 min (stamp file).
+hive_usage_backfill() {
+  [ "$SINGLE_ACCOUNT" = 1 ] && return 0
+  local n m s; n=$(date +%s)
+  m=$(awk -F'|' '$3=="USAGE" && $1+0>m {m=$1+0} END {print m+0}' "$HIVE_INBOX" 2>/dev/null); m=${m:-0}
+  [ $(( n - ${m%.*} )) -lt 1800 ] && return 0
+  s=$(hive_mtime "$HIVE_STATE/.msg-backfill-last" || true); s=${s:-0}
+  [ $(( n - s )) -lt 900 ] && return 0
+  touch "$HIVE_STATE/.msg-backfill-last"
+  bash "$HIVE_DIR/hive-msg.sh" backfill >/dev/null 2>&1 || true
+}
+# hive_channel_fresh: 0 when the inbox holds at least one other account's USAGE line younger than BEACON_FRESH_HOURS. With
+# none (no channel configured, listener down and backfill failed) there is no beacon evidence: callers make no decision.
+hive_channel_fresh() {
+  awk -F'|' -v me="$HIVE_ACCOUNT" -v now="$(date +%s)" -v w="$(( BEACON_FRESH_HOURS * 3600 ))" '$3=="USAGE" && $2!=me && now-$1<w {f=1} END {exit !f}' "$HIVE_INBOX" 2>/dev/null
+}
+# hive_claude_at: epoch of the newest write to any Claude Code transcript (*.jsonl, sessions and subagents) under this
+# account's projects/ dir, i.e. the last message or tool call of any session. The status line and supervisors rewrite
+# usage-snapshot.json without a session, so its mtime is not evidence. The projects dir comes from the snapshot's
+# transcript_path (Windows backslashes normalised). Empty when unknown.
+hive_claude_at() {
+  local tp pd f m best=0
+  tp=$(jq -r '.transcript_path // empty' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null | tr '\\' / | tr -d '\r'); [ -n "$tp" ] || return 0
+  pd=$(dirname "$(dirname "$tp")"); [ -d "$pd" ] || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    m=$(hive_mtime "$f"); [ "${m:-0}" -gt "$best" ] && best=$m
+  done <<EOT
+$(find "$pd" -maxdepth 4 -name '*.jsonl' -mmin -1440 2>/dev/null)
+EOT
+  if [ "$best" = 0 ]; then best=$(hive_mtime "$tp") || return 0; fi
+  [ -n "$best" ] && echo "$best"
+  return 0
+}
+# hive_peer_claude_at <handle>: epoch from the handle's newest USAGE line's claude_at=, empty when that line is over 1 h old
+# or carries none (an older line's value is never reused).
+hive_peer_claude_at() {
+  local line e ts
+  line=$(awk -F'|' -v h="$1" '$2==h && $3=="USAGE" && $1+0>=m {m=$1+0; l=$0} END {print l}' "$HIVE_INBOX" 2>/dev/null)
+  [ -n "$line" ] || return 0
+  e=${line%%|*}; e=${e%.*}; [ $(( $(date +%s) - e )) -lt 3600 ] || return 0
+  ts=$(echo "$line" | sed -n 's/.* claude_at=\([0-9TZ:-]*\).*/\1/p'); [ -n "$ts" ] || return 0
+  hive_iso_to_epoch "$ts"
+}
