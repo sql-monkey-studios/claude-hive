@@ -1,0 +1,5 @@
+# Scripts run under Git Bash on Windows too: never check them out with CRLF.
+*.sh text eol=lf
+*.conf text eol=lf
+*.template text eol=lf
+*.md text eol=lf
