@@ -299,3 +299,17 @@ hive_limit_stalled() {
   local newest; newest=$(find "$d" -maxdepth 1 -name '*.jsonl' -mtime -2 -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -1)
   [ -n "$newest" ] && tail -c 20000 "$newest" | grep -qE 'hit your (session|usage|weekly) limit|usage limit reached|"rate_limit"'
 }
+
+# hive_session_idle: true when AT mode is on, the worker target is above 0, and no transcript for ROOT (main or
+# subagent, so a running worker counts as activity) changed in IDLE_NUDGE_MINUTES. A session that ended its turn
+# with tickets or blocked PRs waiting otherwise sits idle until a human types (2026-11-13: two accounts idle all
+# night). Limit stalls are hive_limit_stalled's job, so a session parked on a limit is not "idle".
+: "${IDLE_NUDGE_MINUTES:=30}"
+hive_session_idle() {
+  [ "$(cat "$HIVE_STATE/at-mode" 2>/dev/null || echo AT)" = AT ] || return 1
+  local d; d=$(hive_project_dir); [ -d "$d" ] || return 1
+  [ -n "$(find "$d" -name '*.jsonl' -mmin -"$IDLE_NUDGE_MINUTES" 2>/dev/null | head -1)" ] && return 1
+  [ -n "$(find "$d" -name '*.jsonl' 2>/dev/null | head -1)" ] || return 1
+  hive_limit_stalled && return 1
+  [ "$(hive_worker_target 2>/dev/null || echo 0)" -gt 0 ]
+}

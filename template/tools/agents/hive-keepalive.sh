@@ -35,7 +35,16 @@ build_prompt() {
 [ "${1:-}" = "--print-prompt" ] && { build_prompt; echo; exit 0; }
 
 session_up() { screen -ls 2>/dev/null | grep -q "\.$SESSION[[:space:]]"; }
-nudged=0
+# Type a message into the session and submit it. Claude Code reads text+CR in one write as a paste, so the CR
+# lands in the input box and is never submitted (every nudge piled up unsent for hours on 2026-11-13). Clear the
+# box (Ctrl-U), type the text, then send Enter as its own keystroke.
+nudge() {
+  screen -S "$SESSION" -p 0 -X stuff $'\025'; sleep 1
+  screen -S "$SESSION" -p 0 -X stuff "$1"; sleep 1
+  screen -S "$SESSION" -p 0 -X stuff $'\r'
+}
+[ "${1:-}" = "--nudge" ] && { shift; nudge "$*"; exit 0; }
+nudged=0; idle_nudged=0
 while true; do
   if ! session_up; then
     echo "$(date '+%F %T %Z') starting $SESSION"
@@ -44,8 +53,13 @@ while true; do
   elif hive_limit_stalled && [ $(( $(date +%s) - nudged )) -ge $(( STALL_MINUTES * 60 )) ]; then
     # session is up but parked on a usage limit: once the limit resets, a plain message makes it carry on
     echo "$(date '+%F %T %Z') $SESSION stalled on a usage limit; nudging it to continue"
-    screen -S "$SESSION" -X stuff $'Usage limit should have reset: continue AT work (resume any agents that died on the limit).\r'
+    nudge 'Usage limit should have reset: continue AT work (resume any agents that died on the limit).'
     nudged=$(date +%s)
+  elif hive_session_idle && [ $(( $(date +%s) - idle_nudged )) -ge $(( IDLE_NUDGE_MINUTES * 60 )) ]; then
+    # up, not limited, but no activity while the worker target says work: wake it
+    echo "$(date '+%F %T %Z') $SESSION idle ${IDLE_NUDGE_MINUTES}m+ with worker target $(hive_worker_target); nudging"
+    nudge "Keepalive: idle ${IDLE_NUDGE_MINUTES}+ min in AT mode. Continue AT work now: make sure hive-triage-watch.sh is running, fix your review-blocked PRs, re-check stale blocks, and run ready tickets up to the worker target. If nothing is ready, say so in one line."
+    idle_nudged=$(date +%s)
   fi
   sleep 60
 done
