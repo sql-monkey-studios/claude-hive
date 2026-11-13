@@ -119,4 +119,13 @@ check "B2 merged" "$(wc -l < "$INBOX" | tr -d ' ')" 6
 HIVE_ACCOUNT=alice bash "$AG/hive-status-refresh.sh"
 check "status peers" "$(sed -n 2p "$T/state/status-cache.txt")" "peers bob 5h 12% 7d 34% · carol 5h 5% 7d 10% (7h old) · dave ?"
 check "no #432 call" "$(grep -c 432 "$HIVE_TEST_LOG")" 0
+# beacon throttle (ntfy quota): one USAGE per BEACON_MIN_SECONDS whoever calls; --force skips; a fresh send skips HELLO
+echo "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":5,\"resets_at\":$((now + 3600))},\"seven_day\":{\"used_percentage\":20,\"resets_at\":$((now + 4 * 86400))}}}" > "$T/state/usage-snapshot.json"
+rm -f "$T/state/.msg-usage-last" "$T/state/.msg-sent-ok"; : > "$HIVE_TEST_LOG"
+HIVE_ACCOUNT=alice bash "$AG/hive-beacon.sh"; HIVE_ACCOUNT=alice bash "$AG/hive-beacon.sh"
+check "beacon throttled to one send" "$(grep -c 'USAGE' "$HIVE_TEST_LOG")" 1
+HIVE_ACCOUNT=alice bash "$AG/hive-beacon.sh" --force
+check "beacon --force sends" "$(grep -c 'USAGE' "$HIVE_TEST_LOG")" 2
+: > "$HIVE_TEST_LOG"; HIVE_ACCOUNT=alice bash "$AG/hive-msg.sh" heartbeat >/dev/null
+check "no HELLO right after a beacon" "$(grep -c 'HELLO' "$HIVE_TEST_LOG")" 0
 echo "beacon-channel: $pass passed, $fail failed"; [ "$fail" = 0 ]

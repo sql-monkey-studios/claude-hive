@@ -9,7 +9,7 @@
 #   hive-msg.sh backfill              one pass: append the channel's cached last 12h (ntfy poll) to msg-inbox.log, skipping
 #                                   lines already there; hive_usage_backfill runs it when the inbox is missing or 6h+ stale
 #   hive-msg.sh claimed <n>           exit 0 when another account CLAIMed <n> in the last 24h and has not RELEASEd it
-#   hive-msg.sh heartbeat             one pass: send HELLO every 15 min; wake (MSG FIRE peer-silent) when a peer is silent 1h+;
+#   hive-msg.sh heartbeat             one pass: send HELLO when nothing of ours went out in 30 min; wake (MSG FIRE peer-silent) when a peer is silent 1h+;
 #                                   ASK a peer whose USAGE has no real numbers to fix its status line (every 6h at most)
 #   hive-msg.sh run                   supervisor: keeps `listen` alive and runs `heartbeat` every 60 s (screen/launchd/systemd;
 #                                   windows/hive-supervise.sh msg on Windows). hive-join.sh restarts it when it is down.
@@ -122,8 +122,10 @@ EOT
     exit $?;;
   heartbeat)
     t=$(now)
-    hl=$(hive_mtime "$HIVE_STATE/.msg-hello-last" || true); hl=${hl:-0}
-    if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(date -u +%s) - hl )) -gt 900 ]; then
+    # HELLO is only a liveness ping: skip it while any message of ours (a USAGE beacon, usually) went out in the last
+    # 30 min. Peers count any message as alive, so a beaconing account sends no HELLOs at all (ntfy daily quota).
+    hl=$(hive_mtime "$HIVE_STATE/.msg-sent-ok" || true); hl=${hl:-0}
+    if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(date -u +%s) - hl )) -gt 1800 ]; then
       send HELLO "$HIVE_ACCOUNT" && touch "$HIVE_STATE/.msg-hello-last"
     fi
     ok=$(hive_mtime "$HIVE_STATE/.msg-sent-ok" || true); ok=${ok:-0}
@@ -136,12 +138,12 @@ EOT
         send ASK "$peer: your USAGE reports no real numbers ($u). Point your Claude statusLine at tools/agents/statusline.sh with HIVE_ACCOUNT=$peer (Windows: the Git Bash command in tools/agents/windows/README.md), restart Claude, then reply ANSWER." \
           && touch "$HIVE_STATE/.msg-usage-nudge-$peer"
       fi
-      last=$(awk -F'|' -v p="$peer" '$2==p && $3=="HELLO" && $1>m {m=$1} END {print m+0}' "$INBOX")
+      last=$(awk -F'|' -v p="$peer" '$2==p && $1>m {m=$1} END {print m+0}' "$INBOX")   # any message proves it alive
       [ "$last" -gt 0 ] || continue
       [ $(( t - last )) -gt 3600 ] || continue
       [ $(( $(date -u +%s) - ok )) -lt 1200 ] || continue   # our own sends work, so the network is up
       [ "$(cat "$HIVE_STATE/.msg-silent-$peer" 2>/dev/null)" != "$last" ] || continue
-      line="MSG FIRE peer-silent $peer (last HELLO $(TZ=UTC hive_fmt "$last" +%Y-%m-%dT%H:%M:%SZ))"
+      line="MSG FIRE peer-silent $peer (last message $(TZ=UTC hive_fmt "$last" +%Y-%m-%dT%H:%M:%SZ))"
       echo "$line" > "$WAKE"; echo "$last" > "$HIVE_STATE/.msg-silent-$peer"; echo "$line"
     done
     exit 0;;
