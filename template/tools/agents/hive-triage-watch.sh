@@ -73,8 +73,8 @@ hive_dev_idle_check() {
   now=$(date +%s)
   for h in $(hive_handles); do
     [ "$h" = "$HIVE_ACCOUNT" ] && continue
-    # live heartbeat: a HELLO or USAGE line under 1 h old
-    awk -F'|' -v h="$h" -v now="$now" '$2==h && ($3=="USAGE" || $3=="HELLO") && now-$1<3600 {f=1} END {exit !f}' "$HIVE_STATE/msg-inbox.log" 2>/dev/null || continue
+    # live heartbeat: a HELLO or USAGE line under HIVE_LIVE_SECS (2 h) old
+    awk -F'|' -v h="$h" -v now="$now" -v w="$HIVE_LIVE_SECS" '$2==h && ($3=="USAGE" || $3=="HELLO") && now-$1<w {f=1} END {exit !f}' "$HIVE_STATE/msg-inbox.log" 2>/dev/null || continue
     ca=$(hive_peer_claude_at "$h"); [ -n "$ca" ] || continue
     idle=$((now - ca)); [ "$idle" -ge 2700 ] || continue
     st=$(cat "$HIVE_STATE/.dev-idle-$h" 2>/dev/null || echo "0 0"); t=${st%% *}; stage=${st##* }

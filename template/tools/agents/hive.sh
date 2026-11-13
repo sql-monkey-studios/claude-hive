@@ -88,7 +88,7 @@ row() {
   else
     last=$(awk -F'|' -v p="$h" '$2 == p && ($3 == "HELLO" || $3 == "USAGE") && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$INBOX" 2>/dev/null)
     if [ "${last:-0}" -le 0 ]; then on="offline (never heard)"; son="off"
-    elif [ $((now - last)) -le 3600 ]; then on="online $(ago $((now - last)))"; son="on $(ago $((now - last)))"
+    elif [ $((now - last)) -le "$HIVE_LIVE_SECS" ]; then on="online $(ago $((now - last)))"; son="on $(ago $((now - last)))"
     else on="offline $(ago $((now - last)))"; son="off $(ago $((now - last)))"; fi
   fi
   # claude idle: this machine from its newest transcript write, a peer from claude_at in its newest USAGE (under 1 h old)

@@ -9,18 +9,27 @@
 #   hive-msg.sh backfill              one pass: append the channel's cached last 12h (ntfy poll) to msg-inbox.log, skipping
 #                                   lines already there; hive_usage_backfill runs it when the inbox is missing or 6h+ stale
 #   hive-msg.sh claimed <n>           exit 0 when another account CLAIMed <n> in the last 24h and has not RELEASEd it
-#   hive-msg.sh heartbeat             one pass: send HELLO every 15 min; wake (MSG FIRE peer-silent) when a peer is silent 1h+;
-#                                   ASK a peer whose USAGE has no real numbers to fix its status line (every 6h at most)
+#   hive-msg.sh heartbeat             one pass: send HELLO only when nothing went out from this account for HIVE_HELLO_SECS
+#                                   (3600; a USAGE beacon counts); wake (MSG FIRE peer-silent) when a peer sent neither HELLO
+#                                   nor USAGE for HIVE_LIVE_SECS (7200, hive-env.sh); ASK a peer whose USAGE has no real
+#                                   numbers to fix its status line (every 6h at most)
 #   hive-msg.sh run                   supervisor: keeps `listen` alive and runs `heartbeat` every 60 s (screen/launchd/systemd;
 #                                   windows/hive-supervise.sh msg on Windows). hive-join.sh restarts it when it is down.
 # Conf $HIVE_STATE/msg.conf: HIVE_MSG_TOPIC=..., optional HIVE_MSG_SERVER (default https://ntfy.sh). Off in SINGLE_ACCOUNT
 # (and so PRIVATE) mode: nothing is sent or read.
-# Env: HIVE_NOW (epoch override for tests), HIVE_MSG_NOSEND=1 (heartbeat sends nothing).
+# Budget: ntfy.sh's free tier allows 250 messages a day per public IP (every machine and project behind it). Steady state
+# is about one USAGE an hour per account (hive-beacon.sh sends only on change or hourly) plus a HELLO only in an hour with
+# no other send. On HTTP 429 `send` writes $HIVE_STATE/.msg-quota-until from Retry-After (default 1 h) and logs once to
+# msg-quota.log; until then USAGE, HELLO and INFO are dropped without calling curl (exit 4, so no success stamp), and
+# CLAIM, RELEASE, ASK, ANSWER, FIRE and TM still try. hive-tm-check.sh warns while it lasts. Every successful send
+# touches $HIVE_STATE/.msg-sent-ok.
+# Env: HIVE_NOW (epoch override for tests), HIVE_MSG_NOSEND=1 (heartbeat sends nothing), HIVE_HELLO_SECS (3600).
 . "$(dirname "$0")/hive-env.sh" || exit 1
 CONF=$HIVE_STATE/msg.conf
 INBOX=$HIVE_STATE/msg-inbox.log
 WAKE=$HIVE_STATE/msg-wake.txt
 ASK_OPEN=$HIVE_STATE/ask-open.txt
+QUOTA=$HIVE_STATE/.msg-quota-until
 # 0 when <answer text> starts with the [q<id>] of a hive-ask.sh question from <account> that timed out: the
 # question is closed so it wakes once. Open questions older than 24h are dropped.
 late_answer() {  # late_answer <account> <answer text>
@@ -48,7 +57,25 @@ send() {  # send <TYPE> <text...>
   case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|INFO|FIRE|HELLO|TM) ;; *) echo "hive-msg: bad type '$type'" >&2; return 2;; esac
   load_conf || { echo "hive-msg: no topic configured (run hive-msg.sh init); not sent" >&2; return 0; }
   case "$*" in *"$HIVE_MSG_TOPIC"*) echo "hive-msg: refusing to send text containing the topic" >&2; return 1;; esac
-  topic_url_conf | curl -sf -m 5 -K - -d "$HIVE_ACCOUNT $type $*" >/dev/null 2>&1 || return 1
+  # ntfy quota backoff (an earlier 429): drop the chatter types without calling curl; the coordination types still try
+  local qu hdr code rc ra t; t=$(date -u +%s)   # wall clock: Retry-After is real time
+  qu=$(cat "$QUOTA" 2>/dev/null); case $qu in ''|*[!0-9]*) qu=0;; esac
+  if [ "$qu" -gt "$t" ]; then case $type in USAGE|HELLO|INFO) return 4;; esac; fi
+  hdr=$HIVE_STATE/.msg-send-hdr.$$
+  code=$(topic_url_conf | curl -sf -m 5 -K - -D "$hdr" -o /dev/null -w '%{http_code}' -d "$HIVE_ACCOUNT $type $*" 2>/dev/null); rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$code" = 429 ]; then
+      ra=$(tr -d '\r' < "$hdr" 2>/dev/null | sed -n 's/^[Rr][Ee][Tt][Rr][Yy]-[Aa][Ff][Tt][Ee][Rr]: *\([0-9][0-9]*\) *$/\1/p' | tail -n 1)
+      echo $(( $t + ${ra:-3600} )) > "$QUOTA"
+      # log once per backoff: a 429 while one is already active only extends it
+      if [ "$qu" -le "$t" ]; then
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ntfy 429 (quota) on $type: dropping USAGE/HELLO/INFO for ${ra:-3600}s" >> "$HIVE_STATE/msg-quota.log"
+        echo "hive-msg: ntfy quota reached (429); USAGE, HELLO and INFO paused for ${ra:-3600}s" >&2
+      fi
+    fi
+    rm -f "$hdr"; return 1
+  fi
+  rm -f "$hdr"
   touch "$HIVE_STATE/.msg-sent-ok"
 }
 cmd=${1:-}; [ $# -gt 0 ] && shift
@@ -122,9 +149,11 @@ EOT
     exit $?;;
   heartbeat)
     t=$(now)
-    hl=$(hive_mtime "$HIVE_STATE/.msg-hello-last" || true); hl=${hl:-0}
-    if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(date -u +%s) - hl )) -gt 900 ]; then
-      send HELLO "$HIVE_ACCOUNT" && touch "$HIVE_STATE/.msg-hello-last"
+    # HELLO only when nothing went out from this account for HIVE_HELLO_SECS: any successful send (a USAGE beacon
+    # included) touches .msg-sent-ok and is the same liveness signal to peers
+    ok=$(hive_mtime "$HIVE_STATE/.msg-sent-ok" || true); ok=${ok:-0}
+    if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(date -u +%s) - ok )) -ge "${HIVE_HELLO_SECS:-3600}" ]; then
+      send HELLO "$HIVE_ACCOUNT"
     fi
     ok=$(hive_mtime "$HIVE_STATE/.msg-sent-ok" || true); ok=${ok:-0}
     for peer in $(hive_peers); do
@@ -136,12 +165,14 @@ EOT
         send ASK "$peer: your USAGE reports no real numbers ($u). Point your Claude statusLine at tools/agents/statusline.sh with HIVE_ACCOUNT=$peer (Windows: the Git Bash command in tools/agents/windows/README.md), restart Claude, then reply ANSWER." \
           && touch "$HIVE_STATE/.msg-usage-nudge-$peer"
       fi
-      last=$(awk -F'|' -v p="$peer" '$2==p && $3=="HELLO" && $1>m {m=$1} END {print m+0}' "$INBOX")
+      # liveness: a HELLO or a USAGE (the hourly beacon is the usual one; HELLO only fills an hour with no other send)
+      last=$(awk -F'|' -v p="$peer" '$2==p && ($3=="HELLO" || $3=="USAGE") && $1+0>m {m=$1+0} END {print int(m)}' "$INBOX")
       [ "$last" -gt 0 ] || continue
-      [ $(( t - last )) -gt 3600 ] || continue
-      [ $(( $(date -u +%s) - ok )) -lt 1200 ] || continue   # our own sends work, so the network is up
+      [ $(( t - last )) -gt "$HIVE_LIVE_SECS" ] || continue
+      # our own sends work, so the network is up: we send at least hourly (HELLO), so allow that plus 15 min
+      [ $(( $(date -u +%s) - ok )) -lt $(( ${HIVE_HELLO_SECS:-3600} + 900 )) ] || continue
       [ "$(cat "$HIVE_STATE/.msg-silent-$peer" 2>/dev/null)" != "$last" ] || continue
-      line="MSG FIRE peer-silent $peer (last HELLO $(TZ=UTC hive_fmt "$last" +%Y-%m-%dT%H:%M:%SZ))"
+      line="MSG FIRE peer-silent $peer (last HELLO/USAGE $(TZ=UTC hive_fmt "$last" +%Y-%m-%dT%H:%M:%SZ))"
       echo "$line" > "$WAKE"; echo "$last" > "$HIVE_STATE/.msg-silent-$peer"; echo "$line"
     done
     exit 0;;

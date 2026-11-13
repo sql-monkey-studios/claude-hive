@@ -6,7 +6,7 @@
 #   hive-supervise.sh automerge  runs hive-automerge.sh and restarts it if it dies.
 #   hive-supervise.sh beacon     every 5 min: refreshes usage-snapshot.json from the usage endpoint (hive-usage.sh) when the
 #                              status line hasn't written it in that time, then runs hive-beacon.sh (the USAGE message on the
-#                              private channel). On Windows the status line's own refresh can stop, which froze the beacon at 0%.
+#                              private channel; it sends only on a real change or hourly, see hive-beacon.sh). On Windows the status line's own refresh can stop, which froze the beacon at 0%.
 #   hive-supervise.sh msg        keeps `hive-msg.sh listen` alive (private ntfy channel) and runs `hive-msg.sh heartbeat` every 60 s.
 #                              macOS: screen -dmS hive-msg-<account> bash tools/agents/windows/hive-supervise.sh msg
 # Needs HIVE_ACCOUNT in the environment (windows/hive-start.ps1 sets it). Output goes to $HIVE_STATE/*.log.

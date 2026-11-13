@@ -16,14 +16,14 @@
 # #hive always reply). A notice restarts the 10 minute clock and names the new holder, so a taker that dies is failed
 # over in turn. Holder = the newest notice's "(now X)", else this machine's triagemaster file. Successor = the first
 # live account after the holder by SUCCESSION_RANK, wrapping to the lowest. Live = a HELLO or USAGE from it in
-# msg-inbox.log under HIVE_LIVE_SECS (3600); this account always counts as live.
-# Env (tests): HIVE_NOW epoch override, HIVE_FAILOVER_SECS (600), HIVE_LIVE_SECS (3600), HIVE_ACCOUNTS_DIR.
+# msg-inbox.log under HIVE_LIVE_SECS (7200, hive-env.sh); this account always counts as live.
+# Env (tests): HIVE_NOW epoch override, HIVE_FAILOVER_SECS (600), HIVE_LIVE_SECS (7200), HIVE_ACCOUNTS_DIR.
 . "$(dirname "$0")/hive-env.sh" || exit 1
 . "$(dirname "$0")/hive-discord-env.sh"
 # off: no Discord, or no other machine to fail over to
 { [ "$DISCORD" = 1 ] && [ "$SINGLE_ACCOUNT" != 1 ] && [ -n "$HIVE_DISCORD_DEV" ]; } || { [ "${1:-}" = check ] && exit 1; echo "hive-failover: off (needs DISCORD=1, DISCORD_DEV_CHANNEL and several accounts)" >&2; exit 2; }
 now() { echo "${HIVE_NOW:-$(date -u +%s)}"; }
-SECS=${HIVE_FAILOVER_SECS:-600}; LIVE=${HIVE_LIVE_SECS:-3600}; ACC=${HIVE_ACCOUNTS_DIR:-$HIVE_DIR/accounts}
+SECS=${HIVE_FAILOVER_SECS:-600}; LIVE=${HIVE_LIVE_SECS:-7200}; ACC=${HIVE_ACCOUNTS_DIR:-$HIVE_DIR/accounts}
 INBOX=$HIVE_STATE/msg-inbox.log; NOTICE='taking over from '
 # epoch seconds a Discord snowflake id was created (64-bit shell arithmetic; no jq numbers, they lose precision)
 snow() { echo $(( ( ($1 >> 22) + 1420070400000 ) / 1000 )); }

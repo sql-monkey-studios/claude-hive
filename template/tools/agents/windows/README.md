@@ -19,9 +19,10 @@ powershell -ExecutionPolicy Bypass -File tools\agents\windows\hive-stop.ps1   -A
   marks it handled. After a wake the supervisor waits 5 minutes before polling again.
 - `hive-supervise.sh automerge` keeps `hive-automerge.sh` running and appends to `automerge.log`.
 - `hive-supervise.sh beacon` runs `hive-beacon.sh` every 5 min (refreshing the snapshot with `hive-usage.sh` when the
-  status line has not written it) to keep your `USAGE` beacon on the private channel current. The status line's own
+  status line has not written it) to keep your `USAGE` beacon on the private channel current. The beacon itself sends
+  only when 5h or 7d usage moved 5+ points, the agent count or 5h reset changed, or an hour passed (ntfy quota). The status line's own
   background beacon job can die with the status line process on Windows; failures go to `beacon.log`.
-- `hive-supervise.sh msg` keeps `hive-msg.sh listen` alive and runs `hive-msg.sh heartbeat` every 60 s (HELLO on the
+- `hive-supervise.sh msg` keeps `hive-msg.sh listen` alive and runs `hive-msg.sh heartbeat` every 60 s (HELLO, only in an hour with no other send, on the
   private channel, a wake line when a peer goes silent). It needs `msg.conf` in the state folder (`hive-msg.sh init`, then
   share the topic out of band). It fills the inbox the other accounts' beacons are read from.
 - `hive-stop.ps1` kills the supervisors and sweeps any leftover `hive-*.sh` watcher process on the machine.

@@ -49,6 +49,9 @@ fi
 if [ "$SINGLE_ACCOUNT" = 1 ]; then say INFO "single-account mode: no private channel or peers"
 elif hive_channel_fresh 2>/dev/null; then say PASS "peer beacons fresh on the private channel"
 else say WARN "no peer USAGE beacon under ${BEACON_FRESH_HOURS}h old: peers may be offline, or this listener is deaf (check msg.conf)"; fi
+# ntfy quota backoff (hive-msg.sh send after an HTTP 429): USAGE, HELLO and INFO are dropped until it ends
+qu=$(cat "$HIVE_STATE/.msg-quota-until" 2>/dev/null); case $qu in ''|*[!0-9]*) qu=0;; esac
+[ "$SINGLE_ACCOUNT" != 1 ] && [ "$qu" -gt "$(date +%s)" ] && say WARN "ntfy quota backoff until $(hive_fmt "$qu" +%H:%M) (HTTP 429, msg-quota.log): USAGE, HELLO and INFO are not sent; CLAIM, ASK, FIRE and TM still try"
 
 # 5. Discord bug channel (rule 18): token, channel, history, message text, permissions. Only with DISCORD=1.
 if [ "$DISCORD" != 1 ]; then say INFO "Discord off (DISCORD=0): reports come from GitHub only"

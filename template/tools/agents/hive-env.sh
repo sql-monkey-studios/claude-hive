@@ -56,6 +56,9 @@ export HIVE_ACCOUNT HIVE_DIR
 [ -f "$HIVE_DIR/accounts/_shared.conf" ] && . "$HIVE_DIR/accounts/_shared.conf"
 . "$HIVE_DIR/accounts/$HIVE_ACCOUNT.conf"
 : "${HANDOFF_WEEKLY_USED:=85}" "${HANDOFF_HARD_WEEKLY_USED:=95}" "${RESET_GRACE_HOURS:=24}" "${DAY_AGENTS:=3}" "${NIGHT_AGENTS:=2}" "${FIVE_H_SLOW_USED:=70}" "${FIVE_H_STOP_USED:=90}"
+# HIVE_LIVE_SECS: a peer with a HELLO or USAGE younger than this is live (failover, peer-silent, DEV_IDLE, hive.sh status).
+# Two hours, so the hourly beacon cadence (issue #27, ntfy quota) never looks dead.
+: "${HIVE_LIVE_SECS:=7200}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${NIGHT_START:=20}" "${NIGHT_END:=9}"
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
 : "${TRACKER:=github}" "${PRIVATE:=0}" "${SINGLE_ACCOUNT:=0}" "${SCOPE_FILTER:=}" "${WATCH_HOOKS:=}" "${CLOSEOUT_STATUS:=ready-for-human}"
@@ -236,14 +239,14 @@ EOT
   case $r7 in 1970-01-01*|'') p7=""; r7="";; esac
   b_used=$p7; b_reset=$r7
 }
-# hive_usage_backfill: when the inbox's newest USAGE line is missing or 30+ min old (listener down, machine was off; a live
-# listener gets one every 15 min per account), fills it from the channel's cache (hive-msg.sh backfill: ntfy poll of the
+# hive_usage_backfill: when the inbox's newest USAGE line is missing or 75+ min old (listener down, machine was off; a live
+# listener gets one at least hourly per account, hive-beacon.sh), fills it from the channel's cache (hive-msg.sh backfill: ntfy poll of the
 # last 12h) before anyone reads beacons. At most one poll per 15 min (stamp file).
 hive_usage_backfill() {
   [ "$SINGLE_ACCOUNT" = 1 ] && return 0
   local n m s; n=$(date +%s)
   m=$(awk -F'|' '$3=="USAGE" && $1+0>m {m=$1+0} END {print m+0}' "$HIVE_INBOX" 2>/dev/null); m=${m:-0}
-  [ $(( n - ${m%.*} )) -lt 1800 ] && return 0
+  [ $(( n - ${m%.*} )) -lt 4500 ] && return 0
   s=$(hive_mtime "$HIVE_STATE/.msg-backfill-last" || true); s=${s:-0}
   [ $(( n - s )) -lt 900 ] && return 0
   touch "$HIVE_STATE/.msg-backfill-last"

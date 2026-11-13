@@ -1,8 +1,9 @@
 #!/bin/bash
 # Zero-token usage refresh for sessions with no status line (headless `claude -p`, launchd jobs): reads the 5h and 7d
 # utilization from Anthropic's OAuth usage endpoint with this machine's own Claude Code login, writes the rate_limits
-# part of $HIVE_STATE/usage-snapshot.json in the status line's format, then sends the USAGE beacon (hive-beacon.sh) when
-# the numbers changed or an hour passed. The token is read from the macOS keychain or $CLAUDE_CONFIG_DIR/.credentials.json (default ~/.claude) and is
+# part of $HIVE_STATE/usage-snapshot.json in the status line's format, then runs the USAGE beacon (hive-beacon.sh) when
+# the numbers changed or an hour passed; hive-beacon.sh itself sends only on a 5-point move, a new 5h reset or agents
+# count, or hourly. The token is read from the macOS keychain or $CLAUDE_CONFIG_DIR/.credentials.json (default ~/.claude) and is
 # never printed, logged or put on a command line (the curl headers go in on stdin). An expired login is skipped, not refreshed (refresh tokens rotate and
 # would log Claude Code out): an idle account's usage doesn't change, and any running Claude session refreshes the login.
 . "$(dirname "$0")/hive-env.sh" || exit 1

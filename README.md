@@ -19,7 +19,7 @@ lives in one `hive.conf`, and every secret stays in each machine's state dir.
 - **Failover.** When a dev's message in the Discord dev channel has no answer for 10 minutes, the next live account takes over.
 - **Reserve account.** A spare subscription (`RESERVE=1`) that takes tickets only while a regular dev cannot work.
 - **Private channel.** An ntfy topic the accounts use as a doorbell: claims, questions (`hive-ask.sh`), answers, fires, heartbeats.
-- **Usage beacon.** Each account's `USAGE` message on the private channel with its 5-hour and 7-day usage, sent by the status line.
+- **Usage beacon.** Each account's `USAGE` message on the private channel with its 5-hour and 7-day usage, sent by the status line on a real change or hourly (ntfy.sh's free tier allows 250 messages a day per public IP; a 429 pauses beacons and heartbeats, never claims).
 - **Conflict-risk ticket.** A ticket that edits a hot shared file. One in flight at a time, merged only by the triagemaster.
 - **Fire.** An event that interrupts the human now (main red, all agents blocked, secret leaked, weekly budget gone, AT crashed).
 - **Digest.** The daily message of owner decisions. Everything that is not a fire waits for it.
