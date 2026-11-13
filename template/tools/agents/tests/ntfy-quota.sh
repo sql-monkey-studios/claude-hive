@@ -50,14 +50,14 @@ snap 15 20; beacon 3900; check "5h +5 points sent" "$(sent USAGE)" 3
 snap 15 25; beacon 4000; check "7d +5 points sent" "$(sent USAGE)" 4
 snap 15 25 $((now + 9000)); beacon 4100; check "new 5h reset sent" "$(sent USAGE)" 5
 
-# --- HELLO: only when nothing went out from this account for 60 min (the beacon above counts)
+# --- HELLO: only when nothing went out from this account for 75 min (the beacon above counts)
 age_file() { touch -t "$(hive_fmt $(( $(date +%s) - $2 )) +%Y%m%d%H%M.%S)" "$1"; }   # age_file <file> <seconds old>
 hb() { bash "$AG/hive-msg.sh" heartbeat >/dev/null; }
 : > "$HIVE_TEST_LOG"; : > "$INBOX"
 check "a sent USAGE stamps .msg-sent-ok" "$([ -f "$S/.msg-sent-ok" ] && echo yes)" yes
 hb; check "HELLO suppressed after a recent send" "$(sent HELLO)" 0
-age_file "$S/.msg-sent-ok" 3000; hb; check "HELLO suppressed at 50 min" "$(sent HELLO)" 0
-age_file "$S/.msg-sent-ok" 3700; hb; check "HELLO sent after 60 min of silence" "$(sent HELLO)" 1
+age_file "$S/.msg-sent-ok" 3700; hb; check "HELLO suppressed at 62 min (the hourly beacon wins)" "$(sent HELLO)" 0
+age_file "$S/.msg-sent-ok" 4600; hb; check "HELLO sent after 75 min of silence" "$(sent HELLO)" 1
 hb; check "the HELLO itself counts as a send" "$(sent HELLO)" 1
 
 # --- HTTP 429: a backoff from Retry-After (default 1 h); USAGE, HELLO and INFO are dropped without calling curl, CLAIM still goes

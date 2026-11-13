@@ -23,7 +23,7 @@
 # msg-quota.log; until then USAGE, HELLO and INFO are dropped without calling curl (exit 4, so no success stamp), and
 # CLAIM, RELEASE, ASK, ANSWER, FIRE and TM still try. hive-tm-check.sh warns while it lasts. Every successful send
 # touches $HIVE_STATE/.msg-sent-ok.
-# Env: HIVE_NOW (epoch override for tests), HIVE_MSG_NOSEND=1 (heartbeat sends nothing), HIVE_HELLO_SECS (3600).
+# Env: HIVE_NOW (epoch override for tests), HIVE_MSG_NOSEND=1 (heartbeat sends nothing), HIVE_HELLO_SECS (4500, longer than the hourly beacon so they never double up).
 . "$(dirname "$0")/hive-env.sh" || exit 1
 CONF=$HIVE_STATE/msg.conf
 INBOX=$HIVE_STATE/msg-inbox.log
@@ -152,7 +152,7 @@ EOT
     # HELLO only when nothing went out from this account for HIVE_HELLO_SECS: any successful send (a USAGE beacon
     # included) touches .msg-sent-ok and is the same liveness signal to peers
     ok=$(hive_mtime "$HIVE_STATE/.msg-sent-ok" || true); ok=${ok:-0}
-    if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(date -u +%s) - ok )) -ge "${HIVE_HELLO_SECS:-3600}" ]; then
+    if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(date -u +%s) - ok )) -ge "${HIVE_HELLO_SECS:-4500}" ]; then
       send HELLO "$HIVE_ACCOUNT"
     fi
     ok=$(hive_mtime "$HIVE_STATE/.msg-sent-ok" || true); ok=${ok:-0}
@@ -170,7 +170,7 @@ EOT
       [ "$last" -gt 0 ] || continue
       [ $(( t - last )) -gt "$HIVE_LIVE_SECS" ] || continue
       # our own sends work, so the network is up: we send at least hourly (HELLO), so allow that plus 15 min
-      [ $(( $(date -u +%s) - ok )) -lt $(( ${HIVE_HELLO_SECS:-3600} + 900 )) ] || continue
+      [ $(( $(date -u +%s) - ok )) -lt $(( ${HIVE_HELLO_SECS:-4500} + 900 )) ] || continue
       [ "$(cat "$HIVE_STATE/.msg-silent-$peer" 2>/dev/null)" != "$last" ] || continue
       line="MSG FIRE peer-silent $peer (last HELLO/USAGE $(TZ=UTC hive_fmt "$last" +%Y-%m-%dT%H:%M:%SZ))"
       echo "$line" > "$WAKE"; echo "$last" > "$HIVE_STATE/.msg-silent-$peer"; echo "$line"
