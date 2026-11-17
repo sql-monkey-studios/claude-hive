@@ -18,4 +18,9 @@ case $l1 in *stuff$'\x1f'$'\025'$'\x1f'*) ok "clears the input box first";; *) b
 case $l2 in *stuff$'\x1f'"continue now"$'\x1f'*) ok "types the text without a CR";; *) bad "second write is not the bare text";; esac
 case $l2 in *$'\r'*) bad "text write carries a CR (pasted, never submitted)";; esac
 case $l3 in *stuff$'\x1f'$'\r'$'\x1f'*) ok "sends Enter on its own";; *) bad "third write is not a lone CR";; esac
+# single instance: a live keepalive pid in the lock makes a second one exit at once
+mkdir -p "$X/state"; sleep_pid=""; ( exec /bin/sleep 30 ) & sleep_pid=$!; echo "$sleep_pid" > "$X/state/keepalive.pid"
+out=$(PATH="$X/bin:$PATH" bash "$X/ws/tools/agents/hive-keepalive.sh" 2>&1 | head -n 1)
+case $out in *"another keepalive is running"*) ok "second keepalive exits";; *) bad "second keepalive did not exit: $out";; esac
+kill "$sleep_pid" 2>/dev/null
 [ $fail = 0 ] && echo PASS || { echo FAIL; exit 1; }

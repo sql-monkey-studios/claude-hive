@@ -34,7 +34,24 @@ build_prompt() {
 }
 [ "${1:-}" = "--print-prompt" ] && { build_prompt; echo; exit 0; }
 
-session_up() { screen -ls 2>/dev/null | grep -q "\.$SESSION[[:space:]]"; }
+# One keepalive per session. Restarting the keepalive's screen can orphan the old loop (its login/bash children
+# reparent to launchd and keep running), and on 2026-11-17 four loops were nudging the same session.
+LOCK=$HIVE_STATE/keepalive.pid
+if [ "${1:-}" != --print-prompt ] && [ "${1:-}" != --nudge ]; then
+  if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2>/dev/null && [ "$(cat "$LOCK")" != $$ ]; then
+    echo "$(date '+%F %T %Z') another keepalive is running (pid $(cat "$LOCK")); exiting"; exit 0
+  fi
+  echo $$ > "$LOCK"; trap '[ "$(cat "$LOCK" 2>/dev/null)" = $$ ] && rm -f "$LOCK"' EXIT
+fi
+# A screen whose socket was removed (e.g. a temp-dir cleaner) lists as "Dead ???" while its claude still runs, and
+# every `screen -X` fails, so nudges go nowhere. SIGCHLD makes screen recreate its socket.
+heal_socket() {
+  local pid; pid=$(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$SESSION[[:space:]].*Dead.*/\1/p" | head -n 1)
+  [ -n "$pid" ] || return 0
+  if kill -0 "$pid" 2>/dev/null; then kill -CHLD "$pid"; echo "$(date '+%F %T %Z') $SESSION socket lost; SIGCHLD sent to screen $pid"
+  else screen -wipe >/dev/null 2>&1; fi
+}
+session_up() { heal_socket; screen -ls 2>/dev/null | grep "\.$SESSION[[:space:]]" | grep -qv Dead; }
 # Type a message into the session and submit it. Claude Code reads text+CR in one write as a paste, so the CR
 # lands in the input box and is never submitted (every nudge piled up unsent for hours on 2026-11-13). Clear the
 # box (Ctrl-U), type the text, then send Enter as its own keystroke.
