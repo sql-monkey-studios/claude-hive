@@ -19,4 +19,23 @@ echo AT > "$HIVE_STATE/at-mode"; echo '{"text":"all done"}' > "$T"; old "$T"
 hive_limit_stalled && bad "idle without limit error counted" || ok "idle without a limit error is not a stall"
 echo '{"text":"waiting"}' > "$T"; old "$T"; echo '{"error":"You'"'"'ve hit your session limit","type":"rate_limit"}' > "$SUB"; old "$SUB"
 hive_limit_stalled && bad "subagent limit under a live main session restarts work" || ok "a subagent limit alone is not a stall (main session resumes it)"
+# hive_session_idle: idle main/subagent transcripts in AT mode with a worker target wake the session
+rm -f "$SUB"; echo '{"text":"done for now"}' > "$T"
+hive_worker_target() { echo 2; }
+hive_session_idle && bad "fresh transcript counted as idle" || ok "recent activity is not idle"
+old "$T"; hive_session_idle && ok "idle 30m+ with a worker target is idle" || bad "idle session not detected"
+hive_worker_target() { echo 0; }; hive_session_idle && bad "target 0 (5h/weekly stop) nudged" || ok "target 0 is never nudged"
+hive_worker_target() { echo 2; }
+echo '{"text":"working"}' > "$SUB"; hive_session_idle && bad "running subagent counted as idle" || ok "a running worker (fresh subagent transcript) is not idle"
+old "$SUB"; echo '{"error":"You'"'"'ve hit your session limit","type":"rate_limit"}' > "$T"; old "$T"
+hive_session_idle && bad "limit stall also counted as idle" || ok "a limit stall is left to hive_limit_stalled"
+echo MT > "$HIVE_STATE/at-mode"; echo '{"text":"x"}' > "$T"; old "$T"; hive_session_idle && bad "MT mode nudged" || ok "MT mode is never nudged"
+echo AT > "$HIVE_STATE/at-mode"
+# hive_login_expired: the newest main transcript's last assistant entry is the /login notice
+rm -f "$SUB"; printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Login reached its time limit · Please run /login"}]}}' > "$T"
+hive_login_expired && ok "an expired login is detected" || bad "expired login not detected"
+printf '%s\n' '{"type":"user","text":"Keepalive: idle"}' '{"type":"assistant","message":{"content":[{"type":"text","text":"Nothing ready."}]}}' >> "$T"
+hive_login_expired && bad "a recovered session counted as logged out" || ok "a later normal reply is not an expired login"
+printf '%s\n' '{"type":"user","text":"Please run /login on the other box"}' > "$T"
+hive_login_expired && bad "user text mentioning /login counted" || ok "only assistant entries count"
 [ $fail = 0 ] && echo PASS || { echo FAIL; exit 1; }
