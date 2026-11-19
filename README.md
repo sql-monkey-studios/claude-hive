@@ -62,8 +62,8 @@ Then, in your repo:
    and send its beacon, from every other project too.
 6. Check it: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh` prints `AT·day` or `AT·night`, and
    `bash tools/agents/hive.sh status` shows every account.
-7. Start the background session: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh` (or install the launchd or
-   systemd template so it survives reboots; on Windows, `tools/agents/windows/README.md`). Attach with
+7. Start the background session: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh` (on a Mac run `bash tools/agents/hive-install-macos.sh` once so it survives reboots and crashes; on Linux install the
+   systemd template; on Windows, `tools/agents/windows/README.md`). Attach with
    `screen -r hive-<repo>-<handle>`. A session parked on a usage limit is nudged to carry on once the limit resets. If
    you also run AT work from your own terminal, install `launchd/hive-resume.plist.template` too: it restarts work stalled
    on a limit (every 10 min, zero tokens). On the machine whose session runs AT, the installer also prints an optional

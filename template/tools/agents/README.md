@@ -49,7 +49,9 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 - `hive-outbox-wait.sh`: main terminal; blocks until the outbox grows, prints the new lines, exits.
 - `hive-atlas.sh`: Atlas bookkeeping (`accept`, `closeout`).
 - `hive-dupe-check.sh "<keywords>"`: run before filing a ticket; exit 1 means something plausible already exists.
-- `launchd/hive-keepalive.plist.template`, `systemd/hive-keepalive.service.template`: run the keepalive at login.
+- `hive-install-macos.sh [--uninstall] [--no-load]`: one command that makes a Mac's hive survive a reboot or a crash (`HIVE_ACCOUNT=<handle> bash tools/agents/hive-install-macos.sh`). It writes `$HIVE_STATE/hive-boot.command` and the LaunchAgent `local.hive-<repo>-<account>-boot` (RunAtLoad: `/usr/bin/open -a Terminal` that `.command`, because a LaunchAgent's own bash has no Full Disk Access and cannot read a checkout under `~/Desktop`: macOS TCC). The `.command` unsets `CLAUDE*` env, starts one `hive-supervisor-<account>` screen and closes its window. Idempotent; removes old or hand-made hive LaunchAgents for this repo and account; `--uninstall` removes both files; `--no-load` writes without touching launchd.
+- `hive-supervisor.sh [--once]`: the boot supervisor. Every 5 min it starts any missing `hive-<msg|automerge|beacon>-<account>` screen, and when `keepalive.pid` is dead (after `screen -wipe`) restarts the always-on AT session, `hive-keepalive.sh --headless`: a `claude -p "<AT prompt>" --dangerously-skip-permissions` loop with `CLAUDE*` env unset, restarted when it exits (extra claude args one per line in `$HIVE_STATE/keepalive-args.txt`, `HIVE_KEEPALIVE_SKIP_PERMISSIONS=0` drops the flag). Zero tokens of its own.
+- `systemd/hive-keepalive.service.template`: run the keepalive at login on Linux.
 - `windows/`: Git Bash and PowerShell supervisors that replace `screen` (`hive-start.ps1`, `hive-status.ps1`, `hive-stop.ps1`, `hive-install-task.ps1`, `hive-supervise.sh`); see `windows/README.md`.
 
 ## Tests

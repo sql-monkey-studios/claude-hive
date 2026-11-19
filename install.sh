@@ -182,7 +182,7 @@ Done. Remaining manual steps:
      AT mode rules, scripts and per-account settings: read docs/agents/hive.md (team debrief: hive-debrief.md;
      team preferences: team-memory.md).
 7. Keep the background session alive (installs nothing by itself):
-     macOS: fill tools/agents/launchd/hive-keepalive.plist.template, save to ~/Library/LaunchAgents/, launchctl load it.
+     macOS: HIVE_ACCOUNT=<handle> bash tools/agents/hive-install-macos.sh (reboot- and crash-proof; --uninstall removes it).
      Linux: fill tools/agents/systemd/hive-keepalive.service.template, save to ~/.config/systemd/user/, systemctl --user enable --now.
      Windows (Git Bash): tools/agents/windows/README.md.
      Or by hand: HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh
