@@ -63,11 +63,16 @@ plutil -lint "$PLIST" >/dev/null 2>&1 || ! command -v plutil >/dev/null && pass=
 has "old agent unloaded by its label" "$CALLS" "launchctl bootout gui/$(id -u)/com.me.hive-project-alice"
 has "new job bootstrapped" "$CALLS" "launchctl bootstrap gui/$(id -u) $PLIST"
 
+# a neighbouring job whose name merely contains project-alice must survive (substring match would hit hive-webproject-alice)
+printf '<plist><dict><key>Label</key><string>com.me.hive-webproject-alice</string><key>EnvironmentVariables</key><dict><key>HIVE_ACCOUNT</key><string>alice</string></dict></dict></plist>\n' > "$LA/com.me.hive-webproject-alice.plist"
+bash "$I" >/dev/null 2>&1
+[ -e "$LA/com.me.hive-webproject-alice.plist" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL install removed hive-webproject-alice"; }
+
 # idempotent: a second run leaves the same two files, byte for byte, and reloads once more
 c1=$(cat "$PLIST" "$CMD" | cksum); out=$(bash "$I" 2>&1); check "reinstall: exit" "$?" 0
 check "reinstall: identical files" "$(cat "$PLIST" "$CMD" | cksum)" "$c1"
 check "reinstall: one plist for this hive" "$(ls "$LA" | grep -c "^$LABEL")" 1
-check "reinstall: unloads before bootstrap" "$(grep -c "bootout gui/$(id -u)/$LABEL" "$CALLS")" 2
+check "reinstall: unloads before bootstrap" "$(grep -c "bootout gui/$(id -u)/$LABEL" "$CALLS")" 3
 
 # --no-load writes the files without touching launchd
 : > "$CALLS"; rm -f "$PLIST" "$CMD"; bash "$I" --no-load >/dev/null 2>&1
@@ -80,6 +85,7 @@ check "uninstall: plist gone" "$([ -e "$PLIST" ] && echo y || echo n)" n
 check "uninstall: command gone" "$([ -e "$CMD" ] && echo y || echo n)" n
 has "uninstall: unloads the job" "$CALLS" "launchctl bootout gui/$(id -u)/$LABEL"
 bash "$I" --uninstall >/dev/null 2>&1; check "uninstall twice: exit" "$?" 0
+[ -e "$LA/com.me.hive-webproject-alice.plist" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL uninstall removed hive-webproject-alice"; }
 
 # supervisor: restarts a missing screen, leaves a running one alone
 SUP=$AG/hive-supervisor.sh
@@ -113,5 +119,18 @@ has "headless: prompt is the AT prompt" "$T/claude.log" "HEADLESS RUN (keepalive
 has "headless: CLAUDE env dropped, always-on set" "$T/claude.log" "CLAUDECODE=unset CLAUDE_CODE_X=unset HIVE_SESSION=always-on"
 check "headless: pid file removed on exit" "$([ -e "$S/keepalive.pid" ] && echo y || echo n)" n
 check "headless: --print-prompt still prints" "$(bash "$AG/hive-keepalive.sh" --print-prompt | head -c 1 | wc -c | tr -d ' ')" 1
+
+# TERM during the back-off exits at once, not after the sleep; keepalive.pid is cleaned up
+printf '#!/bin/bash\nexit 0\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"; rm -f "$S/keepalive.pid"
+HEADLESS_BACKOFF=600 bash "$AG/hive-keepalive.sh" --headless >/dev/null 2>&1 & KP=$!
+i=0; while [ ! -s "$S/keepalive.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i+1)); done; sleep 1   # claude (stub) has exited: now in the back-off
+kill -TERM "$KP"; t0=$(date +%s); i=0; while kill -0 "$KP" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+kill -0 "$KP" 2>/dev/null && { fail=$((fail+1)); echo "FAIL TERM during back-off did not exit within 5s"; kill -KILL "$KP"; } || pass=$((pass+1))
+wait "$KP" 2>/dev/null
+check "term: pid file removed" "$([ -e "$S/keepalive.pid" ] && echo y || echo n)" n
+HEADLESS_BACKOFF=600 bash "$AG/hive-keepalive.sh" --headless >/dev/null 2>&1 & KP=$!; sleep 2
+kill -HUP "$KP"; i=0; while kill -0 "$KP" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+kill -0 "$KP" 2>/dev/null && { fail=$((fail+1)); echo "FAIL HUP did not exit"; kill -KILL "$KP"; } || pass=$((pass+1))
+wait "$KP" 2>/dev/null
 
 echo "install-macos: $pass passed, $fail failed"; [ "$fail" = 0 ]

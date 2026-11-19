@@ -29,13 +29,17 @@ unload() { launchctl bootout "$DOM/$1" >/dev/null 2>&1 || launchctl remove "$1" 
 # Older or hand-made hive LaunchAgents for this repo and account (not ours): the retired keepalive and resume templates
 # filled in by hand, or any hive plist naming this account and checkout or state dir.
 remove_old() {
-  local f lab
+  local f lab n
   for f in "$LA"/*hive*.plist; do
     [ -f "$f" ] || continue; [ "$f" = "$PLIST" ] && continue
-    case ${f##*/} in *"$REPO_NAME-$A"*) ;; *)
-      grep -q "<string>$A</string>" "$f" 2>/dev/null && { grep -qF "$ROOT" "$f" 2>/dev/null || grep -qF "$HIVE_STATE" "$f" 2>/dev/null; } || continue;;
-    esac
     lab=$(sed -n 's|.*<key>Label</key>[[:space:]]*<string>\(.*\)</string>.*|\1|p' "$f" | head -n 1); [ -n "$lab" ] || lab=${f##*/}; lab=${lab%.plist}
+    # whole label segments only: repo "app" and account "x" must never match hive-webapp-x
+    n=hive-$REPO_NAME-$A; mine=0
+    case $lab in "$n"|*."$n"|"$n"-keepalive|*."$n"-keepalive|"$n"-resume|*."$n"-resume|"$n"-boot|*."$n"-boot) mine=1;; esac
+    if [ "$mine" = 0 ]; then   # a hand-made job under another name: it must name this account AND this checkout or state dir
+      case $lab in *hive*) ;; *) continue;; esac
+      grep -q "<string>$A</string>" "$f" 2>/dev/null && { grep -qF "<string>$ROOT</string>" "$f" 2>/dev/null || grep -qF "$HIVE_STATE" "$f" 2>/dev/null; } || continue
+    fi
     unload "$lab"; rm -f "$f"; echo "removed old LaunchAgent $f"
   done
 }

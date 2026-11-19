@@ -44,7 +44,8 @@ build_prompt() {
 if [ "${1:-}" = "--headless" ] || [ "${HIVE_KEEPALIVE_MODE:-}" = headless ]; then
   export HIVE_ACCOUNT HIVE_SESSION=always-on
   mkdir -p "$HIVE_STATE"; echo $$ > "$HIVE_STATE/keepalive.pid"
-  cp=""; trap '[ -n "$cp" ] && kill "$cp" 2>/dev/null; [ "$(cat "$HIVE_STATE/keepalive.pid" 2>/dev/null)" = "$$" ] && rm -f "$HIVE_STATE/keepalive.pid"; exit 0' INT TERM EXIT
+  cp=""; sp=""   # claude and the back-off sleep run in the background and are waited on, so a signal interrupts at once
+  trap '[ -n "$cp" ] && kill "$cp" 2>/dev/null; [ -n "$sp" ] && kill "$sp" 2>/dev/null; [ "$(cat "$HIVE_STATE/keepalive.pid" 2>/dev/null)" = "$$" ] && rm -f "$HIVE_STATE/keepalive.pid"; exit 0' INT TERM HUP EXIT
   HEADLESS_SUFFIX=$'\n\nHEADLESS RUN (keepalive): you are a one-shot claude -p session; the keepalive starts the next one after you exit. Do the AT work that is ready now with short foreground commands only (no long-lived watchers: they would block the exit), then exit with a one-line summary. HIVE_ACCOUNT is already in your environment, so run every script bare (bash tools/agents/<script>.sh), never with a VAR=value prefix.'
   while true; do
     args=(); [ "${HIVE_KEEPALIVE_SKIP_PERMISSIONS:-1}" = 1 ] && args+=(--dangerously-skip-permissions)
@@ -59,7 +60,8 @@ if [ "${1:-}" = "--headless" ] || [ "${HIVE_KEEPALIVE_MODE:-}" = headless ]; the
     wait "$cp"; rc=$?; cp=""; ran=$(( $(date +%s) - t0 ))
     echo "$(date '+%F %T %Z') headless session ended after ${ran}s (exit $rc)"
     [ "${HIVE_KEEPALIVE_ONCE:-0}" = 1 ] && exit 0
-    if [ "$ran" -lt "${HEADLESS_SHORT:-120}" ]; then sleep "${HEADLESS_BACKOFF:-600}"; else sleep "${HEADLESS_PAUSE:-60}"; fi
+    if [ "$ran" -lt "${HEADLESS_SHORT:-120}" ]; then w=${HEADLESS_BACKOFF:-600}; else w=${HEADLESS_PAUSE:-60}; fi
+    sleep "$w" & sp=$!; wait "$sp"; sp=""
   done
 fi
 
