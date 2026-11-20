@@ -6,7 +6,7 @@ import { HubDb } from "../src/server/db.js";
 import { VoiceHub } from "../src/server/voice.js";
 import type { ProjectState } from "../src/shared/types.js";
 
-const config: HubConfig = { hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] };
+const config: HubConfig = { hiveName: "the hive", studioName: "SQL Monkey Studios", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] };
 const env: HubEnv = {
   port: 0, baseUrl: "https://hub.example", dbPath: ":memory:", githubToken: "t", githubClientId: "cid",
   githubClientSecret: "cs", sessionSecret: "s3cret", devUser: null, production: true, voiceToken: null,
@@ -24,6 +24,9 @@ const store: StoreView = {
   },
   setStack: async (login, repos) => {
     calls.push(`${login} ${repos.join(",")}`);
+  },
+  refreshAll: async () => {
+    calls.push("refresh");
   },
 };
 const calls: string[] = [];
@@ -55,9 +58,16 @@ describe("app", () => {
   });
   it("serves a roster member", async () => {
     const r = await app.request("/api/me", cookie("tk"));
-    expect(await r.json()).toEqual({ login: "tk", hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios" });
+    expect(await r.json()).toEqual({ login: "tk", hiveName: "the hive", studioName: "SQL Monkey Studios" });
     expect((await app.request("/api/projects/pf/state", cookie("tk"))).status).toBe(200);
     expect((await app.request("/api/projects/nope/state", cookie("tk"))).status).toBe(404);
+  });
+  it("refreshes on demand for members only", async () => {
+    expect((await app.request("/api/refresh", { method: "POST" })).status).toBe(401);
+    const r = await app.request("/api/refresh", { method: "POST", ...cookie("tk") });
+    expect(r.status).toBe(204);
+    expect(calls).toContain("refresh");
+    calls.length = 0;
   });
   it("drops a valid cookie once its handle leaves the roster", async () => {
     expect((await app.request("/api/me", cookie("gone"))).status).toBe(401);

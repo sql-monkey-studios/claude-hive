@@ -14,7 +14,7 @@ export interface ProjectConfig {
 }
 
 export interface HubConfig {
-  /** what the hive is called, e.g. "the SQL Monkey" */
+  /** what the hive is called, e.g. "the hive" */
   hiveName: string;
   studioName: string;
   /** the studio repo: the one roster (accounts/*.conf) plus hive/projects.conf and hive/accounts-active.conf */

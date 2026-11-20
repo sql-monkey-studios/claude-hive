@@ -38,6 +38,12 @@ export function useStudioState() {
 }
 
 /** PUT JSON; resolves to the response body, throws with the server's error text */
+export async function refreshAll(): Promise<void> {
+  const res = await fetch("/api/refresh", { method: "POST", credentials: "same-origin" });
+  if (res.status === 401) throw new LoginRequired();
+  if (!res.ok) throw new Error(`${res.status}`);
+}
+
 export async function putJson<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
     method: "PUT",

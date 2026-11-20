@@ -28,6 +28,8 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  /** re-read GitHub for every project and the studio now */
+  refreshAll(): Promise<void>;
 }
 
 /** what the chat routes need from the voice (voice.ts's VoiceHub) */
@@ -206,6 +208,11 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       off();
     }),
   );
+
+  app.post("/api/refresh", async (c) => {
+    await store.refreshAll();
+    return c.body(null, 204);
+  });
 
   app.post("/api/chat", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { text?: unknown; tab?: unknown } | null;

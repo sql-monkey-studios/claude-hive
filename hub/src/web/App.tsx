@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Ticket } from "../shared/types";
 import { Markdown } from "./Chat";
-import { LoginRequired, ago, clock, getJson, putJson, resetLabel, useNow, useProjectState, useStudioState } from "./api";
+import { LoginRequired, ago, clock, getJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
 
@@ -63,6 +63,7 @@ export function App() {
             Studio
           </button>
         </nav>
+        <RefreshButton />
         <div className="who">
           <img src={`https://github.com/${me.login}.png?size=64`} alt="" />
           <span>{me.login}</span>
@@ -535,5 +536,30 @@ function StudioBusiness({ state }: { state: StudioState }) {
         </>
       )}
     </section>
+  );
+}
+
+function RefreshButton() {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await refreshAll();
+    } catch (e) {
+      if (e instanceof LoginRequired) location.reload();
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button className={`refresh${busy ? " busy" : ""}${failed ? " failed" : ""}`} onClick={go} disabled={busy} title="Refresh from GitHub now" aria-label="Refresh">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <span>{busy ? "Refreshing" : failed ? "Retry" : "Refresh"}</span>
+    </button>
   );
 }
