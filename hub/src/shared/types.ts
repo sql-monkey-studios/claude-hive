@@ -108,9 +108,17 @@ export interface AccountLimits {
   fiveHour: number | null;
   /** stop at this % of the weekly budget used (MIN_WEEKLY_REMAINING_FOR_TICKETS = 100 - weekly); ignored in the last 24h before the weekly reset */
   weekly: number | null;
+  /** auto_file=1/0: this account's Claude may file tickets on its own (always after a dupe check); null = the game's default */
+  autoFile: boolean | null;
 }
 
-/** The studio owner. The hub config has no owner field, so it is fixed here: the owner may also edit reserve accounts' limits. */
+/** the PUT .../limits body: autoFile left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
+export type LimitsUpdate = Omit<AccountLimits, "autoFile"> & { autoFile?: boolean | null };
+
+/** an account with no line in the limits file: every key the game's default */
+export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
+
+/** The studio owner. The hub config has no owner field, so it is fixed here: the owner may also edit reserve accounts' limits, and sets every account's auto-file. */
 export const STUDIO_OWNER = "tkneeland";
 
 /** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */
@@ -118,6 +126,9 @@ export function mayEditLimits(login: string, account: { handle: string; reserve:
   const l = login.toLowerCase();
   return l === account.handle.toLowerCase() || (account.reserve && l === STUDIO_OWNER);
 }
+
+/** who may set any account's auto-file: only the studio owner (the account confs set it "only if the owner agrees") */
+export const mayEditAutoFile = (login: string): boolean => login.toLowerCase() === STUDIO_OWNER;
 
 /** the studio hive's shared config, from the studio repo */
 export interface StudioState {

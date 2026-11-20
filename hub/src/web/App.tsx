@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
-import { mayEditLimits } from "../shared/types";
+import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
+import { NO_LIMITS, mayEditAutoFile, mayEditLimits } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -650,7 +650,7 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (l: AccountLimits) => void;
+  onSave: (l: LimitsUpdate) => void;
 }) {
   const str = (n: number | null) => (n === null ? "" : String(n));
   const [five, setFive] = useState(str(limits.fiveHour));
@@ -691,6 +691,45 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
       </button>
       <span className="muted small limits-hint">Stop taking tickets at this % used. Weekly: Ignored in the last 24h before your weekly reset, so the rest of the week gets used.</span>
     </form>
+  );
+}
+
+/** an account's auto-file setting: a default / on / off choice for the studio owner, read-only for everyone else */
+function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
+  handle: string;
+  value: boolean | null;
+  editable: boolean;
+  busy: boolean;
+  disabled: boolean;
+  onSave: (v: boolean | null) => void;
+}) {
+  const label = (v: boolean | null) => (v === null ? "default" : v ? "on" : "off");
+  const hint = <span className="muted small limits-hint">Lets this Claude file tickets on its own (after a duplicate check).</span>;
+  if (!editable)
+    return (
+      <span className="limits autofile muted small">
+        Auto-file tickets: {label(value)}
+        {hint}
+      </span>
+    );
+  return (
+    <div className="limits autofile">
+      <label>
+        Auto-file tickets
+        <select
+          value={label(value)}
+          disabled={disabled}
+          onChange={(e) => onSave(e.target.value === "default" ? null : e.target.value === "on")}
+          aria-label={`${handle} auto-file tickets`}
+        >
+          <option value="default">Game default</option>
+          <option value="on">On</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      {busy && <span className="muted small">Saving…</span>}
+      {hint}
+    </div>
   );
 }
 
@@ -796,11 +835,23 @@ function Studio({ login }: { login: string }) {
               </label>
               <Limits
                 handle={a.handle}
-                limits={a.limits ?? { fiveHour: null, weekly: null }}
+                limits={a.limits ?? NO_LIMITS}
                 editable={!!state.repo && mayEditLimits(login, a)}
                 busy={busy === `l:${a.handle}`}
                 disabled={locked}
                 onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
+              />
+              <AutoFile
+                handle={a.handle}
+                value={a.limits?.autoFile ?? null}
+                editable={!!state.repo && mayEditAutoFile(login)}
+                busy={busy === `f:${a.handle}`}
+                disabled={locked}
+                onSave={(autoFile) => {
+                  const l = a.limits ?? NO_LIMITS;
+                  const body: LimitsUpdate = { fiveHour: l.fiveHour, weekly: l.weekly, autoFile };
+                  void run(`f:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, body));
+                }}
               />
             </li>
           ))}

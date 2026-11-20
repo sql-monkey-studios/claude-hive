@@ -121,16 +121,18 @@ const LIMIT_KEYS = { five_h: "fiveHour", weekly: "weekly" } as const;
 /** a ticket limit: an integer percent 1-100 */
 export const isLimitPct = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 100;
 
-/** studio/hive/account-limits.conf: "<handle> [five_h=<1-100>] [weekly=<1-100>]" lines, # comments; keyed by lowercased handle */
+/** studio/hive/account-limits.conf: "<handle> [five_h=<1-100>] [weekly=<1-100>] [auto_file=<0|1>]" lines, # comments; keyed by lowercased handle */
 export function parseLimits(text: string): Map<string, AccountLimits> {
   const out = new Map<string, AccountLimits>();
   for (const raw of text.split(/\r?\n/)) {
     const [handle, ...kvs] = raw.replace(/#.*$/, "").trim().split(/\s+/);
     if (!handle || !/^[\w.-]+$/.test(handle) || out.has(handle.toLowerCase())) continue;
-    const limits: AccountLimits = { fiveHour: null, weekly: null };
+    const limits: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
     for (const kv of kvs) {
       const m = /^(five_h|weekly)=(\d+)$/.exec(kv);
       if (m && isLimitPct(Number(m[2]))) limits[LIMIT_KEYS[m[1] as keyof typeof LIMIT_KEYS]] = Number(m[2]);
+      const f = /^auto_file=([01])$/.exec(kv);
+      if (f) limits.autoFile = f[1] === "1";
     }
     out.set(handle.toLowerCase(), limits);
   }
@@ -146,7 +148,8 @@ export function setLimitsLine(text: string, handle: string, limits: AccountLimit
   const keys = [
     ...(limits.fiveHour === null ? [] : [`five_h=${limits.fiveHour}`]),
     ...(limits.weekly === null ? [] : [`weekly=${limits.weekly}`]),
-    ...rest.filter((kv) => !/^(five_h|weekly)=/.test(kv)),
+    ...(limits.autoFile === null ? [] : [`auto_file=${limits.autoFile ? 1 : 0}`]),
+    ...rest.filter((kv) => !/^(five_h|weekly|auto_file)=/.test(kv)),
   ];
   const line = keys.length ? `${name} ${keys.join(" ")}` : null;
   if (i >= 0 && line) lines[i] = line;

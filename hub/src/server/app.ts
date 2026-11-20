@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { AccountLimits, ChatMessage, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -30,8 +30,8 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
-  /** an account's ticket limits; 403 unless the login owns it (or is the studio owner and it is a reserve) */
-  setLimits(login: string, handle: string, limits: AccountLimits): Promise<void>;
+  /** an account's ticket limits; 403 unless the login owns it (or is the studio owner and it is a reserve), or if a non-owner changes autoFile */
+  setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
@@ -196,14 +196,20 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** an account's ticket limits: {fiveHour, weekly}, each an integer 1-100 or null for the game's default */
+  /**
+   * an account's ticket limits: {fiveHour, weekly, autoFile?}. fiveHour/weekly: an integer 1-100 or null for the game's default.
+   * autoFile: boolean or null for the game's default; left out keeps the current value. Only the studio owner may change it.
+   */
   app.put("/api/studio/accounts/:handle/limits", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; autoFile?: unknown } | null;
     const ok = (v: unknown) => v === null || isLimitPct(v);
-    if (!body || !ok(body.fiveHour) || !ok(body.weekly))
-      return c.json({ error: "body must be {fiveHour, weekly}: each an integer 1-100 or null" }, 400);
+    const okAuto = (v: unknown) => v === undefined || v === null || typeof v === "boolean";
+    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okAuto(body.autoFile))
+      return c.json({ error: "body must be {fiveHour, weekly, autoFile?}: fiveHour and weekly each an integer 1-100 or null, autoFile a boolean or null" }, 400);
     try {
-      await store.setLimits(c.get("login"), c.req.param("handle"), { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null });
+      const update: LimitsUpdate = { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null };
+      if (body.autoFile !== undefined) update.autoFile = body.autoFile as boolean | null;
+      await store.setLimits(c.get("login"), c.req.param("handle"), update);
       return c.json(store.studioState());
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

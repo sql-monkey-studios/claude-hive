@@ -30,7 +30,7 @@ const store: StoreView = {
   },
   setLimits: async (login, handle, limits) => {
     if (handle !== login) throw Object.assign(new Error("not yours"), { status: 403 });
-    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}`);
+    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"autoFile" in limits ? ` auto=${limits.autoFile}` : ""}`);
   },
   refreshAll: async () => {
     calls.push("refresh");
@@ -179,6 +179,20 @@ describe("app", () => {
     expect((await put("/api/studio/accounts/tk/limits", { fiveHour: 90, weekly: 70 })).status).toBe(403);
     expect(calls).toHaveLength(2);
     expect((await app.request("/api/studio/accounts/sam/limits", { method: "PUT", body: "{}" })).status).toBe(401);
+  });
+
+  it("passes autoFile through only when sent: boolean or null", async () => {
+    const put = (body: unknown) =>
+      app.request("/api/studio/accounts/sam/limits", { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    calls.length = 0;
+    expect((await put({ fiveHour: 90, weekly: null, autoFile: true })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null, autoFile: false })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null, autoFile: null })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null })).status).toBe(200);
+    expect(calls).toEqual(["sam limits sam 90 null auto=true", "sam limits sam 90 null auto=false", "sam limits sam 90 null auto=null", "sam limits sam 90 null"]);
+    for (const autoFile of [1, 0, "on", "true", {}])
+      expect((await put({ fiveHour: 90, weekly: null, autoFile })).status).toBe(400);
+    expect(calls).toHaveLength(4);
   });
 
   describe("chat", () => {
