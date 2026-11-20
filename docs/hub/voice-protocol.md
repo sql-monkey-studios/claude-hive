@@ -67,3 +67,19 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
   - Never repeat SSNs, EINs, bank or card numbers.
   - Humans do filings, payments and signatures.
 - Logs to `$HIVE_STATE/voice.log`. Never logs the token.
+
+## Relaying to the sessions (the bridge)
+
+The voice can pass a message to the dev sessions.
+
+- **The directive:** it ends its reply with one line per message: `@relay <project id> <handle|tm> <message>`, where `tm` means that project's current triagemaster.
+- **When the reply is done, the hub (`hub/src/server/relay.ts`):**
+  1. strips those lines from the stored text;
+  2. checks the project and that the handle is in the roster;
+  3. scrubs the message and caps it at 180 characters;
+  4. posts `hub ASK @<handle> [q<id>] <message> (from <member> via the hub)` on the project's channel.
+- **Sender:** the sender is `hub`, never a member's handle, because each machine's listener drops messages sent under its own handle.
+- **What the chat shows:** in place of each line, the reply shows "Sent to <handle>'s session". At most 3 relays are sent per reply.
+- **Waking the session:** the ASK wakes the addressed session the usual way (rule 17). It answers `ANSWER [q<id>] ...`.
+- **The answer:** when the hub reads that ANSWER from the addressed handle, the answer joins the chat as a hive message. It is threaded to the reply, and `host` is set to the session's handle.
+- **Storage:** open relays live in the `relays` table. Each one is answered once.

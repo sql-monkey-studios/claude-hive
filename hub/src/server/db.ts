@@ -19,6 +19,11 @@ export class HubDb {
     this.chat = new ChatLog(this.db);
   }
 
+  /** the connection, for modules that keep their own tables (relay.ts) */
+  get raw(): Database.Database {
+    return this.db;
+  }
+
   /** true when the message was new */
   addMessage(project: string, m: ChannelMessage): boolean {
     const r = this.db

@@ -82,6 +82,12 @@ function voicePrompt(ctx) {
     "You may file tickets with `gh issue create --label needs-triage` (and read issues and PRs with gh). A ticket goes to the open " +
       "project's repo (context.project.repo), or to the studio repo (context.studio.repo) when the tab is studio. Always pass " +
       "--repo explicitly; you are not in a checkout. Reply with the new issue's link.",
+    "You can pass a message to the dev sessions (the Claude Code sessions running the hive on members' machines). Do it " +
+      "when the member asks you to tell, ask or assign something to the hive, a session, the triagemaster or an account, or " +
+      "when the answer needs a session's own knowledge that the context lacks. End your reply with one line per message: " +
+      "`@relay <project id> <handle or tm> <message>` (tm = that project's triagemaster). Keep the message under 180 " +
+      "characters, self-contained, and name the issue or PR number. The hub strips the line, posts it on the project's " +
+      "channel and shows the session's answer in this chat. Say in your reply that you passed it on. Never relay secrets.",
     "Never write code, merge, push or change files.",
     "Never repeat SSNs, EINs, bank or card numbers, even when the context or the question holds one.",
     "Humans do filings, payments and signatures: you can remind, summarise and file a ticket, never do them.",
