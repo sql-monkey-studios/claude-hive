@@ -140,17 +140,31 @@ function Project({ id }: { id: string }) {
           ))}
         </div>
       </section>
-      {state.decisions && (
-        <section className="panel decisions">
-          <h2>
-            Decisions <span className="count">{state.decisions.items.filter((d) => !d.answered).length}</span>{" "}
-            <a className="muted small" href={state.decisions.url} target="_blank" rel="noreferrer">
-              #{state.decisions.issue}
-            </a>
-          </h2>
-          <Decisions project={state.id} projectName={state.name} d={state.decisions} />
-        </section>
-      )}
+      <section className="panel decisions">
+        <h2>
+          Decisions <span className="count">{(state.decisions?.items.filter((d) => !d.answered).length ?? 0) + state.suggestions.length}</span>
+        </h2>
+        {state.suggestions.length === 0 && !state.decisions?.items.length && (
+          <p className="calm">Nothing to decide. Open questions from the hive and new Discord suggestions land here.</p>
+        )}
+        {state.suggestions.length > 0 && (
+          <>
+            <h3 className="sub">From Discord</h3>
+            <Suggestions id={state.id} items={state.suggestions} />
+          </>
+        )}
+        {state.decisions && state.decisions.items.length > 0 && (
+          <>
+            <h3 className="sub">
+              From the hive{" "}
+              <a className="muted" href={state.decisions.url} target="_blank" rel="noreferrer">
+                #{state.decisions.issue}
+              </a>
+            </h3>
+            <Decisions project={state.id} projectName={state.name} d={state.decisions} />
+          </>
+        )}
+      </section>
       <section className="panel map">
         <h2>Roadmap</h2>
         <EpicTree epics={state.epics} gates={state.gates} repo={state.repo} scope={state.id} />
@@ -160,16 +174,6 @@ function Project({ id }: { id: string }) {
           Tickets <span className="count">{state.tickets.length}</span>
         </h2>
         <Tickets tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
-      </section>
-      <section className="panel suggestions">
-        <h2>
-          Suggestions <span className="count">{state.suggestions.length}</span>
-        </h2>
-        <Suggestions id={state.id} items={state.suggestions} />
-      </section>
-      <section className="panel roadmap">
-        <h2>Roadmap notes</h2>
-        <RoadmapPanel state={state} />
       </section>
       <details className="panel stream">
         <summary>
@@ -545,7 +549,6 @@ function DecisionCard({ project, projectName, item }: { project: string; project
 }
 
 function Suggestions({ id, items }: { id: string; items: Suggestion[] }) {
-  if (items.length === 0) return <p className="calm">Nothing waiting. New Discord suggestions land here for a yes or no.</p>;
   return (
     <ul className="list sugg-list">
       {items.map((s) => (
@@ -809,45 +812,6 @@ const prClass: Record<ProjectState["prs"][number]["state"], string> = {
   "review passed": "chip good",
   "awaiting review": "chip",
 };
-
-function RoadmapPanel({ state }: { state: ProjectState }) {
-  const [open, setOpen] = useState(false);
-  const { doc, issues } = state.roadmap;
-  if (!doc && issues.length === 0)
-    return (
-      <p className="calm">
-        No roadmap yet. Add <code>docs/roadmap.md</code> or label issues <code>roadmap</code> in {state.repo}.
-      </p>
-    );
-  return (
-    <>
-      {issues.length > 0 && (
-        <ul className="list">
-          {issues.map((i) => (
-            <li key={i.number}>
-              <a href={i.url} target="_blank" rel="noreferrer" className="num">
-                #{i.number}
-              </a>{" "}
-              {i.title}
-            </li>
-          ))}
-        </ul>
-      )}
-      {doc && (
-        <div className="roadmap-doc">
-          <button className="link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-            {open ? "Hide" : "Show"} docs/roadmap.md
-          </button>
-          {open && (
-            <div className="md">
-              <Markdown text={doc} />
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
 
 function StudioBusiness({ state }: { state: StudioState }) {
   return (

@@ -116,8 +116,8 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 ### Business
 
 - Studio business lives in a private **`studio` repo**: markdown docs (business plan, LLC checklist) plus issues for
-  business tasks. It is a hive project with workers and the ticket-maker off. Each game's roadmap lives in that game's repo
-  (`docs/roadmap.md` plus issues labelled `roadmap`), linking to Studio items it depends on.
+  business tasks. It is a hive project with workers and the ticket-maker off. Each game's roadmap is its epics (issues labelled `epic`, with
+  `Depends on: #N`) in that game's repo, shown in the hub as a dependency tree.
 - The voice **discusses, plans, drafts and tracks**. Humans do every filing, payment and signature. Legal and tax drafts
   (the operating agreement, how a three-member LLC is taxed) are starting points for an accountant or lawyer.
 - **No sensitive identifiers, ever**: no SSNs, EINs, bank or card numbers, in the hub DB, the voice's memory or any repo.

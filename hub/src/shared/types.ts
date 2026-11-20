@@ -70,7 +70,6 @@ export interface ProjectState {
   prs: PullRequest[];
   /** PRs merged in the last 7 days, newest first */
   merges: Merge[];
-  roadmap: Roadmap;
   /** Discord reports waiting for a yes or no: open needs-triage issues with a source Discord message */
   suggestions: Suggestion[];
   /** plain tickets an epic depends on (the tree's gates) */
@@ -249,13 +248,6 @@ export interface IssueRef {
   title: string;
   url: string;
   labels: string[];
-}
-
-export interface Roadmap {
-  /** docs/roadmap.md, null when the repo has none */
-  doc: string | null;
-  /** open issues labelled roadmap */
-  issues: IssueRef[];
 }
 
 export interface Epic {
