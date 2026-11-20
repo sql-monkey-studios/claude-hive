@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountState, ChannelMessage, Control, ControlAction, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
+import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
+import { mayEditLimits } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -88,7 +89,7 @@ export function App() {
         </div>
       </header>
       <div className="body">
-        <div className="content">{active === STUDIO_TAB ? <Studio /> : active && <Project id={active} />}</div>
+        <div className="content">{active === STUDIO_TAB ? <Studio login={me.login} /> : active && <Project id={active} />}</div>
         <Chat me={me} tab={active} projects={projects} />
       </div>
     </div>
@@ -642,7 +643,58 @@ function Stream({ messages }: { messages: ChannelMessage[] }) {
   );
 }
 
-function Studio() {
+/** an account's ticket limits: inputs and Save on the viewer's own row (or a reserve, for the owner), read-only elsewhere */
+function Limits({ handle, limits, editable, busy, disabled, onSave }: {
+  handle: string;
+  limits: AccountLimits;
+  editable: boolean;
+  busy: boolean;
+  disabled: boolean;
+  onSave: (l: AccountLimits) => void;
+}) {
+  const str = (n: number | null) => (n === null ? "" : String(n));
+  const [five, setFive] = useState(str(limits.fiveHour));
+  const [week, setWeek] = useState(str(limits.weekly));
+  useEffect(() => {
+    setFive(str(limits.fiveHour));
+    setWeek(str(limits.weekly));
+  }, [limits.fiveHour, limits.weekly]);
+  if (!editable)
+    return (
+      <span className="limits muted small">
+        Stops at 5h {limits.fiveHour === null ? "default" : `${limits.fiveHour}%`} · weekly {limits.weekly === null ? "default" : `${limits.weekly}%`}
+      </span>
+    );
+  const parse = (s: string) => (s.trim() === "" ? null : Number(s));
+  const valid = (n: number | null) => n === null || (Number.isInteger(n) && n >= 1 && n <= 100);
+  const next = { fiveHour: parse(five), weekly: parse(week) };
+  const ok = valid(next.fiveHour) && valid(next.weekly);
+  const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly;
+  return (
+    <form
+      className="limits"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok && changed) onSave(next);
+      }}
+    >
+      <label>
+        5h %
+        <input type="number" min={1} max={100} step={1} value={five} placeholder="game default" onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour ticket limit, percent used`} />
+      </label>
+      <label>
+        Weekly %
+        <input type="number" min={1} max={100} step={1} value={week} placeholder="game default" onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly ticket limit, percent used`} />
+      </label>
+      <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
+        {busy ? "Saving…" : "Save"}
+      </button>
+      <span className="muted small limits-hint">Stop taking tickets at this % used. Weekly: Ignored in the last 24h before your weekly reset, so the rest of the week gets used.</span>
+    </form>
+  );
+}
+
+function Studio({ login }: { login: string }) {
   const { state, connected, setState } = useStudioState();
   const now = useNow();
   const [busy, setBusy] = useState<string | null>(null);
@@ -742,6 +794,14 @@ function Studio() {
                 <span className="slider" />
                 <span className="switch-label">{a.active ? "In" : "Out"}</span>
               </label>
+              <Limits
+                handle={a.handle}
+                limits={a.limits ?? { fiveHour: null, weekly: null }}
+                editable={!!state.repo && mayEditLimits(login, a)}
+                busy={busy === `l:${a.handle}`}
+                disabled={locked}
+                onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
+              />
             </li>
           ))}
         </ol>

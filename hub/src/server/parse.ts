@@ -1,6 +1,6 @@
 // Pure parsers for what the hive scripts put on the private channel and in account confs.
 // Formats: template/tools/agents/hive-msg.sh ("<handle> <TYPE> <text>") and hive-beacon.sh (the USAGE text).
-import type { ChannelMessage, Usage } from "../shared/types.js";
+import type { AccountLimits, ChannelMessage, Usage } from "../shared/types.js";
 
 export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
 
@@ -114,6 +114,45 @@ export function setConfLines(text: string, values: [string, string][]): string {
 export function renderActive(text: string, order: [string, boolean][]): string {
   const header = text.split(/\r?\n/).filter((l) => l.trim().startsWith("#"));
   return [...header, ...order.map(([h, on]) => `${h}=${on ? "on" : "off"}`)].join("\n") + "\n";
+}
+
+const LIMIT_KEYS = { five_h: "fiveHour", weekly: "weekly" } as const;
+
+/** a ticket limit: an integer percent 1-100 */
+export const isLimitPct = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 100;
+
+/** studio/hive/account-limits.conf: "<handle> [five_h=<1-100>] [weekly=<1-100>]" lines, # comments; keyed by lowercased handle */
+export function parseLimits(text: string): Map<string, AccountLimits> {
+  const out = new Map<string, AccountLimits>();
+  for (const raw of text.split(/\r?\n/)) {
+    const [handle, ...kvs] = raw.replace(/#.*$/, "").trim().split(/\s+/);
+    if (!handle || !/^[\w.-]+$/.test(handle) || out.has(handle.toLowerCase())) continue;
+    const limits: AccountLimits = { fiveHour: null, weekly: null };
+    for (const kv of kvs) {
+      const m = /^(five_h|weekly)=(\d+)$/.exec(kv);
+      if (m && isLimitPct(Number(m[2]))) limits[LIMIT_KEYS[m[1] as keyof typeof LIMIT_KEYS]] = Number(m[2]);
+    }
+    out.set(handle.toLowerCase(), limits);
+  }
+  return out;
+}
+
+/** sets one handle's line in the limits file, keeping other lines, comments and unknown keys; a line left with no keys goes */
+export function setLimitsLine(text: string, handle: string, limits: AccountLimits): string {
+  const lines = text.replace(/\n$/, "").split(/\r?\n/);
+  const words = (l: string) => l.replace(/#.*$/, "").trim().split(/\s+/);
+  const i = lines.findIndex((l) => !l.trim().startsWith("#") && words(l)[0].toLowerCase() === handle.toLowerCase());
+  const [name, ...rest] = i < 0 ? [handle] : words(lines[i]);
+  const keys = [
+    ...(limits.fiveHour === null ? [] : [`five_h=${limits.fiveHour}`]),
+    ...(limits.weekly === null ? [] : [`weekly=${limits.weekly}`]),
+    ...rest.filter((kv) => !/^(five_h|weekly)=/.test(kv)),
+  ];
+  const line = keys.length ? `${name} ${keys.join(" ")}` : null;
+  if (i >= 0 && line) lines[i] = line;
+  else if (i >= 0) lines.splice(i, 1);
+  else if (line) lines.push(line);
+  return lines.join("\n") + "\n";
 }
 
 /** the stack file with its comment header kept and the repo lines replaced */
