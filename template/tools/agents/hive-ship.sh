@@ -11,6 +11,9 @@
 # (default): CI green but no review-passed marker -> "AWAITING REVIEW", hive-automerge.sh merges it after the review.
 # Optional CONFLICT_RESOLVER_CMD (conf) is run in the worktree on a merge conflict; if unmerged files remain afterwards the
 # script stops with exit 2 and a human or agent resolves them. REQUIRE_CI=0: a PR with no checks counts as green.
+# Game hooks (conf), each run in the worktree with bash -c; whatever they leave changed is committed by this script:
+#   PRE_PUSH_CMD  after the merge of main, before the tests (e.g. regenerate assets). Non-zero exit aborts the ship.
+#   POST_PR_CMD   once the PR exists, with its number in $HIVE_PR (e.g. stamp the version). Non-zero exit aborts.
 # PRIVATE=1: the PR body is just the summary (no "Closes #", no Resource Usage), and no labels are read or written.
 . "$(dirname "$0")/hive-env.sh" || exit 1
 . "$(dirname "$0")/hive-rate.sh" 2>/dev/null
@@ -34,6 +37,14 @@ if ! git merge -q "origin/$MAIN_BRANCH" >/dev/null 2>&1; then
   if [ -n "$u" ]; then echo "CONFLICT $i: needs a human or agent merge: $(echo $u | tr '\n' ' ')"; exit 2; fi
   git add -A && git commit -qm "merge: $MAIN_BRANCH into $i" || exit 2
 fi
+# hive_hook <conf var> <commit message>: runs a game hook, commits what it changed. 1 = the hook failed.
+hive_hook() {
+  local cmd=${!1:-}; [ -n "$cmd" ] || return 0
+  bash -c "$cmd" || { echo "ABORT $i: $1 failed"; return 1; }
+  [ -z "$(git status --porcelain)" ] && return 0
+  git add -A && git commit -qm "$2" || { echo "ABORT $i: could not commit what $1 changed"; return 1; }
+}
+hive_hook PRE_PUSH_CMD "chore: pre-push hook (PRE_PUSH_CMD)" || exit 1
 if ! hive_run_tests; then echo "TESTS FAILED $i (TEST_CMD)"; exit 1; fi
 if ! hive_fresh_clone_check; then echo "BOOT CHECK FAILED $i (BOOT_CHECK_CMD in a fresh clone)"; exit 1; fi
 bash "$HIVE_DIR/hive-msg-leakcheck.sh" "$PWD" || { echo "ABORT $i: a channel secret would be pushed"; exit 1; }
@@ -83,6 +94,13 @@ else
   n=${pr##*/}; case $n in ''|*[!0-9]*) echo "ABORT $i: no PR number in '$pr'"; exit 1;; esac
 fi
 echo "PR $pr"
+if [ -n "${POST_PR_CMD:-}" ] && [ -n "${n:-}" ]; then
+  h=$(git rev-parse HEAD); HIVE_PR=$n; export HIVE_PR
+  hive_hook POST_PR_CMD "chore: post-PR hook for #$n (POST_PR_CMD)" || exit 1
+  if [ "$(git rev-parse HEAD)" != "$h" ]; then
+    git push -q origin HEAD 2>&1 | grep -v remote; [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "ABORT $i: push after POST_PR_CMD failed"; exit 1; }
+  fi
+fi
 [ "$kw" = Refs ] && [ "$PRIVATE" != 1 ] && echo "REFS: PR $n says 'Refs #$i'; ticket #$i stays open after merge (no close or transition step runs)."
 if [ "$PRIVATE" != 1 ] && gh pr view "$n" -R "$slug" --json labels -q '.labels[].name' | grep -qx conflict-risk && ! hive_is_triagemaster; then echo "CONFLICT-RISK PR $n opened; only the triagemaster ($(hive_triagemaster)) merges it. Not merging."; exit 0; fi
 sleep "${HIVE_SHIP_WAIT:-20}"; k=0

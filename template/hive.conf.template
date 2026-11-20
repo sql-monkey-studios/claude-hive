@@ -21,6 +21,8 @@ TEST_CMD=""                     # full test suite; run by hive-ship.sh before it
 BOOT_CHECK_CMD=""               # fresh-clone boot check. Runs inside a throwaway clone of the committed branch
                                 # ($FRESH_CLONE is its path). Non-zero exit = failed. Empty = skip
 INSTALL_CMD=""                  # run in REPO_PATH after each merge to the main branch (e.g. rebuild a local app). Empty = skip
+PRE_PUSH_CMD=""                 # game hook run by hive-ship.sh in the worktree before the tests; changes are committed
+POST_PR_CMD=""                  # game hook run once the PR exists ($HIVE_PR = its number); changes are committed and pushed
 FEATURE_DOC=""                  # optional doc a player-facing or user-facing PR must update (e.g. docs/FEATURES.md)
 FEATURE_PATHS=""                # regex of paths that require FEATURE_DOC to change (e.g. '^(src|app)/'); empty = no check
 DUPE_PATHS=""                   # space-separated paths hive-dupe-check.sh searches; empty = the whole repo
