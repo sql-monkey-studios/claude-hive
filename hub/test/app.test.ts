@@ -33,6 +33,10 @@ const store: StoreView = {
     if (n === 404) throw Object.assign(new Error("not a suggestion"), { status: 404 });
     calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}`);
   },
+  answerDecision: async (login, id, key, answer) => {
+    if (login !== "tk") throw Object.assign(new Error("only tk answers"), { status: 403 });
+    calls.push(`${login} ${id} ${key}: ${answer}`);
+  },
 };
 const calls: string[] = [];
 const voice = new VoiceHub({
@@ -105,6 +109,16 @@ describe("app", () => {
     expect(pressed).toEqual([["sam", "pf", "mode", "MT", "tk"]]);
     expect((await post(withControls, { action: "shell", value: "ls" })).status).toBe(400);
     expect((await post(app, { action: "mode", value: "MT", target: "tk" })).status).toBe(404);
+  });
+  it("takes the owner's answer to a decision and gives anyone else 403", async () => {
+    const post = (login: string, body: unknown) =>
+      app.request("/api/projects/pf/decisions", { method: "POST", headers: { ...cookie(login).headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    expect((await app.request("/api/projects/pf/decisions", { method: "POST" })).status).toBe(401);
+    expect((await post("tk", { key: "#154 H1", answer: "  " })).status).toBe(400);
+    expect((await post("sam", { key: "#154 H1", answer: "yes" })).status).toBe(403);
+    expect((await post("tk", { key: "#154 H1", answer: "yes" })).status).toBe(204);
+    expect(calls).toEqual(["tk pf #154 H1: yes"]);
+    calls.length = 0;
   });
   it("serves an epic's ticket tree, studio included", async () => {
     expect((await app.request("/api/epics/pf/5")).status).toBe(401);

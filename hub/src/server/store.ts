@@ -1,7 +1,7 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, Control, EpicDetail, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
+import type { ChannelMessage, Control, EpicDetail, OwnerDecisions, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
@@ -9,7 +9,7 @@ import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.j
 import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
-import { deriveState, epicTickets, gateNumbers, issueRef, progressOf, suggestions, toEpics } from "./state.js";
+import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
@@ -45,9 +45,20 @@ export interface Decision {
   suggestion: Suggestion;
 }
 
+/** an owner decision answered in the hub */
+export interface OwnerAnswer {
+  project: string;
+  login: string;
+  issue: number;
+  url: string;
+  label: string;
+  text: string;
+  answer: string;
+}
+
 export class StudioError extends Error {
   constructor(
-    public status: 400 | 404 | 409 | 502,
+    public status: 400 | 403 | 404 | 409 | 502,
     message: string,
   ) {
     super(message);
@@ -66,6 +77,8 @@ interface ProjectData {
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
+  /** hive.conf's OWNER and DECISIONS_ISSUE, and that issue's body */
+  decisions: { owner: string | null; issue: number; url: string; body: string } | null;
 }
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -90,8 +103,11 @@ export class HubStore {
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
+    deps.db.raw.exec(`CREATE TABLE IF NOT EXISTS owner_answers (
+      project TEXT NOT NULL, key TEXT NOT NULL, answer TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL,
+      PRIMARY KEY (project, key));`);
     for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0 });
+      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null });
   }
 
   projects() {
@@ -191,7 +207,74 @@ export class HubStore {
       latest: this.latestFor(id),
       sources: { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
+      decisions: this.decisionsOf(id, d),
     });
+  }
+
+  /** the open items with any hub answer still waiting for the triagemaster to apply */
+  private decisionsOf(id: string, d: ProjectData): OwnerDecisions | null {
+    if (!d.decisions) return null;
+    const rows = this.deps.db.raw.prepare("SELECT key, answer, by, at FROM owner_answers WHERE project = ?").all(id) as { key: string; answer: string; by: string; at: number }[];
+    const answers = new Map(rows.map((r) => [r.key, r]));
+    return {
+      issue: d.decisions.issue,
+      url: d.decisions.url,
+      owner: d.decisions.owner,
+      items: openDecisions(d.decisions.body).map((o) => {
+        const a = answers.get(o.key);
+        return { ...o, answered: a ? { by: a.by, at: a.at, answer: a.answer } : null };
+      }),
+    };
+  }
+
+  private answerListeners: ((a: OwnerAnswer) => void)[] = [];
+
+  onOwnerAnswer(fn: (a: OwnerAnswer) => void): void {
+    this.answerListeners.push(fn);
+  }
+
+  /**
+   * The owner answers an open item on the decisions issue (team-memory.md, Authority: only OWNER decides). The answer
+   * goes on the issue as a comment; the triagemaster applies it and moves the item out of Open. The body is not edited.
+   */
+  async answerDecision(login: string, id: string, key: string, answer: string): Promise<void> {
+    const d = this.data.get(id);
+    if (!d) throw new StudioError(404, `no project ${id}`);
+    const dec = d.decisions;
+    if (!dec) throw new StudioError(404, `${d.cfg.name} has no decisions issue`);
+    if (!dec.owner || dec.owner.toLowerCase() !== login.toLowerCase()) throw new StudioError(403, `only ${dec.owner ?? "the owner"} answers ${d.cfg.name}'s decisions`);
+    const item = openDecisions(dec.body).find((o) => o.key === key);
+    if (!item) throw new StudioError(404, "that decision is no longer open");
+    const text = scrub(answer.trim()).text.slice(0, 1000);
+    if (!text) throw new StudioError(400, "the answer is empty");
+    await this.deps.github.comment(d.cfg.repo, dec.issue, `**${item.label}**: ${text}\n\n— answered in the hive hub by @${login}`);
+    this.deps.db.raw
+      .prepare("INSERT OR REPLACE INTO owner_answers (project, key, answer, by, at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, key, text, login, nowS());
+    this.changed(id);
+    for (const fn of this.answerListeners) fn({ project: id, login, issue: dec.issue, url: dec.url, label: item.label, text: item.text, answer: text });
+  }
+
+  /** reads hive.conf and the decisions issue; forgets hub answers whose item has left Open */
+  private async readDecisions(id: string, d: ProjectData): Promise<void> {
+    const conf = await this.deps.github.file(d.cfg.repo, "hive.conf").catch(() => undefined);
+    if (conf === undefined) return; // keep what we had
+    const { owner, decisionsIssue } = parseHiveConf(conf?.text ?? "");
+    if (!decisionsIssue) {
+      d.decisions = null;
+      return;
+    }
+    const issue = await this.deps.github.issue(d.cfg.repo, decisionsIssue).catch(() => undefined);
+    if (issue === undefined) return;
+    if (!issue || issue.state === "closed") {
+      d.decisions = null;
+      return;
+    }
+    d.decisions = { owner, issue: decisionsIssue, url: issue.html_url, body: issue.body ?? "" };
+    const open = new Set(openDecisions(d.decisions.body).map((o) => o.key));
+    const del = this.deps.db.raw.prepare("DELETE FROM owner_answers WHERE project = ? AND key = ?");
+    for (const r of this.deps.db.raw.prepare("SELECT key FROM owner_answers WHERE project = ?").all(id) as { key: string }[])
+      if (!open.has(r.key)) del.run(id, r.key);
   }
 
   /** this project's newest message per sender and type, except USAGE and HELLO, which come from whichever
@@ -425,6 +508,7 @@ export class HubStore {
         d.roadmapDoc = (await this.deps.github.file(d.cfg.repo, "docs/roadmap.md").catch(() => null))?.text ?? null;
         d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
         await this.readDeps(d.cfg.repo, d, d.issues.map((i) => i.number));
+        await this.readDecisions(id, d);
         d.rosterAt = Date.now();
       }
       d.issues = await this.deps.github.openIssues(d.cfg.repo);

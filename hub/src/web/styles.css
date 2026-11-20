@@ -93,7 +93,7 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .who { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .who img { width: 26px; height: 26px; border-radius: 50%; }
 
-.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "map map" "tickets tickets" "suggestions roadmap" "stream stream"; }
+.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "decisions decisions" "map map" "tickets tickets" "suggestions roadmap" "stream stream"; }
 .banner { grid-area: banner; background: var(--warn-soft); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; }
 .accounts { grid-area: accounts; }
 .tickets { grid-area: tickets; }
@@ -103,6 +103,18 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .fires { border: 2px solid var(--bad); border-radius: 12px; padding: 12px 16px; background: color-mix(in srgb, var(--bad) 12%, var(--panel)); }
 .fires h2 { color: var(--bad); margin: 0 0 6px; }
 .suggestions { grid-area: suggestions; }
+.decisions { grid-area: decisions; }
+.dec-note { margin: 0 0 10px; }
+.dec-list { display: flex; flex-direction: column; gap: 10px; }
+.dec-list .dec { border: 1px solid var(--line); border-left: 3px solid var(--honey); border-radius: 10px; padding: 10px 14px; }
+.dec-list .dec.answered { border-left-color: var(--good); opacity: .8; }
+.dec-q { margin-bottom: 8px; overflow-wrap: anywhere; }
+.dec-q > div, .dec-q p { display: inline; margin: 0; }
+.dec-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dec-form input { flex: 1 1 220px; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.dec-done { margin: 0; }
+.dec-more { margin-top: 10px; }
+.dec .error { color: var(--bad); margin: 8px 0 0; }
 details.stream > summary { cursor: pointer; list-style: none; }
 details.stream > summary::-webkit-details-marker { display: none; }
 details.stream > summary h2 { display: inline; margin: 0; }
@@ -231,8 +243,8 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .ticket .num, .list .num { color: var(--honey); font-weight: 700; text-decoration: none; font-variant-numeric: tabular-nums; }
 .ticket .num:hover, .list .num:hover { text-decoration: underline; }
 .ticket .muted.small, .list .muted.small { font-weight: 550; }
-.panel .list:not(.tickets-list):not(.stream-list) > li { padding: 8px 0; border-top: 1px solid var(--line); line-height: 1.4; }
-.panel .list:not(.tickets-list):not(.stream-list) > li:first-child { border-top: 0; padding-top: 0; }
+.panel .list:not(.tickets-list):not(.stream-list):not(.dec-list) > li { padding: 8px 0; border-top: 1px solid var(--line); line-height: 1.4; }
+.panel .list:not(.tickets-list):not(.stream-list):not(.dec-list) > li:first-child { border-top: 0; padding-top: 0; }
 .lanes { display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; }
 @media (max-width: 1300px) { .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .lane { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
@@ -369,7 +381,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
 }
 
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "map" "suggestions" "tickets" "roadmap" "stream"; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "decisions" "map" "suggestions" "tickets" "roadmap" "stream"; }
   .lanes { grid-template-columns: minmax(0, 1fr); }
   .who span, .refresh span { display: none; }
   .refresh { padding: 7px; }

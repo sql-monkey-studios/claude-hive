@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelMessage } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
-import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster } from "../src/server/state.js";
+import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, parseHiveConf } from "../src/server/state.js";
 
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
@@ -131,3 +131,28 @@ describe("suggestions", () => {
   });
 });
 
+
+describe("owner decisions", () => {
+  it("reads OWNER and DECISIONS_ISSUE from hive.conf", () => {
+    expect(parseHiveConf('REPO="o/d"\nDECISIONS_ISSUE=1              # where decisions go\nOWNER="tkneeland"           # handle\n')).toEqual({ owner: "tkneeland", decisionsIssue: 1 });
+    expect(parseHiveConf("# OWNER=x\nDECISIONS_ISSUE=\n")).toEqual({ owner: null, decisionsIssue: null });
+  });
+  it("lists the unchecked items under Open, labelled by their bold lead", () => {
+    const body = [
+      "Decisions that need a human.",
+      "## Open",
+      "- [ ] **#182/#183 Hold Q:** pick one. Recommended: #182.",
+      "- [ ] **#154 H1** Server default port 24600?",
+      "- [x] **done one** already settled",
+      "",
+      "- [ ] Stash upgrades with no bold lead at all, and a long tail of words",
+      "## Decided",
+      "- [ ] **old** not open",
+    ].join("\n");
+    expect(openDecisions(body)).toEqual([
+      { key: "#182/#183 Hold Q", label: "#182/#183 Hold Q", text: "pick one. Recommended: #182." },
+      { key: "#154 H1", label: "#154 H1", text: "Server default port 24600?" },
+      { key: "Stash upgrades with no bold lead at all,", label: "Stash upgrades with no bold lead at all,", text: "Stash upgrades with no bold lead at all, and a long tail of words" },
+    ]);
+  });
+});

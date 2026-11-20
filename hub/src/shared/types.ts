@@ -75,6 +75,8 @@ export interface ProjectState {
   suggestions: Suggestion[];
   /** plain tickets an epic depends on (the tree's gates) */
   gates: Gate[];
+  /** the decisions issue's open items; null when hive.conf names no DECISIONS_ISSUE */
+  decisions: OwnerDecisions | null;
   /** button presses still on their way (queued or sent) and those finished in the last 10 minutes, oldest first */
   controls: Control[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
@@ -167,6 +169,24 @@ export interface AskContext {
   project: ProjectState | null;
   studio: StudioState;
   history: ChatMessage[];
+}
+
+/** one open item on a project's owner-decisions issue (the "## Open" checklist) */
+export interface OwnerDecision {
+  /** the item's bold label, or its first words: how an answer finds it again */
+  key: string;
+  label: string;
+  /** the rest of the line (markdown) */
+  text: string;
+  /** answered in the hub, waiting for the triagemaster to apply it and move it out of Open */
+  answered: { by: string; at: number; answer: string } | null;
+}
+export interface OwnerDecisions {
+  issue: number;
+  url: string;
+  /** OWNER from hive.conf: the only member who answers (team-memory.md, Authority) */
+  owner: string | null;
+  items: OwnerDecision[];
 }
 
 /** the hub's buttons (docs/hub/voice-protocol.md, "Controls"): each runs one allowlisted hive-control.sh verb on a member's machine */
