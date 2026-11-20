@@ -78,13 +78,13 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 - **The member order is the triagemaster queue.** Any member can reorder the members in the app. The triagemaster is
   the highest account that is in and viable: its machine checked in within the hour and it has 5-hour and weekly usage
   left. When the holder stops being viable the role passes down the list, so someone viable always holds it; with
-  nobody viable, the top account that is in keeps it. (Machine side: derelict#431.)
+  nobody viable, the top account that is in keeps it. (Machine side: #58.)
 - **Project priority stack.** The order projects get work in is a stack any member can reorder in the app (drag to
   reorder). Workers pick tickets by project rank first, then by p1/p2/p3.
 - **Both live in the `studio` repo** (`hive/accounts-active.conf`, `hive/projects.conf`), and the hub writes them by
   commit with its token. GitHub stays the source of truth, so the hive honours them with the hub down, and every change
   is announced in the shared stream ("Sam moved Pickfight to the top").
-- **The hive scripts change in derelict first** (it is upstream of the template), as a `needs-plan` epic, then get ported.
+- **claude-hive is the source of truth for the hive.** Hive script changes and hive epics live here, in the template, and reach the games through `install.sh`. A game never changes its hive scripts first (#59 brings all three games onto the template).
   Until that lands, the hub reads the union of the game repos' rosters.
 
 ### Controls
