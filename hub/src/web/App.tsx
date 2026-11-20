@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
+import type { Epic, AccountState, ChannelMessage, Control, ControlAction, Me, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -136,7 +136,7 @@ function Project({ id }: { id: string }) {
         <div className="cards">
           {state.accounts.length === 0 && <p className="muted">No account confs found in {state.repo}.</p>}
           {state.accounts.map((a) => (
-            <AccountCard key={a.handle} a={a} now={now} />
+            <AccountCard key={a.handle} a={a} now={now} project={state.id} projectName={state.name} controls={state.controls ?? []} />
           ))}
         </div>
       </section>
@@ -206,7 +206,7 @@ function Bar({ label, pct, reset }: { label: string; pct: number | null; reset: 
   );
 }
 
-function AccountCard({ a, now }: { a: AccountState; now: number }) {
+function AccountCard({ a, now, project, projectName, controls }: { a: AccountState; now: number; project: string; projectName: string; controls: Control[] }) {
   const u = a.usage;
   const stale = u?.at ? now - u.at >= 3600 : false;
   return (
@@ -239,12 +239,87 @@ function AccountCard({ a, now }: { a: AccountState; now: number }) {
       ) : (
         <p className="muted small">No usage beacon yet.</p>
       )}
+      <Controls a={a} project={project} projectName={projectName} controls={controls} />
       <div className="muted small">
         {a.lastSeen ? `Seen ${ago(now - a.lastSeen)}` : "Never heard from"}
         {u?.lastWindow && ` · last 5h window ${u.lastWindow.used}%${u.lastWindow.idleMinutes ? `, ${u.lastWindow.idleMinutes}m idle with work ready` : ""}`}
         {stale && u?.at && ` · usage ${ago(now - u.at)}`}
       </div>
     </article>
+  );
+}
+
+/** the account's buttons: AT/MT for everyone, the ticket-maker on the triagemaster. They run on that member's machine
+ * (hive-control.sh through the voice runner), at once or when it next comes online, and each press is announced in the chat. */
+function Controls({ a, project, projectName, controls }: { a: AccountState; project: string; projectName: string; controls: Control[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mine = controls.filter((c) => c.target.toLowerCase() === a.handle.toLowerCase());
+  const press = async (action: ControlAction, value: string, ask: string | null) => {
+    if (ask && !window.confirm(ask)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await postJson(`/api/projects/${encodeURIComponent(project)}/control`, { action, value, target: a.handle });
+    } catch (e) {
+      if (e instanceof LoginRequired) location.reload();
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const name = a.displayName;
+  const rows: { action: ControlAction; label: string; values: [string, string][]; beacon: string | null; ask: Record<string, string> }[] = [
+    {
+      action: "mode",
+      label: "Mode",
+      values: [["AT", "AT"], ["MT", "MT"]],
+      beacon: a.usage?.mode ?? null,
+      ask: { MT: `Put ${name} in MT mode on ${projectName}? Their session stops taking work on its own until someone switches it back to AT.` },
+    },
+  ];
+  if (a.role === "triagemaster")
+    rows.push({
+      action: "ticketmaker",
+      label: "Ticket-maker",
+      values: [["on", "On"], ["off", "Off"]],
+      beacon: a.usage?.ticketMaker ?? null,
+      ask: { off: `Turn the ticket-maker off on ${projectName}? The triagemaster stops writing its own tickets; reported bugs still get filed.` },
+    });
+  return (
+    <div className="ctl">
+      {rows.map((r) => {
+        const last = mine.filter((c) => c.action === r.action).at(-1);
+        const waiting = last && (last.status === "queued" || last.status === "sent") ? last : null;
+        const cur = last?.status === "done" ? last.value : r.beacon;
+        return (
+          <div className="ctl-row" key={r.action}>
+            <span className="ctl-label">{r.label}</span>
+            <div className="ctl-seg" role="group" aria-label={`${r.label} for ${name}`}>
+              {r.values.map(([v, text]) => (
+                <button
+                  key={v}
+                  className={cur === v ? "on" : waiting?.value === v ? "wait" : ""}
+                  aria-pressed={cur === v}
+                  disabled={busy || !!waiting}
+                  onClick={() => cur !== v && void press(r.action, v, r.ask[v] ?? null)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+            {waiting && (
+              <span className="muted small">
+                {waiting.status === "queued" ? `${waiting.value} waits for ${name}'s machine` : `sending ${waiting.value}…`}
+              </span>
+            )}
+            {last?.status === "failed" && <span className="ctl-err small">failed: {last.error}</span>}
+            {last?.status === "expired" && <span className="ctl-err small">dropped: machine stayed offline</span>}
+          </div>
+        );
+      })}
+      {error && <p className="ctl-err small">{error}</p>}
+    </div>
   );
 }
 

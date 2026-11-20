@@ -75,6 +75,8 @@ export interface ProjectState {
   suggestions: Suggestion[];
   /** plain tickets an epic depends on (the tree's gates) */
   gates: Gate[];
+  /** button presses still on their way (queued or sent) and those finished in the last 10 minutes, oldest first */
+  controls: Control[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
   epics: Epic[];
   sources: { github: SourceStatus; channel: SourceStatus };
@@ -167,15 +169,41 @@ export interface AskContext {
   history: ChatMessage[];
 }
 
+/** the hub's buttons (docs/hub/voice-protocol.md, "Controls"): each runs one allowlisted hive-control.sh verb on a member's machine */
+export type ControlAction = "ticketmaker" | "mode";
+export const CONTROL_VALUES: Record<ControlAction, readonly string[]> = { ticketmaker: ["on", "off"], mode: ["AT", "MT"] };
+export interface ControlState {
+  mode: "AT" | "MT";
+  ticketmaker: "on" | "off";
+}
+export interface Control {
+  id: string;
+  project: string;
+  /** the account whose machine runs it */
+  target: string;
+  action: ControlAction;
+  value: string;
+  /** who pressed the button */
+  by: string;
+  /** queued: the machine is offline; sent: waiting for its answer */
+  status: "queued" | "sent" | "done" | "failed" | "expired" | "replaced";
+  error: string | null;
+  /** epoch seconds */
+  created: number;
+  updated: number;
+}
+
 export type HostToHub =
   | { type: "hello"; handle: string; version: string }
+  | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
   | { type: "error"; id: string; error: string };
 
 export type HubToHost =
   | { type: "role"; active: boolean }
-  | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext };
+  | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext }
+  | { type: "control"; id: string; repo: string; action: ControlAction; value: string };
 
 export interface PullRequest {
   number: number;

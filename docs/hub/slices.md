@@ -38,8 +38,8 @@ it is the derelict epic.
 
 ## 4. Control listener and buttons
 
-A zero-token `hive-control.sh` (or similar) started by keepalive, taking signed commands from the hub over the private
-channel and running the matching script: ticket-maker on/off, AT/MT, pause or resume an account. Buttons in each tab, with
+A zero-token `hive-control.sh`, run by the voice runner for allowlisted commands from the hub over its authenticated socket,
+running the matching script: ticket-maker on/off and AT/MT (pausing an account is the roster switch from 3b). Buttons in each tab, with
 every press announced in the shared stream and queued when the machine is offline. Done when: flipping the ticket-maker
 from the app changes `$HIVE_STATE/ticketmaker` on the right machine and the stream shows who did it.
 

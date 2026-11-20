@@ -1,7 +1,7 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, EpicDetail, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
+import type { ChannelMessage, Control, EpicDetail, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
@@ -159,6 +159,14 @@ export class HubStore {
     return out;
   }
 
+  /** the project's control presses (control.ts), set once the controls exist */
+  controlsFor: (id: string) => Control[] = () => [];
+
+  /** tell a project's listeners its state changed (a control press moved) */
+  touch(id: string): void {
+    this.changed(id);
+  }
+
   state(id: string): ProjectState | null {
     const d = this.data.get(id);
     if (!d) return null;
@@ -182,6 +190,7 @@ export class HubStore {
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
       sources: { github: d.github, channel: d.channel },
+      controls: this.controlsFor(id),
     });
   }
 

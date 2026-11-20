@@ -28,6 +28,7 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 - `hive-ask.sh <account> "<question>" [timeout]`: asks another machine with a `[q<id>]` tag and waits for the matching ANSWER (rule 17).
 - `hive-msg-leakcheck.sh [dir]`: exit 1 when the channel topic or the Discord token is in tracked files, the staged diff or unpushed commits; `hive-ship.sh` runs it before every push.
 - `hive-voice.mjs`: the hub voice runner (docs/hub/voice-protocol.md). It needs `HUB_URL` and `HUB_VOICE_TOKEN` in `$HIVE_STATE/hub.conf` (never committed). `windows/hive-supervise.sh voice` keeps it alive on every OS, and `hive-join.sh` restarts that supervisor when its `voice-status.json` goes stale. Machines without a `hub.conf` run no runner.
+- `hive-control.sh state | ticketmaker on|off | mode AT|MT`: the hub's buttons. `hive-voice.mjs` runs it for a `control` frame, and anything outside that allowlist exits 2. It prints `{mode, ticketmaker}` and sends a fresh beacon. `hive-join.sh` records each project's checkout in `$HIVE_STATE/checkout`, so one runner can reach every project on the machine.
 - `hive-beacon.sh`: sends this account's `USAGE` beacon once (the only beacon; nothing goes to GitHub).
 - `hive-usage.sh [--no-beacon]`: refreshes the usage snapshot from Anthropic's usage endpoint for machines with no status line, then beacons.
 - `statusline.sh`: Claude Code statusLine command; saves the usage snapshot and sends the beacon every 15 min.

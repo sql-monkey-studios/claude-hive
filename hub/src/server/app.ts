@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { ChatMessage, ChatState, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { ChatMessage, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -45,6 +45,11 @@ export interface VoiceView {
   off(event: "message" | "delta" | "voice", fn: (...args: never[]) => void): unknown;
 }
 
+/** what the button route needs from control.ts */
+export interface ControlView {
+  request(by: string, project: string, action: unknown, value: unknown, target?: unknown): Control;
+}
+
 export const MAX_CHAT_CHARS = 8000;
 
 /** change-event id for studio state (same as store.STUDIO) */
@@ -55,6 +60,7 @@ export interface AppDeps {
   env: HubEnv;
   store: StoreView;
   voice: VoiceView;
+  controls?: ControlView;
   loginForCode?: typeof loginForCode;
 }
 
@@ -206,6 +212,17 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     try {
       await store.decide(c.get("login"), c.req.param("id"), n, verdict, reason);
       return c.body(null, 204);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** a button: {action: "ticketmaker"|"mode", value, target?}; runs on the target's machine now or when it comes online */
+  app.post("/api/projects/:id/control", async (c) => {
+    if (!deps.controls) return c.json({ error: "controls are off" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { action?: unknown; value?: unknown; target?: unknown } | null;
+    try {
+      return c.json(deps.controls.request(c.get("login"), c.req.param("id"), body?.action, body?.value, body?.target), 202);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }

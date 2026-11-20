@@ -86,6 +86,26 @@ describe("app", () => {
     expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny -", "sam pf 5 deny   not our game "]);
     calls.length = 0;
   });
+  it("takes a button press for the project, and refuses without controls", async () => {
+    const pressed: unknown[] = [];
+    const controls = {
+      request: (by: string, project: string, action: unknown, value: unknown, target?: unknown) => {
+        if (action !== "mode") throw Object.assign(new Error("not an allowed control"), { status: 400 });
+        pressed.push([by, project, action, value, target]);
+        return { id: "c1", project, target: String(target), action: "mode" as const, value: String(value), by, status: "queued" as const, error: null, created: 1, updated: 1 };
+      },
+    };
+    const withControls = createApp({ config, env, store, voice, controls });
+    const post = (a: typeof app, body: unknown) =>
+      a.request("/api/projects/pf/control", { method: "POST", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    expect((await withControls.request("/api/projects/pf/control", { method: "POST" })).status).toBe(401);
+    const r = await post(withControls, { action: "mode", value: "MT", target: "tk" });
+    expect(r.status).toBe(202);
+    expect(await r.json()).toMatchObject({ id: "c1", status: "queued" });
+    expect(pressed).toEqual([["sam", "pf", "mode", "MT", "tk"]]);
+    expect((await post(withControls, { action: "shell", value: "ls" })).status).toBe(400);
+    expect((await post(app, { action: "mode", value: "MT", target: "tk" })).status).toBe(404);
+  });
   it("serves an epic's ticket tree, studio included", async () => {
     expect((await app.request("/api/epics/pf/5")).status).toBe(401);
     expect(await (await app.request("/api/epics/pf/5", cookie("tk"))).json()).toMatchObject({ title: "E pf" });

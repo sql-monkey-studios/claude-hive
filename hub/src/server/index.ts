@@ -11,6 +11,7 @@ import { askContext } from "./chat.js";
 import { HubStore } from "./store.js";
 import { decisionNote, Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
+import { Controls } from "./control.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -25,7 +26,22 @@ const voice = new VoiceHub({
   context: (tab, replyId) => askContext(config, store, db.chat, tab, replyId),
   log: (line) => console.log(`hub: ${line}`),
   onDone: (reply, asker) => relay?.handleReply(reply, asker) ?? reply.text,
+  onHello: (handle) => controls.online(handle),
+  onControlResult: (handle, msg) => controls.result(handle, msg),
 });
+const controls = new Controls({
+  db: db.raw,
+  send: (handle, msg) => voice.sendTo(handle, msg),
+  post: (m) => voice.post(m),
+  revise: (id, text) => voice.revise(id, text),
+  project: (id) => {
+    const s = store.state(id);
+    return s ? { name: s.name, repo: s.repo, accounts: s.accounts } : null;
+  },
+  changed: (id) => store.touch(id),
+});
+store.controlsFor = (id) => controls.forProject(id);
+setInterval(() => controls.expire(), 10 * 60_000).unref();
 relay = new Relay({
   db: db.raw,
   projects: () => config.projects.map((p) => ({ id: p.id, name: p.name })),
@@ -42,7 +58,7 @@ store.onDecision((d) => {
   const sent = relay?.send({ project: d.project, to: "tm", text: note.ask }, msg, d.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: d.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
-const app = createApp({ config, env, store, voice });
+const app = createApp({ config, env, store, voice, controls });
 
 const web = "dist/web";
 if (existsSync(web)) {
