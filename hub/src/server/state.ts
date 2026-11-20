@@ -15,6 +15,10 @@ export interface StateInput {
   repo: string;
   now: number;
   accounts: Account[];
+  /** handle -> switched into the studio hive */
+  active?: Map<string, boolean>;
+  /** false when the instance has no studio repo: accounts then show active as null */
+  hasStudio?: boolean;
   issues: GhIssue[];
   /** channel messages from the last 24 h, oldest first */
   recent: ChannelMessage[];
@@ -97,6 +101,7 @@ export function deriveState(s: StateInput): ProjectState {
       role: a.handle === tm ? "triagemaster" : a.reserve ? "reserve" : "dev",
       lastSeen,
       online: lastSeen !== null && s.now - lastSeen <= HOUR,
+      active: s.hasStudio ? (s.active?.get(a.handle) ?? true) : null,
       usage: usageMsg ? parseUsage(usageMsg.text) : null,
     };
   });

@@ -1,4 +1,4 @@
-// GitHub reads for a project: open issues and PRs, and the account roster (tools/agents/accounts/*.conf).
+// GitHub access: open issues and PRs, account rosters, and reading/committing the studio repo's hive config files.
 import { handleFromConfName, parseConf } from "./parse.js";
 
 export interface GhLabel {
@@ -24,23 +24,58 @@ export interface Account {
 
 export type Fetch = typeof fetch;
 
+export class GitHubError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export class GitHub {
   constructor(
     private token: string,
     private fetchImpl: Fetch = fetch,
   ) {}
 
-  private async get(url: string, accept = "application/vnd.github+json"): Promise<Response> {
-    const res = await this.fetchImpl(url.startsWith("http") ? url : `https://api.github.com${url}`, {
+  private async call(url: string, init: { accept?: string; method?: string; body?: unknown } = {}): Promise<Response> {
+    return this.fetchImpl(url.startsWith("http") ? url : `https://api.github.com${url}`, {
+      method: init.method ?? "GET",
       headers: {
-        Accept: accept,
+        Accept: init.accept ?? "application/vnd.github+json",
         Authorization: `Bearer ${this.token}`,
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "hive-hub",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
       },
+      body: init.body ? JSON.stringify(init.body) : undefined,
     });
-    if (!res.ok) throw new Error(`GitHub ${res.status} for ${url.replace(/\?.*/, "")}`);
+  }
+
+  private async get(url: string, accept?: string): Promise<Response> {
+    const res = await this.call(url, { accept });
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${url.replace(/\?.*/, "")}`);
     return res;
+  }
+
+  /** a text file and its blob sha, or null when it does not exist */
+  async file(repo: string, path: string): Promise<{ text: string; sha: string } | null> {
+    const res = await this.call(`/repos/${repo}/contents/${path}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}/${path}`);
+    const j = (await res.json()) as { content: string; sha: string };
+    return { text: Buffer.from(j.content, "base64").toString("utf8"), sha: j.sha };
+  }
+
+  /** commits a text file; `sha` is the blob being replaced (null to create). A stale sha throws GitHubError 409. */
+  async putFile(repo: string, path: string, text: string, sha: string | null, message: string): Promise<string> {
+    const res = await this.call(`/repos/${repo}/contents/${path}`, {
+      method: "PUT",
+      body: { message, content: Buffer.from(text, "utf8").toString("base64"), ...(sha ? { sha } : {}) },
+    });
+    if (!res.ok) throw new GitHubError(res.status === 422 ? 409 : res.status, `GitHub ${res.status} writing ${repo}/${path}`);
+    return ((await res.json()) as { content: { sha: string } }).content.sha;
   }
 
   /** every open issue and PR (GitHub's issues endpoint returns both) */
@@ -55,10 +90,11 @@ export class GitHub {
     return out;
   }
 
-  async roster(repo: string): Promise<Account[]> {
-    const dir = (await (await this.get(`/repos/${repo}/contents/tools/agents/accounts`)).json()) as { name: string; path: string }[];
+  /** account confs in `dir` (game repos: tools/agents/accounts; the studio repo: accounts) */
+  async roster(repo: string, dir = "tools/agents/accounts"): Promise<Account[]> {
+    const files = (await (await this.get(`/repos/${repo}/contents/${dir}`)).json()) as { name: string; path: string }[];
     const accounts: Account[] = [];
-    for (const f of dir) {
+    for (const f of files) {
       const handle = handleFromConfName(f.name);
       if (!handle) continue;
       const conf = parseConf(await (await this.get(`/repos/${repo}/contents/${f.path}`, "application/vnd.github.raw+json")).text());

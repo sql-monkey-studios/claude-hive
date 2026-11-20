@@ -17,6 +17,8 @@ export interface HubConfig {
   /** what the hive is called, e.g. "the SQL Monkey" */
   hiveName: string;
   studioName: string;
+  /** the studio repo: the one roster (accounts/*.conf) plus hive/projects.conf and hive/accounts-active.conf */
+  studio?: { repo: string };
   projects: ProjectConfig[];
 }
 
@@ -45,6 +47,7 @@ export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): 
     if (!p.topicEnv) throw new Error(`${path}: project "${p.id}" needs topicEnv`);
     ids.add(p.id);
   }
+  if (c.studio && !/^[\w.-]+\/[\w.-]+$/.test(c.studio.repo)) throw new Error(`${path}: studio.repo must be owner/name`);
   return c;
 }
 

@@ -1,14 +1,43 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
-import type { ProjectState, SourceStatus } from "../shared/types.js";
+import { randomBytes } from "node:crypto";
+import type { ChannelMessage, ProjectState, SourceStatus, StudioState } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
-import type { Account, GhIssue, GitHub } from "./github.js";
+import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
+import { parseActive, parseStack, renderStack, setConfLines } from "./parse.js";
 import { deriveState } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
+/** db project key and change-event id for studio-wide state and hub actions */
+export const STUDIO = "_studio";
+const ACTIVE_PATH = "hive/accounts-active.conf";
+const STACK_PATH = "hive/projects.conf";
+const ACTIVE_HEADER = `# Accounts switched in (on) or out (off) of the studio hive. An account missing here is on.
+# Off: finish or release claims, start nothing new. Edited from the hub app.
+`;
+const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
+# Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
+`;
+
+interface StudioData {
+  accounts: Account[];
+  rosterAt: number;
+  active: Map<string, boolean>;
+  stack: string[];
+  source: SourceStatus;
+}
+
+export class StudioError extends Error {
+  constructor(
+    public status: 400 | 409 | 502,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 interface ProjectData {
   cfg: ProjectConfig;
@@ -37,6 +66,7 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
@@ -48,25 +78,73 @@ export class HubStore {
     return this.deps.config.projects.map(({ id, name, repo }) => ({ id, name, repo }));
   }
 
-  /** every handle with an account conf in any project: who may log in */
+  /** the one studio roster: the studio repo's accounts, or until it has any, the union of the game repos' rosters */
+  roster(): { accounts: Account[]; from: "studio" | "projects" } {
+    if (this.deps.config.studio && this.studio.accounts.length > 0) return { accounts: this.studio.accounts, from: "studio" };
+    const byHandle = new Map<string, Account>();
+    for (const d of this.data.values())
+      for (const a of d.accounts) {
+        const had = byHandle.get(a.handle);
+        if (!had || a.rank < had.rank) byHandle.set(a.handle, a);
+      }
+    return {
+      accounts: [...byHandle.values()].sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle)),
+      from: "projects",
+    };
+  }
+
+  /** who may log in: the studio roster plus anyone in a game repo's roster (during the move to one roster) */
   allowedHandles(): Set<string> {
     const s = new Set<string>();
+    for (const a of this.studio.accounts) s.add(a.handle.toLowerCase());
     for (const d of this.data.values()) for (const a of d.accounts) s.add(a.handle.toLowerCase());
     return s;
+  }
+
+  private isActive(handle: string): boolean | null {
+    return this.deps.config.studio ? (this.studio.active.get(handle) ?? true) : null;
+  }
+
+  studioState(): StudioState {
+    const { accounts, from } = this.roster();
+    const now = nowS();
+    return {
+      repo: this.deps.config.studio?.repo ?? null,
+      rosterFrom: from,
+      accounts: accounts.map((a) => ({ handle: a.handle, displayName: a.displayName, active: this.isActive(a.handle) ?? true })),
+      stack: this.stackRepos().map((repo) => {
+        const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
+        return { repo, projectId: p?.id ?? null, name: p?.name ?? repo.split("/")[1] };
+      }),
+      activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
+      source: this.studio.source,
+    };
+  }
+
+  /** the stack file's order, with configured projects it doesn't list appended in config order */
+  private stackRepos(): string[] {
+    const out = [...this.studio.stack];
+    for (const p of this.deps.config.projects)
+      if (!out.some((r) => r.toLowerCase() === p.repo.toLowerCase())) out.push(p.repo);
+    return out;
   }
 
   state(id: string): ProjectState | null {
     const d = this.data.get(id);
     if (!d) return null;
     const now = nowS();
+    const roster = this.roster().accounts;
+    const recent = [...this.deps.db.messagesSince(id, now - 24 * 3600), ...this.deps.db.messagesSince(STUDIO, now - 24 * 3600)];
     return deriveState({
       id,
       name: d.cfg.name,
       repo: d.cfg.repo,
       now,
-      accounts: d.accounts,
+      accounts: roster.length ? roster : d.accounts,
+      active: new Map(roster.map((a) => [a.handle, this.isActive(a.handle) ?? true])),
+      hasStudio: !!this.deps.config.studio,
       issues: d.issues,
-      recent: this.deps.db.messagesSince(id, now - 24 * 3600),
+      recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.deps.db.latestPerSenderType(id),
       sources: { github: d.github, channel: d.channel },
     });
@@ -79,6 +157,82 @@ export class HubStore {
 
   private changed(id: string) {
     this.events.emit(id);
+  }
+
+  private changedAll() {
+    this.events.emit(STUDIO);
+    for (const id of this.data.keys()) this.events.emit(id);
+  }
+
+  async refreshStudio(force = false): Promise<void> {
+    const repo = this.deps.config.studio?.repo;
+    if (!repo) {
+      this.studio.source = { ok: false, at: null, error: "no studio repo in hub.config.json" };
+      return;
+    }
+    const gh = this.deps.github;
+    try {
+      if (force || Date.now() - this.studio.rosterAt >= ROSTER_EVERY_MS) {
+        this.studio.accounts = await gh.roster(repo, "accounts").catch((e) => {
+          if (e instanceof GitHubError && e.status === 404) return [];
+          throw e;
+        });
+        this.studio.rosterAt = Date.now();
+      }
+      const [active, stack] = await Promise.all([gh.file(repo, ACTIVE_PATH), gh.file(repo, STACK_PATH)]);
+      this.studio.active = parseActive(active?.text ?? "");
+      this.studio.stack = parseStack(stack?.text ?? "");
+      this.studio.source = { ok: true, at: nowS(), error: null };
+    } catch (e) {
+      this.studio.source = { ...this.studio.source, ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    this.changedAll();
+  }
+
+  /** read-modify-commit a studio file, retrying once if someone committed in between */
+  private async commitStudio(path: string, header: string, edit: (text: string) => string, message: string) {
+    const repo = this.deps.config.studio?.repo;
+    if (!repo) throw new StudioError(400, "no studio repo in hub.config.json");
+    for (let attempt = 0; ; attempt++) {
+      const f = await this.deps.github.file(repo, path);
+      try {
+        await this.deps.github.putFile(repo, path, edit(f?.text ?? header), f?.sha ?? null, message);
+        return;
+      } catch (e) {
+        if (e instanceof GitHubError && e.status === 409 && attempt === 0) continue;
+        throw new StudioError(502, e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
+  private announce(login: string, text: string) {
+    const m: ChannelMessage = { id: `hub-${Date.now()}-${randomBytes(3).toString("hex")}`, time: nowS(), from: login, type: "INFO", text };
+    this.deps.db.addMessage(STUDIO, m);
+  }
+
+  /** switch an account into or out of the studio hive (any member may switch any account) */
+  async setActive(login: string, handle: string, on: boolean): Promise<void> {
+    const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
+    if (!a) throw new StudioError(400, `${handle} is not in the roster`);
+    const verb = on ? "switched in" : "switched out";
+    await this.commitStudio(ACTIVE_PATH, ACTIVE_HEADER, (t) => setConfLines(t, [[a.handle, on ? "on" : "off"]]), `hub: ${login} ${verb} ${a.handle}`);
+    this.studio.active.set(a.handle, on);
+    this.announce(login, on ? `switched ${a.handle} back into the hive` : `switched ${a.handle} out of the hive`);
+    this.changedAll();
+  }
+
+  /** set the project priority stack; `repos` must be the current stack in a new order */
+  async setStack(login: string, repos: string[]): Promise<void> {
+    const current = this.stackRepos();
+    const norm = (r: string[]) => r.map((x) => x.toLowerCase()).sort().join(" ");
+    if (repos.length !== current.length || norm(repos) !== norm(current))
+      throw new StudioError(409, "the project list changed; reload and try again");
+    const ordered = repos.map((r) => current.find((c) => c.toLowerCase() === r.toLowerCase())!);
+    await this.commitStudio(STACK_PATH, STACK_HEADER, (t) => renderStack(t, ordered), `hub: ${login} reordered the project stack`);
+    this.studio.stack = ordered;
+    const names = this.studioState().stack.map((s) => s.name);
+    this.announce(login, `set the project priority: ${names.join(" > ")}`);
+    this.changedAll();
   }
 
   async refreshGitHub(id: string, force = false): Promise<void> {
@@ -98,7 +252,8 @@ export class HubStore {
 
   /** first GitHub read for every project (so login works at once), then the pollers and channel streams */
   async start(): Promise<void> {
-    await Promise.all([...this.data.keys()].map((id) => this.refreshGitHub(id, true)));
+    await Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)]);
+    if (this.deps.config.studio) this.timers.push(setInterval(() => void this.refreshStudio(), ISSUES_EVERY_MS));
     for (const [id, d] of this.data) {
       this.timers.push(setInterval(() => void this.refreshGitHub(id), ISSUES_EVERY_MS));
       const topic = this.deps.topics[id];

@@ -134,9 +134,35 @@ h2 { font-size: 13px; font-weight: 650; letter-spacing: .04em; text-transform: u
 .t-claim, .t-tm { background: var(--honey-soft); color: var(--honey); }
 .t-answer { background: var(--good-soft); color: var(--good); }
 
+/* Studio tab */
+.grid.studio { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: none; }
+.grid.studio .banner { grid-column: 1 / -1; }
+.grid.studio > .panel:last-child { grid-column: 1 / -1; }
+.members, .stack { display: grid; gap: 8px; margin-top: 12px; }
+.member, .stack-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.member img { width: 28px; height: 28px; border-radius: 50%; }
+.member-name, .stack-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.slider { width: 38px; height: 22px; border-radius: 999px; background: var(--line); position: relative; transition: background .15s; }
+.slider::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--panel); transition: transform .15s; }
+.switch input:checked + .slider { background: var(--good); }
+.switch input:checked + .slider::after { transform: translateX(16px); }
+.switch input:focus-visible + .slider { outline: 2px solid var(--honey); outline-offset: 2px; }
+.switch input:disabled + .slider { opacity: .5; }
+.switch.busy .slider { opacity: .6; }
+.switch-label { font-size: 13px; color: var(--muted); width: 26px; }
+.stack-item[draggable="true"] { cursor: grab; }
+.rank { font-weight: 700; color: var(--honey); width: 18px; text-align: right; }
+.grip { color: var(--muted); letter-spacing: -2px; }
+.arrows { display: flex; gap: 4px; }
+.icon { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; width: 32px; height: 32px; cursor: pointer; font-size: 15px; }
+.icon:disabled { opacity: .35; cursor: default; }
+
 @media (max-width: 860px) {
   .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "fires" "tickets" "stream"; }
   .who span { display: none; }
   .top { gap: 10px; }
   .tabs { order: 3; flex-basis: 100%; }
+  .grid.studio { grid-template-columns: minmax(0, 1fr); }
 }

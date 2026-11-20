@@ -79,6 +79,43 @@ export function handleFromConfName(name: string): string | null {
   return h.startsWith("_") || h.startsWith("example-") ? null : h;
 }
 
+/** studio/hive/projects.conf: one owner/name per line, top first; # comments and blanks ignored, duplicates dropped */
+export function parseStack(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const v = raw.replace(/#.*$/, "").trim();
+    if (/^[\w.-]+\/[\w.-]+$/.test(v) && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+/** studio/hive/accounts-active.conf: handle=on|off lines; a handle not listed is on */
+export function parseActive(text: string): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const raw of text.split(/\r?\n/)) {
+    const m = /^\s*([\w.-]+)\s*=\s*(on|off)\b/.exec(raw.replace(/#.*$/, ""));
+    if (m) out.set(m[1], m[2] === "on");
+  }
+  return out;
+}
+
+/** rewrites `key` lines in a conf, keeping comments and other lines; appends keys not present */
+export function setConfLines(text: string, values: [string, string][]): string {
+  const lines = text.replace(/\n$/, "").split(/\r?\n/);
+  for (const [k, v] of values) {
+    const i = lines.findIndex((l) => !l.trim().startsWith("#") && l.includes("=") && l.split("=")[0].trim() === k);
+    if (i >= 0) lines[i] = `${k}=${v}`;
+    else lines.push(`${k}=${v}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+/** the stack file with its comment header kept and the repo lines replaced */
+export function renderStack(text: string, repos: string[]): string {
+  const header = text.split(/\r?\n/).filter((l) => l.trim().startsWith("#"));
+  return [...header, ...repos].join("\n") + "\n";
+}
+
 /** Issue numbers a PR says it works on: Closes|Fixes|Resolves|Refs #N (hive-triage-watch.sh's rule). */
 export function linkedIssues(text: string): number[] {
   const out = new Set<number>();
