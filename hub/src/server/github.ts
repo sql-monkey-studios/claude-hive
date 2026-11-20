@@ -15,6 +15,7 @@ export interface GhIssue {
   pull_request?: unknown;
   state?: "open" | "closed";
   sub_issues_summary?: { total: number; completed: number; percent_completed: number };
+  issue_dependencies_summary?: { blocked_by: number; total_blocked_by?: number };
 }
 
 export interface Account {
@@ -125,6 +126,30 @@ export class GitHub {
 
   async closeNotPlanned(repo: string, n: number): Promise<void> {
     await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { state: "closed", state_reason: "not_planned" });
+  }
+
+  /** one issue, or null when it does not exist */
+  async issue(repo: string, n: number): Promise<GhIssue | null> {
+    const res = await this.call(`/repos/${repo}/issues/${n}`);
+    if (res.status === 404 || res.status === 410) return null;
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n}`);
+    return (await res.json()) as GhIssue;
+  }
+
+  /** an issue's sub-issues (up to 100) */
+  async subIssues(repo: string, n: number): Promise<GhIssue[]> {
+    const res = await this.call(`/repos/${repo}/issues/${n}/sub_issues?per_page=100`);
+    if (res.status === 404 || res.status === 410) return [];
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n} sub-issues`);
+    return (await res.json()) as GhIssue[];
+  }
+
+  /** issue numbers GitHub's "blocked by" links say this issue waits on (same repo only) */
+  async blockedBy(repo: string, n: number): Promise<number[]> {
+    const res = await this.call(`/repos/${repo}/issues/${n}/dependencies/blocked_by?per_page=100`);
+    if (!res.ok) return [];
+    const list = (await res.json()) as (GhIssue & { repository_url?: string })[];
+    return list.filter((i) => !i.repository_url || i.repository_url.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`)).map((i) => i.number);
   }
 
   /** issues labelled epic, open and closed (up to 100) */
