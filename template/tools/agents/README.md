@@ -46,6 +46,7 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 - `hive-resume.sh`: the same restart for AT work that is not under the keepalive (an interactive terminal): when `hive_limit_stalled`, it starts one headless resume run and reports to the outbox. Run every 10 min via `launchd/hive-resume.plist.template`.
 - `hive-session-prompt.md`, `hive-reserve-prompt.md`: the background and reserve session prompt templates (`{{PLACEHOLDERS}}`).
 - `hive-notify.sh <TAG> "<text>"`: appends a tagged line to the outbox.
+- `hive-wake-pending.sh`: zero-token check for headless (`claude -p`) sessions; prints new TRIAGE wake text and new `@me` (or TM) lines from `msg-inbox.log` since the last call, exit 1 when nothing.
 - `hive-outbox-wait.sh`: main terminal; blocks until the outbox grows, prints the new lines, exits.
 - `hive-atlas.sh`: Atlas bookkeeping (`accept`, `closeout`).
 - `hive-dupe-check.sh "<keywords>"`: run before filing a ticket; exit 1 means something plausible already exists.
