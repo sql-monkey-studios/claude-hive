@@ -33,20 +33,18 @@ build_prompt() {
   printf '%s' "$p"
 }
 [ "${1:-}" = "--print-prompt" ] && { build_prompt; echo; exit 0; }
-# keepalive.pid marks "a keepalive runs" for control-panel mode. A second copy must not overwrite it (its exit would delete the
-# file under the first): it leaves a live other keepalive's file alone and only the owner removes it.
+# One keepalive per session, and keepalive.pid says so (control-panel mode reads it). Restarting the keepalive's screen
+# can orphan the old loop (its login/bash children reparent to launchd and keep running), and on 2026-11-17 four loops
+# were nudging the same session. A live keepalive's file is left alone (hive_keepalive_running also checks the pid is
+# really a keepalive, not a reused pid), and only the owner removes it. --nudge is a one-shot and never claims it.
 mkdir -p "$HIVE_STATE"; trap 'exit 0' INT TERM
-old=$(head -n 1 "$HIVE_STATE/keepalive.pid" 2>/dev/null | tr -d '\r'); old=${old%%[[:space:]]*}
-if [ -n "$old" ] && [ "$old" != "$$" ] && hive_keepalive_running; then :; else echo $$ > "$HIVE_STATE/keepalive.pid"; trap 'hive_pidunlock "$HIVE_STATE/keepalive.pid"' EXIT; fi
-
-# One keepalive per session. Restarting the keepalive's screen can orphan the old loop (its login/bash children
-# reparent to launchd and keep running), and on 2026-11-17 four loops were nudging the same session.
 LOCK=$HIVE_STATE/keepalive.pid
-if [ "${1:-}" != --print-prompt ] && [ "${1:-}" != --nudge ]; then
-  if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2>/dev/null && [ "$(cat "$LOCK")" != $$ ]; then
-    echo "$(date '+%F %T %Z') another keepalive is running (pid $(cat "$LOCK")); exiting"; exit 0
+if [ "${1:-}" != --nudge ]; then
+  old=$(head -n 1 "$LOCK" 2>/dev/null | tr -d '\r'); old=${old%%[[:space:]]*}
+  if [ -n "$old" ] && [ "$old" != "$$" ] && hive_keepalive_running; then
+    echo "$(date '+%F %T %Z') another keepalive is running (pid $old); exiting"; exit 0
   fi
-  echo $$ > "$LOCK"; trap '[ "$(cat "$LOCK" 2>/dev/null)" = $$ ] && rm -f "$LOCK"' EXIT
+  echo $$ > "$LOCK"; trap 'hive_pidunlock "$LOCK"' EXIT
 fi
 # A screen whose socket was removed (e.g. a temp-dir cleaner) lists as "Dead ???" while its claude still runs, and
 # every `screen -X` fails, so nudges go nowhere. SIGCHLD makes screen recreate its socket.

@@ -4,7 +4,11 @@
 # Installs claude-hive (AT mode) into a git repo. Idempotent; safe to re-run to pick up script updates.
 #   - tools/agents/        scripts, prompts, tests and service templates are refreshed from this template (they are
 #                          vendored); accounts/*.conf you created are never touched; missing example/shared confs are added
-#   - docs/agents/*.md     copied only when missing (your team owns them after install); a differing copy is kept
+#   - docs/agents/         hive.md, hive-debrief.md and discord.md are the hive's rules and are refreshed like the scripts;
+#                          team-memory.md is your team's (copied only when missing)
+#   - tools/agents/MANIFEST  the claude-hive version and a sha256 per hive-owned file; hive-drift.sh checks a repo against
+#                          it, and files in tools/agents that the template no longer has are removed (accounts/ excepted).
+#                          Hive files are never edited in a game: change claude-hive and re-run this.
 #   - hive.conf            written from the template only when missing; never overwritten
 #   - .claude/settings.json  the SessionStart hook (tools/agents/hive-join.sh) is merged in with jq when missing; your
 #                          other settings are kept. Without jq the JSON is printed for you to add.
@@ -53,12 +57,29 @@ for f in "$T"/tools/agents/accounts/*.conf; do
     case $b in example-*) cp -p "$f" "$TARGET/tools/agents/accounts/$b";; esac   # examples track the template
   else cp -p "$f" "$TARGET/tools/agents/accounts/$b"; echo "  added tools/agents/accounts/$b"; fi
 done
-# docs: only when missing
+# docs: the hive's rules track the template; the team's own docs only when missing
+HIVE_DOCS="hive.md hive-debrief.md discord.md"
 for f in "$T"/docs/agents/*.md; do
   b=$(basename "$f"); d=$TARGET/docs/agents/$b
   if [ ! -e "$d" ]; then cp "$f" "$d"; echo "  added docs/agents/$b"
-  elif ! cmp -s "$f" "$d"; then echo "  kept docs/agents/$b (differs from the template; yours wins)"; fi
+  elif cmp -s "$f" "$d"; then :
+  elif case " $HIVE_DOCS " in *" $b "*) true;; *) false;; esac; then cp "$f" "$d"; echo "  updated docs/agents/$b"
+  else echo "  kept docs/agents/$b (your team's; differs from the template)"; fi
 done
+# files the template no longer ships (renamed or retired scripts); accounts/ is the team's
+( cd "$TARGET" && find tools/agents -type f ! -path 'tools/agents/accounts/*' ! -name MANIFEST ! -name .DS_Store ) | while read -r f; do
+  [ -f "$T/$f" ] || { rm -f "$TARGET/$f"; echo "  removed $f (not in the template)"; }
+done
+find "$TARGET/tools/agents" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+# MANIFEST: what hive-drift.sh checks (sums ignore CRs, as hive-drift.sh does)
+hsum() { tr -d '\r' < "$1" | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+{
+  echo "# Installed by claude-hive's install.sh. Do not edit hive files in this repo: change claude-hive and re-install."
+  echo "# claude-hive $(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  ( cd "$TARGET" && { find tools/agents -type f ! -path 'tools/agents/accounts/*' ! -name MANIFEST ! -name .DS_Store; for b in $HIVE_DOCS; do [ -f "docs/agents/$b" ] && echo "docs/agents/$b"; done; } | sort ) |
+    while read -r f; do echo "$(hsum "$TARGET/$f") $f"; done
+} > "$TARGET/tools/agents/MANIFEST"
+echo "  wrote tools/agents/MANIFEST"
 for b in autotriage.md autotriage-debrief.md; do
   [ -e "$TARGET/docs/agents/$b" ] && note "docs/agents/$b is kept. The current rules are in docs/agents/$([ $b = autotriage.md ] && echo hive.md || echo hive-debrief.md): carry your team's edits over, then git rm the old file and fix links to it (CLAUDE.md)."
 done

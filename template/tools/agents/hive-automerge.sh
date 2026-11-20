@@ -4,6 +4,8 @@
 #   - PRs labelled conflict-risk, unless this account is the current triagemaster
 #   - review-blocked PRs (the reviewer found a confirmed correctness or spec issue; rule 12)
 #   - REQUIRE_REVIEW_PASS=1 (default): PRs without the review-passed marker (no merge before a reviewer pass; rule 12)
+#   - PRs that edit hive files (tools/agents/ outside accounts/, docs/agents/hive*.md, discord.md) without the
+#     hive-install label: hive changes are made in claude-hive and installed (install.sh), never edited in a game
 # Never moves a human's checkout: it fast-forwards and installs only when the checkout is already on MAIN_BRANCH.
 # PRIVATE=1: only PRs this account opened, never comments (a desktop notice instead), review-blocked is a local marker.
 # REQUIRE_CI=0: a PR with no checks counts as green.
@@ -15,6 +17,8 @@ MF=$(hive_merge_flag)
 # "PR conflicts" markers hold the PR head they were raised for: a new push re-arms the notice, and the marker goes once
 # the PR stops conflicting or is no longer open.
 STUCK_DIR=$HIVE_STATE/stuck; mkdir -p "$STUCK_DIR"
+# true when a PR edits hive-owned files and isn't an install (label hive-install)
+HIVE_EDIT_JQ='([.labels[].name] | index("hive-install")) == null and ([.files[].path | select((startswith("tools/agents/") and (startswith("tools/agents/accounts/") | not)) or test("^docs/agents/(hive|hive-debrief|discord)\\.md$"))] | length > 0)'
 while true; do
   for rp in $REPO_PATHS; do
     slug=$(hive_slug_of "$rp"); [ -n "$slug" ] || slug=$REPO; merged=0; sk=${slug//\//__}
@@ -41,6 +45,10 @@ while true; do
       hive_review_blocked "$slug" "$P" && continue   # rule 12: confirmed reviewer finding
       hive_review_passed "$slug" "$P" || continue    # rule 12: no merge before a reviewer pass
       if [ "$PRIVATE" != 1 ] && gh pr view "$P" --repo "$slug" --json labels --jq '.labels[].name' | grep -qx conflict-risk && ! hive_is_triagemaster; then continue; fi
+      if [ "$PRIVATE" != 1 ] && [ "$(gh pr view "$P" --repo "$slug" --json files,labels --jq "$HIVE_EDIT_JQ" 2>/dev/null)" = true ]; then
+        [ -e "$HIVE_STATE/held/$sk-$P" ] || { mkdir -p "$HIVE_STATE/held"; : > "$HIVE_STATE/held/$sk-$P"; echo "$(date '+%F %T') HELD $slug#$P edits hive files (make the change in claude-hive and re-install)"; }
+        continue
+      fi
       states=$(gh pr checks "$P" --repo "$slug" --json state --jq '.[].state' 2>/dev/null)
       if [ -z "$states" ]; then [ "${REQUIRE_CI:-1}" = 0 ] || continue
       else echo "$states" | grep -qv "SUCCESS\|SKIPPED\|NEUTRAL" && continue; fi
