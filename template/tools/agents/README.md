@@ -41,11 +41,12 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 - `hive-dev-idle-alert.sh <account> <minutes> "<what waits>" [--post]`: the DEV_IDLE message, with an opt-in ping.
 
 ## Session and outbox
-- `hive-keepalive.sh [--print-prompt]`: keeps the background AT session alive in `screen`; fills `hive-session-prompt.md` from config. A session parked on a usage limit is nudged to continue once it has been idle `STALL_MINUTES` (default 15; `hive_limit_stalled` in `hive-env.sh`).
+- `hive-keepalive.sh [--print-prompt|--nudge <text>]`: keeps the background AT session alive in `screen`; fills `hive-session-prompt.md` from config. A session parked on a usage limit is nudged to continue once it has been idle `STALL_MINUTES` (default 15; `hive_limit_stalled` in `hive-env.sh`). A session idle `IDLE_NUDGE_MINUTES` (default 30) with no limit and a worker target above 0 is nudged too, at most once per that interval (`hive_session_idle`). Nudges clear the input box, type the text and send Enter as its own keystroke (one text+CR write is a paste and never submits). `--nudge` sends one by hand.
 - `hive-watch-guard.sh`: Claude Code Stop hook, opt-in per machine for the session that runs AT. In AT mode it blocks the session from going idle while `hive-triage-watch.sh` isn't running, because the watcher exits on every event and must be relaunched. Add it under `hooks.Stop` in `.claude/settings.local.json` (never the shared settings: a control-panel terminal runs no watcher). Silent where `pgrep` is missing.
 - `hive-resume.sh`: the same restart for AT work that is not under the keepalive (an interactive terminal): when `hive_limit_stalled`, it starts one headless resume run and reports to the outbox. Run every 10 min via `launchd/hive-resume.plist.template`.
 - `hive-session-prompt.md`, `hive-reserve-prompt.md`: the background and reserve session prompt templates (`{{PLACEHOLDERS}}`).
 - `hive-notify.sh <TAG> "<text>"`: appends a tagged line to the outbox.
+- `hive-wake-pending.sh`: zero-token check for headless (`claude -p`) sessions; prints new TRIAGE wake text and new `@me` (or TM) lines from `msg-inbox.log` since the last call, exit 1 when nothing.
 - `hive-outbox-wait.sh`: main terminal; blocks until the outbox grows, prints the new lines, exits.
 - `hive-atlas.sh`: Atlas bookkeeping (`accept`, `closeout`).
 - `hive-dupe-check.sh "<keywords>"`: run before filing a ticket; exit 1 means something plausible already exists.
