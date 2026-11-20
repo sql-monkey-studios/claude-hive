@@ -1,14 +1,15 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Usage } from "../shared/types.js";
+import type { ChannelMessage, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
-import { deriveState, issueRef, progressOf, toEpics } from "./state.js";
+import { scrub } from "./scrub.js";
+import { deriveState, issueRef, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
@@ -34,9 +35,17 @@ interface StudioData {
   source: SourceStatus;
 }
 
+export interface Decision {
+  project: string;
+  login: string;
+  verdict: Verdict;
+  reason: string | null;
+  suggestion: Suggestion;
+}
+
 export class StudioError extends Error {
   constructor(
-    public status: 400 | 409 | 502,
+    public status: 400 | 404 | 409 | 502,
     message: string,
   ) {
     super(message);
@@ -219,6 +228,37 @@ export class HubStore {
     const server = (d.cfg.ntfyServer ?? "https://ntfy.sh").replace(/\/$/, "");
     const res = await (this.deps.fetchImpl ?? fetch)(`${server}/${encodeURIComponent(topic)}`, { method: "POST", body: `${HUB_SENDER} ${text}` });
     if (!res.ok) throw new Error(`the channel refused it (${res.status})`);
+  }
+
+  private decisionListeners: ((d: Decision) => void)[] = [];
+
+  onDecision(fn: (d: Decision) => void): void {
+    this.decisionListeners.push(fn);
+  }
+
+  /**
+   * A member's yes or no on a Discord suggestion. Approve: label it approved and say so on the ticket (the triagemaster
+   * then sets ready-for-agent, priority and assignee). Deny: close it as not planned, with the reason when one is given.
+   */
+  async decide(login: string, id: string, n: number, verdict: Verdict, reason: string | null): Promise<void> {
+    const d = this.data.get(id);
+    if (!d) throw new StudioError(404, `no project ${id}`);
+    const issue = d.issues.find((i) => i.number === n);
+    const s = issue ? suggestions([issue])[0] : undefined;
+    if (!issue || !s) throw new StudioError(404, `#${n} is not a suggestion waiting for a decision`);
+    const why = reason ? scrub(reason.trim()).text.slice(0, 500) : null;
+    const gh = this.deps.github;
+    if (verdict === "approve") {
+      await gh.addLabel(d.cfg.repo, n, "approved", "0e8a16", "Approved by a dev (hub or Discord ✅)");
+      await gh.comment(d.cfg.repo, n, `✅ Approved in the hive hub by ${login}.`);
+      issue.labels = [...issue.labels, { name: "approved" }];
+    } else {
+      await gh.comment(d.cfg.repo, n, `Declined in the hive hub by ${login}.${why ? `\n\nReason: ${why}` : ""}`);
+      await gh.closeNotPlanned(d.cfg.repo, n);
+      d.issues = d.issues.filter((i) => i.number !== n);
+    }
+    this.changed(id);
+    for (const fn of this.decisionListeners) fn({ project: id, login, verdict, reason: why, suggestion: s });
   }
 
   /** the project's current triagemaster handle, or null */

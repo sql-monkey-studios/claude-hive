@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelMessage } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
-import { claims, deriveState, progressOf, tickets, toEpics, triagemaster } from "../src/server/state.js";
+import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster } from "../src/server/state.js";
 
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
@@ -109,3 +109,25 @@ describe("epics", () => {
   });
 });
 });
+
+describe("suggestions", () => {
+  const issue = (number: number, labels: string[], body: string | null): GhIssue => ({
+    number, title: `T${number}`, html_url: `u${number}`, body, labels: labels.map((name) => ({ name })), assignees: [], user: null,
+  });
+  const discord = 'Owner: "Fishing rod hook & grapple hook should do more damage."\n\nSource: owner in #hive, 2026-11-15 (ET), Discord message: 1571555231433752707';
+
+  it("lists Discord reports waiting for a decision, with the poster and their words", () => {
+    const s = suggestions([
+      issue(3, ["needs-triage"], discord),
+      issue(2, ["needs-triage"], "Found it myself. No Discord here."),
+      issue(4, ["needs-triage", "approved"], discord),
+      issue(5, ["ready-for-agent"], discord),
+      issue(6, ["needs-triage"], "Players can fall through the floor on level 2\n\nSource: sam_p in #suggestions, 2026-11-18, Discord message: 12345678"),
+    ]);
+    expect(s.map((x) => [x.number, x.author, x.channel, x.quote, x.discordId])).toEqual([
+      [3, "owner", "hive", "Fishing rod hook & grapple hook should do more damage.", "1571555231433752707"],
+      [6, "sam_p", "suggestions", "Players can fall through the floor on level 2", "12345678"],
+    ]);
+  });
+});
+

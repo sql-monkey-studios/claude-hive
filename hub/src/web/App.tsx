@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Ticket } from "../shared/types";
+import type { Epic, AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
 import { Markdown } from "./Chat";
-import { LoginRequired, ago, clock, getJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
+import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
 
@@ -103,7 +103,23 @@ function Project({ id }: { id: string }) {
   if (!state) return <div className="center muted">Loading…</div>;
   return (
     <main className="grid">
+      <div className="alerts">
       <Sources state={state} connected={connected} now={now} />
+      {state.fires.length > 0 && (
+        <section className="fires" role="alert">
+          <h2>
+            🔥 {state.fires.length === 1 ? "1 fire" : `${state.fires.length} fires`} <span className="small">in the last 24h</span>
+          </h2>
+          <ul className="list">
+            {[...state.fires].reverse().map((f) => (
+              <li key={f.id} className="fire">
+                <span className="time">{clock(f.time)}</span> <b>{f.from}</b> {f.text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      </div>
       <section className="panel accounts">
         <h2>Accounts</h2>
         <div className="cards">
@@ -123,30 +139,24 @@ function Project({ id }: { id: string }) {
         </h2>
         <Tickets tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
       </section>
-      <section className="panel fires">
+      <section className="panel suggestions">
         <h2>
-          Fires <span className="muted small">last 24h</span>
+          Suggestions <span className="count">{state.suggestions.length}</span>
         </h2>
-        {state.fires.length === 0 ? (
-          <p className="calm">No fires.</p>
-        ) : (
-          <ul className="list">
-            {[...state.fires].reverse().map((f) => (
-              <li key={f.id} className="fire">
-                <span className="time">{clock(f.time)}</span> <b>{f.from}</b> {f.text}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section className="panel stream">
-        <h2>Channel</h2>
-        <Stream messages={state.stream} />
+        <Suggestions id={state.id} items={state.suggestions} />
       </section>
       <section className="panel roadmap">
-        <h2>Roadmap</h2>
+        <h2>Roadmap notes</h2>
         <RoadmapPanel state={state} />
       </section>
+      <details className="panel stream">
+        <summary>
+          <h2>
+            Hive log <span className="muted small">what the sessions said to each other, last 24h</span>
+          </h2>
+        </summary>
+        <Stream messages={state.stream} />
+      </details>
     </main>
   );
 }
@@ -346,6 +356,91 @@ function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
           </a>
         )}
       </div>
+    </li>
+  );
+}
+
+/** prefill the hive chat (opens and expands it) */
+export function compose(text: string) {
+  window.dispatchEvent(new CustomEvent("hub:compose", { detail: text }));
+}
+
+function Suggestions({ id, items }: { id: string; items: Suggestion[] }) {
+  if (items.length === 0) return <p className="calm">Nothing waiting. New Discord suggestions land here for a yes or no.</p>;
+  return (
+    <ul className="list sugg-list">
+      {items.map((s) => (
+        <SuggestionCard key={s.number} project={id} s={s} />
+      ))}
+    </ul>
+  );
+}
+
+function SuggestionCard({ project, s }: { project: string; s: Suggestion }) {
+  const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
+  const [denying, setDenying] = useState(false);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const decide = async (verdict: "approve" | "deny") => {
+    setBusy(verdict);
+    setError(null);
+    try {
+      await postJson(`/api/projects/${encodeURIComponent(project)}/suggestions/${s.number}/${verdict}`, verdict === "deny" ? { reason: reason.trim() || null } : {});
+    } catch (e) {
+      if (e instanceof LoginRequired) location.reload();
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  };
+  return (
+    <li className="sugg">
+      <blockquote className="sugg-quote">“{s.quote || s.title}”</blockquote>
+      <div className="sugg-meta">
+        <span className="sugg-who">{s.author ?? "someone"}</span>
+        {s.channel && <span className="muted small"> in #{s.channel}</span>}
+        <span className="muted small"> · </span>
+        <a href={s.url} target="_blank" rel="noreferrer" className="num">
+          #{s.number}
+        </a>{" "}
+        <span className="muted small">{s.title}</span>
+      </div>
+      {denying ? (
+        <form
+          className="sugg-deny"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void decide("deny");
+          }}
+        >
+          <input
+            autoFocus
+            value={reason}
+            maxLength={500}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Reason (optional, shared with the poster)"
+            aria-label={`Reason for declining #${s.number} (optional)`}
+          />
+          <button type="submit" className="btn deny" disabled={busy !== null}>
+            {busy === "deny" ? "Declining…" : "Decline"}
+          </button>
+          <button type="button" className="btn ghost" onClick={() => setDenying(false)} disabled={busy !== null}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <div className="sugg-actions">
+          <button className="btn approve" onClick={() => void decide("approve")} disabled={busy !== null}>
+            {busy === "approve" ? "Approving…" : "✓ Approve"}
+          </button>
+          <button className="btn deny" onClick={() => setDenying(true)} disabled={busy !== null}>
+            ✕ Deny
+          </button>
+          <button className="btn ghost" onClick={() => compose(`About ${project} #${s.number} (${s.title}): `)}>
+            Discuss
+          </button>
+        </div>
+      )}
+      {error && <p className="error small">{error}</p>}
     </li>
   );
 }

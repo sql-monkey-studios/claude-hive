@@ -1,7 +1,7 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
-import type { AccountState, ChannelMessage, Epic, IssueRef, ProjectProgress, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
+import type { AccountState, ChannelMessage, Epic, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { linkedIssues, parseTm, parseUsage } from "./parse.js";
 
@@ -112,6 +112,38 @@ export function issueRef(i: GhIssue): IssueRef {
   return { number: i.number, title: i.title, url: i.html_url, labels: i.labels.map((l) => l.name) };
 }
 
+const DISCORD_ID = /Discord message:\s*(\d{5,})/i;
+const SOURCE = /Source:\s*([^,\n]+?)\s+in\s+#([\w-]+)/i;
+const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
+
+/** open needs-triage issues filed from a Discord report and not yet approved in the hub */
+export function suggestions(issues: GhIssue[]): Suggestion[] {
+  return issues
+    .filter((i) => !i.pull_request && has(i, "needs-triage") && !has(i, "approved"))
+    .flatMap((i) => {
+      const body = i.body ?? "";
+      const id = DISCORD_ID.exec(body);
+      if (!id) return [];
+      const src = SOURCE.exec(body);
+      const firstPara = body
+        .split(/\n\s*\n/)
+        .map((p) => p.trim())
+        .find((p) => p && !DISCORD_ID.test(p) && !/^source:/i.test(p));
+      const quote = (QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+      return [{
+        number: i.number,
+        title: i.title,
+        url: i.html_url,
+        author: src?.[1]?.trim() ?? null,
+        channel: src?.[2] ?? null,
+        quote,
+        discordId: id[1],
+        labels: i.labels.map((l) => l.name),
+      }];
+    })
+    .sort((a, b) => a.number - b.number);
+}
+
 export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set()): Epic[] {
   return issues
     .map((i) => {
@@ -178,6 +210,7 @@ export function deriveState(s: StateInput): ProjectState {
       doc: s.roadmapDoc ?? null,
       issues: s.issues.filter((i) => !i.pull_request && has(i, "roadmap")).map(issueRef),
     },
+    suggestions: suggestions(s.issues),
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number))),
     sources: s.sources,
   };

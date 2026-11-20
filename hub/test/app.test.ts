@@ -28,6 +28,10 @@ const store: StoreView = {
   refreshAll: async () => {
     calls.push("refresh");
   },
+  decide: async (login, id, n, verdict, reason) => {
+    if (n === 404) throw Object.assign(new Error("not a suggestion"), { status: 404 });
+    calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}`);
+  },
 };
 const calls: string[] = [];
 const voice = new VoiceHub({
@@ -67,6 +71,18 @@ describe("app", () => {
     const r = await app.request("/api/refresh", { method: "POST", ...cookie("tk") });
     expect(r.status).toBe(204);
     expect(calls).toContain("refresh");
+    calls.length = 0;
+  });
+  it("records a decision on a suggestion, with an optional reason", async () => {
+    const post = (path: string, body?: unknown) =>
+      app.request(path, { method: "POST", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    expect((await app.request("/api/projects/pf/suggestions/3/approve", { method: "POST" })).status).toBe(401);
+    expect((await post("/api/projects/pf/suggestions/3/approve")).status).toBe(204);
+    expect((await post("/api/projects/pf/suggestions/4/deny", {})).status).toBe(204);
+    expect((await post("/api/projects/pf/suggestions/5/deny", { reason: "  not our game " })).status).toBe(204);
+    expect((await post("/api/projects/pf/suggestions/5/maybe")).status).toBe(404);
+    expect((await post("/api/projects/pf/suggestions/404/approve")).status).toBe(404);
+    expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny -", "sam pf 5 deny   not our game "]);
     calls.length = 0;
   });
   it("drops a valid cookie once its handle leaves the roster", async () => {

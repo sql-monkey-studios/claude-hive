@@ -70,7 +70,7 @@ export class Relay {
     return [visible, ...notes].filter(Boolean).join("\n\n");
   }
 
-  private send(r: RelayRequest, reply: ChatMessage, asker: string): string {
+  send(r: RelayRequest, reply: ChatMessage, asker: string): string {
     const project = this.deps.projects().find((p) => p.id.toLowerCase() === r.project.toLowerCase());
     if (!project) return `_Couldn't relay: there is no project "${r.project}"._`;
     const roster = this.deps.handles();
@@ -113,4 +113,35 @@ export class Relay {
       tab: project, status: "done", replyTo: row.replyId, host: m.from, redacted: s.redacted,
     });
   }
+}
+
+export interface DecisionNote {
+  /** what the chat shows */
+  chat: string;
+  /** what goes to the triagemaster's session (relay-capped) */
+  ask: string;
+}
+
+/** the chat line and the triagemaster hand-off for a hub decision on a Discord suggestion */
+export function decisionNote(d: {
+  login: string;
+  verdict: "approve" | "deny";
+  reason: string | null;
+  projectName: string;
+  suggestion: { number: number; title: string; url: string; author: string | null };
+}): DecisionNote {
+  const s = d.suggestion;
+  const who = s.author ? ` from ${s.author}` : "";
+  if (d.verdict === "approve") {
+    return {
+      chat: `✅ **${d.login} approved** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}`,
+      ask: `#${s.number} approved in the hub: set ready-for-agent, priority and assignee, then reply to the Discord poster.`,
+    };
+  }
+  return {
+    chat: `🚫 **${d.login} declined** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}${d.reason ? `\n\nReason: ${d.reason}` : ""}`,
+    ask: d.reason
+      ? `#${s.number} declined in the hub and closed. Reply kindly to the Discord poster with the reason on the ticket.`
+      : `#${s.number} declined in the hub and closed. Reply kindly to the Discord poster: not planned for now.`,
+  };
 }

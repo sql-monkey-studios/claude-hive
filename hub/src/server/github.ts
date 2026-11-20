@@ -103,6 +103,30 @@ export class GitHub {
   }
 
   /** every open issue and PR (GitHub's issues endpoint returns both) */
+  private async write(url: string, method: string, body: unknown): Promise<Response> {
+    const res = await this.call(url, { method, body });
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${method} ${url}`);
+    return res;
+  }
+
+  async comment(repo: string, n: number, body: string): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}/comments`, "POST", { body });
+  }
+
+  /** adds a label, creating it in the repo first when it does not exist */
+  async addLabel(repo: string, n: number, name: string, color = "0e8a16", description = ""): Promise<void> {
+    const res = await this.call(`/repos/${repo}/issues/${n}/labels`, { method: "POST", body: { labels: [name] } });
+    if (res.ok) return;
+    if (res.status !== 404 && res.status !== 422) throw new GitHubError(res.status, `GitHub ${res.status} labelling ${repo}#${n}`);
+    const made = await this.call(`/repos/${repo}/labels`, { method: "POST", body: { name, color, description } });
+    if (!made.ok && made.status !== 422) throw new GitHubError(made.status, `GitHub ${made.status} creating label ${name}`);
+    await this.write(`/repos/${repo}/issues/${n}/labels`, "POST", { labels: [name] });
+  }
+
+  async closeNotPlanned(repo: string, n: number): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { state: "closed", state_reason: "not_planned" });
+  }
+
   /** issues labelled epic, open and closed (up to 100) */
   async epics(repo: string): Promise<GhIssue[]> {
     const res = await this.call(`/repos/${repo}/issues?state=all&labels=epic&per_page=100`);
