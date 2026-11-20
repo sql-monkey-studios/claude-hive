@@ -66,7 +66,12 @@ grep -q -- '--author @me' "$GH_LOG" && ok "automerge only lists own PRs" || bad 
 # ship from a worktree
 git -C "$W/app" worktree add -q -b at/feat-02 "$W/.claude/worktrees/feat-02/app" main
 ( cd "$W/.claude/worktrees/feat-02/app" && echo y > g && git add g && git -c user.email=t@t -c user.name=t commit -qm feat )
+printf '%s\n' 'PRE_PUSH_CMD="echo pre > pre.txt"' 'POST_PR_CMD="echo \$HIVE_PR > ver.txt"' >> "$W/hive.conf"
 bash "$A/hive-ship.sh" feat/02 "Feature two" "Adds feature two." app >/dev/null 2>&1
+WT="$W/.claude/worktrees/feat-02/app"; wlog=$(git -C "$WT" log --format=%s)
+echo "$wlog" | grep -q 'PRE_PUSH_CMD' && [ -f "$WT/pre.txt" ] && ok "PRE_PUSH_CMD runs and its change is committed" || bad "PRE_PUSH_CMD ($wlog)"
+[ "$(cat "$WT/ver.txt" 2>/dev/null)" = 7 ] && echo "$wlog" | grep -q 'post-PR hook for #7' && [ -z "$(git -C "$WT" status --porcelain)" ] && ok "POST_PR_CMD gets the PR number; its change is committed" || bad "POST_PR_CMD ($(cat "$WT/ver.txt" 2>/dev/null))"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$X/app.git" rev-parse at/feat-02 2>/dev/null)" ] && ok "POST_PR_CMD commit is pushed" || bad "POST_PR_CMD commit not pushed"
 [ -f "$GH_LOG.body" ] && ! grep -qiE 'resource usage|closes #|autotriage|AT mode|usage' "$GH_LOG.body" && ok "PR body is plain" || bad "PR body ($(cat "$GH_LOG.body" 2>/dev/null))"
 # the hive layer stays invisible: no channel, beacon, Discord, failover or reserve side effects
 mkdir -p "$HOME/.claude/hive/ws/tester"; echo "HIVE_MSG_TOPIC=hive-x" > "$HOME/.claude/hive/ws/tester/msg.conf"
