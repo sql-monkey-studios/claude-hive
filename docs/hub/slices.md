@@ -29,6 +29,13 @@ answer in a few seconds, and closing the host's laptop moves the voice to anothe
 The hub config lists every project. A tab per game plus the Studio tab, and one chat panel across them. Done when: every
 SQL Monkey Studios game appears with its own dashboard, and the voice resolves "this game" from the open tab.
 
+## 3b. One roster, opt-out toggle and priority stack
+
+The hub reads the studio roster from the `studio` repo (falling back to the union of the game repos' rosters), shows an
+on/off toggle per account and a reorderable project stack, and commits changes to `studio/hive/`. Done when: switching an
+account off or reordering the stack in the app lands as a commit in `studio` and shows in the stream. The scripts honouring
+it is the derelict epic.
+
 ## 4. Control listener and buttons
 
 A zero-token `hive-control.sh` (or similar) started by keepalive, taking signed commands from the hub over the private

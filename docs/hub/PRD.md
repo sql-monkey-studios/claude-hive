@@ -40,7 +40,7 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 - **A hosted hub**: one small always-on server per hive instance (Fly.io, about $5/month, owned by the instance owner),
   serving the web app and holding the shared stream. TypeScript end to end: a Node or Bun server, SQLite, a React front
   end that works on phone screens from the start.
-- **Login with GitHub.** Allowed if your handle has an `accounts/<handle>.conf` in at least one of the instance's repos.
+- **Login with GitHub.** Allowed if your handle has an `accounts/<handle>.conf` in the studio roster (see One studio hive).
 - **GitHub stays the source of truth.** Tickets stay issues, digest answers are written back to the decisions issue, the
   outbox stays a file. With the hub down the hive keeps working and the terminal plus `hive.sh status` stay valid.
 - **The hub's secrets**: a fine-grained GitHub token scoped to the instance's repos (read, plus issue comments so the voice
@@ -64,6 +64,24 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 - It always knows **which tab the speaker has open**, so "the save bug" means the save bug in that game.
 - **When no machine can host it** (every laptop asleep), the dashboard still works because the hub reads GitHub and ntfy
   itself; chat says the hive is asleep and queues the message for the next voice host, which answers it first.
+
+### One studio hive (decided 2026-11-20)
+
+- **One roster for the whole studio**, in the private `studio` repo as `accounts/<handle>.conf`. The game repos stop
+  holding their own account confs. The hub and every machine read this one list.
+- **Any account works on any project.** Each account runs one hive session with checkouts of every game repo, and takes
+  the next ticket across projects. The pace governor stays per account, because limits belong to the subscription.
+- **One triagemaster, one private channel and one succession order** for the studio, not one per game.
+- **Opt out and back in.** Any member can switch an account off (to focus on something else) and back on later, with one
+  toggle in the app. It's shared state: everyone sees who's in and who's out. A switched-off account finishes or hands
+  back its claims and starts nothing new.
+- **Project priority stack.** The order projects get work in is a stack any member can reorder in the app (drag to
+  reorder). Workers pick tickets by project rank first, then by p1/p2/p3.
+- **Both live in the `studio` repo** (`hive/accounts-active.conf`, `hive/projects.conf`), and the hub writes them by
+  commit with its token. GitHub stays the source of truth, so the hive honours them with the hub down, and every change
+  is announced in the shared stream ("Sam moved Pickfight to the top").
+- **The hive scripts change in derelict first** (it is upstream of the template), as a `needs-plan` epic, then get ported.
+  Until that lands, the hub reads the union of the game repos' rosters.
 
 ### Controls
 
