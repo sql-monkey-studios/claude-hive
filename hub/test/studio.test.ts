@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
-import { parseActive, parseStack, renderActive, renderStack, setConfLines } from "../src/server/parse.js";
+import { parseActive, parseLimits, parseStack, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
 import { HubStore } from "../src/server/store.js";
 
 describe("studio file parsers", () => {
@@ -19,6 +19,22 @@ describe("studio file parsers", () => {
     const text = "# head\n# sam=on (example)\nsam=on\ntk=on\n";
     expect(setConfLines(text, [["sam", "off"]])).toBe("# head\n# sam=on (example)\nsam=off\ntk=on\n");
     expect(setConfLines(text, [["agage-JG", "off"]])).toBe(`${text}agage-JG=off\n`);
+  });
+  it("reads ticket limits per handle; keys optional, bad values ignored", () => {
+    const m = parseLimits("# head five_h=1\nTK five_h=90 weekly=70\nsam weekly=50 # note\nbo five_h=0 weekly=101 five_h=x\nTK five_h=5\n");
+    expect([...m.entries()]).toEqual([
+      ["tk", { fiveHour: 90, weekly: 70 }],
+      ["sam", { fiveHour: null, weekly: 50 }],
+      ["bo", { fiveHour: null, weekly: null }],
+    ]);
+  });
+  it("sets one handle's limits, keeping other lines and comments; a cleared value drops its key, an empty line goes", () => {
+    const text = "# head\n# tk five_h=1 (example)\ntk five_h=90 weekly=70\nsam weekly=50\n";
+    expect(setLimitsLine(text, "TK", { fiveHour: 80, weekly: null })).toBe("# head\n# tk five_h=1 (example)\ntk five_h=80\nsam weekly=50\n");
+    expect(setLimitsLine(text, "sam", { fiveHour: null, weekly: null })).toBe("# head\n# tk five_h=1 (example)\ntk five_h=90 weekly=70\n");
+    expect(setLimitsLine(text, "bo", { fiveHour: 95, weekly: 60 })).toBe(`${text}bo five_h=95 weekly=60\n`);
+    expect(setLimitsLine(text, "bo", { fiveHour: null, weekly: null })).toBe(text);
+    expect(setLimitsLine("tk five_h=90 extra=1\n", "tk", { fiveHour: null, weekly: 40 })).toBe("tk weekly=40 extra=1\n");
   });
   it("keeps the stack header and replaces the repo lines", () => {
     expect(renderStack("# a\n# b\no/x\no/y\n", ["o/y", "o/x"])).toBe("# a\n# b\no/y\no/x\n");
@@ -124,6 +140,39 @@ describe("studio hive state", () => {
     await store.setActive("tk", "austin", false);
     expect(store.state("pickfight")!.triagemaster).toBe("tk");
     await expect(store.setOrder("sam", ["tk", "sam"])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("reads ticket limits per account and lets each member set only their own (the owner also sets reserves)", async () => {
+    const reserve = { ...acct("res", 3), reserve: true };
+    const { store, files, commits } = await makeStore(
+      { "hive/account-limits.conf": "# keep me\nsam five_h=90 weekly=70\n" },
+      [acct("tkneeland", 1), acct("sam", 2), reserve],
+    );
+    const limits = () => Object.fromEntries(store.studioState().accounts.map((a) => [a.handle, a.limits]));
+    expect(limits()).toEqual({ tkneeland: { fiveHour: null, weekly: null }, sam: { fiveHour: 90, weekly: 70 }, res: { fiveHour: null, weekly: null } });
+    expect(store.studioState().accounts.find((a) => a.handle === "res")!.reserve).toBe(true);
+
+    await store.setLimits("Sam", "SAM", { fiveHour: null, weekly: 60 });
+    expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam weekly=60\n");
+    expect(commits.at(-1)).toBe("hub: Sam set sam ticket limits 5h=default weekly=60");
+    expect(store.studioState().activity.at(-1)!.text).toBe("set sam's ticket limits: 5h=default weekly=60");
+    expect(limits().sam).toEqual({ fiveHour: null, weekly: 60 });
+
+    await store.setLimits("tkneeland", "res", { fiveHour: 95, weekly: null });
+    expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam weekly=60\nres five_h=95\n");
+    expect(commits.at(-1)).toBe("hub: tkneeland set res ticket limits 5h=95 weekly=default");
+
+    await expect(store.setLimits("sam", "tkneeland", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setLimits("sam", "res", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setLimits("sam", "nobody", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 400 });
+    expect(commits).toHaveLength(2);
+  });
+
+  it("creates the limits file with its header", async () => {
+    const { store, files } = await makeStore({});
+    await store.setLimits("tk", "tk", { fiveHour: 90, weekly: 70 });
+    expect(files["hive/account-limits.conf"]).toMatch(/^# Per-account ticket limits for the studio hive\. Edited from the hub app\.\n#.*\n#.*\ntk five_h=90 weekly=70\n$/);
   });
 
   it("reorders the stack, creating the file if missing, and refuses a stale list", async () => {

@@ -28,6 +28,10 @@ const store: StoreView = {
   setStack: async (login, repos) => {
     calls.push(`${login} ${repos.join(",")}`);
   },
+  setLimits: async (login, handle, limits) => {
+    if (handle !== login) throw Object.assign(new Error("not yours"), { status: 403 });
+    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}`);
+  },
   refreshAll: async () => {
     calls.push("refresh");
   },
@@ -161,6 +165,20 @@ describe("app", () => {
     expect((await put("/api/studio/stack", { repos: [1] })).status).toBe(400);
     expect((await put("/api/studio/accounts/nobody", { active: true })).status).toBe(400);
     expect((await app.request("/api/studio/stack", { method: "PUT", body: "{}" })).status).toBe(401);
+  });
+
+  it("sets ticket limits: integers 1-100 or null, and the store's 403 passes through", async () => {
+    const put = (path: string, body: unknown) =>
+      app.request(path, { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    calls.length = 0;
+    expect((await put("/api/studio/accounts/sam/limits", { fiveHour: 90, weekly: null })).status).toBe(200);
+    expect((await put("/api/studio/accounts/sam/limits", { fiveHour: 1, weekly: 100 })).status).toBe(200);
+    expect(calls).toEqual(["sam limits sam 90 null", "sam limits sam 1 100"]);
+    for (const bad of [{ fiveHour: 0, weekly: null }, { fiveHour: 101, weekly: null }, { fiveHour: 50.5, weekly: null }, { fiveHour: "50", weekly: null }, { fiveHour: 50 }, null])
+      expect((await put("/api/studio/accounts/sam/limits", bad)).status).toBe(400);
+    expect((await put("/api/studio/accounts/tk/limits", { fiveHour: 90, weekly: 70 })).status).toBe(403);
+    expect(calls).toHaveLength(2);
+    expect((await app.request("/api/studio/accounts/sam/limits", { method: "PUT", body: "{}" })).status).toBe(401);
   });
 
   describe("chat", () => {

@@ -102,13 +102,30 @@ export interface Me {
   studioName: string;
 }
 
+/** an account's ticket limits (studio/hive/account-limits.conf); null = the game's account conf decides */
+export interface AccountLimits {
+  /** stop taking tickets at this % of the 5-hour window used (FIVE_H_STOP_USED) */
+  fiveHour: number | null;
+  /** stop at this % of the weekly budget used (MIN_WEEKLY_REMAINING_FOR_TICKETS = 100 - weekly); ignored in the last 24h before the weekly reset */
+  weekly: number | null;
+}
+
+/** The studio owner. The hub config has no owner field, so it is fixed here: the owner may also edit reserve accounts' limits. */
+export const STUDIO_OWNER = "tkneeland";
+
+/** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */
+export function mayEditLimits(login: string, account: { handle: string; reserve: boolean }): boolean {
+  const l = login.toLowerCase();
+  return l === account.handle.toLowerCase() || (account.reserve && l === STUDIO_OWNER);
+}
+
 /** the studio hive's shared config, from the studio repo */
 export interface StudioState {
   /** owner/name of the studio repo, null when the hub config names none */
   repo: string | null;
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
-  accounts: { handle: string; displayName: string; active: boolean }[];
+  accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */
   triagemasters: { projectId: string; name: string; handle: string | null }[];
   /** project priority stack, top first */

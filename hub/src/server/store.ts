@@ -1,12 +1,13 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, Control, EpicDetail, OwnerDecisions, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
+import type { AccountLimits, ChannelMessage, Control, EpicDetail, OwnerDecisions, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { parseActive, parseStack, parseUsage, renderActive, renderStack, setConfLines } from "./parse.js";
+import { mayEditLimits } from "../shared/types.js";
+import { parseActive, parseLimits, parseStack, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
@@ -21,6 +22,11 @@ const ACTIVE_HEADER = `# Accounts switched in (on) or out (off) of the studio hi
 # In: works on its own. Off: finishes or releases its claims, starts nothing new, and gets no work.
 # Line order is the triagemaster queue: the highest account that is in holds the role. Edited from the hub app.
 `;
+const LIMITS_PATH = "hive/account-limits.conf";
+const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited from the hub app.
+# five_h: stop taking tickets at this % of the 5-hour window used. weekly: stop at this % of the weekly budget used
+# (ignored in the last 24h before the account's weekly reset). A missing key or account uses the game's account conf.
+`;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
 `;
@@ -29,6 +35,8 @@ interface StudioData {
   accounts: Account[];
   rosterAt: number;
   active: Map<string, boolean>;
+  /** keyed by lowercased handle */
+  limits: Map<string, AccountLimits>;
   stack: string[];
   issues: IssueRef[];
   docs: { path: string; url: string }[];
@@ -99,7 +107,7 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
@@ -157,7 +165,13 @@ export class HubStore {
     return {
       repo: this.deps.config.studio?.repo ?? null,
       rosterFrom: from,
-      accounts: accounts.map((a) => ({ handle: a.handle, displayName: a.displayName, active: this.isActive(a.handle) ?? true })),
+      accounts: accounts.map((a) => ({
+        handle: a.handle,
+        displayName: a.displayName,
+        active: this.isActive(a.handle) ?? true,
+        reserve: a.reserve,
+        limits: this.studio.limits.get(a.handle.toLowerCase()) ?? { fiveHour: null, weekly: null },
+      })),
       triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
         const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
@@ -452,8 +466,9 @@ export class HubStore {
         this.studio.rosterAt = Date.now();
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
-      const [active, stack] = await Promise.all([gh.file(repo, ACTIVE_PATH), gh.file(repo, STACK_PATH)]);
+      const [active, stack, limits] = await Promise.all([gh.file(repo, ACTIVE_PATH), gh.file(repo, STACK_PATH), gh.file(repo, LIMITS_PATH)]);
       this.studio.active = parseActive(active?.text ?? "");
+      this.studio.limits = parseLimits(limits?.text ?? "");
       this.studio.stack = parseStack(stack?.text ?? "");
       this.studio.source = { ok: true, at: nowS(), error: null };
     } catch (e) {
@@ -491,6 +506,19 @@ export class HubStore {
     await this.commitStudio(ACTIVE_PATH, ACTIVE_HEADER, (t) => setConfLines(t, [[a.handle, on ? "on" : "off"]]), `hub: ${login} ${verb} ${a.handle}`);
     this.studio.active.set(a.handle, on);
     this.announce(login, on ? `switched ${a.handle} back into the hive` : `switched ${a.handle} out of the hive`);
+    this.changedAll();
+  }
+
+  /** set an account's ticket limits (null = the game's account conf); only its own login, or the owner for a reserve account */
+  async setLimits(login: string, handle: string, limits: AccountLimits): Promise<void> {
+    const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
+    if (!a) throw new StudioError(400, `${handle} is not in the roster`);
+    if (!mayEditLimits(login, a)) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
+    const v = (n: number | null) => (n === null ? "default" : String(n));
+    const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)}`;
+    await this.commitStudio(LIMITS_PATH, LIMITS_HEADER, (t) => setLimitsLine(t, a.handle, limits), `hub: ${login} set ${a.handle} ticket limits ${summary}`);
+    this.studio.limits.set(a.handle.toLowerCase(), { ...limits });
+    this.announce(login, `set ${a.handle}'s ticket limits: ${summary}`);
     this.changedAll();
   }
 

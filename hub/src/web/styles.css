@@ -275,6 +275,13 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .members, .stack { display: grid; gap: 8px; margin-top: 12px; }
 .member, .stack-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
 .member img { width: 28px; height: 28px; border-radius: 50%; }
+.member { flex-wrap: wrap; }
+.limits { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-left: 66px; }
+.limits label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.limits input { width: 9.5em; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.limits .btn { padding: 4px 12px; }
+.limits-hint { flex-basis: 100%; }
+@media (max-width: 600px) { .limits { padding-left: 0; } }
 .member.out .member-name, .member.out img { opacity: .55; }
 .tm-chip { margin-left: 6px; font-size: 11px; vertical-align: 1px; }
 .member[draggable="true"] { cursor: grab; }

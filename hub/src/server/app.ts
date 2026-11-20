@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { ChatMessage, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { AccountLimits, ChatMessage, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -13,6 +13,7 @@ import {
   signSession,
   verifySession,
 } from "./auth.js";
+import { isLimitPct } from "./parse.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 
@@ -29,6 +30,8 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  /** an account's ticket limits; 403 unless the login owns it (or is the studio owner and it is a reserve) */
+  setLimits(login: string, handle: string, limits: AccountLimits): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
@@ -187,6 +190,20 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (typeof body?.active !== "boolean") return c.json({ error: "body must be {active: boolean}" }, 400);
     try {
       await store.setActive(c.get("login"), c.req.param("handle"), body.active);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** an account's ticket limits: {fiveHour, weekly}, each an integer 1-100 or null for the game's default */
+  app.put("/api/studio/accounts/:handle/limits", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown } | null;
+    const ok = (v: unknown) => v === null || isLimitPct(v);
+    if (!body || !ok(body.fiveHour) || !ok(body.weekly))
+      return c.json({ error: "body must be {fiveHour, weekly}: each an integer 1-100 or null" }, 400);
+    try {
+      await store.setLimits(c.get("login"), c.req.param("handle"), { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null });
       return c.json(store.studioState());
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
