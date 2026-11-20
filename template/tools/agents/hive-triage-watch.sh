@@ -70,20 +70,18 @@ hive_dev_waiting() {
 # whose Claude session is idle with work waiting, else nothing (exit 1). Stamp $HIVE_STATE/.dev-idle-<h>: "<epoch of wake> <stage 1|2>".
 hive_dev_idle_check() {
   local h now ca idle st t stage ok
-  now=$(date +%s)
+  now=${HIVE_NOW:-$(date +%s)}   # HIVE_NOW pins the clock (tests)
   for h in $(hive_handles); do
     [ "$h" = "$HIVE_ACCOUNT" ] && continue
-    # live heartbeat: a HELLO or USAGE line under 1 h old
-    awk -F'|' -v h="$h" -v now="$now" '$2==h && ($3=="USAGE" || $3=="HELLO") && now-$1<3600 {f=1} END {exit !f}' "$HIVE_STATE/msg-inbox.log" 2>/dev/null || continue
+    # live: any channel message from it under HIVE_PEER_LIVE_SECS old (HELLO and USAGE only go out hourly when idle)
+    [ $(( now - $(hive_peer_heard "$h") )) -lt "$HIVE_PEER_LIVE_SECS" ] || continue
     ca=$(hive_peer_claude_at "$h"); [ -n "$ca" ] || continue
     idle=$((now - ca)); [ "$idle" -ge 2700 ] || continue
     st=$(cat "$HIVE_STATE/.dev-idle-$h" 2>/dev/null || echo "0 0"); t=${st%% *}; stage=${st##* }
-    ok=1
-    if [ "$t" -ge "$ca" ]; then   # already woken in this idle stretch: next at 2 h, or the one stage-2 wake when idle reaches 2 h
-      ok=0
-      [ $((now - t)) -ge 7200 ] && ok=1
-      [ "$stage" = 1 ] && [ "$idle" -ge 7200 ] && ok=1
-    fi
+    # rule 21: one wake per 2 h whatever claude_at does (it can move hourly with the dev away), plus one stage-2 wake when idle reaches 2 h
+    ok=0
+    [ $((now - t)) -ge 7200 ] && ok=1
+    [ "$stage" = 1 ] && [ "$t" -ge "$ca" ] && [ "$idle" -ge 7200 ] && ok=1
     [ "$ok" = 1 ] || continue
     hive_beacon "$h"; hive_dev_throttled && continue
     hive_dev_waiting "$h" "$1" "$2" "$3" || continue

@@ -1,7 +1,7 @@
 #!/bin/bash
 # One screen of the whole hive, on any machine. Modelled on the status line (statusline.sh, hive-status-refresh.sh):
 # peers from the private channel's inbox (msg-inbox.log), GitHub from one batched call.
-#   hive.sh status            per account: online/offline (last HELLO/USAGE, with its age), role, 5h and 7d usage
+#   hive.sh status            per account: online/offline (last channel message of any type, with its age), role, 5h and 7d usage
 #                             with resets in HIVE_TZ, running agents, claimed tickets, ready queue, open PRs by review
 #                             state; then the team: fires, unhandled reports in the Discord bug and dev channels,
 #                             needs-triage waiting for a ✅, decisions waiting on the owner (open "- [ ]" items under
@@ -9,7 +9,7 @@
 #   hive.sh status --short    the compact form for posting (rule 21: "status" in the dev channel replies with it)
 #   hive.sh status --short --cached
 #                             prints the last --short result at once and refreshes it in the background (the
-#                             SessionStart hook, which has 4 s); exit 3 with nothing cached yet. The refresh runs only
+#                             SessionStart hook, which has 6 s); exit 3 with nothing cached yet. The refresh runs only
 #                             when the cache is 60 s old or more, one at a time (a lock). HIVE_DRY_RUN=1: no refresh
 # SINGLE_ACCOUNT (and PRIVATE) mode: there is no hive; exit 3.
 # Every run saves its --short form to $HIVE_STATE/hive-status-short.txt (kept as is when GitHub is down).
@@ -32,6 +32,7 @@ if [ -n "$cached" ]; then   # never waits on the network: prints the cache (exit
   if [ -z "${HIVE_DRY_RUN:-}" ] && [ "$age" -ge 60 ] && mkdir "$L" 2>/dev/null; then
     # detached from the caller's stdout/stderr too, so $(...) or a pipe never waits for the refresh
     (bash "$0" status --short; rmdir "$L") >/dev/null 2>&1 </dev/null &
+    [ -n "${HIVE_JOIN_KEEP:-}" ] && echo $! >> "$HIVE_JOIN_KEEP"   # hive-join's watchdog spares this refresh
   fi
   [ -s "$CACHE" ] || exit 3
   m=$((age / 60))
@@ -81,14 +82,14 @@ row() {
   local h=$1 ca cidle role on son s last use suse agents claimed ready pr_pass pr_block pr_wait prs srole sprs
   role=dev; [ "$h" = "$tm" ] && role=triagemaster
   [ "$role" = dev ] && hive_is_reserve "$h" && role=reserve
-  # online: this machine by its channel supervisor (msg-status.json, rewritten every minute); a peer by its last HELLO/USAGE
+  # online: this machine by its channel supervisor (msg-status.json, rewritten every minute); a peer by its last message (any type)
   if [ "$h" = "$HIVE_ACCOUNT" ]; then
     s=$(hive_mtime "$HIVE_STATE/msg-status.json" || true)
     if [ -n "$s" ] && [ $((now - s)) -le 180 ]; then on="online (this machine)"; son="on"; else on="channel down (this machine)"; son="down"; fi
   else
-    last=$(awk -F'|' -v p="$h" '$2 == p && ($3 == "HELLO" || $3 == "USAGE") && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$INBOX" 2>/dev/null)
+    last=$(hive_peer_heard "$h")
     if [ "${last:-0}" -le 0 ]; then on="offline (never heard)"; son="off"
-    elif [ $((now - last)) -le 3600 ]; then on="online $(ago $((now - last)))"; son="on $(ago $((now - last)))"
+    elif [ $((now - last)) -le "$HIVE_PEER_LIVE_SECS" ]; then on="online $(ago $((now - last)))"; son="on $(ago $((now - last)))"
     else on="offline $(ago $((now - last)))"; son="off $(ago $((now - last)))"; fi
   fi
   # claude idle: this machine from its newest transcript write, a peer from claude_at in its newest USAGE (under 1 h old)
@@ -97,7 +98,7 @@ row() {
   hive_beacon "$h"
   if [ "$b_age" -ge 999999 ]; then use="usage ?"; suse="?"
   else
-    use="5h ${b_p5:-?}%"; [ -n "$b_r5" ] && use+=" (r $(iso_et "$b_r5" +%-I:%M%p))"
+    use="5h ${b_p5:-?}%${b_pace:+ $b_pace}"; [ -n "$b_r5" ] && use+=" (r $(iso_et "$b_r5" +%-I:%M%p))"
     use+=" · 7d ${b_used:-?}%"; [ -n "$b_reset" ] && use+=" (r $(iso_et "$b_reset" '+%a %-I:%M%p'))"
     suse="5h${b_p5:-?}% 7d${b_used:-?}%"
     [ "$b_age" -ge 3600 ] && { use+=" ($(ago "$b_age") old)"; suse+="($(ago "$b_age") old)"; }

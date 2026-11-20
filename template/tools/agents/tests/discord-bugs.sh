@@ -3,20 +3,21 @@
 # serves canned Discord JSON by URL from $T/r/, a scratch HIVE_STATE_DIR holds the conf and handled marker. No network.
 # macOS, Linux and Git Bash.   bash tools/agents/tests/discord-bugs.sh
 . "$(dirname "$0")/lib.sh"
-T=$(mktemp -d "${TMPDIR:-/tmp}/hive-discord-test.XXXXXX") || exit 1; trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d "${TMPDIR:-/tmp}/hive-discord-test.XXXXXX") || exit 1; hive_test_guard
 hive_fixture "$T" || exit 1
 export HIVE_STATE_DIR=$T/state HIVE_ACCOUNT=dave; mkdir -p "$HIVE_STATE_DIR" "$T/bin" "$T/r"
 # stub curl: logs url + compact argv; answers -w with 200; else the file named for the URL's last part, else default.json
 cat > "$T/bin/curl" <<EOF
 #!/bin/bash
-cfg=\$(cat); url=\$(printf '%s\n' "\$cfg" | sed -n 's/^url = "\(.*\)"/\1/p')
+case " \$* " in *" -K "*) cfg=\$(cat);; *) cfg=;; esac; url=\$(printf '%s\n' "\$cfg" | sed -n 's/^url = "\(.*\)"/\1/p')
 printf '%s | %s\n' "\$url" "\$(printf '%s' "\$*" | tr -d ' \n')" >> "$T/curl.log"
 printf '%s\n' "\$cfg" | grep '^header' >> "$T/headers.log"
 case " \$* " in *" -w "*) printf 200; exit;; esac
 k=\$(printf '%s' "\$url" | sed 's|.*/v10/||; s|[/?&=@]|_|g')
 [ -f "$T/r/\$k" ] && cat "$T/r/\$k" || cat "$T/r/default.json"
 EOF
-chmod +x "$T/bin/curl"; export PATH=$T/bin:$PATH
+chmod +x "$T/bin/curl"; hive_noop_stub "$T/bin" gh; hive_stub_jq "$T/bin"; export PATH=$T/bin:$PATH
+hive_require_stub "$T/bin" curl gh
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
 D="$AG/hive-discord-bugs.sh"; CH=3000000000000000001; M="channels_${CH}_messages_limit_50"

@@ -5,9 +5,11 @@
 #                              updates triage-status.json, waits 5 min (so an unhandled MYTICKET does not spin), restarts it.
 #   hive-supervise.sh automerge  runs hive-automerge.sh and restarts it if it dies.
 #   hive-supervise.sh beacon     every 5 min: refreshes usage-snapshot.json from the usage endpoint (hive-usage.sh) when the
-#                              status line hasn't written it in that time, then runs hive-beacon.sh (the USAGE message on the
-#                              private channel). On Windows the status line's own refresh can stop, which froze the beacon at 0%.
+#                              status line hasn't written it in that time, then runs hive-beacon.sh, which sends the USAGE
+#                              message on the private channel only on a change or hourly. On Windows the status line's own
+#                              refresh can stop, which froze the beacon at 0%.
 #   hive-supervise.sh msg        keeps `hive-msg.sh listen` alive (private ntfy channel) and runs `hive-msg.sh heartbeat` every 60 s.
+#                              Holds msg-run.pid (shared with `hive-msg.sh run`): a second channel supervisor exits at once.
 #                              macOS: screen -dmS hive-msg-<account> bash tools/agents/windows/hive-supervise.sh msg
 #   hive-supervise.sh voice      keeps the hub voice runner (hive-voice.mjs) alive and rewrites voice-status.json every 60 s.
 #                              Only on a machine whose $HIVE_STATE/hub.conf (or env) has HUB_URL and HUB_VOICE_TOKEN; it
@@ -48,18 +50,20 @@ case $KIND in
     done;;
   msg)
     [ "$SINGLE_ACCOUNT" = 1 ] && { echo "single-account mode: no channel" >&2; exit 0; }
+    LOCK=$HIVE_STATE/msg-run.pid   # the same lock as hive-msg.sh run: one channel supervisor per state dir
+    hive_pidlock "$LOCK" || { echo "channel supervisor already running (pid $(cat "$LOCK" 2>/dev/null)); not starting a second" >&2; exit 0; }
     lp=""
     # the listener runs in its own process group (set -m) so stopping it also stops its curl | reader pipeline
     stop_listener() { [ -n "$lp" ] && kill -- -"$lp" 2>/dev/null; kill "$lp" 2>/dev/null; }
     trap 'stop_listener; exit 0' INT TERM
-    trap stop_listener EXIT
+    trap 'stop_listener; hive_pidunlock "$LOCK"' EXIT
     while true; do
       if [ -z "$lp" ] || ! kill -0 "$lp" 2>/dev/null; then
         [ -n "$lp" ] && kill -- -"$lp" 2>/dev/null   # sweep a half-dead pipeline before restarting
         set -m; bash "$HIVE_DIR/hive-msg.sh" listen >> "$HIVE_STATE/msg-listen.log" 2>&1 & lp=$!; set +m
       fi
       bash "$HIVE_DIR/hive-msg.sh" heartbeat >> "$HIVE_STATE/msg-heartbeat.log" 2>&1 || true
-      status running "listener pid $lp"
+      bash "$HIVE_DIR/hive-msg.sh" status "listener pid $lp"   # msg-status.json, with quota (the 429 backoff) when blocked
       sleep 60 & wait $!   # interruptible, so a stop signal is handled at once
     done;;
   voice)

@@ -41,7 +41,7 @@ echo '{"rate_limits":{"five_hour":{"used_percentage":7.4,"resets_at":1794470400}
 { echo "$((now - 30 * 3600))|bob|FIRE|old fire"
   echo "$((now - 3 * 3600))|bob|HELLO|bob"
   echo "$((now - 3 * 3600))|bob|USAGE|50% 80% 2026-11-14T15:00:00Z r5=2026-11-12T18:30:00Z agents=0 at=$(iso $((now - 3 * 3600)))"
-  echo "$((now - 3600))|bob|FIRE|build broken on main"
+  echo "$((now - 3 * 3600))|bob|FIRE|build broken on main"   # any message counts as alive: bob last heard 3h ago
   echo "$((now - 900))|alice|CLAIM|902"
   echo "$((now - 900))|alice|CLAIM|903"
   echo "$((now - 600))|alice|RELEASE|903"
@@ -64,12 +64,16 @@ JSON
 pass=0; fail=0
 has() { case $2 in *"$3"*) pass=$((pass+1));; *) fail=$((fail+1)); echo "FAIL $1: no '$3' in:"; echo "$2" | sed 's/^/    /';; esac; }
 line() { printf '%s\n' "$1" | grep -A1 "^$2 " | head -n "${3:-1}" | tail -n 1; }   # line <out> <handle> [1|2]
+match() { [[ $2 =~ $3 ]] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL $1: no match for /$3/ in:"; echo "$2" | sed 's/^/    /'; }; }   # match <name> <text> <ERE>
 
+# The status call is about 1 s on Linux/macOS, 9-16 s on Git Bash (every fork costs ~10x; measured on a Windows 11 box, #247). The budget
+# guards against hangs (a GitHub or Discord wait), so Git Bash gets a 45 s one rather than a flaky 15 s.
+case $(uname -s) in MINGW*|MSYS*|CYGWIN*) BUDGET=${HIVE_TEST_BUDGET:-45};; *) BUDGET=${HIVE_TEST_BUDGET:-15};; esac
 t0=$(date +%s)
 out=$(bash "$AG/hive.sh" status); rc=$?
 el=$(( $(date +%s) - t0 ))
 [ "$rc" = 0 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL full: exit $rc"; }
-[ "$el" -lt 15 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL full: took ${el}s (budget 15)"; }
+[ "$el" -lt "$BUDGET" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL full: took ${el}s (budget $BUDGET)"; }
 has "one gh call" "$(grep -c 'api --paginate' "$T/calls.log")" 1
 has "no other gh call (live agents reuse it)" "$(grep -c . "$T/calls.log")" 1
 has "header" "$(printf '%s\n' "$out" | head -n 1)" "carol's view · tm alice"
@@ -107,10 +111,10 @@ has "cache saved" "$(cat "$S/hive-status-short.txt")" "$s"
 : > "$T/calls.log"
 c=$(HIVE_DRY_RUN=1 bash "$AG/hive.sh" status --short --cached)
 has "cached" "$c" "$s"; has "cached: no gh" "$(grep -c . "$T/calls.log")" 0
-# a stale cache refreshes in the background, and a captured call never waits for it (the refresh's gh takes 6 s here)
+# a stale cache refreshes in the background, and a captured call never waits for it (the refresh's gh takes 20 s here; any render under 12 s proves it did not wait, even on slow Git Bash)
 touch -t 202001010000 "$S/hive-status-short.txt"; t0=$(date +%s)
-c=$(HIVE_TEST_GH_SLEEP=6 bash "$AG/hive.sh" status --short --cached); el=$(( $(date +%s) - t0 ))
-[ "$el" -le 2 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL cached: a captured call waited ${el}s for the refresh"; }
+c=$(HIVE_TEST_GH_SLEEP=20 bash "$AG/hive.sh" status --short --cached); el=$(( $(date +%s) - t0 ))
+[ "$el" -lt 12 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL cached: a captured call waited ${el}s for the refresh"; }
 has "cached: stale one still printed" "$c" "$s"
 i=0; while [ -d "$S/.hive-refresh.lock" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done   # let the refresh finish
 has "cached: the refresh ran" "$(grep -c 'api --paginate' "$T/calls.log")" 1
@@ -121,7 +125,7 @@ has "nothing cached: exit 3" "$?" 3
 bash "$AG/hive.sh" status --short >/dev/null; good=$(cat "$S/hive-status-short.txt")
 g=$(HIVE_TEST_GH_DOWN=1 bash "$AG/hive.sh" status --short)
 has "gh down: last good cache kept" "$(cat "$S/hive-status-short.txt")" "$good"
-has "gh down: note" "$g" "(GitHub unreachable"; has "gh down: usage still" "$g" "alice: on 5m · TM · 5h12%"
+has "gh down: note" "$g" "(GitHub unreachable"; match "gh down: usage still" "$g" "alice: on [0-9]+m · TM · 5h12%"   # age (5m at fixture time) is asserted above; on slow Git Bash it drifts to 6m by here
 has "gh down: ready ?" "$g" "ready ? · PRs ?"; has "gh down: team ?" "$g" "needs-triage ? waiting"
 
 echo "hive: $pass passed, $fail failed"

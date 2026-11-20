@@ -20,6 +20,10 @@ msg="$who: your Claude session has been idle for $t."
 msg="$msg Work is waiting on you: ${what:0:600}. Reply here if you are away on purpose."
 printf '%s\n' "$msg"
 [ "${4:-}" = --post ] || exit 0
-[ -n "$HIVE_DISCORD_DEV" ] || { echo "hive-dev-idle-alert: no DISCORD_DEV_CHANNEL in hive.conf; not posted" >&2; rm -f "$HIVE_STATE/.dev-idle-$acct"; exit 1; }
+# Not configured (Discord off, no token, or no dev channel): a permanent config error, so exit 2 like hive-discord.sh and keep
+# the throttle stamp; the normal 2 h / stage-2 cadence applies instead of waking DEV_IDLE every poll. Only a failed post
+# (below, exit 1) clears it.
+hive_discord_need_token hive-dev-idle-alert
+[ -n "$HIVE_DISCORD_DEV" ] || { echo "hive-dev-idle-alert: no DISCORD_DEV_CHANNEL in hive.conf; not posted, throttle kept" >&2; exit 2; }
 bash "${HIVE_DISCORD_SH:-$HIVE_DIR/hive-discord.sh}" post "$HIVE_DISCORD_DEV" "$msg" >/dev/null || { rm -f "$HIVE_STATE/.dev-idle-$acct"; echo "hive-dev-idle-alert: post failed; throttle cleared so the next poll wakes again" >&2; exit 1; }
 exit 0

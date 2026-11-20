@@ -8,6 +8,7 @@
 .NOTES
   State, pid files and logs live in the folder hive-env.sh calls HIVE_STATE (%USERPROFILE%\.claude\hive\<repo>\<Account>).
   Safe to re-run: a watcher that is already running is left alone. In SINGLE_ACCOUNT mode beacon and msg exit at once.
+  HIVE_NO_START=1 in the environment starts nothing (for tests).
   Run with: powershell -ExecutionPolicy Bypass -File hive-start.ps1 -Account <handle>
 #>
 param(
@@ -19,6 +20,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here "hive-common.ps1")
 $bash = Find-GitBash
 $sup = (Join-Path $here "hive-supervise.sh").Replace("\", "/")
+if ($env:HIVE_NO_START) { Write-Host "HIVE_NO_START set: nothing started"; exit 0 }
 $stateDir = Get-HiveStateDir $bash $here $Account
 $env:HIVE_ACCOUNT = $Account
 

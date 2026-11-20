@@ -52,7 +52,7 @@ if [ "$SINGLE_ACCOUNT" != 1 ]; then
     [ "$h" = "$HIVE_ACCOUNT" ] && continue
     hive_beacon "$h"
     if [ "$b_age" -ge 999999 ]; then pu+=" · $h ?"; continue; fi
-    pu+=" · $h 5h ${b_p5:-?}% 7d ${b_used:-?}%"; [ "$b_age" -ge 3600 ] && pu+=" ($((b_age / 3600))h old)"
+    pu+=" · $h 5h ${b_p5:-?}%${b_pace:+ $b_pace} 7d ${b_used:-?}%"; [ "$b_age" -ge 3600 ] && pu+=" ($((b_age / 3600))h old)"
   done
   [ -n "$pu" ] && agents=$'\n'"peers${pu# ·}$agents"
 fi

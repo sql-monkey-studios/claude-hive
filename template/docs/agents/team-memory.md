@@ -28,7 +28,8 @@ that contradicts it.
 - **Supervise your daemons.** A dead listener, watcher or automerger gets restarted by the machine itself, never discovered by a dev asking.
 - **Every Discord report becomes a ticket**, bugs and feature requests alike (rule 18). Each message is handled on its own.
 - **Ticket-maker switch:** check `hive-ticketmaker.sh` before any proactive ticket-making. While it's off, tickets only come from devs, users, review bugs and CI.
-- **Reviewers run both review skills** (`mattpocock-skills:code-review` and `/code-review high`) on every PR, whatever the size or budget. Never add `review-passed` without them (rule 12).
+- **Reviewers run `/code-review medium` on every PR**, plus `mattpocock-skills:code-review` on p1, `conflict-risk` and `needs-plan` PRs (rule 12, changed 2026-11-13 by the owner to save tokens). Never add `review-passed` without the required pass.
+- **Devs never self-assign** (rule 5, owner 2026-11-13): only tickets the triagemaster assigned; ask when idle.
 - **A review-blocked PR stalled for more than 2h** on another account's reviewer gets re-checked by ours (rule 12).
 - **Check for a `[CLAIM]`** before taking over anyone's ticket. Once a dev has been active that day, don't take their tickets.
 
