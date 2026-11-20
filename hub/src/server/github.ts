@@ -13,6 +13,8 @@ export interface GhIssue {
   assignees: { login: string }[];
   user: { login: string } | null;
   pull_request?: unknown;
+  state?: "open" | "closed";
+  sub_issues_summary?: { total: number; completed: number; percent_completed: number };
 }
 
 export interface Account {
@@ -101,6 +103,14 @@ export class GitHub {
   }
 
   /** every open issue and PR (GitHub's issues endpoint returns both) */
+  /** issues labelled epic, open and closed (up to 100) */
+  async epics(repo: string): Promise<GhIssue[]> {
+    const res = await this.call(`/repos/${repo}/issues?state=all&labels=epic&per_page=100`);
+    if (res.status === 404 || res.status === 410) return [];
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo} epics`);
+    return ((await res.json()) as GhIssue[]).filter((i) => !i.pull_request);
+  }
+
   async openIssues(repo: string): Promise<GhIssue[]> {
     const out: GhIssue[] = [];
     let url: string | null = `/repos/${repo}/issues?state=open&per_page=100`;

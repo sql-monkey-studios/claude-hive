@@ -1,7 +1,7 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
-import type { AccountState, ChannelMessage, IssueRef, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
+import type { AccountState, ChannelMessage, Epic, IssueRef, ProjectProgress, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { linkedIssues, parseTm, parseUsage } from "./parse.js";
 
@@ -22,6 +22,7 @@ export interface StateInput {
   issues: GhIssue[];
   merges?: Merge[];
   roadmapDoc?: string | null;
+  epics?: GhIssue[];
   /** channel messages from the last 24 h, oldest first */
   recent: ChannelMessage[];
   /** the newest message per sender and type, any age */
@@ -111,6 +112,37 @@ export function issueRef(i: GhIssue): IssueRef {
   return { number: i.number, title: i.title, url: i.html_url, labels: i.labels.map((l) => l.name) };
 }
 
+export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set()): Epic[] {
+  return issues
+    .map((i) => {
+      const closed = i.state === "closed";
+      const total = i.sub_issues_summary?.total ?? 0;
+      const completed = i.sub_issues_summary?.completed ?? 0;
+      return {
+        number: i.number,
+        title: i.title.replace(/^\s*epic\s*[:\-]\s*/i, ""),
+        url: i.html_url,
+        closed,
+        total,
+        completed,
+        percent: closed ? 100 : total > 0 ? Math.round((completed / total) * 100) : 0,
+        active: !closed && inFlight.has(i.number),
+      };
+    })
+    .sort((a, b) => a.number - b.number);
+}
+
+export function progressOf(id: string, name: string, epics: Epic[]): ProjectProgress {
+  return {
+    id,
+    name,
+    percent: epics.length ? Math.round(epics.reduce((n, e) => n + e.percent, 0) / epics.length) : 0,
+    epics: epics.length,
+    done: epics.filter((e) => e.percent === 100).length,
+    underway: epics.filter((e) => e.percent < 100 && (e.percent > 0 || e.active)).length,
+  };
+}
+
 export function deriveState(s: StateInput): ProjectState {
   const tm = triagemaster(s.accounts, s.latest, s.now);
   const accounts: AccountState[] = s.accounts.map((a) => {
@@ -129,6 +161,7 @@ export function deriveState(s: StateInput): ProjectState {
     };
   });
   const day = s.recent.filter((m) => m.time + DAY >= s.now);
+  const flight = tickets(s.issues, claims(day, s.now));
   return {
     id: s.id,
     name: s.name,
@@ -136,7 +169,7 @@ export function deriveState(s: StateInput): ProjectState {
     now: s.now,
     triagemaster: tm,
     accounts,
-    tickets: tickets(s.issues, claims(day, s.now)),
+    tickets: flight,
     fires: day.filter((m) => m.type === "FIRE"),
     stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE").slice(-STREAM_MAX),
     prs: pullRequests(s.issues),
@@ -145,6 +178,7 @@ export function deriveState(s: StateInput): ProjectState {
       doc: s.roadmapDoc ?? null,
       issues: s.issues.filter((i) => !i.pull_request && has(i, "roadmap")).map(issueRef),
     },
+    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number))),
     sources: s.sources,
   };
 }
