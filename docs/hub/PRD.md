@@ -85,8 +85,8 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 
 ### Controls
 
-- **Deterministic actions get buttons; chat is for chatting.** Examples: ticket-maker on/off, AT/MT per account, pausing an
-  account.
+- **Deterministic actions get buttons; chat is for chatting.** Examples: ticket-maker on/off, switching an account in or
+  out. There is no AT/MT button: an account that is in works on its own, one that is out does not and gets no work.
 - The toggles are files in each machine's `$HIVE_STATE`, so the hub cannot flip them itself.
   - The **voice runner** on each machine (kept alive by `hive-supervise.sh voice`) takes allowlisted commands from the hub over its authenticated socket. It runs `hive-control.sh`, which calls the matching `hive-*.sh` script, and posts the result back.
   - The scripts stay the single source of truth.

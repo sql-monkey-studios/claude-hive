@@ -210,7 +210,7 @@ function abortCurrent() {
 // ---- controls (the hub's buttons) ---------------------------------------------------------------------------
 // Only these verbs and values run, through hive-control.sh in the checkout of the project the button was pressed for:
 // this runner's own, or the one hive-join.sh recorded in that project's state folder (<hive dir>/<owner__repo>/<handle>/checkout).
-const CONTROLS = { ticketmaker: ["on", "off"], mode: ["AT", "MT"] };
+const CONTROLS = { ticketmaker: ["on", "off"] };
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 function checkoutFor(repo) {
   const slug = repo.replace("/", "__");

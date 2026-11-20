@@ -89,18 +89,18 @@ The voice can pass a message to the dev sessions.
 
 Buttons run on members' machines over the same authenticated socket. There is no second secret and no signing scheme: the bearer token already proves the hub, and only the hub can send on the socket.
 
-- **Press:** `POST /api/projects/:id/control` with `{action, value, target?}` returns 202 with the `Control`.
+- **Press:** `POST /api/projects/:id/control` with `{action, value}` returns 202 with the `Control`.
   - `ticketmaker` with `on` or `off` always goes to the project's triagemaster.
-  - `mode` with `AT` or `MT` needs `target`, an account on that project's roster.
+  - There is no AT/MT button: whether an account works on its own is the studio's in/out switch (`hive/accounts-active.conf`).
   - Anything else is refused with 400 and never reaches a machine.
 - **Hub → host:** `control {id, repo, action, value}` goes to the connected runner with the target's handle, active or standby.
   - With no runner for that handle, the press is `queued` and sent on that handle's next `hello`.
   - A press still waiting after 24 hours is `expired`. A newer press for the same switch marks the older one `replaced`.
-- **Host → hub:** `control-result {id, ok, state?, error?}`, where `state` is `{mode, ticketmaker}`. The hub ignores a result from any handle other than the target.
+- **Host → hub:** `control-result {id, ok, state?, error?}`, where `state` is `{ticketmaker}`. The hub ignores a result from any handle other than the target.
 - **The runner** checks the verb and value against the same allowlist. It runs `bash <checkout>/hive-control.sh <action> <value>` with `HIVE_ACCOUNT=<handle>` and without the hub token.
   - `<checkout>` is the runner's own project, or the `tools/agents` path that `hive-join.sh` writes to `<hive dir>/<owner__repo>/<handle>/checkout` whenever a session opens in that project.
   - With no checkout, the result is `no <repo> checkout on this machine`.
-- **`hive-control.sh`** calls `hive-ticketmaker.sh` or `hive-at-mode.sh`, prints `{mode, ticketmaker}`, and sends a fresh USAGE beacon. The beacon now carries `mode=` and `tmaker=`, so the account cards show the switch.
+- **`hive-control.sh`** calls `hive-ticketmaker.sh`, prints `{ticketmaker}`, and sends a fresh USAGE beacon. The beacon carries `tmaker=`, so the triagemaster's card shows the switch.
 - **The chat:** every press is one chat line from the member who pressed it, for example "Sam turned the ticket-maker off on Pickfight." The hub revises that line as the press is sent, done, failed, dropped or replaced.
 - **Project state:** `ProjectState.controls` lists the presses still waiting plus those finished in the last 10 minutes.
 

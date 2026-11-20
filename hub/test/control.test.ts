@@ -53,12 +53,11 @@ const lastChat = () => [...chat.values()].at(-1)!.text;
 describe("controls", () => {
   it("only lets the allowlisted verbs through", () => {
     expect(isControl("ticketmaker", "off")).toBe(true);
-    expect(isControl("mode", "MT")).toBe(true);
-    expect(isControl("mode", "rm -rf")).toBe(false);
+    expect(isControl("ticketmaker", "rm -rf")).toBe(false);
+    expect(isControl("mode", "MT")).toBe(false); // AT/MT is gone: the studio's in/out switch replaced it
     expect(isControl("shell", "on")).toBe(false);
-    expect(() => c.request("tk", "derelict", "mode", "XX", "sam")).toThrow(ControlError);
-    expect(() => c.request("tk", "nope", "mode", "MT", "sam")).toThrow(/no such project/);
-    expect(() => c.request("tk", "derelict", "mode", "MT", "ghost")).toThrow(/no account ghost/);
+    expect(() => c.request("tk", "derelict", "ticketmaker", "XX")).toThrow(ControlError);
+    expect(() => c.request("tk", "nope", "ticketmaker", "on")).toThrow(/no such project/);
     expect(sent).toEqual([]);
   });
 
@@ -74,24 +73,24 @@ describe("controls", () => {
     expect(c.forProject("derelict")[0].status).toBe("done");
     expect(chat.size).toBe(1);
     expect(lastChat()).toBe("sam turned the ticket-maker off on Derelict. Done on TK's machine.");
-    expect(applied).toEqual([{ id: ctl.id, state: { mode: "AT", ticketmaker: "off" } }]);
+    expect(applied).toEqual([{ id: ctl.id, state: { ticketmaker: "off" } }]);
     expect(changed).toContain("derelict");
   });
 
   it("queues for an offline machine, delivers on hello, and reports a failure", () => {
-    const ctl = c.request("tk", "derelict", "mode", "MT", "SAM");
-    expect(ctl).toMatchObject({ target: "sam", status: "queued" });
-    expect(lastChat()).toBe("tk put Sam in MT mode on Derelict. Waiting for Sam's machine to come online.");
-    online.add("sam");
-    c.online("Sam");
-    expect(sent.map((s) => s.msg)).toEqual([{ type: "control", id: ctl.id, repo: "o/derelict", action: "mode", value: "MT" }]);
-    c.result("sam", { id: ctl.id, ok: false, error: "no o/derelict checkout on this machine" });
-    expect(lastChat()).toBe("tk put Sam in MT mode on Derelict. It failed on Sam's machine: no o/derelict checkout on this machine.");
+    const ctl = c.request("sam", "derelict", "ticketmaker", "on");
+    expect(ctl).toMatchObject({ target: "tk", status: "queued" });
+    expect(lastChat()).toBe("sam turned the ticket-maker on on Derelict. Waiting for TK's machine to come online.");
+    online.add("tk");
+    c.online("TK");
+    expect(sent.map((s) => s.msg)).toEqual([{ type: "control", id: ctl.id, repo: "o/derelict", action: "ticketmaker", value: "on" }]);
+    c.result("tk", { id: ctl.id, ok: false, error: "no o/derelict checkout on this machine" });
+    expect(lastChat()).toBe("sam turned the ticket-maker on on Derelict. It failed on TK's machine: no o/derelict checkout on this machine.");
   });
 
   it("a newer press replaces one still waiting, and old presses expire", () => {
-    const a = c.request("tk", "derelict", "mode", "MT", "sam");
-    const b = c.request("tk", "derelict", "mode", "AT", "sam");
+    const a = c.request("sam", "derelict", "ticketmaker", "off");
+    const b = c.request("sam", "derelict", "ticketmaker", "on");
     expect(c.forProject("derelict").map((x) => [x.id, x.status])).toEqual([
       [a.id, "replaced"],
       [b.id, "queued"],
@@ -99,7 +98,7 @@ describe("controls", () => {
     expect(chat.get("m1")!.text).toMatch(/Replaced by a newer press\.$/);
     t += (CONTROL_TTL_S + 1) * 1000;
     c.expire();
-    expect(chat.get("m2")!.text).toMatch(/Dropped: Sam's machine did not come online within a day\.$/);
+    expect(chat.get("m2")!.text).toMatch(/Dropped: TK's machine did not come online within a day\.$/);
     // finished presses leave the project state after ten minutes
     t += 601_000;
     expect(c.forProject("derelict")).toEqual([]);

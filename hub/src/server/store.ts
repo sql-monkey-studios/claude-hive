@@ -6,7 +6,7 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
+import { parseActive, parseStack, parseUsage, renderActive, renderStack, setConfLines } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
@@ -18,7 +18,8 @@ export const STUDIO = "_studio";
 const ACTIVE_PATH = "hive/accounts-active.conf";
 const STACK_PATH = "hive/projects.conf";
 const ACTIVE_HEADER = `# Accounts switched in (on) or out (off) of the studio hive. An account missing here is on.
-# Off: finish or release claims, start nothing new. Edited from the hub app.
+# In: works on its own. Off: finishes or releases its claims, starts nothing new, and gets no work.
+# Line order is the triagemaster queue: the highest account that is in holds the role. Edited from the hub app.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
@@ -77,8 +78,8 @@ interface ProjectData {
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
-  /** hive.conf's OWNER and DECISIONS_ISSUE, and that issue's body */
-  decisions: { owner: string | null; issue: number; url: string; body: string } | null;
+  /** hive.conf's DECISIONS_ISSUE and that issue's body */
+  decisions: { issue: number; url: string; body: string } | null;
 }
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -116,7 +117,7 @@ export class HubStore {
 
   /** the one studio roster: the studio repo's accounts, or until it has any, the union of the game repos' rosters */
   roster(): { accounts: Account[]; from: "studio" | "projects" } {
-    if (this.deps.config.studio && this.studio.accounts.length > 0) return { accounts: this.studio.accounts, from: "studio" };
+    if (this.deps.config.studio && this.studio.accounts.length > 0) return { accounts: this.ordered(this.studio.accounts), from: "studio" };
     const byHandle = new Map<string, Account>();
     for (const d of this.data.values())
       for (const a of d.accounts) {
@@ -124,9 +125,19 @@ export class HubStore {
         if (!had || a.rank < had.rank) byHandle.set(a.handle, a);
       }
     return {
-      accounts: [...byHandle.values()].sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle)),
+      accounts: this.ordered([...byHandle.values()].sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle))),
       from: "projects",
     };
+  }
+
+  /** the triagemaster queue: accounts in the studio accounts file's line order, then the rest by rank */
+  private ordered(accounts: Account[]): Account[] {
+    const order = [...this.studio.active.keys()].map((h) => h.toLowerCase());
+    const at = (a: Account) => {
+      const i = order.indexOf(a.handle.toLowerCase());
+      return i < 0 ? order.length : i;
+    };
+    return [...accounts].sort((a, b) => at(a) - at(b) || a.rank - b.rank || a.handle.localeCompare(b.handle));
   }
 
   /** who may log in: the studio roster plus anyone in a game repo's roster (during the move to one roster) */
@@ -219,7 +230,6 @@ export class HubStore {
     return {
       issue: d.decisions.issue,
       url: d.decisions.url,
-      owner: d.decisions.owner,
       items: openDecisions(d.decisions.body).map((o) => {
         const a = answers.get(o.key);
         return { ...o, answered: a ? { by: a.by, at: a.at, answer: a.answer } : null };
@@ -234,15 +244,14 @@ export class HubStore {
   }
 
   /**
-   * The owner answers an open item on the decisions issue (team-memory.md, Authority: only OWNER decides). The answer
-   * goes on the issue as a comment; the triagemaster applies it and moves the item out of Open. The body is not edited.
+   * A member answers an open item on the decisions issue; any studio member can. The answer goes on the issue as a
+   * comment; the triagemaster applies it and moves the item out of Open. The body is not edited.
    */
   async answerDecision(login: string, id: string, key: string, answer: string): Promise<void> {
     const d = this.data.get(id);
     if (!d) throw new StudioError(404, `no project ${id}`);
     const dec = d.decisions;
     if (!dec) throw new StudioError(404, `${d.cfg.name} has no decisions issue`);
-    if (!dec.owner || dec.owner.toLowerCase() !== login.toLowerCase()) throw new StudioError(403, `only ${dec.owner ?? "the owner"} answers ${d.cfg.name}'s decisions`);
     const item = openDecisions(dec.body).find((o) => o.key === key);
     if (!item) throw new StudioError(404, "that decision is no longer open");
     const text = scrub(answer.trim()).text.slice(0, 1000);
@@ -259,7 +268,7 @@ export class HubStore {
   private async readDecisions(id: string, d: ProjectData): Promise<void> {
     const conf = await this.deps.github.file(d.cfg.repo, "hive.conf").catch(() => undefined);
     if (conf === undefined) return; // keep what we had
-    const { owner, decisionsIssue } = parseHiveConf(conf?.text ?? "");
+    const { decisionsIssue } = parseHiveConf(conf?.text ?? "");
     if (!decisionsIssue) {
       d.decisions = null;
       return;
@@ -270,7 +279,7 @@ export class HubStore {
       d.decisions = null;
       return;
     }
-    d.decisions = { owner, issue: decisionsIssue, url: issue.html_url, body: issue.body ?? "" };
+    d.decisions = { issue: decisionsIssue, url: issue.html_url, body: issue.body ?? "" };
     const open = new Set(openDecisions(d.decisions.body).map((o) => o.key));
     const del = this.deps.db.raw.prepare("DELETE FROM owner_answers WHERE project = ? AND key = ?");
     for (const r of this.deps.db.raw.prepare("SELECT key FROM owner_answers WHERE project = ?").all(id) as { key: string }[])
@@ -483,6 +492,20 @@ export class HubStore {
     await this.commitStudio(ACTIVE_PATH, ACTIVE_HEADER, (t) => setConfLines(t, [[a.handle, on ? "on" : "off"]]), `hub: ${login} ${verb} ${a.handle}`);
     this.studio.active.set(a.handle, on);
     this.announce(login, on ? `switched ${a.handle} back into the hive` : `switched ${a.handle} out of the hive`);
+    this.changedAll();
+  }
+
+  /** set the triagemaster queue; `handles` must be the current roster in a new order */
+  async setOrder(login: string, handles: string[]): Promise<void> {
+    const current = this.roster().accounts;
+    const norm = (r: string[]) => r.map((x) => x.toLowerCase()).sort().join(" ");
+    if (handles.length !== current.length || norm(handles) !== norm(current.map((a) => a.handle)))
+      throw new StudioError(409, "the roster changed; reload and try again");
+    const ordered = handles.map((h) => current.find((a) => a.handle.toLowerCase() === h.toLowerCase())!);
+    const lines: [string, boolean][] = ordered.map((a) => [a.handle, this.isActive(a.handle) ?? true]);
+    await this.commitStudio(ACTIVE_PATH, ACTIVE_HEADER, (t) => renderActive(t, lines), `hub: ${login} reordered the triagemaster queue`);
+    this.studio.active = new Map(lines);
+    this.announce(login, `set the triagemaster order: ${ordered.map((a) => a.displayName).join(" > ")}`);
     this.changedAll();
   }
 

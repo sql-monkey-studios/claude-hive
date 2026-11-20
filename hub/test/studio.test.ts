@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
-import { parseActive, parseStack, renderStack, setConfLines } from "../src/server/parse.js";
+import { parseActive, parseStack, renderActive, renderStack, setConfLines } from "../src/server/parse.js";
 import { HubStore } from "../src/server/store.js";
 
 describe("studio file parsers", () => {
@@ -11,6 +11,9 @@ describe("studio file parsers", () => {
   it("reads on/off lines; unlisted handles are on", () => {
     const m = parseActive("# x\nsam=off\ntk = on # back\nbad=maybe\n");
     expect([...m.entries()]).toEqual([["sam", false], ["tk", true]]);
+  });
+  it("rewrites the accounts file in queue order, keeping the header", () => {
+    expect(renderActive("# head\n# sam=on (example)\nsam=off\ntk=on\n", [["tk", true], ["sam", false]])).toBe("# head\n# sam=on (example)\ntk=on\nsam=off\n");
   });
   it("rewrites one key and keeps the rest, or appends it", () => {
     const text = "# head\n# sam=on (example)\nsam=on\ntk=on\n";
@@ -77,7 +80,7 @@ async function makeStore(files: Record<string, string>, studioAccounts = [acct("
 
 describe("studio hive state", () => {
   it("uses the studio roster for every project and appends unlisted projects to the stack", async () => {
-    const { store } = await makeStore({ "hive/projects.conf": "o/pickfight\n", "hive/accounts-active.conf": "sam=off\n" });
+    const { store } = await makeStore({ "hive/projects.conf": "o/pickfight\n", "hive/accounts-active.conf": "tk=on\nsam=off\n" });
     const s = store.studioState();
     expect(s.rosterFrom).toBe("studio");
     expect(s.stack.map((x) => [x.name, x.projectId])).toEqual([["Pickfight", "pickfight"], ["Derelict", "derelict"]]);
@@ -103,6 +106,23 @@ describe("studio hive state", () => {
     expect(store.studioState().accounts.find((a) => a.handle === "sam")!.active).toBe(false);
     expect(store.state("pickfight")!.stream.map((m) => `${m.from} ${m.text}`)).toEqual(["tk switched sam out of the hive"]);
     await expect(store.setActive("tk", "nobody", true)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("orders the roster by the accounts file; the highest account that is in is the triagemaster", async () => {
+    const { store, files, commits } = await makeStore({ "hive/accounts-active.conf": "# head\nsam=off\ntk=on\n" }, [acct("tk", 1), acct("sam", 2), acct("austin", 3)]);
+    // file order first (sam, tk), then unlisted accounts by rank
+    expect(store.studioState().accounts.map((a) => a.handle)).toEqual(["sam", "tk", "austin"]);
+    // sam is out, so tk holds the role
+    expect(store.state("derelict")!.triagemaster).toBe("tk");
+    await store.setOrder("sam", ["austin", "SAM", "tk"]);
+    expect(files["hive/accounts-active.conf"]).toBe("# head\naustin=on\nsam=off\ntk=on\n");
+    expect(commits).toEqual(["hub: sam reordered the triagemaster queue"]);
+    expect(store.studioState().accounts.map((a) => a.handle)).toEqual(["austin", "sam", "tk"]);
+    expect(store.state("derelict")!.triagemaster).toBe("austin");
+    expect(store.studioState().activity.at(-1)!.text).toBe("set the triagemaster order: AUSTIN > SAM > TK");
+    await store.setActive("tk", "austin", false);
+    expect(store.state("pickfight")!.triagemaster).toBe("tk");
+    await expect(store.setOrder("sam", ["tk", "sam"])).rejects.toMatchObject({ status: 409 });
   });
 
   it("reorders the stack, creating the file if missing, and refuses a stale list", async () => {
