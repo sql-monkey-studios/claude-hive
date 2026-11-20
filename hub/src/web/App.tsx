@@ -4,6 +4,7 @@ import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
+import { Cell, EpicTree } from "./Tree";
 
 const STUDIO_TAB = "studio";
 
@@ -37,6 +38,16 @@ export function App() {
 
   useEffect(() => {
     if (active) history.replaceState(null, "", `#${encodeURIComponent(active)}`);
+  }, [active]);
+
+  // the studio map's game hexes link to their tabs
+  useEffect(() => {
+    const go = () => {
+      const h = decodeURIComponent(location.hash.slice(1));
+      if (h) setActive(h);
+    };
+    window.addEventListener("hashchange", go);
+    return () => window.removeEventListener("hashchange", go);
   }, [active]);
 
   if (needLogin) return <Login />;
@@ -131,7 +142,7 @@ function Project({ id }: { id: string }) {
       </section>
       <section className="panel map">
         <h2>Roadmap</h2>
-        <EpicMap epics={state.epics} repo={state.repo} />
+        <EpicTree epics={state.epics} gates={state.gates} repo={state.repo} scope={state.id} />
       </section>
       <section className="panel tickets">
         <h2>
@@ -701,110 +712,38 @@ function RefreshButton() {
 }
 
 /** a hex cell that fills with honey from the bottom as its work closes */
-function Cell({ percent, label, sub, href, state }: { percent: number; label: string; sub: string; href?: string; state: "done" | "active" | "underway" | "planned" }) {
-  const inner = (
-    <>
-      <span className="cell-hex" style={{ "--fill": `${percent}%` } as React.CSSProperties}>
-        <span className="cell-pct">{state === "done" ? "✓" : `${percent}%`}</span>
-      </span>
-      <span className="cell-label">{label}</span>
-      <span className="cell-sub">{sub}</span>
-    </>
-  );
-  const cls = `cell cell-${state}`;
-  return href ? (
-    <a className={cls} href={href} target="_blank" rel="noreferrer" title={`${label}: ${sub}`}>
-      {inner}
-    </a>
-  ) : (
-    <div className={cls} title={`${label}: ${sub}`}>
-      {inner}
-    </div>
-  );
-}
-
-const epicState = (e: Epic) => (e.percent === 100 ? "done" : e.active ? "active" : e.percent > 0 ? "underway" : "planned");
-
-function MapSummary({ percent, done, underway, total, noun }: { percent: number; done: number; underway: number; total: number; noun: string }) {
-  const planned = total - done - underway;
-  return (
-    <div className="map-summary">
-      <div className="map-pct">
-        {percent}
-        <span>%</span>
-      </div>
-      <div className="map-detail">
-        <div className="map-bar" aria-hidden="true">
-          <i className="seg-done" style={{ flexGrow: done }} />
-          <i className="seg-underway" style={{ flexGrow: underway }} />
-          <i className="seg-planned" style={{ flexGrow: planned }} />
-        </div>
-        <div className="map-legend">
-          <span><i className="seg-done" /> {done} done</span>
-          <span><i className="seg-underway" /> {underway} underway</span>
-          <span><i className="seg-planned" /> {planned} planned</span>
-          <span className="muted">of {total} {noun}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function EpicMap({ epics, repo }: { epics: Epic[]; repo: string }) {
-  if (epics.length === 0)
-    return (
-      <p className="calm">
-        No epics yet. Label the big pieces of {repo} <code>epic</code> and give them sub-issues; each becomes a cell here that fills as its sub-issues close.
-      </p>
-    );
-  const percent = Math.round(epics.reduce((n, e) => n + e.percent, 0) / epics.length);
-  const done = epics.filter((e) => e.percent === 100).length;
-  const underway = epics.filter((e) => e.percent < 100 && (e.percent > 0 || e.active)).length;
-  return (
-    <>
-      <MapSummary percent={percent} done={done} underway={underway} total={epics.length} noun="epics" />
-      <div className="comb">
-        {epics.map((e) => (
-          <Cell
-            key={e.number}
-            percent={e.percent}
-            label={e.title}
-            sub={e.closed ? `#${e.number} · shipped` : e.total ? `#${e.number} · ${e.completed}/${e.total}` : `#${e.number}${e.active ? " · in flight" : ""}`}
-            href={e.url}
-            state={epicState(e)}
-          />
-        ))}
-      </div>
-    </>
-  );
-}
-
 function StudioMap({ state }: { state: StudioState }) {
   const games = state.progress;
   if (games.length === 0 && state.epics.length === 0) return <p className="calm">No projects yet.</p>;
   return (
     <>
+      <h3 className="sub">Games</h3>
       <div className="comb comb-games">
         {games.map((g) => (
           <Cell
             key={g.id}
+            big
             percent={g.percent}
             label={g.name}
             sub={g.epics ? `${g.done}/${g.epics} epics · ${g.underway} underway` : "no epics yet"}
+            href={`#${encodeURIComponent(g.id)}`}
             state={g.percent === 100 ? "done" : g.underway > 0 ? "underway" : "planned"}
           />
         ))}
       </div>
-      {state.epics.length > 0 && (
-        <>
-          <h3 className="sub">Studio epics</h3>
-          <div className="comb">
-            {state.epics.map((e) => (
-              <Cell key={e.number} percent={e.percent} label={e.title} sub={e.total ? `${e.completed}/${e.total}` : `#${e.number}`} href={e.url} state={epicState(e)} />
-            ))}
-          </div>
-        </>
-      )}
+      <h3 className="sub">The studio</h3>
+      <EpicTree
+        epics={state.epics}
+        gates={state.gates ?? []}
+        repo={state.repo ?? "the studio repo"}
+        scope="studio"
+        empty={
+          <>
+            No studio goals yet. The studio’s own roadmap (first revenue, better Claude plans, a launch) lives here: open an issue in {state.repo ?? "the studio repo"}{" "}
+            per goal, label it <code>epic</code>, give it sub-issues for the steps, and add <code>Depends on: #N</code> where one goal unlocks another.
+          </>
+        }
+      />
     </>
   );
 }

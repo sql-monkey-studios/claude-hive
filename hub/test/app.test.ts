@@ -28,6 +28,7 @@ const store: StoreView = {
   refreshAll: async () => {
     calls.push("refresh");
   },
+  epicDetail: async (id, n) => (n === 5 ? { number: 5, title: `E ${id}`, url: "u5", tickets: [] } : null),
   decide: async (login, id, n, verdict, reason) => {
     if (n === 404) throw Object.assign(new Error("not a suggestion"), { status: 404 });
     calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}`);
@@ -84,6 +85,13 @@ describe("app", () => {
     expect((await post("/api/projects/pf/suggestions/404/approve")).status).toBe(404);
     expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny -", "sam pf 5 deny   not our game "]);
     calls.length = 0;
+  });
+  it("serves an epic's ticket tree, studio included", async () => {
+    expect((await app.request("/api/epics/pf/5")).status).toBe(401);
+    expect(await (await app.request("/api/epics/pf/5", cookie("tk"))).json()).toMatchObject({ title: "E pf" });
+    expect(await (await app.request("/api/epics/studio/5", cookie("tk"))).json()).toMatchObject({ title: "E _studio" });
+    expect((await app.request("/api/epics/pf/6", cookie("tk"))).status).toBe(404);
+    expect((await app.request("/api/epics/pf/x", cookie("tk"))).status).toBe(404);
   });
   it("drops a valid cookie once its handle leaves the roster", async () => {
     expect((await app.request("/api/me", cookie("gone"))).status).toBe(401);

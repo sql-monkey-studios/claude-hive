@@ -137,6 +137,8 @@ details.stream[open] > summary { margin-bottom: 10px; }
 .seg-done { background: var(--honey); }
 .seg-underway { background: color-mix(in srgb, var(--honey) 45%, var(--chip)); }
 .seg-planned { background: var(--chip); }
+.seg-ready { background: color-mix(in srgb, var(--text) 16%, var(--panel)); }
+.seg-locked { background: transparent; }
 .map-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; font-weight: 600; }
 .map-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; border: 1px solid var(--line); }
 .comb { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 14px 8px; }
@@ -145,7 +147,7 @@ details.stream[open] > summary { margin-bottom: 10px; }
 .cell-hex { --fill: 0%; position: relative; width: 64px; height: 72px; display: grid; place-items: center;
   clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
   background: linear-gradient(to top, var(--honey) var(--fill), var(--chip) var(--fill)); transition: transform .15s; }
-.comb-games .cell-hex { width: 88px; height: 100px; }
+.comb-games .cell-hex, .cell-big .cell-hex { width: 88px; height: 100px; }
 .cell-pct { font-size: 13px; font-weight: 800; color: var(--text); text-shadow: 0 0 6px var(--panel); }
 .comb-games .cell-pct { font-size: 18px; }
 .cell-done .cell-hex { background: var(--honey); }
@@ -154,8 +156,42 @@ details.stream[open] > summary { margin-bottom: 10px; }
 .cell-active .cell-hex { animation: glow 2.4s ease-in-out infinite; }
 @keyframes glow { 50% { filter: drop-shadow(0 0 0 transparent) brightness(1.25); } }
 @media (prefers-reduced-motion: reduce) { .cell-active .cell-hex { animation: none; outline: 2px solid var(--honey); } }
-a.cell:hover .cell-hex { transform: scale(1.06); }
-.cell-label { font-size: 12.5px; font-weight: 650; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+a.cell:hover .cell-hex, button.cell:hover .cell-hex { transform: scale(1.06); }
+button.cell { background: none; border: 0; padding: 0; font: inherit; color: var(--text); cursor: pointer; }
+button.cell:focus-visible, a.cell:focus-visible { outline: 2px solid var(--honey); outline-offset: 4px; border-radius: 8px; }
+.cell-locked .cell-hex { opacity: .32; }
+.cell-locked .cell-pct { font-size: 17px; text-shadow: none; }
+.cell-locked .cell-label { color: var(--muted); }
+.cell-ready .cell-hex { background: linear-gradient(to top, var(--honey) var(--fill), color-mix(in srgb, var(--text) 16%, var(--panel)) var(--fill)); }
+.cell-ready .cell-pct { color: var(--text); }
+
+/* dependency trees: tiers top to bottom, lines from a prerequisite down to what it unlocks */
+.tree { position: relative; display: grid; gap: 34px; padding: 4px 0 8px; }
+.tree-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.tree-edges path { fill: none; stroke: var(--muted); stroke-width: 1.6; opacity: .55; transition: opacity .15s, stroke-width .15s; }
+.tree-edges .edge-open { stroke-dasharray: 5 4; }
+.tree-edges .edge-done { stroke: var(--honey); opacity: .75; }
+.tree-edges .edge-hot { opacity: 1; stroke-width: 3; stroke: var(--text); }
+.tree-tier { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 16px 6px; }
+.tree-node { width: 104px; display: grid; justify-items: center; }
+.tree-tickets .tree-node { width: 128px; }
+.tree-free h3.sub { text-align: center; margin: 0 0 10px; }
+.tree-next { margin: -4px 0 14px; font-size: 14px; line-height: 1.45; }
+.tree-next b { color: var(--honey); }
+.tree-hint { margin-top: 12px; }
+.gate { display: grid; justify-items: center; gap: 5px; text-align: center; text-decoration: none; color: var(--text); width: 104px; }
+.gate-dot { width: 26px; height: 26px; border-radius: 50%; border: 2px dashed var(--warn); display: grid; place-items: center; font-size: 14px; font-weight: 800; background: var(--panel); }
+.gate-done .gate-dot { background: var(--honey); border: 2px solid var(--honey); color: #1d1e22; }
+.gate-label { font-size: 12px; line-height: 1.25; max-height: 2.5em; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gate-label b { color: var(--honey); }
+.gate:hover .gate-label { color: var(--text); }
+
+.epic-dialog { overflow: auto; width: min(1100px, calc(100vw - 24px)); max-height: calc(100vh - 40px); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); }
+.epic-dialog::backdrop { background: rgba(0, 0, 0, .6); }
+.epic-dialog-inner { padding: 18px 20px 22px; }
+.epic-dialog-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.epic-dialog-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 19px; text-transform: none; letter-spacing: 0; }
+.cell-label { font-size: 12.5px; font-weight: 650; line-height: 1.25; max-height: 2.5em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .comb-games .cell-label { font-size: 15px; }
 .cell-sub { font-size: 11.5px; color: var(--muted); font-weight: 550; }
 .roadmap { grid-area: roadmap; }

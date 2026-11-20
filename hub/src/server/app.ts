@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { ChatMessage, ChatState, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { ChatMessage, ChatState, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -13,6 +13,7 @@ import {
   signSession,
   verifySession,
 } from "./auth.js";
+import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 
 const statusOf = (e: unknown): 400 | 404 | 409 | 502 => {
@@ -28,6 +29,7 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
@@ -156,6 +158,19 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   app.get("/api/studio", (c) => c.json(store.studioState()));
+
+  /** one epic's own ticket tree; :id is a project id, or "studio" for the studio repo */
+  app.get("/api/epics/:id/:n", async (c) => {
+    const n = Number(c.req.param("n"));
+    if (!Number.isInteger(n) || n <= 0) return c.json({ error: "not found" }, 404);
+    const id = c.req.param("id") === "studio" ? STUDIO_ID : c.req.param("id");
+    try {
+      const d = await store.epicDetail(id, n);
+      return d ? c.json(d) : c.json({ error: `no epic #${n}` }, 404);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 502);
+    }
+  });
   app.get("/api/studio/events", (c) => live(c, STUDIO, () => store.studioState()));
 
   app.put("/api/studio/accounts/:handle", async (c) => {

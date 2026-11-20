@@ -1,7 +1,7 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
-import type { AccountState, ChannelMessage, Epic, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
+import type { AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { linkedIssues, parseTm, parseUsage } from "./parse.js";
 
@@ -23,6 +23,10 @@ export interface StateInput {
   merges?: Merge[];
   roadmapDoc?: string | null;
   epics?: GhIssue[];
+  /** GitHub blocked-by links per epic */
+  epicLinks?: Map<number, number[]>;
+  /** plain tickets the epics depend on */
+  gates?: Gate[];
   /** channel messages from the last 24 h, oldest first */
   recent: ChannelMessage[];
   /** the newest message per sender and type, any age */
@@ -144,22 +148,74 @@ export function suggestions(issues: GhIssue[]): Suggestion[] {
     .sort((a, b) => a.number - b.number);
 }
 
-export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set()): Epic[] {
+// "Depends on: #35", "Blocked by #12 and #14", "Requires #3, #4", "After #9", "Follow-up to #335", "Builds on #2".
+// "Prerequisite for X" and "Related: #N" are deliberately not dependencies.
+const DEP = /\b(?:depends\s+on|blocked\s+by|requires|after|follow-?up\s+(?:to|of)|builds\s+on)\b[:\s]*((?:#\d+(?:\s*(?:,|and|&|\+)?\s*)?)+)/gi;
+
+/** issue numbers a ticket says it waits on, from its title and body */
+export function parseDeps(text: string, self?: number): number[] {
+  const out = new Set<number>();
+  for (const m of text.matchAll(DEP)) for (const n of m[1].matchAll(/#(\d+)/g)) out.add(Number(n[1]));
+  if (self !== undefined) out.delete(self);
+  return [...out].sort((a, b) => a - b);
+}
+
+const depsOf = (i: GhIssue, links?: number[]) =>
+  [...new Set([...parseDeps(`${i.title}\n${i.body ?? ""}`, i.number), ...(links ?? [])])].filter((n) => n !== i.number).sort((a, b) => a - b);
+
+export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set(), links: Map<number, number[]> = new Map(), gates: Gate[] = []): Epic[] {
+  const closed = new Set(issues.filter((i) => i.state === "closed").map((i) => i.number));
+  const epicNums = new Set(issues.map((i) => i.number));
+  const gateDone = new Map(gates.map((g) => [g.number, g.done]));
+  const done = (n: number) => (epicNums.has(n) ? closed.has(n) : gateDone.get(n) ?? false);
   return issues
     .map((i) => {
-      const closed = i.state === "closed";
+      const isClosed = i.state === "closed";
       const total = i.sub_issues_summary?.total ?? 0;
       const completed = i.sub_issues_summary?.completed ?? 0;
+      const deps = depsOf(i, links.get(i.number));
       return {
         number: i.number,
         title: i.title.replace(/^\s*epic\s*[:\-]\s*/i, ""),
         url: i.html_url,
-        closed,
+        closed: isClosed,
         total,
         completed,
-        percent: closed ? 100 : total > 0 ? Math.round((completed / total) * 100) : 0,
-        active: !closed && inFlight.has(i.number),
+        percent: isClosed ? 100 : total > 0 ? Math.round((completed / total) * 100) : 0,
+        active: !isClosed && inFlight.has(i.number),
+        deps,
+        locked: !isClosed && deps.some((n) => !done(n)),
       };
+    })
+    .sort((a, b) => a.number - b.number);
+}
+
+/** the plain tickets (not epics) the epics depend on */
+export function gateNumbers(epics: GhIssue[], links: Map<number, number[]> = new Map()): number[] {
+  const epicNums = new Set(epics.map((e) => e.number));
+  return [...new Set(epics.flatMap((e) => depsOf(e, links.get(e.number))))].filter((n) => !epicNums.has(n)).sort((a, b) => a - b);
+}
+
+/** an epic's sub-issues as a tree: who waits on whom, and what can start now */
+export function epicTickets(subs: GhIssue[], inFlight: Set<number>, links: Map<number, number[]> = new Map()): EpicTicket[] {
+  const nums = new Set(subs.map((s) => s.number));
+  const open = new Set(subs.filter((s) => s.state !== "closed").map((s) => s.number));
+  return subs
+    .map((s) => {
+      const all = depsOf(s, links.get(s.number));
+      const deps = all.filter((n) => nums.has(n));
+      const closed = s.state === "closed";
+      const prio = s.labels.map((l) => l.name).find((n) => /^p[123]$/.test(n)) as EpicTicket["priority"] | undefined;
+      return {
+        number: s.number,
+        title: s.title,
+        url: s.html_url,
+        state: closed ? "done" : inFlight.has(s.number) ? "active" : deps.some((n) => open.has(n)) ? "locked" : "ready",
+        deps,
+        external: all.filter((n) => !nums.has(n)),
+        assignee: s.assignees[0]?.login ?? null,
+        priority: prio ?? null,
+      } satisfies EpicTicket;
     })
     .sort((a, b) => a.number - b.number);
 }
@@ -211,7 +267,8 @@ export function deriveState(s: StateInput): ProjectState {
       issues: s.issues.filter((i) => !i.pull_request && has(i, "roadmap")).map(issueRef),
     },
     suggestions: suggestions(s.issues),
-    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number))),
+    gates: s.gates ?? [],
+    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,
   };
 }

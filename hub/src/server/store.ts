@@ -1,7 +1,7 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
+import type { ChannelMessage, EpicDetail, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
@@ -9,7 +9,7 @@ import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.j
 import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
-import { deriveState, issueRef, progressOf, suggestions, toEpics } from "./state.js";
+import { deriveState, epicTickets, gateNumbers, issueRef, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
@@ -32,6 +32,8 @@ interface StudioData {
   issues: IssueRef[];
   docs: { path: string; url: string }[];
   epics: GhIssue[];
+  epicLinks: Map<number, number[]>;
+  gates: Gate[];
   source: SourceStatus;
 }
 
@@ -59,6 +61,8 @@ interface ProjectData {
   merges: Merge[];
   roadmapDoc: string | null;
   epics: GhIssue[];
+  epicLinks: Map<number, number[]>;
+  gates: Gate[];
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
@@ -82,12 +86,12 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], issues: [], docs: [], epics: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
     for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, epics: [], github: down(), channel: down(), rosterAt: 0 });
+      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0 });
   }
 
   projects() {
@@ -135,12 +139,13 @@ export class HubStore {
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
       issues: this.studio.issues,
       docs: this.studio.docs,
-      epics: toEpics(this.studio.epics),
+      epics: toEpics(this.studio.epics, new Set(), this.studio.epicLinks, this.studio.gates),
+      gates: this.studio.gates,
       progress: this.stackRepos().flatMap((repo) => {
         const entry = [...this.data].find(([, d]) => d.cfg.repo.toLowerCase() === repo.toLowerCase());
         if (!entry) return [];
         const [id, d] = entry;
-        return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics))];
+        return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics, new Set(), d.epicLinks, d.gates))];
       }),
       source: this.studio.source,
     };
@@ -172,6 +177,8 @@ export class HubStore {
       merges: d.merges,
       roadmapDoc: d.roadmapDoc,
       epics: d.epics,
+      epicLinks: d.epicLinks,
+      gates: d.gates,
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
       sources: { github: d.github, channel: d.channel },
@@ -261,6 +268,57 @@ export class HubStore {
     for (const fn of this.decisionListeners) fn({ project: id, login, verdict, reason: why, suggestion: s });
   }
 
+  /** GitHub blocked-by links for epics that have any, and the state of the plain tickets epics depend on */
+  private async readDeps(repo: string, into: { epics: GhIssue[]; epicLinks: Map<number, number[]>; gates: Gate[] }, openNums: number[]): Promise<void> {
+    const gh = this.deps.github;
+    const links = new Map<number, number[]>();
+    for (const e of into.epics.filter((x) => (x.issue_dependencies_summary?.blocked_by ?? 0) > 0)) {
+      links.set(e.number, await gh.blockedBy(repo, e.number).catch(() => into.epicLinks.get(e.number) ?? []));
+    }
+    into.epicLinks = links;
+    const open = new Set(openNums);
+    const gates: Gate[] = [];
+    for (const n of gateNumbers(into.epics, links).slice(0, 30)) {
+      const known = into.gates.find((g) => g.number === n);
+      const i = await gh.issue(repo, n).catch(() => undefined);
+      if (i) gates.push({ number: n, title: i.title, url: i.html_url, done: i.state === "closed" });
+      else if (i === null) continue;
+      else if (known) gates.push(known);
+      else gates.push({ number: n, title: `#${n}`, url: `https://github.com/${repo}/issues/${n}`, done: !open.has(n) });
+    }
+    into.gates = gates;
+  }
+
+  private detailCache = new Map<string, { at: number; value: EpicDetail }>();
+
+  /** an epic's own ticket tree (cached for a minute); id is a project id or "studio" */
+  async epicDetail(id: string, n: number): Promise<EpicDetail | null> {
+    const repo = id === STUDIO ? this.deps.config.studio?.repo : this.data.get(id)?.cfg.repo;
+    if (!repo) return null;
+    const epics = id === STUDIO ? this.studio.epics : this.data.get(id)!.epics;
+    const epic = epics.find((e) => e.number === n);
+    if (!epic) return null;
+    const key = `${id}#${n}`;
+    const hit = this.detailCache.get(key);
+    if (hit && Date.now() - hit.at < 60_000) return hit.value;
+    const gh = this.deps.github;
+    const subs = (await gh.subIssues(repo, n)).filter((s) => !s.pull_request);
+    const links = new Map<number, number[]>();
+    for (const s of subs.filter((x) => (x.issue_dependencies_summary?.blocked_by ?? 0) > 0).slice(0, 40)) {
+      links.set(s.number, await gh.blockedBy(repo, s.number).catch(() => []));
+    }
+    const flight = id === STUDIO ? [] : (this.state(id)?.tickets ?? []);
+    const inFlight = new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number));
+    const value: EpicDetail = {
+      number: n,
+      title: epic.title.replace(/^\s*epic\s*[:\-]\s*/i, ""),
+      url: epic.html_url,
+      tickets: epicTickets(subs, inFlight, links),
+    };
+    this.detailCache.set(key, { at: Date.now(), value });
+    return value;
+  }
+
   /** the project's current triagemaster handle, or null */
   triagemaster(id: string): string | null {
     return this.state(id)?.accounts.find((a) => a.role === "triagemaster")?.handle ?? null;
@@ -290,6 +348,7 @@ export class HubStore {
         });
         this.studio.docs = await gh.markdownDocs(repo);
         this.studio.epics = await gh.epics(repo).catch(() => this.studio.epics);
+        await this.readDeps(repo, this.studio, this.studio.issues.map((i) => i.number));
         this.studio.rosterAt = Date.now();
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
@@ -356,6 +415,7 @@ export class HubStore {
         d.accounts = await this.deps.github.roster(d.cfg.repo);
         d.roadmapDoc = (await this.deps.github.file(d.cfg.repo, "docs/roadmap.md").catch(() => null))?.text ?? null;
         d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
+        await this.readDeps(d.cfg.repo, d, d.issues.map((i) => i.number));
         d.rosterAt = Date.now();
       }
       d.issues = await this.deps.github.openIssues(d.cfg.repo);

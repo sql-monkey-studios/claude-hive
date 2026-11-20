@@ -73,6 +73,8 @@ export interface ProjectState {
   roadmap: Roadmap;
   /** Discord reports waiting for a yes or no: open needs-triage issues with a source Discord message */
   suggestions: Suggestion[];
+  /** plain tickets an epic depends on (the tree's gates) */
+  gates: Gate[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
   epics: Epic[];
   sources: { github: SourceStatus; channel: SourceStatus };
@@ -112,6 +114,8 @@ export interface StudioState {
   progress: ProjectProgress[];
   /** epics in the studio repo */
   epics: Epic[];
+  /** plain tickets a studio epic depends on */
+  gates: Gate[];
   /** open issues in the studio repo: studio business tasks */
   issues: IssueRef[];
   /** markdown docs at the studio repo's root and in docs/ */
@@ -220,6 +224,10 @@ export interface Epic {
   percent: number;
   /** the epic itself is a ticket in flight (working or in review) */
   active: boolean;
+  /** issues this epic waits on (other epics or plain tickets), from "Depends on: #N" lines and GitHub's blocked-by links */
+  deps: number[];
+  /** open and some dependency is not done yet */
+  locked: boolean;
 }
 
 export interface ProjectProgress {
@@ -248,3 +256,33 @@ export interface Suggestion {
 }
 
 export type Verdict = "approve" | "deny";
+
+/** a plain ticket (not an epic) that an epic depends on */
+export interface Gate {
+  number: number;
+  title: string;
+  url: string;
+  done: boolean;
+}
+
+/** one sub-issue in an epic's own ticket tree */
+export interface EpicTicket {
+  number: number;
+  title: string;
+  url: string;
+  /** done = closed; active = being built or in review; ready = nothing it waits on is open; locked = waits on an open sibling */
+  state: "done" | "active" | "ready" | "locked";
+  /** sibling sub-issues it waits on */
+  deps: number[];
+  /** issues outside this epic it waits on */
+  external: number[];
+  assignee: string | null;
+  priority: "p1" | "p2" | "p3" | null;
+}
+
+export interface EpicDetail {
+  number: number;
+  title: string;
+  url: string;
+  tickets: EpicTicket[];
+}
