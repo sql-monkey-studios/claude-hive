@@ -102,7 +102,7 @@ case "${1:-}" in
     # fails only if the hash matches the current token: after a rotation to another bot, approvals fail closed.
     tokhash=$( { printf '%s' "$HIVE_DISCORD_TOKEN" | sha256sum 2>/dev/null || printf '%s' "$HIVE_DISCORD_TOKEN" | shasum -a 256 2>/dev/null       || printf '%s' "$HIVE_DISCORD_TOKEN" | openssl dgst -sha256 2>/dev/null; } | grep -Eo '[0-9a-f]{64}' | head -1)
     cache=$HIVE_STATE/discord-bot-id
-    me=$(dcurl "/users/@me" | jq -r '.id // empty' 2>/dev/null | tr -d '')
+    me=$(dcurl "/users/@me" | jq -r '.id // empty' 2>/dev/null | tr -d '\r')
     case $me in
       ""|*[!0-9]*) me=; [ -n "$tokhash" ] && { read -r cid chash < "$cache" 2>/dev/null; [ "${chash:-}" = "$tokhash" ] && me=${cid:-}; } ;;
       *) [ -n "$tokhash" ] && { printf '%s %s

@@ -74,7 +74,7 @@ if [ "$HIVE_TEST_WIN" = 1 ] && [ -n "${TMPDIR:-}" ] && command -v cygpath >/dev/
 # cannot blind it; elsewhere pgrep -P. 2>/dev/null comes before the < so a process that exits mid-scan does not print
 # "/proc/<pid>/ppid: No such file", issue #338
 hive_kids() { local c
-  if [ -e /proc/self/ppid ]; then for c in /proc/[0-9]*; do [ "$(tr -d '[:space:]' 2>/dev/null < "$c/ppid")" = "$1" ] && echo "${c#/proc/}"; done
+  if [ -e /proc/self/ppid ]; then for c in /proc/[0-9]*; do [ "$(tr -d '\r[:space:]' 2>/dev/null < "$c/ppid")" = "$1" ] && echo "${c#/proc/}"; done
   else pgrep -P "$1" 2>/dev/null; fi; return 0; }
 # hive_kill_tree <pid>: the pid and everything below it (a `sleep` under a trapped bash would otherwise outlive it)
 hive_kill_tree() { local k; [ -n "$1" ] || return 0
