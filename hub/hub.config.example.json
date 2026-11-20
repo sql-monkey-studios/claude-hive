@@ -1,0 +1,7 @@
+{
+  "hiveName": "the SQL Monkey",
+  "studioName": "SQL Monkey Studios",
+  "projects": [
+    { "id": "derelict", "name": "Derelict", "repo": "tkneeland/derelict", "topicEnv": "HIVE_TOPIC_DERELICT" }
+  ]
+}

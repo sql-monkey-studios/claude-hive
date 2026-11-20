@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { handleFromConfName, linkedIssues, parseConf, parseNtfyEvent, parseTm, parseUsage } from "../src/server/parse.js";
+
+describe("parseNtfyEvent", () => {
+  it("reads hive-msg.sh's '<handle> <TYPE> <text>'", () => {
+    expect(parseNtfyEvent({ id: "a", time: 10, event: "message", message: "bob CLAIM 42" })).toEqual({
+      id: "a", time: 10, from: "bob", type: "CLAIM", text: "42",
+    });
+  });
+  it("keeps a type with no text", () => {
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob HELLO" })?.text).toBe("");
+  });
+  it("drops keepalives, opens and unknown types", () => {
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "keepalive" })).toBeNull();
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "hello world" })).toBeNull();
+  });
+});
+
+describe("parseUsage", () => {
+  const base = "42% 61% 2026-11-24T14:00:00Z r5=2026-11-20T15:10:00Z agents=2 at=2026-11-20T12:00:00Z";
+  it("reads hive-beacon.sh's fields", () => {
+    expect(parseUsage(`${base} claude_at=2026-11-20T11:59:00Z pace=AHEAD win5=97 idle=12 mode=MT tmaker=off`)).toEqual({
+      fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
+      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off",
+    });
+  });
+  it("leaves mode fields null for beacons from older hive scripts", () => {
+    const u = parseUsage(base);
+    expect([u.mode, u.pace, u.ticketMaker, u.lastWindow]).toEqual([null, null, null, null]);
+  });
+  it("treats an epoch-0 reset as no data (hive_beacon's rule)", () => {
+    const u = parseUsage("0% 0% 1970-01-01T00:00:00Z r5=1970-01-01T00:00:00Z agents=0 at=2026-11-20T12:00:00Z");
+    expect([u.fiveHour, u.weekly, u.weeklyReset]).toEqual([null, null, null]);
+  });
+});
+
+describe("parseTm", () => {
+  it("reads succession and failover forms", () => {
+    expect(parseTm("carol until 2026-11-24T14:00:00Z")).toEqual({ holder: "carol", until: Date.parse("2026-11-24T14:00:00Z") / 1000 });
+    expect(parseTm("bob until failover 1790000000")).toEqual({ holder: "bob", until: 1790000000 });
+    expect(parseTm("nonsense")).toBeNull();
+  });
+});
+
+describe("parseConf", () => {
+  it("reads KEY=value with comments and quotes, first value wins", () => {
+    expect(parseConf('ROLE=dev   # a comment\nDISPLAY_NAME="Sam B"\n# DISPLAY_NAME="x"\nROLE=other\r\nRESERVE=1')).toEqual({
+      ROLE: "dev", DISPLAY_NAME: "Sam B", RESERVE: "1",
+    });
+  });
+  it("names handles like hive_handles", () => {
+    expect(["alice.conf", "_shared.conf", "example-dev.conf", "README.md"].map(handleFromConfName)).toEqual(["alice", null, null, null]);
+  });
+});
+
+describe("linkedIssues", () => {
+  it("finds Closes/Fixes/Resolves/Refs #N", () => {
+    expect(linkedIssues("Fixes #12\nalso closes #7, refs: #12 and mentions #99")).toEqual([12, 7]);
+  });
+});

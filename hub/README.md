@@ -1,0 +1,43 @@
+# Hive hub
+
+The hive's web app: one place for the team to see and talk to the hive. The plan is in [docs/hub/PRD.md](../docs/hub/PRD.md) and the build order in [docs/hub/slices.md](../docs/hub/slices.md).
+
+Slice 1 is a read-only dashboard per project: who's triagemaster, each account's usage and pace, tickets in flight, fires from the last 24 hours, and the channel stream. It reads GitHub and the hive's private ntfy channel. Nothing on the machines changes.
+
+## Config
+
+`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names the env var that holds that project's private channel topic.
+
+Secrets come from the environment only. Never commit them, and never log the topic.
+
+| Var | What |
+| --- | --- |
+| `GITHUB_TOKEN` | Reads issues, PRs and the account roster (`tools/agents/accounts/*.conf`) |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app for login. Callback URL: `<HUB_BASE_URL>/auth/callback` |
+| `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
+| `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
+| `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` |
+| `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
+
+Only GitHub logins that have a conf in a project's roster can sign in.
+
+## Run locally
+
+```sh
+npm install
+cp hub.config.example.json hub.config.json
+HUB_DEV_USER=<your github login> GITHUB_TOKEN=$(gh auth token) HIVE_TOPIC_DERELICT=<topic> npm run dev
+```
+
+`HUB_DEV_USER` skips the OAuth login and is ignored when `NODE_ENV=production`. The web app runs at http://localhost:5173.
+
+Run `npm test` and `npm run typecheck` before opening a PR.
+
+## Deploy (Fly.io)
+
+```sh
+fly launch --no-deploy --copy-config
+fly volumes create hub_data --size 1
+fly secrets set GITHUB_TOKEN=... GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=$(openssl rand -hex 32) HUB_BASE_URL=https://<app>.fly.dev HIVE_TOPIC_DERELICT=...
+fly deploy
+```

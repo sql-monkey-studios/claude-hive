@@ -1,0 +1,76 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { HubDb } from "../src/server/db.js";
+import type { Account, GhIssue, GitHub } from "../src/server/github.js";
+import { HubStore } from "../src/server/store.js";
+
+const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }];
+const issues: GhIssue[] = [
+  { number: 7, title: "Save bug", html_url: "u7", body: null, labels: [{ name: "ready-for-agent" }], assignees: [], user: null },
+];
+const fakeGitHub = { roster: async () => accounts, openIssues: async () => issues } as unknown as GitHub;
+
+let stores: HubStore[] = [];
+afterEach(() => {
+  for (const s of stores) s.stop();
+  stores = [];
+});
+
+function ntfyFetch(lines: string[], seen: string[]): typeof fetch {
+  return (async (url: string | URL | Request) => {
+    seen.push(String(url));
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        // split mid-line to check the line reassembly
+        const all = lines.join("\n") + "\n";
+        c.enqueue(enc.encode(all.slice(0, 25)));
+        c.enqueue(enc.encode(all.slice(25)));
+        // stays open, like a live ntfy stream
+      },
+    });
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+}
+
+describe("HubStore", () => {
+  it("streams the channel into the db and derives the dashboard", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const ev = (id: string, message: string) => JSON.stringify({ id, time: now - 30, event: "message", message });
+    const seen: string[] = [];
+    const db = new HubDb(":memory:");
+    const store = new HubStore({
+      config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] },
+      db,
+      github: fakeGitHub,
+      topics: { pf: "secret-topic" },
+      fetchImpl: ntfyFetch([JSON.stringify({ event: "open" }), ev("a", "tk CLAIM 7"), ev("b", "tk FIRE main red"), ev("c", "tk HELLO")], seen),
+    });
+    stores.push(store);
+    let changes = 0;
+    store.onChange("pf", () => changes++);
+    await store.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(seen[0]).toBe("https://ntfy.sh/secret-topic/json?since=12h");
+    const s = store.state("pf")!;
+    expect(s.sources.channel.ok).toBe(true);
+    expect(s.tickets.map((t) => [t.number, t.state, t.claimedBy])).toEqual([[7, "working", "tk"]]);
+    expect(s.fires.map((f) => f.text)).toEqual(["main red"]);
+    expect(s.accounts[0].online).toBe(true);
+    expect(changes).toBeGreaterThan(0);
+    expect(store.allowedHandles()).toEqual(new Set(["tk"]));
+    expect(db.lastId("pf")).toBe("c");
+  });
+
+  it("reports a project with no topic instead of failing", async () => {
+    const store = new HubStore({
+      config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "P", repo: "o/pf", topicEnv: "HIVE_TOPIC_PF" }] },
+      db: new HubDb(":memory:"),
+      github: fakeGitHub,
+      topics: {},
+    });
+    stores.push(store);
+    await store.start();
+    expect(store.state("pf")!.sources.channel).toEqual({ ok: false, at: null, error: "HIVE_TOPIC_PF is not set" });
+  });
+});

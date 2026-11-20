@@ -1,0 +1,87 @@
+// Pure parsers for what the hive scripts put on the private channel and in account confs.
+// Formats: template/tools/agents/hive-msg.sh ("<handle> <TYPE> <text>") and hive-beacon.sh (the USAGE text).
+import type { ChannelMessage, Usage } from "../shared/types.js";
+
+export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
+
+interface NtfyEvent {
+  id?: string;
+  time?: number;
+  event?: string;
+  message?: string;
+}
+
+/** One ntfy JSON event to a channel message, or null for keepalives, opens and anything not in hive-msg.sh's format. */
+export function parseNtfyEvent(e: NtfyEvent): ChannelMessage | null {
+  if (e.event !== "message" || typeof e.message !== "string" || !e.id || typeof e.time !== "number") return null;
+  const m = /^(\S+) (\S+) ?([\s\S]*)$/.exec(e.message.trim());
+  if (!m || !MESSAGE_TYPES.has(m[2])) return null;
+  return { id: e.id, time: e.time, from: m[1], type: m[2], text: m[3] };
+}
+
+const isoToEpoch = (s: string | undefined): number | null => {
+  if (!s || s.startsWith("1970-01-01")) return null;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? null : Math.floor(t / 1000);
+};
+
+/** USAGE text: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<ISO> [claude_at=<ISO>] [pace=AHEAD|ON_PACE|BEHIND
+ * [win5=<n> idle=<n>]] [mode=AT|MT] [tmaker=on|off]" (pace from hive-pace.sh; mode and tmaker once the beacon carries them) */
+export function parseUsage(text: string): Usage {
+  const [p5, p7, r7] = text.trim().split(/\s+/);
+  const kv: Record<string, string> = {};
+  for (const m of text.matchAll(/(?:^|\s)([a-z_0-9]+)=(\S+)/g)) kv[m[1]] = m[2];
+  const pct = (s: string | undefined) => {
+    const n = s?.endsWith("%") ? Number(s.slice(0, -1)) : NaN;
+    return Number.isFinite(n) ? Math.floor(n) : null;
+  };
+  const weeklyReset = isoToEpoch(r7) === null ? null : r7;
+  const fiveHourReset = isoToEpoch(kv.r5) === null ? null : kv.r5;
+  const agents = kv.agents !== undefined && /^\d+$/.test(kv.agents) ? Number(kv.agents) : null;
+  return {
+    fiveHour: fiveHourReset ? pct(p5) : null,
+    fiveHourReset,
+    weekly: weeklyReset ? pct(p7) : null,
+    weeklyReset,
+    agents,
+    at: isoToEpoch(kv.at),
+    mode: kv.mode === "AT" || kv.mode === "MT" ? kv.mode : null,
+    pace: kv.pace === "AHEAD" || kv.pace === "ON_PACE" || kv.pace === "BEHIND" ? kv.pace : null,
+    lastWindow: /^\d+$/.test(kv.win5 ?? "") && /^\d+$/.test(kv.idle ?? "") ? { used: Number(kv.win5), idleMinutes: Number(kv.idle) } : null,
+    ticketMaker: kv.tmaker === "on" || kv.tmaker === "off" ? kv.tmaker : null,
+  };
+}
+
+/** TM text: "<handle> until <reset ISO>" or "<handle> until failover <expiry epoch>". Returns the holder and expiry (epoch s). */
+export function parseTm(text: string): { holder: string; until: number | null } | null {
+  const m = /^(\S+) until (?:failover (\d+)|(\S+))/.exec(text.trim());
+  if (!m) return null;
+  return { holder: m[1], until: m[2] ? Number(m[2]) : isoToEpoch(m[3]) };
+}
+
+/** A shell-sourceable account conf (KEY=value lines, # comments, optional quotes), as hive_conf_of reads it. */
+export function parseConf(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const m = /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(raw);
+    if (!m || m[1] in out) continue;
+    let v = m[2].replace(/\s+#.*$/, "").trim();
+    if (/^".*"$/.test(v) || /^'.*'$/.test(v)) v = v.slice(1, -1);
+    out[m[1]] = v;
+  }
+  return out;
+}
+
+/** Account handle from a conf file name, or null for _shared.conf, example-*.conf and non-confs (hive_handles' rule). */
+export function handleFromConfName(name: string): string | null {
+  if (!name.endsWith(".conf")) return null;
+  const h = name.slice(0, -5);
+  return h.startsWith("_") || h.startsWith("example-") ? null : h;
+}
+
+/** Issue numbers a PR says it works on: Closes|Fixes|Resolves|Refs #N (hive-triage-watch.sh's rule). */
+export function linkedIssues(text: string): number[] {
+  const out = new Set<number>();
+  for (const m of text.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs)\s*:?\s*#(\d+)/gi)) out.add(Number(m[1]));
+  return [...out];
+}

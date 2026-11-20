@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import type { ChannelMessage } from "../src/shared/types.js";
+import type { Account, GhIssue } from "../src/server/github.js";
+import { claims, deriveState, tickets, triagemaster } from "../src/server/state.js";
+
+const NOW = 1_800_000_000;
+const ok = { ok: true, at: NOW, error: null };
+const accounts: Account[] = [
+  { handle: "tk", displayName: "TK", rank: 1, reserve: false },
+  { handle: "sam", displayName: "Sam", rank: 2, reserve: false },
+  { handle: "spare", displayName: "spare", rank: 9, reserve: true },
+];
+let seq = 0;
+const msg = (from: string, type: string, text: string, ago = 60): ChannelMessage => ({ id: `m${seq++}`, time: NOW - ago, from, type, text });
+const issue = (n: number, labels: string[], extra: Partial<GhIssue> = {}): GhIssue => ({
+  number: n, title: `t${n}`, html_url: `https://github.com/o/r/issues/${n}`, body: null,
+  labels: labels.map((name) => ({ name })), assignees: [], user: { login: "tk" }, ...extra,
+});
+const pr = (n: number, body: string, labels: string[] = []) => issue(n, labels, { pull_request: {}, body });
+
+describe("triagemaster", () => {
+  it("is rank 1 with no TM message", () => expect(triagemaster(accounts, [], NOW)).toBe("tk"));
+  it("is an unexpired stand-in", () => {
+    expect(triagemaster(accounts, [msg("sam", "TM", `sam until failover ${NOW + 600}`)], NOW)).toBe("sam");
+  });
+  it("falls back to rank 1 once the stand-in expires", () => {
+    expect(triagemaster(accounts, [msg("sam", "TM", `sam until failover ${NOW - 1}`)], NOW)).toBe("tk");
+  });
+  it("ignores a holder not in the roster", () => {
+    expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");
+  });
+});
+
+describe("claims", () => {
+  it("tracks CLAIM, clears on the claimer's RELEASE only, forgets after 24h", () => {
+    const m = claims(
+      [msg("sam", "CLAIM", "5", 100), msg("tk", "RELEASE", "5", 90), msg("sam", "CLAIM", "6", 80), msg("sam", "RELEASE", "6", 70),
+        msg("tk", "CLAIM", "#7 starting", 60), msg("tk", "CLAIM", "8", 90_000)],
+      NOW,
+    );
+    expect([...m.entries()]).toEqual([[5, "sam"], [7, "tk"]]);
+  });
+});
+
+describe("tickets", () => {
+  it("states and order: blocked, working, in review, passed, queued; p1 first", () => {
+    const issues = [
+      issue(1, ["ready-for-agent", "p3"]),
+      issue(2, ["ready-for-agent", "p1"]),
+      issue(3, ["ready-for-agent"]),
+      issue(4, ["p2"]),
+      issue(5, ["ready-for-agent"]),
+      issue(6, ["ready-for-agent"]),
+      issue(9, ["needs-triage"]),
+      pr(100, "Closes #4", ["review-passed"]),
+      pr(101, "Fixes #5", ["review-blocked"]),
+      pr(102, "Resolves #6"),
+    ];
+    const t = tickets(issues, new Map([[3, "sam"]]));
+    expect(t.map((x) => [x.number, x.state])).toEqual([
+      [5, "review blocked"], [3, "working"], [6, "in review"], [4, "review passed"], [2, "queued"], [1, "queued"],
+    ]);
+    expect(t.find((x) => x.number === 4)?.pr?.number).toBe(100);
+  });
+});
+
+describe("deriveState", () => {
+  it("builds accounts, fires and a heartbeat-free stream", () => {
+    const usage = "10% 20% 2026-11-24T14:00:00Z r5=2026-11-20T15:10:00Z agents=1 at=2026-11-20T12:00:00Z pace=ON_PACE mode=AT tmaker=on";
+    const recent = [msg("sam", "HELLO", "", 200), msg("tk", "FIRE", "main red", 100), msg("tk", "INFO", "hi", 50), msg("old", "FIRE", "x", 90_000)];
+    const latest = [msg("sam", "USAGE", usage, 120), msg("tk", "HELLO", "", 7200)];
+    const s = deriveState({ id: "p", name: "P", repo: "o/r", now: NOW, accounts, issues: [], recent, latest, sources: { github: ok, channel: ok } });
+    expect(s.triagemaster).toBe("tk");
+    expect(s.accounts.map((a) => [a.handle, a.role, a.online])).toEqual([["tk", "triagemaster", false], ["sam", "dev", true], ["spare", "reserve", false]]);
+    expect(s.accounts[1].usage?.mode).toBe("AT");
+    expect(s.fires.map((f) => f.text)).toEqual(["main red"]);
+    expect(s.stream.map((m) => m.type)).toEqual(["FIRE", "INFO"]);
+  });
+});
