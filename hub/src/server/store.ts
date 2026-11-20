@@ -6,7 +6,7 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { mayEditLimits } from "../shared/types.js";
+import { NO_LIMITS, STUDIO_OWNER, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
 import { parseActive, parseLimits, parseStack, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
@@ -25,7 +25,9 @@ const ACTIVE_HEADER = `# Accounts switched in (on) or out (off) of the studio hi
 const LIMITS_PATH = "hive/account-limits.conf";
 const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited from the hub app.
 # five_h: stop taking tickets at this % of the 5-hour window used. weekly: stop at this % of the weekly budget used
-# (ignored in the last 24h before the account's weekly reset). A missing key or account uses the game's account conf.
+# (ignored in the last 24h before the account's weekly reset). auto_file=1/0: this account's Claude may (or may not)
+# file tickets on its own, always after a dupe check; set by the studio owner only.
+# A missing key or account uses the game's account conf.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
@@ -170,7 +172,7 @@ export class HubStore {
         displayName: a.displayName,
         active: this.isActive(a.handle) ?? true,
         reserve: a.reserve,
-        limits: this.studio.limits.get(a.handle.toLowerCase()) ?? { fiveHour: null, weekly: null },
+        limits: this.studio.limits.get(a.handle.toLowerCase()) ?? NO_LIMITS,
       })),
       triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
@@ -509,13 +511,21 @@ export class HubStore {
     this.changedAll();
   }
 
-  /** set an account's ticket limits (null = the game's account conf); only its own login, or the owner for a reserve account */
-  async setLimits(login: string, handle: string, limits: AccountLimits): Promise<void> {
+  /**
+   * set an account's ticket limits (null = the game's account conf). 5h/weekly: only its own login, or the owner for a
+   * reserve account. autoFile (left out = keep): only the owner, on any account, who may send the row's current 5h/weekly back.
+   */
+  async setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void> {
     const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
     if (!a) throw new StudioError(400, `${handle} is not in the roster`);
-    if (!mayEditLimits(login, a)) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
+    const current = this.studio.limits.get(a.handle.toLowerCase()) ?? NO_LIMITS;
+    const limits: AccountLimits = { fiveHour: update.fiveHour, weekly: update.weekly, autoFile: update.autoFile === undefined ? current.autoFile : update.autoFile };
+    const pctChanged = limits.fiveHour !== current.fiveHour || limits.weekly !== current.weekly;
+    const autoChanged = limits.autoFile !== current.autoFile;
+    if (autoChanged && !mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may set ${a.handle}'s auto-file`);
+    if (!mayEditLimits(login, a) && (pctChanged || !mayEditAutoFile(login))) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
     const v = (n: number | null) => (n === null ? "default" : String(n));
-    const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)}`;
+    const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
     await this.commitStudio(LIMITS_PATH, LIMITS_HEADER, (t) => setLimitsLine(t, a.handle, limits), `hub: ${login} set ${a.handle} ticket limits ${summary}`);
     this.studio.limits.set(a.handle.toLowerCase(), { ...limits });
     this.announce(login, `set ${a.handle}'s ticket limits: ${summary}`);

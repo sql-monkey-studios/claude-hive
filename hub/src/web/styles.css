@@ -278,6 +278,7 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .member { flex-wrap: wrap; }
 .limits { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-left: 66px; }
 .limits label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.limits select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .limits input { width: 9.5em; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .limits .btn { padding: 4px 12px; }
 .limits-hint { flex-basis: 100%; }
