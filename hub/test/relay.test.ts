@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { Relay, parseRelays } from "../src/server/relay.js";
+import { decisionNote, RELAY_MAX as MAX } from "../src/server/relay.js";
 import type { ChatMessage } from "../src/shared/types.js";
 
 function setup(publish: (p: string, t: string) => Promise<void> = async () => {}) {
@@ -89,3 +90,19 @@ describe("relay", () => {
     expect(sent).toHaveLength(0);
   });
 });
+
+describe("decisionNote", () => {
+  const sug = { number: 12, title: "Bigger hooks", url: "u12", author: "owner" };
+  it("tells the chat and hands the triagemaster a short instruction", () => {
+    const a = decisionNote({ login: "tk", verdict: "approve", reason: null, projectName: "Pickfight", suggestion: sug });
+    expect(a.chat).toContain("tk approved");
+    expect(a.ask).toContain("ready-for-agent");
+    const d = decisionNote({ login: "tk", verdict: "deny", reason: null, projectName: "Pickfight", suggestion: sug });
+    expect(d.ask).toContain("not planned for now");
+    expect(d.chat).not.toContain("Reason");
+    const r = decisionNote({ login: "tk", verdict: "deny", reason: "out of scope", projectName: "Pickfight", suggestion: sug });
+    expect(r.chat).toContain("Reason: out of scope");
+    for (const n of [a, d, r]) expect(n.ask.length).toBeLessThanOrEqual(MAX);
+  });
+});
+

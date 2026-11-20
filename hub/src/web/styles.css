@@ -93,11 +93,36 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .who { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .who img { width: 26px; height: 26px; border-radius: 50%; }
 
-.grid { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "map map" "tickets tickets" "stream fires" "stream roadmap"; }
+.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "map map" "tickets tickets" "suggestions roadmap" "stream stream"; }
 .banner { grid-area: banner; background: var(--warn-soft); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; }
 .accounts { grid-area: accounts; }
 .tickets { grid-area: tickets; }
-.fires { grid-area: fires; }
+.alerts { grid-area: banner; display: flex; flex-direction: column; gap: 12px; }
+.alerts .banner { grid-area: auto; }
+.alerts:empty { display: none; }
+.fires { border: 2px solid var(--bad); border-radius: 12px; padding: 12px 16px; background: color-mix(in srgb, var(--bad) 12%, var(--panel)); }
+.fires h2 { color: var(--bad); margin: 0 0 6px; }
+.suggestions { grid-area: suggestions; }
+details.stream > summary { cursor: pointer; list-style: none; }
+details.stream > summary::-webkit-details-marker { display: none; }
+details.stream > summary h2 { display: inline; margin: 0; }
+details.stream > summary::before { content: "▸"; display: inline-block; width: 1.2em; color: var(--muted); transition: transform 0.15s; }
+details.stream[open] > summary::before { transform: rotate(90deg); }
+details.stream[open] > summary { margin-bottom: 10px; }
+.sugg-list { display: flex; flex-direction: column; gap: 12px; }
+.sugg { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.sugg-quote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--honey); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.sugg-meta { margin-bottom: 10px; overflow-wrap: anywhere; }
+.sugg-who { font-weight: 700; color: var(--honey); }
+.sugg-actions, .sugg-deny { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sugg-deny input { flex: 1 1 200px; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.btn { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.btn:disabled { opacity: 0.6; cursor: default; }
+.btn.approve { background: var(--good); border-color: var(--good); color: var(--bg); }
+.sugg .error { color: var(--bad); margin: 8px 0 0; }
+.btn.deny { border-color: var(--bad); color: var(--bad); }
+.btn.ghost { color: var(--muted); }
+.btn:not(:disabled):hover { filter: brightness(1.12); }
 .stream { grid-area: stream; }
 .map { grid-area: map; }
 .grid.studio .map { grid-column: 1 / -1; }
@@ -308,7 +333,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
 }
 
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "map" "fires" "tickets" "stream" "roadmap"; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "map" "suggestions" "tickets" "roadmap" "stream"; }
   .lanes { grid-template-columns: minmax(0, 1fr); }
   .who span, .refresh span { display: none; }
   .refresh { padding: 7px; }

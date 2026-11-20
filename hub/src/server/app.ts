@@ -15,9 +15,9 @@ import {
 } from "./auth.js";
 import type { HubConfig, HubEnv } from "./config.js";
 
-const statusOf = (e: unknown): 400 | 409 | 502 => {
+const statusOf = (e: unknown): 400 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
-  return st === 400 || st === 409 ? st : 502;
+  return st === 400 || st === 404 || st === 409 ? st : 502;
 };
 
 export interface StoreView {
@@ -28,6 +28,7 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
 }
@@ -175,6 +176,21 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     try {
       await store.setStack(c.get("login"), repos);
       return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** a member's yes or no on a Discord suggestion; deny takes an optional {reason} */
+  app.post("/api/projects/:id/suggestions/:n/:verdict", async (c) => {
+    const verdict = c.req.param("verdict");
+    const n = Number(c.req.param("n"));
+    if ((verdict !== "approve" && verdict !== "deny") || !Number.isInteger(n) || n <= 0) return c.json({ error: "not found" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { reason?: unknown } | null;
+    const reason = typeof body?.reason === "string" && body.reason.trim() ? body.reason : null;
+    try {
+      await store.decide(c.get("login"), c.req.param("id"), n, verdict, reason);
+      return c.body(null, 204);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }

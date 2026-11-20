@@ -71,6 +71,8 @@ export interface ProjectState {
   /** PRs merged in the last 7 days, newest first */
   merges: Merge[];
   roadmap: Roadmap;
+  /** Discord reports waiting for a yes or no: open needs-triage issues with a source Discord message */
+  suggestions: Suggestion[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
   epics: Epic[];
   sources: { github: SourceStatus; channel: SourceStatus };
@@ -229,3 +231,20 @@ export interface ProjectProgress {
   done: number;
   underway: number;
 }
+
+export interface Suggestion {
+  number: number;
+  /** the hive's ticket title: its reading of the report */
+  title: string;
+  url: string;
+  /** who posted it on Discord, when the ticket names them */
+  author: string | null;
+  /** the Discord channel, without # */
+  channel: string | null;
+  /** the poster's words, quoted from the ticket (or its first paragraph) */
+  quote: string;
+  discordId: string;
+  labels: string[];
+}
+
+export type Verdict = "approve" | "deny";

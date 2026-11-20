@@ -71,6 +71,25 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages.length, last?.text, last?.status, open]);
 
+  // a "Discuss" button elsewhere prefills the box
+  useEffect(() => {
+    const onCompose = (e: Event) => {
+      const t = (e as CustomEvent<string>).detail;
+      if (typeof t !== "string") return;
+      setText(t);
+      setOpen(true);
+      setDock((d) => (d.collapsed ? { ...d, collapsed: false } : d));
+      requestAnimationFrame(() => {
+        const el = input.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(t.length, t.length);
+      });
+    };
+    window.addEventListener("hub:compose", onCompose);
+    return () => window.removeEventListener("hub:compose", onCompose);
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     input.current?.focus();

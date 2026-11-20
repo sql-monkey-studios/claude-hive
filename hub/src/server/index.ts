@@ -9,7 +9,7 @@ import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
 import { HubStore } from "./store.js";
-import { Relay } from "./relay.js";
+import { decisionNote, Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
 
 const config = loadConfig();
@@ -35,6 +35,13 @@ relay = new Relay({
   post: (m) => void voice.post(m),
 });
 store.onChannelMessage((id, m) => relay?.onChannel(id, m));
+store.onDecision((d) => {
+  const projectName = config.projects.find((p) => p.id === d.project)?.name ?? d.project;
+  const note = decisionNote({ ...d, projectName });
+  const msg = voice.post({ author: d.login, text: note.chat, tab: d.project, status: "done", replyTo: null, host: null, redacted: false });
+  const sent = relay?.send({ project: d.project, to: "tm", text: note.ask }, msg, d.login);
+  if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: d.project, status: "done", replyTo: msg.id, host: null, redacted: false });
+});
 const app = createApp({ config, env, store, voice });
 
 const web = "dist/web";

@@ -142,4 +142,37 @@ describe("HubStore", () => {
     await store.refreshAll();
     expect(reads).toBe(1);
   });
+
+  it("approves and declines Discord suggestions on GitHub", async () => {
+    const db = new HubDb(":memory:");
+    const body = "Make the hook stronger please\n\nSource: owner in #suggestions, 2026-11-15, Discord message: 1571555231433752707";
+    const sugg = (n: number): GhIssue => ({ number: n, title: `S${n}`, html_url: `u${n}`, body, labels: [{ name: "needs-triage" }], assignees: [], user: null });
+    const writes: string[] = [];
+    const gh = {
+      ...fakeGitHub,
+      openIssues: async () => [...issues, sugg(20), sugg(21)],
+      addLabel: async (repo: string, n: number, name: string) => void writes.push(`label ${repo}#${n} ${name}`),
+      comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
+      closeNotPlanned: async (repo: string, n: number) => void writes.push(`close ${repo}#${n}`),
+    } as unknown as GitHub;
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {} });
+    stores.push(store);
+    await store.refreshGitHub("a", true);
+    const seen: string[] = [];
+    store.onDecision((d) => seen.push(`${d.verdict} ${d.suggestion.number} ${d.reason ?? "-"}`));
+    expect(store.state("a")?.suggestions.map((s) => s.number)).toEqual([20, 21]);
+
+    await store.decide("tk", "a", 20, "approve", null);
+    await store.decide("tk", "a", 21, "deny", null);
+    expect(writes).toEqual([
+      "label o/a#20 approved",
+      "comment o/a#20 ✅ Approved in the hive hub by tk.",
+      "comment o/a#21 Declined in the hive hub by tk.",
+      "close o/a#21",
+    ]);
+    expect(seen).toEqual(["approve 20 -", "deny 21 -"]);
+    expect(store.state("a")?.suggestions).toEqual([]);
+    await expect(store.decide("tk", "a", 7, "approve", null)).rejects.toMatchObject({ status: 404 });
+  });
 });
+
