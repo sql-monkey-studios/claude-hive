@@ -4,7 +4,7 @@
 // roster's order that is in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
 import type { AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
-import { linkedIssues, parseTm, parseUsage } from "./parse.js";
+import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -47,9 +47,25 @@ export function triagemaster(accounts: Account[], latest: ChannelMessage[], now:
     .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
     .sort((a, b) => b.m.time - a.m.time);
   const known = new Set(accounts.filter((a) => isIn(a.handle)).map((a) => a.handle));
-  const live = tms.find((x) => known.has(x.tm!.holder));
+  const live = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now));
   if (live) return live.tm!.holder;
-  return accounts.find((a) => isIn(a.handle))?.handle ?? null;
+  // the queue: the highest account that is in and viable; with nobody viable, the highest that is in
+  const queue = accounts.filter((a) => isIn(a.handle));
+  return (queue.find((a) => viable(a.handle, latest, now)) ?? queue[0])?.handle ?? null;
+}
+
+/**
+ * Can this account hold the triagemaster role right now? Its machine has checked in (HELLO, USAGE or a TM claim) within the hour, and its last
+ * usage report doesn't show a 5-hour or weekly window used up (a window whose reset has passed counts as fresh).
+ */
+export function viable(handle: string, latest: ChannelMessage[], now: number): boolean {
+  const mine = latest.filter((m) => m.from === handle && (m.type === "HELLO" || m.type === "USAGE" || m.type === "TM"));
+  if (!mine.some((m) => now - m.time <= HOUR)) return false;
+  const report = mine.filter((m) => m.type === "USAGE").sort((a, b) => b.time - a.time)[0];
+  if (!report) return true;
+  const u = parseUsage(report.text);
+  const spent = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
+  return !spent(u.fiveHour, u.fiveHourReset) && !spent(u.weekly, u.weeklyReset);
 }
 
 /** issue number -> handle holding a CLAIM on it (newest claim wins; a RELEASE by the claimer clears it) */

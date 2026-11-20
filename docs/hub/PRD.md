@@ -75,6 +75,10 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 - **Opt out and back in.** Any member can switch an account off (to focus on something else) and back on later, with one
   toggle in the app. It's shared state: everyone sees who's in and who's out. A switched-off account finishes or hands
   back its claims and starts nothing new.
+- **The member order is the triagemaster queue.** Any member can reorder the members in the app. The triagemaster is
+  the highest account that is in and viable: its machine checked in within the hour and it has 5-hour and weekly usage
+  left. When the holder stops being viable the role passes down the list, so someone viable always holds it; with
+  nobody viable, the top account that is in keeps it. (Machine side: derelict#431.)
 - **Project priority stack.** The order projects get work in is a stack any member can reorder in the app (drag to
   reorder). Workers pick tickets by project rank first, then by p1/p2/p3.
 - **Both live in the `studio` repo** (`hive/accounts-active.conf`, `hive/projects.conf`), and the hub writes them by

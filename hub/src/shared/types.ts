@@ -110,6 +110,8 @@ export interface StudioState {
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
   accounts: { handle: string; displayName: string; active: boolean }[];
+  /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */
+  triagemasters: { projectId: string; name: string; handle: string | null }[];
   /** project priority stack, top first */
   stack: { repo: string; projectId: string | null; name: string }[];
   /** hub actions (toggles, reorders), newest last */

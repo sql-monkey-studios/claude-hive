@@ -674,7 +674,9 @@ function Studio() {
     void run("order", () => putJson<StudioState>("/api/studio/order", { handles }));
   };
   const locked = !state.repo || busy !== null;
-  const tm = state.accounts.find((a) => a.active)?.handle ?? null;
+  // the hub works out the holder per game; name the games when they differ
+  const tmGames = (handle: string) => (state.triagemasters ?? []).filter((t) => t.handle === handle).map((t) => t.name);
+  const tmSplit = new Set((state.triagemasters ?? []).map((t) => t.handle)).size > 1;
   const problems = [!connected && "Reconnecting to the hub…", error, !state.source.ok && `Studio repo: ${state.source.error}`].filter(Boolean);
 
   return (
@@ -713,7 +715,9 @@ function Studio() {
               <span className="member-name">
                 <b>{a.displayName}</b>
                 {a.displayName !== a.handle && <span className="muted"> @{a.handle}</span>}
-                {a.handle === tm && <span className="chip honey tm-chip">Triagemaster</span>}
+                {tmGames(a.handle).length > 0 && (
+                  <span className="chip honey tm-chip">Triagemaster{tmSplit ? ` · ${tmGames(a.handle).join(", ")}` : ""}</span>
+                )}
               </span>
               <span className="arrows">
                 <button className="icon" disabled={locked || i === 0} onClick={() => reorder(i, i - 1)} aria-label={`Move ${a.displayName} up`}>

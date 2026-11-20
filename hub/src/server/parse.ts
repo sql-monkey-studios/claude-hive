@@ -19,7 +19,7 @@ export function parseNtfyEvent(e: NtfyEvent): ChannelMessage | null {
   return { id: e.id, time: e.time, from: m[1], type: m[2], text: m[3] };
 }
 
-const isoToEpoch = (s: string | undefined): number | null => {
+export const isoToEpoch = (s: string | undefined): number | null => {
   if (!s || s.startsWith("1970-01-01")) return null;
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : Math.floor(t / 1000);
