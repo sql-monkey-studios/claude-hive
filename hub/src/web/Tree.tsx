@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Epic, EpicDetail, EpicTicket, Gate } from "../shared/types";
 import { getJson } from "./api";
-import { layoutTiers, splitLinked, treeEdges, type TreeItem } from "./tree-layout";
+import { layoutGraph, splitLinked, type TreeItem } from "./tree-layout";
 
 export type CellState = "done" | "active" | "underway" | "planned" | "ready" | "locked";
 
@@ -54,8 +54,7 @@ function DepTree({ nodes, className, freeLabel }: { nodes: Node[]; className?: s
   const [paths, setPaths] = useState<{ key: string; d: string; from: number; to: number; done: boolean }[]>([]);
   const [hot, setHot] = useState<number | null>(null);
   const { linked, free } = splitLinked(nodes);
-  const tiers = layoutTiers(linked);
-  const edges = treeEdges(nodes);
+  const graph = layoutGraph(linked);
   const sig = `${nodes.map((n) => `${n.id}:${n.deps.join(",")}`).join(";")}`;
 
   useLayoutEffect(() => {
@@ -63,25 +62,41 @@ function DepTree({ nodes, className, freeLabel }: { nodes: Node[]; className?: s
     if (!el) return;
     const draw = () => {
       const base = el.getBoundingClientRect();
-      // a line leaves from under the prerequisite's label and lands on the top of the hex (or dot) it unlocks
-      const fromBox = (id: number) => el.querySelector<HTMLElement>(`[data-node="${id}"]`)?.getBoundingClientRect();
-      const at = (id: number) => el.querySelector<HTMLElement>(`[data-node="${id}"] .cell-hex, [data-node="${id}"] .gate-dot`)?.getBoundingClientRect();
+      const sx = el.scrollLeft;
+      const box_ = (sel: string) => el.querySelector<HTMLElement>(sel)?.getBoundingClientRect();
+      const x = (r: DOMRect) => r.left + r.width / 2 - base.left + sx;
+      const y = (v: number) => v - base.top;
+      const curve = (x1: number, y1: number, x2: number, y2: number) => {
+        const dy = Math.max(18, (y2 - y1) / 2);
+        return `C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`;
+      };
       const done = new Map(nodes.map((n) => [n.id, n.done]));
       setPaths(
-        edges.flatMap(([from, to]) => {
-          const a = fromBox(from);
-          const b = at(to);
+        graph.edges.flatMap(({ from, to, via }) => {
+          // a line leaves from under the prerequisite's label, runs down through its gap slots, and lands on the top of
+          // the hex (or dot) it unlocks
+          const a = box_(`[data-node="${from}"]`);
+          const b = box_(`[data-node="${to}"] .cell-hex, [data-node="${to}"] .gate-dot`);
           if (!a || !b) return [];
-          const x1 = a.left + a.width / 2 - base.left;
-          const y1 = a.bottom - base.top;
-          const x2 = b.left + b.width / 2 - base.left;
-          const y2 = b.top - base.top;
-          const dy = Math.max(24, (y2 - y1) / 2);
-          return [{ key: `${from}-${to}`, d: `M${x1},${y1} C${x1},${y1 + dy} ${x2},${y2 - dy} ${x2},${y2}`, from, to, done: done.get(from) ?? false }];
+          let cx = x(a);
+          let cy = y(a.bottom);
+          let d = `M${cx},${cy}`;
+          for (const g of via) {
+            const r = box_(`[data-gap="${g}"]`);
+            if (!r) continue;
+            const gx = x(r);
+            d += ` ${curve(cx, cy, gx, y(r.top))} L${gx},${y(r.bottom)}`;
+            cx = gx;
+            cy = y(r.bottom);
+          }
+          d += ` ${curve(cx, cy, x(b), y(b.top))}`;
+          return [{ key: `${from}-${to}`, d, from, to, done: done.get(from) ?? false }];
         }),
       );
     };
     draw();
+    // wider than the screen (phones): start with the middle in view
+    if (el.scrollWidth > el.clientWidth && el.scrollLeft === 0) el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
     const ro = new ResizeObserver(draw);
     ro.observe(el);
     return () => ro.disconnect();
@@ -89,21 +104,31 @@ function DepTree({ nodes, className, freeLabel }: { nodes: Node[]; className?: s
   }, [sig]);
 
   return (
-    <div className={`tree ${className ?? ""}`} ref={box} onMouseLeave={() => setHot(null)}>
+    <div className={`tree-wrap ${className ?? ""}`}>
+    <div className="tree" ref={box} onMouseLeave={() => setHot(null)}>
       <svg className="tree-edges" aria-hidden="true">
         {paths.map((p) => (
           <path key={p.key} d={p.d} className={`${p.done ? "edge-done" : "edge-open"}${hot !== null && (p.from === hot || p.to === hot) ? " edge-hot" : ""}`} />
         ))}
       </svg>
-      {tiers.map((tier, t) => (
-        <div className="tree-tier" key={t}>
-          {tier.map((n) => (
-            <div className="tree-node" key={n.id} data-node={n.id} onMouseEnter={() => setHot(n.id)} onFocus={() => setHot(n.id)}>
-              {n.el}
+      {graph.tiers.length > 0 && (
+        <div className="tree-rows">
+          {graph.tiers.map((tier, t) => (
+            <div className="tree-tier tree-row" key={t}>
+              {tier.map((slot) =>
+                slot.item ? (
+                  <div className="tree-node" key={slot.key} data-node={slot.item.id} onMouseEnter={() => setHot(slot.item!.id)} onFocus={() => setHot(slot.item!.id)}>
+                    {slot.item.el}
+                  </div>
+                ) : (
+                  <div className="tree-gap" key={slot.key} data-gap={slot.key} aria-hidden="true" />
+                ),
+              )}
             </div>
           ))}
         </div>
-      ))}
+      )}
+    </div>
       {free.length > 0 && (
         <div className="tree-free">
           {linked.length > 0 && <h3 className="sub">{freeLabel}</h3>}

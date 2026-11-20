@@ -192,7 +192,7 @@ describe("owner decisions", () => {
     return store;
   }
 
-  it("lists the open items; only the owner answers, on the issue; the answer hides once the item leaves Open", async () => {
+  it("lists the open items; any member answers, on the issue; the answer hides once the item leaves Open", async () => {
     const b = { v: body };
     const writes: string[] = [];
     const store = make(b, writes);
@@ -200,18 +200,17 @@ describe("owner decisions", () => {
     store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.label} ${a.answer}`));
     await store.refreshGitHub("a", true);
     const dec = store.state("a")!.decisions!;
-    expect(dec).toMatchObject({ issue: 1, url: "u1", owner: "tk" });
+    expect(dec).toMatchObject({ issue: 1, url: "u1" });
     expect(dec.items.map((i) => [i.label, i.answered])).toEqual([["#154 H1", null], ["Hold Q", null]]);
 
-    await expect(store.answerDecision("sam", "a", "#154 H1", "yes")).rejects.toMatchObject({ status: 403 });
     await expect(store.answerDecision("tk", "a", "gone", "yes")).rejects.toMatchObject({ status: 404 });
-    await store.answerDecision("TK", "a", "#154 H1", "Yes, 24600. SSN 123-45-6789");
+    await store.answerDecision("sam", "a", "#154 H1", "Yes, 24600. SSN 123-45-6789");
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatch(/^comment o\/a#1 \*\*#154 H1\*\*: Yes, 24600\./);
     expect(writes[0]).not.toContain("123-45-6789");
-    expect(writes[0]).toMatch(/answered in the hive hub by @TK$/);
+    expect(writes[0]).toMatch(/answered in the hive hub by @sam$/);
     expect(seen).toHaveLength(1);
-    expect(store.state("a")!.decisions!.items[0].answered).toMatchObject({ by: "TK" });
+    expect(store.state("a")!.decisions!.items[0].answered).toMatchObject({ by: "sam" });
 
     // the triagemaster moves it to Decided: the hub forgets its answer
     b.v = "## Open\n- [ ] **Hold Q** pick one\n## Decided\n- [x] **#154 H1** 24600\n";

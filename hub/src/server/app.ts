@@ -29,9 +29,10 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
-  /** the owner answers an open item on the project's decisions issue */
+  /** a member answers an open item on the project's decisions issue */
   answerDecision(login: string, id: string, key: string, answer: string): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
@@ -49,7 +50,7 @@ export interface VoiceView {
 
 /** what the button route needs from control.ts */
 export interface ControlView {
-  request(by: string, project: string, action: unknown, value: unknown, target?: unknown): Control;
+  request(by: string, project: string, action: unknown, value: unknown): Control;
 }
 
 export const MAX_CHAT_CHARS = 8000;
@@ -192,6 +193,19 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
+  /** the triagemaster queue: {handles} is the roster in its new order; the highest account that is in holds the role */
+  app.put("/api/studio/order", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { handles?: unknown } | null;
+    const handles = body?.handles;
+    if (!Array.isArray(handles) || !handles.every((h) => typeof h === "string")) return c.json({ error: "body must be {handles: string[]}" }, 400);
+    try {
+      await store.setOrder(c.get("login"), handles);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
   app.put("/api/studio/stack", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
     const repos = body?.repos;
@@ -219,7 +233,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** the owner's answer to an open decision: {key, answer}; anyone else gets 403 */
+  /** a member's answer to an open decision: {key, answer} */
   app.post("/api/projects/:id/decisions", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { key?: unknown; answer?: unknown } | null;
     if (typeof body?.key !== "string" || typeof body.answer !== "string" || !body.answer.trim()) return c.json({ error: "key and answer are required" }, 400);
@@ -231,12 +245,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** a button: {action: "ticketmaker"|"mode", value, target?}; runs on the target's machine now or when it comes online */
+  /** a button: {action: "ticketmaker", value}; runs on the triagemaster's machine now or when it comes online */
   app.post("/api/projects/:id/control", async (c) => {
     if (!deps.controls) return c.json({ error: "controls are off" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { action?: unknown; value?: unknown; target?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { action?: unknown; value?: unknown } | null;
     try {
-      return c.json(deps.controls.request(c.get("login"), c.req.param("id"), body?.action, body?.value, body?.target), 202);
+      return c.json(deps.controls.request(c.get("login"), c.req.param("id"), body?.action, body?.value), 202);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }

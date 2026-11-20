@@ -88,7 +88,7 @@ export function App() {
         </div>
       </header>
       <div className="body">
-        <div className="content">{active === STUDIO_TAB ? <Studio /> : active && <Project id={active} login={me.login} />}</div>
+        <div className="content">{active === STUDIO_TAB ? <Studio /> : active && <Project id={active} />}</div>
         <Chat me={me} tab={active} projects={projects} />
       </div>
     </div>
@@ -108,7 +108,7 @@ function Login() {
   );
 }
 
-function Project({ id, login }: { id: string; login: string }) {
+function Project({ id }: { id: string }) {
   const { state, connected } = useProjectState(id);
   const now = useNow();
   if (!state) return <div className="center muted">Loading…</div>;
@@ -143,12 +143,12 @@ function Project({ id, login }: { id: string; login: string }) {
       {state.decisions && (
         <section className="panel decisions">
           <h2>
-            Owner decisions <span className="count">{state.decisions.items.filter((d) => !d.answered).length}</span>{" "}
+            Decisions <span className="count">{state.decisions.items.filter((d) => !d.answered).length}</span>{" "}
             <a className="muted small" href={state.decisions.url} target="_blank" rel="noreferrer">
               #{state.decisions.issue}
             </a>
           </h2>
-          <Decisions project={state.id} projectName={state.name} d={state.decisions} login={login} />
+          <Decisions project={state.id} projectName={state.name} d={state.decisions} />
         </section>
       )}
       <section className="panel map">
@@ -233,7 +233,6 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
         {a.active === false && <span className="chip warn">Switched out</span>}
       </div>
       <div className="chips">
-        {u?.mode && <span className={u.mode === "AT" ? "chip good" : "chip"}>{u.mode}</span>}
         {u?.pace && <span className={paceClass[u.pace]}>{paceLabel[u.pace]}</span>}
         {u?.ticketMaker === "off" && <span className="chip">ticket-maker off</span>}
         {u?.agents != null && (
@@ -260,7 +259,7 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
   );
 }
 
-/** the account's buttons: AT/MT for everyone, the ticket-maker on the triagemaster. They run on that member's machine
+/** the account's buttons: the ticket-maker on the triagemaster. They run on that member's machine
  * (hive-control.sh through the voice runner), at once or when it next comes online, and each press is announced in the chat. */
 function Controls({ a, project, projectName, controls }: { a: AccountState; project: string; projectName: string; controls: Control[] }) {
   const [busy, setBusy] = useState(false);
@@ -271,7 +270,7 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
     setBusy(true);
     setError(null);
     try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/control`, { action, value, target: a.handle });
+      await postJson(`/api/projects/${encodeURIComponent(project)}/control`, { action, value });
     } catch (e) {
       if (e instanceof LoginRequired) location.reload();
       setError(e instanceof Error ? e.message : String(e));
@@ -280,15 +279,7 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
     }
   };
   const name = a.displayName;
-  const rows: { action: ControlAction; label: string; values: [string, string][]; beacon: string | null; ask: Record<string, string> }[] = [
-    {
-      action: "mode",
-      label: "Mode",
-      values: [["AT", "AT"], ["MT", "MT"]],
-      beacon: a.usage?.mode ?? null,
-      ask: { MT: `Put ${name} in MT mode on ${projectName}? Their session stops taking work on its own until someone switches it back to AT.` },
-    },
-  ];
+  const rows: { action: ControlAction; label: string; values: [string, string][]; beacon: string | null; ask: Record<string, string> }[] = [];
   if (a.role === "triagemaster")
     rows.push({
       action: "ticketmaker",
@@ -297,6 +288,7 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
       beacon: a.usage?.ticketMaker ?? null,
       ask: { off: `Turn the ticket-maker off on ${projectName}? The triagemaster stops writing its own tickets; reported bugs still get filed.` },
     });
+  if (rows.length === 0) return null;
   return (
     <div className="ctl">
       {rows.map((r) => {
@@ -464,16 +456,14 @@ export function compose(text: string) {
 
 const DEC_SHOWN = 4;
 
-function Decisions({ project, projectName, d, login }: { project: string; projectName: string; d: OwnerDecisions; login: string }) {
-  const isOwner = !!d.owner && d.owner.toLowerCase() === login.toLowerCase();
+function Decisions({ project, projectName, d }: { project: string; projectName: string; d: OwnerDecisions }) {
   const [all, setAll] = useState(false);
   if (d.items.length === 0) return <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>;
   return (
     <>
-      {!isOwner && <p className="muted small dec-note">{d.owner ?? "The owner"} has the final say on these. Discuss one to weigh in.</p>}
       <ul className="list dec-list">
         {(all ? d.items : d.items.slice(0, DEC_SHOWN)).map((item) => (
-          <DecisionCard key={item.key} project={project} projectName={projectName} item={item} isOwner={isOwner} />
+          <DecisionCard key={item.key} project={project} projectName={projectName} item={item} />
         ))}
       </ul>
       {d.items.length > DEC_SHOWN && (
@@ -485,7 +475,7 @@ function Decisions({ project, projectName, d, login }: { project: string; projec
   );
 }
 
-function DecisionCard({ project, projectName, item, isOwner }: { project: string; projectName: string; item: OwnerDecision; isOwner: boolean }) {
+function DecisionCard({ project, projectName, item }: { project: string; projectName: string; item: OwnerDecision }) {
   const [answer, setAnswer] = useState("");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -521,12 +511,12 @@ function DecisionCard({ project, projectName, item, isOwner }: { project: string
             if (answer.trim()) void send();
           }}
         >
-          {isOwner && !open && (
+          {!open && (
             <button type="button" className="btn approve" onClick={() => setOpen(true)}>
               Decide
             </button>
           )}
-          {isOwner && open && (
+          {open && (
             <>
               <input
                 autoFocus
@@ -676,7 +666,15 @@ function Studio() {
     repos.splice(to, 0, r);
     void run("stack", () => putJson<StudioState>("/api/studio/stack", { repos }));
   };
+  const reorder = (i: number, to: number) => {
+    if (to < 0 || to >= state.accounts.length || to === i) return;
+    const handles = state.accounts.map((a) => a.handle);
+    const [h] = handles.splice(i, 1);
+    handles.splice(to, 0, h);
+    void run("order", () => putJson<StudioState>("/api/studio/order", { handles }));
+  };
   const locked = !state.repo || busy !== null;
+  const tm = state.accounts.find((a) => a.active)?.handle ?? null;
   const problems = [!connected && "Reconnecting to the hub…", error, !state.source.ok && `Studio repo: ${state.source.error}`].filter(Boolean);
 
   return (
@@ -693,16 +691,37 @@ function Studio() {
       <section className="panel">
         <h2>Hive members</h2>
         <p className="muted small">
-          Switch an account out to take it off hive work. It finishes or hands back what it holds and starts nothing new.
+          In: the account's Claude works on its own. Out: it finishes or hands back what it holds, starts nothing new, and gets no work.
+          The order is the triagemaster queue: the highest account that is in holds the role. Drag or use the arrows.
           {state.rosterFrom === "projects" && " Roster read from the game repos until the studio repo has accounts."}
         </p>
-        <ul className="list members">
-          {state.accounts.map((a) => (
-            <li key={a.handle} className="member">
+        <ol className="list members">
+          {state.accounts.map((a, i) => (
+            <li
+              key={a.handle}
+              className={a.active ? "member" : "member out"}
+              draggable={!locked}
+              onDragStart={(e) => e.dataTransfer.setData("text/plain", String(i))}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                reorder(Number(e.dataTransfer.getData("text/plain")), i);
+              }}
+            >
+              <span className="rank">{i + 1}</span>
               <img src={`https://github.com/${a.handle}.png?size=48`} alt="" />
               <span className="member-name">
                 <b>{a.displayName}</b>
                 {a.displayName !== a.handle && <span className="muted"> @{a.handle}</span>}
+                {a.handle === tm && <span className="chip honey tm-chip">Triagemaster</span>}
+              </span>
+              <span className="arrows">
+                <button className="icon" disabled={locked || i === 0} onClick={() => reorder(i, i - 1)} aria-label={`Move ${a.displayName} up`}>
+                  ↑
+                </button>
+                <button className="icon" disabled={locked || i === state.accounts.length - 1} onClick={() => reorder(i, i + 1)} aria-label={`Move ${a.displayName} down`}>
+                  ↓
+                </button>
               </span>
               <label className={busy === `a:${a.handle}` ? "switch busy" : "switch"}>
                 <input
@@ -718,7 +737,7 @@ function Studio() {
               </label>
             </li>
           ))}
-        </ul>
+        </ol>
       </section>
       <section className="panel">
         <h2>Project priority</h2>

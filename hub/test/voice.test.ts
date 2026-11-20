@@ -324,7 +324,7 @@ describe("voice: controls", () => {
     const hellos: string[] = [];
     const results: unknown[] = [];
     await start({ onHello: (h) => hellos.push(h), onControlResult: (h, m) => results.push([h, m]) });
-    const ctl = { type: "control" as const, id: "c1", repo: "o/pf", action: "mode" as const, value: "MT" };
+    const ctl = { type: "control" as const, id: "c1", repo: "o/pf", action: "ticketmaker" as const, value: "off" };
     expect(voice.sendTo("bob", ctl)).toBe(false);
     weekly = new Map([["amy", 10], ["bob", 50]]);
     const amy = await host("amy");
@@ -336,8 +336,8 @@ describe("voice: controls", () => {
     expect(voice.sendTo("BOB", ctl)).toBe(true);
     expect(await bob.next("control")).toEqual(ctl);
     await amy.none("control", 50);
-    bob.send({ type: "control-result", id: "c1", ok: true, state: { mode: "MT", ticketmaker: "on" } });
+    bob.send({ type: "control-result", id: "c1", ok: true, state: { ticketmaker: "off" } });
     await waitFor(() => results.length === 1, "result");
-    expect(results[0]).toEqual(["bob", { type: "control-result", id: "c1", ok: true, state: { mode: "MT", ticketmaker: "on" } }]);
+    expect(results[0]).toEqual(["bob", { type: "control-result", id: "c1", ok: true, state: { ticketmaker: "off" } }]);
   });
 });

@@ -22,6 +22,9 @@ const store: StoreView = {
     if (handle === "nobody") throw Object.assign(new Error("nobody is not in the roster"), { status: 400 });
     calls.push(`${login} ${handle} ${on}`);
   },
+  setOrder: async (login, handles) => {
+    calls.push(`${login} ${handles.join(">")}`);
+  },
   setStack: async (login, repos) => {
     calls.push(`${login} ${repos.join(",")}`);
   },
@@ -34,7 +37,6 @@ const store: StoreView = {
     calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}`);
   },
   answerDecision: async (login, id, key, answer) => {
-    if (login !== "tk") throw Object.assign(new Error("only tk answers"), { status: 403 });
     calls.push(`${login} ${id} ${key}: ${answer}`);
   },
 };
@@ -93,31 +95,30 @@ describe("app", () => {
   it("takes a button press for the project, and refuses without controls", async () => {
     const pressed: unknown[] = [];
     const controls = {
-      request: (by: string, project: string, action: unknown, value: unknown, target?: unknown) => {
-        if (action !== "mode") throw Object.assign(new Error("not an allowed control"), { status: 400 });
-        pressed.push([by, project, action, value, target]);
-        return { id: "c1", project, target: String(target), action: "mode" as const, value: String(value), by, status: "queued" as const, error: null, created: 1, updated: 1 };
+      request: (by: string, project: string, action: unknown, value: unknown) => {
+        if (action !== "ticketmaker") throw Object.assign(new Error("not an allowed control"), { status: 400 });
+        pressed.push([by, project, action, value]);
+        return { id: "c1", project, target: "tk", action: "ticketmaker" as const, value: String(value), by, status: "queued" as const, error: null, created: 1, updated: 1 };
       },
     };
     const withControls = createApp({ config, env, store, voice, controls });
     const post = (a: typeof app, body: unknown) =>
       a.request("/api/projects/pf/control", { method: "POST", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     expect((await withControls.request("/api/projects/pf/control", { method: "POST" })).status).toBe(401);
-    const r = await post(withControls, { action: "mode", value: "MT", target: "tk" });
+    const r = await post(withControls, { action: "ticketmaker", value: "off" });
     expect(r.status).toBe(202);
     expect(await r.json()).toMatchObject({ id: "c1", status: "queued" });
-    expect(pressed).toEqual([["sam", "pf", "mode", "MT", "tk"]]);
+    expect(pressed).toEqual([["sam", "pf", "ticketmaker", "off"]]);
     expect((await post(withControls, { action: "shell", value: "ls" })).status).toBe(400);
-    expect((await post(app, { action: "mode", value: "MT", target: "tk" })).status).toBe(404);
+    expect((await post(app, { action: "ticketmaker", value: "off" })).status).toBe(404);
   });
-  it("takes the owner's answer to a decision and gives anyone else 403", async () => {
+  it("takes a member's answer to a decision", async () => {
     const post = (login: string, body: unknown) =>
       app.request("/api/projects/pf/decisions", { method: "POST", headers: { ...cookie(login).headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     expect((await app.request("/api/projects/pf/decisions", { method: "POST" })).status).toBe(401);
     expect((await post("tk", { key: "#154 H1", answer: "  " })).status).toBe(400);
-    expect((await post("sam", { key: "#154 H1", answer: "yes" })).status).toBe(403);
-    expect((await post("tk", { key: "#154 H1", answer: "yes" })).status).toBe(204);
-    expect(calls).toEqual(["tk pf #154 H1: yes"]);
+    expect((await post("sam", { key: "#154 H1", answer: "yes" })).status).toBe(204);
+    expect(calls).toEqual(["sam pf #154 H1: yes"]);
     calls.length = 0;
   });
   it("serves an epic's ticket tree, studio included", async () => {
@@ -153,7 +154,9 @@ describe("app", () => {
       app.request(path, { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     expect((await put("/api/studio/accounts/tk", { active: false })).status).toBe(200);
     expect((await put("/api/studio/stack", { repos: ["o/b", "o/a"] })).status).toBe(200);
-    expect(calls).toEqual(["sam tk false", "sam o/b,o/a"]);
+    expect((await put("/api/studio/order", { handles: ["sam", "tk"] })).status).toBe(200);
+    expect(calls).toEqual(["sam tk false", "sam o/b,o/a", "sam sam>tk"]);
+    expect((await put("/api/studio/order", { handles: "sam" })).status).toBe(400);
     expect((await put("/api/studio/accounts/tk", { active: "no" })).status).toBe(400);
     expect((await put("/api/studio/stack", { repos: [1] })).status).toBe(400);
     expect((await put("/api/studio/accounts/nobody", { active: true })).status).toBe(400);

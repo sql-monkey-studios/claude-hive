@@ -53,12 +53,12 @@ interface Row {
 const toControl = ({ chat_id: _c, ...r }: Row): Control => r;
 
 export function isControl(action: unknown, value: unknown): action is ControlAction {
-  return (action === "ticketmaker" || action === "mode") && typeof value === "string" && CONTROL_VALUES[action].includes(value);
+  return action === "ticketmaker" && typeof value === "string" && CONTROL_VALUES[action].includes(value);
 }
 
-/** "turned the ticket-maker off" / "put Sam in MT mode" */
-export function controlPhrase(action: ControlAction, value: string, targetName: string): string {
-  return action === "ticketmaker" ? `turned the ticket-maker ${value}` : `put ${targetName} in ${value} mode`;
+/** "turned the ticket-maker off" */
+export function controlPhrase(action: ControlAction, value: string): string {
+  return action === "ticketmaker" ? `turned the ticket-maker ${value}` : `${action} ${value}`;
 }
 
 export class Controls {
@@ -77,19 +77,13 @@ export class Controls {
     return Math.floor(this.now() / 1000);
   }
 
-  /** a member pressed a button. The ticket-maker always goes to the project's triagemaster; mode needs a `target`. */
-  request(by: string, project: string, action: unknown, value: unknown, target?: unknown): Control {
+  /** a member pressed a button. The ticket-maker always goes to the project's triagemaster. */
+  request(by: string, project: string, action: unknown, value: unknown): Control {
     const p = this.d.project(project);
     if (!p) throw new ControlError(404, "no such project");
     if (!isControl(action, value)) throw new ControlError(400, "not an allowed control");
-    let who: { handle: string; displayName: string } | undefined;
-    if (action === "ticketmaker") {
-      who = p.accounts.find((a) => a.role === "triagemaster");
-      if (!who) throw new ControlError(409, `${p.name} has no triagemaster yet`);
-    } else {
-      who = typeof target === "string" ? p.accounts.find((a) => a.handle.toLowerCase() === target.toLowerCase()) : undefined;
-      if (!who) throw new ControlError(404, `no account ${String(target)} on ${p.name}`);
-    }
+    const who = p.accounts.find((a) => a.role === "triagemaster");
+    if (!who) throw new ControlError(409, `${p.name} has no triagemaster yet`);
     const now = this.s();
     // a newer press for the same switch replaces one still waiting
     for (const old of this.rows("project = ? AND target = ? AND action = ? AND status IN ('queued', 'sent')", project, who.handle, action))
@@ -121,7 +115,7 @@ export class Controls {
     if (msg.ok === true) {
       this.set(r, "done", null);
       const st = msg.state as Partial<ControlState> | undefined;
-      const state = st && (st.mode === "AT" || st.mode === "MT") && (st.ticketmaker === "on" || st.ticketmaker === "off") ? (st as ControlState) : null;
+      const state = st && (st.ticketmaker === "on" || st.ticketmaker === "off") ? { ticketmaker: st.ticketmaker } : null;
       this.d.onApplied?.(toControl(this.get(r.id)!), state);
     } else {
       this.set(r, "failed", String(msg.error ?? "failed").slice(0, 200));
@@ -158,7 +152,7 @@ export class Controls {
   private text(r: Row): string {
     const p = this.d.project(r.project);
     const name = p?.accounts.find((a) => a.handle === r.target)?.displayName ?? r.target;
-    const head = `${r.by} ${controlPhrase(r.action, r.value, name)} on ${p?.name ?? r.project}.`;
+    const head = `${r.by} ${controlPhrase(r.action, r.value)} on ${p?.name ?? r.project}.`;
     const machine = `${name}'s machine`;
     switch (r.status) {
       case "queued":

@@ -1,6 +1,7 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
-// (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
+// (hive-msg.sh claimed), triagemaster = newest unexpired TM from an account that is in, else the first account in the
+// roster's order that is in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
 import type { AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { linkedIssues, parseTm, parseUsage } from "./parse.js";
@@ -38,16 +39,17 @@ export interface StateInput {
 
 const has = (i: GhIssue, label: string) => i.labels.some((l) => l.name === label);
 
-export function triagemaster(accounts: Account[], latest: ChannelMessage[], now: number): string | null {
+export function triagemaster(accounts: Account[], latest: ChannelMessage[], now: number, active?: Map<string, boolean>): string | null {
+  const isIn = (h: string) => active?.get(h) ?? true;
   const tms = latest
     .filter((m) => m.type === "TM")
     .map((m) => ({ m, tm: parseTm(m.text) }))
     .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
     .sort((a, b) => b.m.time - a.m.time);
-  const known = new Set(accounts.map((a) => a.handle));
+  const known = new Set(accounts.filter((a) => isIn(a.handle)).map((a) => a.handle));
   const live = tms.find((x) => known.has(x.tm!.holder));
   if (live) return live.tm!.holder;
-  return accounts.find((a) => a.rank === 1)?.handle ?? null;
+  return accounts.find((a) => isIn(a.handle))?.handle ?? null;
 }
 
 /** issue number -> handle holding a CLAIM on it (newest claim wins; a RELEASE by the claimer clears it) */
@@ -234,7 +236,7 @@ export function progressOf(id: string, name: string, epics: Epic[]): ProjectProg
 }
 
 export function deriveState(s: StateInput): ProjectState {
-  const tm = triagemaster(s.accounts, s.latest, s.now);
+  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined);
   const accounts: AccountState[] = s.accounts.map((a) => {
     const mine = s.latest.filter((m) => m.from === a.handle);
     const seen = mine.filter((m) => m.type === "HELLO" || m.type === "USAGE").map((m) => m.time);

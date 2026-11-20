@@ -10,18 +10,17 @@ fails=0
 ok() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 ctl() { bash "$AG/hive-control.sh" "$@"; }
 
-[ "$(ctl state)" = '{"mode":"AT","ticketmaker":"on"}' ]; ok "state: defaults" $?
-[ "$(ctl ticketmaker off)" = '{"mode":"AT","ticketmaker":"off"}' ]; ok "ticketmaker off" $?
+[ "$(ctl state)" = '{"ticketmaker":"on"}' ]; ok "state: defaults" $?
+[ "$(ctl ticketmaker off)" = '{"ticketmaker":"off"}' ]; ok "ticketmaker off" $?
 [ "$(cat "$T/state/ticketmaker")" = off ]; ok "...through hive-ticketmaker.sh's file" $?
-[ "$(ctl mode MT)" = '{"mode":"MT","ticketmaker":"off"}' ]; ok "mode MT" $?
-[ "$(bash "$AG/hive-at-mode.sh")" = MT ]; ok "...hive-at-mode.sh agrees" $?
-ctl mode AT >/dev/null; ctl ticketmaker on >/dev/null
-for bad in "mode XX" "ticketmaker maybe" "shell ls" "mode" "" "state extra"; do
+ctl ticketmaker on >/dev/null
+for bad in "mode MT" "mode AT" "ticketmaker maybe" "shell ls" "mode" "" "state extra"; do
   # shellcheck disable=SC2086
   ctl $bad >/dev/null 2>&1; rc=$?
   [ "$rc" = 2 ]; ok "refused: '$bad'" $?
 done
-[ "$(ctl state)" = '{"mode":"AT","ticketmaker":"on"}' ]; ok "refusals changed nothing" $?
+[ "$(ctl state)" = '{"ticketmaker":"on"}' ]; ok "refusals changed nothing" $?
+[ ! -e "$T/state/at-mode" ]; ok "...and never touched at-mode" $?
 
 # hive-join.sh records where this project's scripts are
 bash "$AG/hive-join.sh" >/dev/null
@@ -33,7 +32,7 @@ mkdir -p "$T/bin"; printf '#!/bin/bash\n[ "$1" = send ] && echo "$3" >> "%s/sent
 cp "$T/bin/msg" "$AG/hive-msg.sh"
 echo '{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1800000000},"seven_day":{"used_percentage":34,"resets_at":1800000000}}}' > "$T/state/usage-snapshot.json"
 echo HIVE_MSG_TOPIC=x > "$T/state/msg.conf"
-ctl ticketmaker off >/dev/null; ctl mode MT >/dev/null
+ctl ticketmaker off >/dev/null; bash "$AG/hive-at-mode.sh" MT >/dev/null
 bash "$AG/hive-beacon.sh" 2>/dev/null
 grep -q " mode=MT tmaker=off$" "$T/sent"; ok "beacon: mode=MT tmaker=off" $?
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

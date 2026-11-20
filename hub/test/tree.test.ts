@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GhIssue } from "../src/server/github.js";
 import { epicTickets, gateNumbers, parseDeps, toEpics } from "../src/server/state.js";
-import { layoutTiers, splitLinked, treeEdges } from "../src/web/tree-layout.js";
+import { crossings, layoutGraph, layoutTiers, splitLinked, treeEdges } from "../src/web/tree-layout.js";
 
 const issue = (number: number, body: string, state: "open" | "closed" = "open", title = `T${number}`): GhIssue => ({
   number, title, html_url: `u${number}`, body, labels: [{ name: "epic" }], assignees: [], user: null, state,
@@ -83,5 +83,37 @@ describe("tree layout", () => {
     const { linked, free } = splitLinked(items);
     expect(linked.map((i) => i.id)).toEqual([1, 2]);
     expect(free.map((i) => i.id)).toEqual([3]);
+  });
+});
+
+describe("layoutGraph", () => {
+  // Derelict's epics as of 2026-11-20: gates #35 and #36, epics 69..84
+  const derelict = [
+    { id: 35, deps: [] }, { id: 36, deps: [] },
+    { id: 69, deps: [35] }, { id: 70, deps: [35, 69] }, { id: 71, deps: [69] }, { id: 73, deps: [69] }, { id: 75, deps: [36, 73] },
+    { id: 76, deps: [71] }, { id: 78, deps: [35] }, { id: 79, deps: [35] }, { id: 80, deps: [35] }, { id: 81, deps: [36] },
+  ];
+
+  it("gives a line that skips tiers a gap slot in each tier it crosses", () => {
+    const g = layoutGraph(derelict);
+    expect(g.tiers.map((t) => t.filter((s) => s.item).map((s) => s.item!.id).sort((a, b) => a - b))).toEqual([[35, 36], [69, 78, 79, 80, 81], [70, 71, 73], [75, 76]]);
+    expect(g.edges.find((e) => e.from === 36 && e.to === 75)!.via).toEqual(["g36-75-1", "g36-75-2"]);
+    expect(g.edges.find((e) => e.from === 35 && e.to === 70)!.via).toEqual(["g35-70-1"]);
+    expect(g.edges.find((e) => e.from === 69 && e.to === 71)!.via).toEqual([]);
+    expect(g.tiers[1].some((s) => s.key === "g36-75-1")).toBe(true);
+  });
+
+  it("orders the tiers so Derelict's lines do not cross", () => {
+    expect(crossings(layoutGraph(derelict))).toBe(0);
+  });
+
+  it("untangles a crossing the one-pass order leaves", () => {
+    // 1 and 2 on top; 2's child sorts first by id but 1's children pull it right
+    const items = [
+      { id: 1, deps: [] }, { id: 2, deps: [] },
+      { id: 3, deps: [2] }, { id: 4, deps: [1] }, { id: 5, deps: [1] },
+      { id: 6, deps: [3, 4] },
+    ];
+    expect(crossings(layoutGraph(items))).toBe(0);
   });
 });

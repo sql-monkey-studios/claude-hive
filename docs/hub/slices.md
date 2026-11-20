@@ -39,14 +39,15 @@ it is the derelict epic.
 ## 4. Control listener and buttons
 
 A zero-token `hive-control.sh`, run by the voice runner for allowlisted commands from the hub over its authenticated socket,
-running the matching script: ticket-maker on/off and AT/MT (pausing an account is the roster switch from 3b). Buttons in each tab, with
+running the matching script: ticket-maker on/off (AT/MT was dropped: the roster's in/out switch from 3b decides whether an
+account works on its own). Buttons in each tab, with
 every press announced in the shared stream and queued when the machine is offline. Done when: flipping the ticket-maker
 from the app changes `$HIVE_STATE/ticketmaker` on the right machine and the stream shows who did it.
 
 ## 5. The remaining panels
 
 PRs (review-passed, review-blocked, awaiting merge); digest decisions answered inline and written back to the decisions
-issue (an Owner decisions panel lists the open items of hive.conf's DECISIONS_ISSUE; only OWNER answers, as a comment on
+issue (a Decisions panel lists the open items of hive.conf's DECISIONS_ISSUE; any member answers, as a comment on
 that issue, and the triagemaster is asked to apply it and move the item to Decided; everyone else gets Discuss); incoming
 Discord reports; history; the Roadmap panel per game; the Studio tab backed by the `studio` repo. Plus the
 sensitive-identifier scrubber on everything the hub stores.

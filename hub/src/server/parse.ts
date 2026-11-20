@@ -89,7 +89,7 @@ export function parseStack(text: string): string[] {
   return out;
 }
 
-/** studio/hive/accounts-active.conf: handle=on|off lines; a handle not listed is on */
+/** studio/hive/accounts-active.conf: handle=on|off lines, in triagemaster order (top first); a handle not listed is on */
 export function parseActive(text: string): Map<string, boolean> {
   const out = new Map<string, boolean>();
   for (const raw of text.split(/\r?\n/)) {
@@ -108,6 +108,12 @@ export function setConfLines(text: string, values: [string, string][]): string {
     else lines.push(`${k}=${v}`);
   }
   return lines.join("\n") + "\n";
+}
+
+/** the accounts file with its comment header kept and the handle lines rewritten in `order` */
+export function renderActive(text: string, order: [string, boolean][]): string {
+  const header = text.split(/\r?\n/).filter((l) => l.trim().startsWith("#"));
+  return [...header, ...order.map(([h, on]) => `${h}=${on ? "on" : "off"}`)].join("\n") + "\n";
 }
 
 /** the stack file with its comment header kept and the repo lines replaced */

@@ -184,16 +184,13 @@ export interface OwnerDecision {
 export interface OwnerDecisions {
   issue: number;
   url: string;
-  /** OWNER from hive.conf: the only member who answers (team-memory.md, Authority) */
-  owner: string | null;
   items: OwnerDecision[];
 }
 
 /** the hub's buttons (docs/hub/voice-protocol.md, "Controls"): each runs one allowlisted hive-control.sh verb on a member's machine */
-export type ControlAction = "ticketmaker" | "mode";
-export const CONTROL_VALUES: Record<ControlAction, readonly string[]> = { ticketmaker: ["on", "off"], mode: ["AT", "MT"] };
+export type ControlAction = "ticketmaker";
+export const CONTROL_VALUES: Record<ControlAction, readonly string[]> = { ticketmaker: ["on", "off"] };
 export interface ControlState {
-  mode: "AT" | "MT";
   ticketmaker: "on" | "off";
 }
 export interface Control {

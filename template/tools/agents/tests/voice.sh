@@ -61,7 +61,7 @@ server.on("upgrade", (req, sock) => {
       send({ type: "ask", id: "a3", from: "bob", tab: "studio", text: "PLEASE HANG", context: context() });
     }
     if (m.type === "hello" && n === 2) {
-      send({ type: "control", id: "c1", repo: "example/other", action: "mode", value: "MT" });
+      send({ type: "control", id: "c1", repo: "example/other", action: "ticketmaker", value: "off" });
       send({ type: "control", id: "c2", repo: "example/other", action: "shell", value: "rm -rf /" });
       send({ type: "control", id: "c3", repo: "example/nowhere", action: "ticketmaker", value: "off" });
     }
@@ -116,7 +116,7 @@ printf 'HUB_URL=http://127.0.0.1:%s/\nHUB_VOICE_TOKEN=s3cret-voice-token\n' "$(c
 # another project's checkout, recorded the way hive-join.sh does, with a fake hive-control.sh
 mkdir -p "$T/hive/example__other/tester" "$T/otherag"
 echo "$T/otherag" > "$T/hive/example__other/tester/checkout"
-printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "%s/control.log"\necho "{\\"mode\\":\\"$2\\",\\"ticketmaker\\":\\"on\\"}"\n' "$T/fake" > "$T/otherag/hive-control.sh"
+printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "%s/control.log"\necho "{\\"ticketmaker\\":\\"$2\\"}"\n' "$T/fake" > "$T/otherag/hive-control.sh"
 env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
 
@@ -161,8 +161,8 @@ check "token not logged" "$(grep -c 's3cret-voice-token' "$ST/voice.log" "$T/run
 check "reconnect logged" "$(grep -c 'reconnecting in 1s' "$ST/voice.log")" 2
 # 7b controls: the allowlisted one runs hive-control.sh in the recorded checkout, the rest are refused
 wait_for 'control-result.*c3' "$HL" 50
-check "control ran" "$(cat "$T/fake/control.log" 2>/dev/null)" "tester mode MT token=none"
-check "control result" "$(grep -c '"type":"control-result","id":"c1","ok":true,"state":{"mode":"MT","ticketmaker":"on"}' "$HL")" 1
+check "control ran" "$(cat "$T/fake/control.log" 2>/dev/null)" "tester ticketmaker off token=none"
+check "control result" "$(grep -c '"type":"control-result","id":"c1","ok":true,"state":{"ticketmaker":"off"}' "$HL")" 1
 check "control refused" "$(grep -c '"id":"c2","ok":false,"error":"not an allowed control"' "$HL")" 1
 check "control no checkout" "$(grep -c '"id":"c3","ok":false,"error":"no example/nowhere checkout on this machine"' "$HL")" 1
 # 8 SIGTERM stops it cleanly

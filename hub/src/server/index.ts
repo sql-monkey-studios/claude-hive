@@ -62,7 +62,7 @@ store.onOwnerAnswer((a) => {
   const projectName = config.projects.find((p) => p.id === a.project)?.name ?? a.project;
   const chat = `🧭 **${a.login} decided** on ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}`;
   const msg = voice.post({ author: a.login, text: chat, tab: a.project, status: "done", replyTo: null, host: null, redacted: false });
-  const ask = `Owner decision #${a.issue} answered in the hub. ${a.label}: ${a.answer}. Apply it and move the item from Open to Decided on #${a.issue}.`;
+  const ask = `Decision on #${a.issue} answered in the hub by ${a.login}. ${a.label}: ${a.answer}. Any studio member may decide these. Apply it and move the item from Open to Decided on #${a.issue}.`;
   const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
