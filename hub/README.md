@@ -38,6 +38,6 @@ Run `npm test` and `npm run typecheck` before opening a PR.
 ```sh
 fly launch --no-deploy --copy-config
 fly volumes create hub_data --size 1
-fly secrets set GITHUB_TOKEN=... GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=$(openssl rand -hex 32) HUB_BASE_URL=https://<app>.fly.dev HIVE_TOPIC_DERELICT=...
+fly secrets set GITHUB_TOKEN=... GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=$(openssl rand -hex 32) HUB_BASE_URL=https://<app>.fly.dev HIVE_TOPIC_DERELICT=... HIVE_TOPIC_PICKFIGHT=... HIVE_TOPIC_MATCH3=...
 fly deploy
 ```
