@@ -20,8 +20,8 @@ hive_fixture() {
 HANDOFF_WEEKLY_USED=85
 HANDOFF_HARD_WEEKLY_USED=95
 RESET_GRACE_HOURS=24
-DAY_AGENTS=3
-NIGHT_AGENTS=2
+WORKER_TARGET=3
+PACE_SLACK=10
 FIVE_H_SLOW_USED=70
 FIVE_H_STOP_USED=90
 PEER_QUEUE_MIN=5
@@ -29,7 +29,7 @@ BEACON_FRESH_HOURS=6
 DIGEST_HOUR=9
 EOF
   while read -r h r n res; do
-    printf 'ROLE=%s\nTZ=America/New_York\nNIGHT_START=20\nNIGHT_END=9\nSUCCESSION_RANK=%s\nDISPLAY_NAME="%s"\nRESERVE=%s\n' \
+    printf 'ROLE=%s\nTZ=America/New_York\nQUIET_START=20\nQUIET_END=9\nSUCCESSION_RANK=%s\nDISPLAY_NAME="%s"\nRESERVE=%s\n' \
       "$([ "$r" = 1 ] && echo triagemaster || echo dev)" "$r" "$n" "$res" > "$d/tools/agents/accounts/$h.conf"
   done <<EOF
 alice 1 Alice 0

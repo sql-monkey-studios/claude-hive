@@ -13,7 +13,8 @@ lives in one `hive.conf`, and every secret stays in each machine's state dir.
 ## Concepts
 
 - **AT mode / MT mode.** AT: the agent triages, files, assigns, dispatches and merges on its own. MT: it acts only when its human asks.
-- **Day / night mode.** Day (default 9 to 20 in the account's timezone) means full speed. Night prefers fewer, cheaper agents.
+- **Pace.** How fast an account is spending its weekly budget. On pace it runs its full worker target; ahead of pace, one worker.
+- **Quiet hours.** Default 20 to 9 in each account's timezone: the hive pings that person only about p1 work. They never slow the work.
 - **Triagemaster.** The one account whose agent auto-files tickets, orders conflict-risk tickets and merges them. Others are devs.
 - **Succession.** When the triagemaster has used 85% of its weekly limit, the next ranked account stands in until the reset.
 - **Failover.** When a dev's message in the Discord dev channel has no answer for 10 minutes, the next live account takes over.
@@ -60,7 +61,7 @@ Then, in your repo:
 5. Add the `statusLine` command to `<your repo>/.claude/settings.local.json` (printed by the installer). This is what sends
    the usage beacon. Keep it project-scoped: in the global `~/.claude/settings.json` it would show this repo's AT state,
    and send its beacon, from every other project too.
-6. Check it: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh` prints `AT·day` or `AT·night`, and
+6. Check it: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh` prints `AT·on pace` or `AT·ahead`, and
    `bash tools/agents/hive.sh status` shows every account.
 7. Start the background session: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh` (or install the launchd or
    systemd template so it survives reboots; on Windows, `tools/agents/windows/README.md`). Attach with

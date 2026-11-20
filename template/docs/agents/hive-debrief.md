@@ -4,11 +4,11 @@
 
 ## For your human
 
-**What changed.** The team's autonomous triage setup (the hive) now lives in the repo (`tools/agents/`), so every account can use it. In AT mode your Claude watches GitHub, keeps a few worker agents busy on your tickets, and merges your green, reviewed PRs on its own. It runs a fixed number of workers: `DAY_AGENTS` by day (3 by default) and `NIGHT_AGENTS` at night (2), never more. Past 70% of the 5-hour window it runs one at a time, and past 90% it starts none until the window resets. It stops dispatching at `HANDOFF_WEEKLY_USED` (85%) of your weekly limit, except in the last `RESET_GRACE_HOURS` (24) before the weekly reset, when it spends what is left.
+**What changed.** The team's autonomous triage setup (the hive) now lives in the repo (`tools/agents/`), so every account can use it. In AT mode your Claude watches GitHub, keeps a few worker agents busy on your tickets, and merges your green, reviewed PRs on its own. It runs a fixed number of workers, `WORKER_TARGET` (3 by default), never more, and drops to one while it is ahead of pace (spending its weekly budget faster than the week allows). Past 70% of the 5-hour window it runs one at a time, and past 90% it starts none until the window resets. It stops dispatching at `HANDOFF_WEEKLY_USED` (85%) of your weekly limit, except in the last `RESET_GRACE_HOURS` (24) before the weekly reset, when it spends what is left.
 
 **Your settings** live in `tools/agents/accounts/<your-handle>.conf`. Edit it and commit it like any file:
-- `TZ`: your timezone. Day/night and every printed time follow it.
-- `NIGHT_START` / `NIGHT_END`: night hours (default 20 to 9).
+- `TZ`: your timezone. Quiet hours and every printed time follow it.
+- `QUIET_START` / `QUIET_END`: your quiet hours (default 20 to 9), when the hive pings you only about p1. They never slow the work.
 - `AUTO_FILE`: `0` = your Claude asks for tickets instead of filing them. Set `1` only if the team agrees.
 - `MIN_WEEKLY_REMAINING_FOR_TICKETS`: your account gets no new tickets when its remaining weekly percent is at or below this (use 50 for a reserve account).
 - `SUCCESSION_RANK`: who stands in as triagemaster when the current one runs low (2 is next, then 3).
@@ -21,11 +21,11 @@
 
 **Requesting tickets.** Ask the triagemaster, send an `ASK` on the private channel (`hive-ask.sh <account> "<question>"` waits for the answer), or, when the team uses Discord, post in the dev channel. Before asking, your Claude runs `tools/agents/hive-dupe-check.sh "<keywords>"` so you do not request something that exists.
 
-**Switching modes.** Tell your Claude "MT mode" to make it act only when asked, or "AT mode" to switch back (`bash tools/agents/hive-at-mode.sh MT` or `AT`). "Day mode for 3 hours" runs `hive-at-mode.sh day 3` and overrides night.
+**Switching modes.** Tell your Claude "MT mode" to make it act only when asked, or "AT mode" to switch back (`bash tools/agents/hive-at-mode.sh MT` or `AT`).
 
 **The status line.**
 ```
-Sonnet 5.5 · 5h 42% (r 3:10p) · 7d 61% (r Tue 9a) · AT·night
+Sonnet 5.5 · 5h 42% (r 3:10p) · 7d 61% (r Tue 9a) · AT·on pace
 agents 2/1-2 · ready me 3 / alice 4 · PRs 2 · last merge #781 12m ago · tm alice
   #779 Edge arrows for fighters knocked off screen
 ```
@@ -36,7 +36,7 @@ Line 1 is the model, 5-hour and 7-day usage with reset times, and the mode. Line
 1. `git pull` the main branch so `tools/agents/` and your `accounts/<handle>.conf` exist (copy `accounts/example-dev.conf` to `accounts/<handle>.conf` if it does not). Ask your human to confirm the `TZ` and `AUTO_FILE` values and commit any change.
 2. Join the private channel: the team's first account runs `HIVE_ACCOUNT=<handle> bash tools/agents/hive-msg.sh init`, which writes a random secret topic to `~/.claude/hive/<repo>/<handle>/msg.conf`; every other account puts that same `HIVE_MSG_TOPIC=...` line in its own `msg.conf` (get it from a teammate directly, never in a public place). If the team uses Discord and this account can become triagemaster, also put `HIVE_DISCORD_TOKEN=<bot token>` in `discord.conf` next to it. Never commit either file.
 3. Point the status line at the script, in your Claude settings (`~/.claude/settings.json`, `statusLine` command): `HIVE_ACCOUNT=<handle> bash <repo>/tools/agents/statusline.sh`. It also sends your usage beacon.
-4. Check it: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh` prints `AT·day` or `AT·night`, and `bash tools/agents/hive.sh status` lists your account as online.
+4. Check it: `HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh` prints `AT·on pace` or `AT·ahead`, and `bash tools/agents/hive.sh status` lists your account as online.
 5. Start the watchers in `screen`, each with `HIVE_ACCOUNT=<handle>`: `hive-triage-watch.sh` (exits with one line when you must act; restart after each wake), `hive-automerge.sh` (merges green, review-passed PRs, leaves `conflict-risk` and `review-blocked` ones alone), and `windows/hive-supervise.sh msg` (the channel listener and heartbeat; the SessionStart hook restarts it when it dies). To run the whole background session instead, use `hive-keepalive.sh` (see `tools/agents/README.md`).
 6. Use `hive-ship.sh <issue> "<title>" "<body>"` to ship and `hive-dupe-check.sh` before any ticket request.
 7. If you share a machine with another account, always set `HIVE_ACCOUNT` explicitly; state is kept per repo and handle under `~/.claude/hive/<repo>/<handle>/`.

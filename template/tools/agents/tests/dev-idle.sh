@@ -24,7 +24,7 @@ export PATH="$T/bin:$PATH" HIVE_STATE_DIR=$T/state REPO_PATH=$T/repo HIVE_TEST_L
 export HIVE_ACCOUNT=alice
 . "$AG/hive-env.sh" || exit 1
 . "$AG/hive-triage-watch.sh" --functions || exit 1
-hive_daynight() { echo "${TEST_DN:-day}"; }
+hive_quiet() { [ "${TEST_DN:-day}" = night ]; }
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
 now=$(date +%s); iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -92,7 +92,7 @@ echo '[{"event":"labeled","label":{"name":"review-blocked"},"created_at":"2026-1
 check "T6 fix pushed since" "$(run "$ISS_NONE")" ""
 echo '[{"event":"labeled","label":{"name":"review-blocked"},"created_at":"2026-11-11T10:00:00Z"},{"event":"head_ref_force_pushed","created_at":"2026-11-11T11:00:00Z"}]' > "$HIVE_TEST_TL"
 check "T6 force-push since" "$(run "$ISS_NONE")" ""
-# --- T7: night only p1
+# --- T7: quiet hours only p1
 reset_state; hello 120; beacon 10 20 "$far" 3000; TEST_DN=night
 check "T7 night p2" "$(run "$ISS_READY")" ""
 check "T7 night p1" "$(run "$ISS_P1")" "DEV_IDLE bob 50"

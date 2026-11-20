@@ -1,6 +1,6 @@
 #!/bin/bash
 # Claude Code statusLine command. Put HIVE_ACCOUNT=<handle> in the command (see docs/agents/hive-debrief.md).
-# Line 1: <model> · 5h N% (r <time>) · 7d N% (r <day time>) · AT·day|AT·night|MT
+# Line 1: <model> · 5h N% (r <time>) · 7d N% (r <day time>) · AT·on pace|AT·ahead|MT
 # Lines 2+: cached by hive-status-refresh.sh (agents/ready/PRs/last merge/triagemaster, then one line per running agent).
 # Also saves the statusline JSON ($HIVE_STATE/usage-snapshot.json) and keeps this account's USAGE beacon (private channel)
 # current. Windows: run it from Git Bash (tools/agents/windows/README.md).
