@@ -60,6 +60,11 @@ server.on("upgrade", (req, sock) => {
       send({ type: "ask", id: "a2", from: "bob", tab: "game1", text: "PLEASE FAIL", context: context() });
       send({ type: "ask", id: "a3", from: "bob", tab: "studio", text: "PLEASE HANG", context: context() });
     }
+    if (m.type === "hello" && n === 2) {
+      send({ type: "control", id: "c1", repo: "example/other", action: "mode", value: "MT" });
+      send({ type: "control", id: "c2", repo: "example/other", action: "shell", value: "rm -rf /" });
+      send({ type: "control", id: "c3", repo: "example/nowhere", action: "ticketmaker", value: "off" });
+    }
     if (m.type === "done" || m.type === "error") answered.add(m.id);
     if (n === 1 && answered.size === 3) { log("CLOSING 1"); sock.end(frame(8, Buffer.from([0x03, 0xe8]))); }
   };
@@ -100,14 +105,19 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Hello wor
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello world"}'
 EOF
 chmod +x "$T/claude"
-mkdir -p "$T/state" "$T/fake"
+ST=$T/hive/example__game1/tester   # a state folder laid out like the real one (<hive>/<owner__repo>/<handle>)
+mkdir -p "$ST" "$T/fake"
 HL=$T/hub.log; : > "$HL"
 HUB_LOG=$HL HUB_PORTFILE=$T/port HUB_TOKEN=s3cret-voice-token node "$T/hub.mjs" & HP=$!
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 [ -s "$T/port" ] || { echo "FAIL fake hub did not start"; exit 1; }
-printf 'HUB_URL=http://127.0.0.1:%s/\nHUB_VOICE_TOKEN=s3cret-voice-token\n' "$(cat "$T/port")" > "$T/state/hub.conf"
+printf 'HUB_URL=http://127.0.0.1:%s/\nHUB_VOICE_TOKEN=s3cret-voice-token\n' "$(cat "$T/port")" > "$ST/hub.conf"
 
-env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$T/state" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
+# another project's checkout, recorded the way hive-join.sh does, with a fake hive-control.sh
+mkdir -p "$T/hive/example__other/tester" "$T/otherag"
+echo "$T/otherag" > "$T/hive/example__other/tester/checkout"
+printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "%s/control.log"\necho "{\\"mode\\":\\"$2\\",\\"ticketmaker\\":\\"on\\"}"\n' "$T/fake" > "$T/otherag/hive-control.sh"
+env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
 
 wait_for '^HELLO 2 ' "$HL" 150 || echo "FAIL no reconnect hello (hub log: $(tr '\n' '|' < "$HL"))"
@@ -146,9 +156,15 @@ check "oldest dropped" "$(grep -c 'STREAM-ENTRY-9\.' "$S")" 0
 check "newest kept" "$(grep -c 'STREAM-ENTRY-69\.' "$S")" 1
 check "token not in claude env" "$(cat "$T/fake/tokenenv.1")" 0
 # 7 the token never reaches the log; the log exists and records the role
-check "voice.log written" "$(grep -c 'role: active' "$T/state/voice.log")" 1
-check "token not logged" "$(grep -c 's3cret-voice-token' "$T/state/voice.log" "$T/runner.err" | awk -F: '{s+=$2} END {print s}')" 0
-check "reconnect logged" "$(grep -c 'reconnecting in 1s' "$T/state/voice.log")" 2
+check "voice.log written" "$(grep -c 'role: active' "$ST/voice.log")" 1
+check "token not logged" "$(grep -c 's3cret-voice-token' "$ST/voice.log" "$T/runner.err" | awk -F: '{s+=$2} END {print s}')" 0
+check "reconnect logged" "$(grep -c 'reconnecting in 1s' "$ST/voice.log")" 2
+# 7b controls: the allowlisted one runs hive-control.sh in the recorded checkout, the rest are refused
+wait_for 'control-result.*c3' "$HL" 50
+check "control ran" "$(cat "$T/fake/control.log" 2>/dev/null)" "tester mode MT token=none"
+check "control result" "$(grep -c '"type":"control-result","id":"c1","ok":true,"state":{"mode":"MT","ticketmaker":"on"}' "$HL")" 1
+check "control refused" "$(grep -c '"id":"c2","ok":false,"error":"not an allowed control"' "$HL")" 1
+check "control no checkout" "$(grep -c '"id":"c3","ok":false,"error":"no example/nowhere checkout on this machine"' "$HL")" 1
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
 check "sigterm exit" "$(kill -0 $RP 2>/dev/null && echo running || { wait $RP; echo "exit $?"; })" "exit 0"

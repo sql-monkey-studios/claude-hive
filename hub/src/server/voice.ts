@@ -31,6 +31,10 @@ export interface VoiceOptions {
   log?: (line: string) => void;
   /** a finished reply's text (already scrubbed) and the question's author; returns the text to store (the relay bridge) */
   onDone?: (reply: ChatMessage, asker: string) => string;
+  /** a runner said hello (control.ts sends it the presses waiting for it) */
+  onHello?: (handle: string) => void;
+  /** a runner's answer to a control */
+  onControlResult?: (handle: string, msg: Extract<HostToHub, { type: "control-result" }>) => void;
 }
 
 interface Host {
@@ -119,7 +123,23 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return m;
   }
 
+  /** change a posted message's text (a control press's progress) and tell the browsers */
+  revise(id: string, text: string): void {
+    const m = this.opts.chat.update(id, { text });
+    if (m) this.emit("message", m);
+  }
+
   // ---- host side ----
+
+  /** send to the connected runner with this handle, active or standby; false when none is connected */
+  sendTo(handle: string, msg: HubToHost): boolean {
+    for (const h of this.hosts)
+      if (h.handle?.toLowerCase() === handle.toLowerCase() && h.ws.readyState === WebSocket.OPEN) {
+        this.send(h, msg);
+        return true;
+      }
+    return false;
+  }
 
   /** take websocket upgrades on /voice/ws from the hub's http server, and start the ping and re-rank timers */
   attach(server: Pick<Server, "on">): void {
@@ -185,6 +205,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   private frame(host: Host, msg: HostToHub) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "hello") return this.hello(host, msg.handle);
+    if (msg.type === "control-result") {
+      if (host.handle) this.opts.onControlResult?.(host.handle, msg);
+      return;
+    }
     if (!host.handle || typeof msg.id !== "string" || msg.id !== host.current) return;
     if (msg.type === "delta" && typeof msg.text === "string") this.delta(host, msg.text);
     else if (msg.type === "done" && typeof msg.text === "string") this.finish(host, "done", msg.text || host.raw);
@@ -209,6 +233,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (this.active) this.send(host, { type: "role", active: false });
     else this.elect();
     this.emitStatus();
+    this.opts.onHello?.(handle);
   }
 
   private weeklyOf(h: Host): number | null {

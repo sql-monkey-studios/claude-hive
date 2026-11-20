@@ -28,6 +28,8 @@ fi
 unset HIVE_JOIN_INNER   # do not leak into supervisors we spawn
 . "$AG/hive-env.sh" >/dev/null 2>&1 || { echo "hive: no account conf for this machine (set HIVE_ACCOUNT), not joined"; exit 0; }
 echo "hive: read docs/agents/team-memory.md (the hive's shared memory) before working."
+# where this project's scripts live, so the voice runner (any project's) can run a hub button here (hive-control.sh)
+[ "$(cat "$HIVE_STATE/checkout" 2>/dev/null)" = "$AG" ] || echo "$AG" > "$HIVE_STATE/checkout" 2>/dev/null
 
 case ${HIVE_JOIN_OS:-$(uname -s)} in MINGW*|MSYS*|CYGWIN*|windows) WIN=1;; *) WIN=0;; esac
 age() { local m; m=$(hive_mtime "$1") || { echo 999999; return; }; echo $(( $(date +%s) - m )); }

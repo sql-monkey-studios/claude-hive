@@ -1,7 +1,8 @@
 #!/bin/bash
 # Sends this account's usage beacon once, in the foreground: a USAGE message on the private channel (hive-msg.sh), the only
 # usage beacon (nothing is posted on GitHub). Built from $HIVE_STATE/usage-snapshot.json (saved by statusline.sh or
-# hive-usage.sh). Format: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<snapshot ISO> [claude_at=<ISO>]".
+# hive-usage.sh). Format: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<snapshot ISO> [claude_at=<ISO>]
+# mode=AT|MT tmaker=on|off" (mode from the at-mode file, tmaker from hive-ticketmaker.sh: the hub shows both).
 # claude_at = newest Claude transcript write on this account (hive_claude_at), omitted when unknown; the triagemaster wakes
 # DEV_IDLE when it is old while work waits.
 # Errors go to $HIVE_STATE/beacon.log; exit 1 when nothing was sent. A no-op in SINGLE_ACCOUNT (and PRIVATE) mode.
@@ -20,5 +21,7 @@ msg=$(jq -r --arg ag "${agents:-0}" --argjson sat "${sat:-0}" '"\(.rate_limits.f
   || { log "bad snapshot"; exit 1; }
 ca=$(hive_claude_at)
 [ -n "$ca" ] && msg="$msg claude_at=$(TZ=UTC hive_fmt "$ca" +%Y-%m-%dT%H:%M:%SZ)"
+m=$(cat "$HIVE_STATE/at-mode" 2>/dev/null | tr -d "\r "); [ "$m" = MT ] || m=AT
+msg="$msg mode=$m tmaker=$(bash "$HIVE_DIR/hive-ticketmaker.sh")"
 [ -f "$HIVE_STATE/msg.conf" ] || { log "no channel configured (hive-msg.sh init); USAGE not sent"; exit 1; }
 bash "$HIVE_DIR/hive-msg.sh" send USAGE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log" || { log "USAGE send failed"; exit 1; }

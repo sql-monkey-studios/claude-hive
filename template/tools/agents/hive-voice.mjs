@@ -7,10 +7,10 @@
 // Knobs: HIVE_VOICE_CLAUDE (claude binary, default claude), HIVE_VOICE_MODEL (default sonnet), HIVE_VOICE_TIMEOUT
 // (seconds per ask, default 180). Logs to $HIVE_STATE/voice.log (and stderr on a TTY). The token is never logged.
 // No npm dependencies.
-import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn, execFile, execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VERSION = "1";
@@ -207,6 +207,47 @@ function abortCurrent() {
   job.resolve();
 }
 
+// ---- controls (the hub's buttons) ---------------------------------------------------------------------------
+// Only these verbs and values run, through hive-control.sh in the checkout of the project the button was pressed for:
+// this runner's own, or the one hive-join.sh recorded in that project's state folder (<hive dir>/<owner__repo>/<handle>/checkout).
+const CONTROLS = { ticketmaker: ["on", "off"], mode: ["AT", "MT"] };
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+function checkoutFor(repo) {
+  const slug = repo.replace("/", "__");
+  if (slug.toLowerCase() === basename(dirname(state)).toLowerCase()) return HERE;
+  try {
+    const dir = readFileSync(join(dirname(dirname(state)), slug, basename(state), "checkout"), "utf8").trim();
+    if (dir && existsSync(join(dir, "hive-control.sh"))) return dir;
+  } catch {}
+  return null;
+}
+function runControl(msg, send) {
+  const reply = (ok, extra) => send({ type: "control-result", id: msg.id, ok, ...extra });
+  if (!CONTROLS[msg.action]?.includes(msg.value) || !REPO_RE.test(msg.repo ?? "")) {
+    log(`control ${msg.id}: refused (${String(msg.action).slice(0, 20)} ${String(msg.value).slice(0, 20)})`);
+    return reply(false, { error: "not an allowed control" });
+  }
+  const dir = checkoutFor(msg.repo);
+  if (!dir) {
+    log(`control ${msg.id}: no ${msg.repo} checkout`);
+    return reply(false, { error: `no ${msg.repo} checkout on this machine` });
+  }
+  const env = { ...process.env, HIVE_ACCOUNT: handle };
+  delete env.HUB_VOICE_TOKEN;
+  log(`control ${msg.id}: ${msg.action} ${msg.value} for ${msg.repo}`);
+  execFile("bash", [join(dir, "hive-control.sh"), msg.action, msg.value], { env, timeout: 30000 }, (err, stdout, stderr) => {
+    if (err) {
+      const why = String(stderr || err.message).trim().split("\n").slice(-1)[0].slice(0, 200);
+      log(`control ${msg.id}: failed: ${why}`);
+      return reply(false, { error: why || "hive-control.sh failed" });
+    }
+    let st = null;
+    try { st = JSON.parse(String(stdout).trim().split("\n").slice(-1)[0]); } catch {}
+    log(`control ${msg.id}: done`);
+    reply(true, st ? { state: st } : {});
+  });
+}
+
 // ---- the connection ------------------------------------------------------------------------------------------
 let ws = null, backoff = 1000, reconnectTimer = null, stopping = false, pumping = false;
 
@@ -247,6 +288,8 @@ function connect() {
     catch { return log("ignored a non-JSON frame"); }
     if (msg.type === "role") {
       log(msg.active ? "role: active (answering)" : "role: standby");
+    } else if (msg.type === "control" && msg.id) {
+      runControl(msg, send);
     } else if (msg.type === "ask" && msg.id) {
       if (current || queue.length) log(`ask ${msg.id} queued behind ${current?.id ?? queue[0].id}`);
       queue.push(msg);

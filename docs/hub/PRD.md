@@ -87,9 +87,11 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 
 - **Deterministic actions get buttons; chat is for chatting.** Examples: ticket-maker on/off, AT/MT per account, pausing an
   account.
-- The toggles are files in each machine's `$HIVE_STATE`, so the hub cannot flip them itself. A zero-token **control
-  listener** on each machine (started by keepalive) takes signed commands from the hub over the private channel, runs the
-  matching `hive-*.sh` script and posts the result back. The scripts stay the single source of truth.
+- The toggles are files in each machine's `$HIVE_STATE`, so the hub cannot flip them itself.
+  - The **voice runner** on each machine (kept alive by `hive-supervise.sh voice`) takes allowlisted commands from the hub over its authenticated socket. It runs `hive-control.sh`, which calls the matching `hive-*.sh` script, and posts the result back.
+  - The scripts stay the single source of truth.
+  - This replaced the earlier plan of signed commands over the private channel: the socket is already authenticated, so there is no second secret to share.
+  - Wire details are in [voice-protocol.md](voice-protocol.md#controls-slice-4-the-hubs-buttons).
 - Buttons queue like chat when the target machine is offline.
 - **Every action is announced in the shared stream** ("Sam paused the ticket-maker on Pickfight").
 
