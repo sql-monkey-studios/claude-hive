@@ -1,0 +1,119 @@
+# The hive hub: PRD
+
+Status: agreed in a grilling session, 2026-11-19. Instance: SQL Monkey Studios. Build plan: [slices.md](slices.md).
+
+## Problem
+
+The people who run the hive (for SQL Monkey Studios: three account owners) talk to it and watch it through terminals and a
+Discord dev channel. Four things hurt:
+
+- **Visibility.** There is no at-a-glance view of what the hive is doing across projects. `hive.sh status` and the outbox
+  are terminal-only and per repo.
+- **Collisions.** Chatting with Claude in your own terminal competes with the background AT session on the same account.
+- **Speed.** The Discord dev channel is slow: `hive-discord.sh watch` polls every 30 s, then a busy session must wake and
+  think. Talking to the hive should feel as fast as a terminal.
+- **Fragmentation.** Each game has its own Discord server and its own hive install, and studio business (roadmaps, the LLC)
+  has no home at all. The hive should feel like one being.
+
+## Goal
+
+One hosted web app where everyone on the team sees the whole hive and talks to it in a shared, fast conversation, for every
+game and for studio business. The hive speaks as one voice with one memory. Its name is set per instance; this instance is
+**the SQL Monkey**.
+
+## Non-goals
+
+- Driving an account's terminal session remotely. The hive is one being, not a set of sessions you pick from.
+- Replacing GitHub as the source of truth, or replacing the public Discord report channels.
+- Multi-tenant SaaS. That is a possible future (see "Later"), not v1.
+- Private chats. One shared stream only.
+- The voice writing code, merging, or acting on external sites (filings, payments).
+
+## Users
+
+Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive repo). Everyone has equal powers.
+
+## Decisions
+
+### Architecture
+
+- **A hosted hub**: one small always-on server per hive instance (Fly.io, about $5/month, owned by the instance owner),
+  serving the web app and holding the shared stream. TypeScript end to end: a Node or Bun server, SQLite, a React front
+  end that works on phone screens from the start.
+- **Login with GitHub.** Allowed if your handle has an `accounts/<handle>.conf` in at least one of the instance's repos.
+- **GitHub stays the source of truth.** Tickets stay issues, digest answers are written back to the decisions issue, the
+  outbox stays a file. With the hub down the hive keeps working and the terminal plus `hive.sh status` stay valid.
+- **The hub's secrets**: a fine-grained GitHub token scoped to the instance's repos (read, plus issue comments so the voice
+  can file tickets) and each project's private ntfy topic. They live in the hub's env, never in a repo.
+- **One hub per instance**, with every instance-specific value (name, roster, projects, secrets) in one config, so a later
+  multi-tenant version is a refactor, not a rewrite.
+- **The code lives in claude-hive**: `hub/` for the server and web app, the control listener and voice runner shipped to
+  every machine with the other hive scripts in `template/tools/agents/`, set up by `install.sh` with `HUB=1`.
+
+### The voice
+
+- A **front-of-house agent**, separate from every AT session. It answers questions from hive state (GitHub, outboxes, usage
+  beacons, status) and hands work to the AT sessions through the existing channels (tickets, inbox, private channel). It
+  never writes code or merges, so it never collides with a worker.
+- It runs on **members' own subscriptions** through Claude Code, on whichever live account has the most weekly headroom
+  (from the usage beacons), and hands off when that account runs low or goes silent, like failover.
+- The voice host opens an **outbound websocket** to the hub and streams replies token by token. No inbound ports on anyone's
+  machine.
+- Its **memory lives on the hub** (past conversations, who asked what), so it survives handoffs. `team-memory.md` stays in
+  the repos for hive rules.
+- It always knows **which tab the speaker has open**, so "the save bug" means the save bug in that game.
+- **When no machine can host it** (every laptop asleep), the dashboard still works because the hub reads GitHub and ntfy
+  itself; chat says the hive is asleep and queues the message for the next voice host, which answers it first.
+
+### Controls
+
+- **Deterministic actions get buttons; chat is for chatting.** Examples: ticket-maker on/off, AT/MT per account, pausing an
+  account.
+- The toggles are files in each machine's `$HIVE_STATE`, so the hub cannot flip them itself. A zero-token **control
+  listener** on each machine (started by keepalive) takes signed commands from the hub over the private channel, runs the
+  matching `hive-*.sh` script and posts the result back. The scripts stay the single source of truth.
+- Buttons queue like chat when the target machine is offline.
+- **Every action is announced in the shared stream** ("Sam paused the ticket-maker on Pickfight").
+
+### Layout
+
+- **A tab per game**, each showing:
+  - the triagemaster, each account's AT/MT mode, and usage and pace (5-hour and weekly)
+  - tickets in flight: which agent holds each and its state
+  - PRs: review-passed, review-blocked, awaiting merge
+  - fires and the outbox stream
+  - pending digest decisions, answered inline
+  - incoming Discord reports
+  - recent merges and history
+  - a **Roadmap** panel (game-specific business: Steam page, release date, marketing beats)
+- **A Studio tab** for studio-wide business: the LLC, finances, branding, the business plan.
+- **One shared chat panel** beside every tab, with the same conversation everywhere.
+
+### Business
+
+- Studio business lives in a private **`studio` repo**: markdown docs (business plan, LLC checklist) plus issues for
+  business tasks. It is a hive project with workers and the ticket-maker off. Each game's roadmap lives in that game's repo
+  (`docs/roadmap.md` plus issues labelled `roadmap`), linking to Studio items it depends on.
+- The voice **discusses, plans, drafts and tracks**. Humans do every filing, payment and signature. Legal and tax drafts
+  (the operating agreement, how a three-member LLC is taxed) are starting points for an accountant or lawyer.
+- **No sensitive identifiers, ever**: no SSNs, EINs, bank or card numbers, in the hub DB, the voice's memory or any repo.
+  The hub enforces this with a pattern scrubber (like `hive-msg-leakcheck.sh`), not only a prompt rule. A checklist says
+  "EIN obtained ✓", never the EIN.
+
+### Discord and the terminal
+
+- Discord keeps the **public feedback channels only**. Their reports show up in the app. The dev channel retires once the
+  app covers it.
+- Running `hive-outbox-wait.sh` in your main terminal becomes optional; the app is the default place for outbox lines and
+  fires. The terminal stays for hands-on coding in your own session.
+
+## Prerequisite
+
+Remove day/night mode in favour of pace, as a separate claude-hive PR before app work starts, so the app never builds widgets
+for it.
+
+## Later
+
+- Shipping the hive as a hosted product where each company gets its own workspace, like a Slack server. If customers' voices
+  run on their own Claude subscriptions, check Anthropic's terms for that use at the time.
+- A desktop wrapper (Tauri or Electron) if a dock icon is wanted.
