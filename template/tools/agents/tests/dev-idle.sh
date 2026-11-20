@@ -27,7 +27,7 @@ export HIVE_ACCOUNT=alice
 hive_quiet() { [ "${TEST_DN:-day}" = night ]; }
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
-now=$(date +%s); iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
+now=$(date +%s); export HIVE_NOW=$now; iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
 INBOX=$T/state/msg-inbox.log
 far=$(iso $((now + 4 * 86400))); soon=$(iso $((now + 3600))); r5=$(iso $((now + 7200)))
 
@@ -75,6 +75,23 @@ reset_state; hello 120; beacon 10 20 "$far" 7500   # 125 min idle
 echo "$((now - 4800)) 1" > "$T/state/.dev-idle-bob"   # stage-1 wake 80 min ago, same stretch
 check "T4 stage-2 wake at 2h idle" "$(run "$ISS_READY")" "DEV_IDLE bob 125"
 check "T4 stage-2 once" "$(run "$ISS_READY")" ""
+# --- T4b (#255): claude_at moving forward hourly while idle stays 45+ min never re-wakes within 2 h
+reset_state; hello 120; beacon 10 20 "$far" 3000
+check "T4b first wake" "$(run "$ISS_READY")" "DEV_IDLE bob 50"
+# poll_at <seconds after now>: fresh heartbeats at that moment, claude_at 50 min before it (moved forward), then the check
+poll_at() { local n=$((now + $1)); : > "$INBOX"; echo "$((n - 120))|bob|HELLO|hi" >> "$INBOX"
+  echo "$((n - 300))|bob|USAGE|10% 20% $far r5=$r5 agents=1 at=$(iso $((n - 300))) claude_at=$(iso $((n - 3000)))" >> "$INBOX"
+  HIVE_NOW=$n run "$ISS_READY"; }
+check "T4b +30 min, claude_at moved" "$(poll_at 1800)" ""
+check "T4b +60 min, claude_at moved" "$(poll_at 3600)" ""
+check "T4b +119 min, claude_at moved" "$(poll_at 7140)" ""
+check "T4b after 2h a new wake" "$(poll_at 7200)" "DEV_IDLE bob 50"
+# stage-2 still fires once when idle reaches 2 h in one stretch (claude_at unchanged)
+reset_state; hello 120; beacon 10 20 "$far" 3000
+check "T4b stretch: stage-1 wake" "$(run "$ISS_READY")" "DEV_IDLE bob 50"
+check "T4b stretch: none at 90 min" "$(HIVE_NOW=$((now + 2400)) run "$ISS_READY")" ""
+check "T4b stretch: stage-2 at 2h idle" "$(HIVE_NOW=$((now + 4200)) run "$ISS_READY")" "DEV_IDLE bob 120"
+check "T4b stretch: stage-2 once" "$(HIVE_NOW=$((now + 4300)) run "$ISS_READY")" ""
 # --- T5: no work, or the ticket has a PR
 reset_state; hello 120; beacon 10 20 "$far" 3000
 check "T5 no ready ticket" "$(run "$ISS_NONE")" ""
@@ -134,8 +151,35 @@ check "T10 --post goes to #hive" "$(grep -c "^post post 3000000000000000002 " "$
 # failed post: non-zero exit and the throttle stamp is cleared so the next poll wakes again
 printf '#!/bin/bash\nexit 2\n' > "$T/bin/pfd-fail"; chmod +x "$T/bin/pfd-fail"; echo "$now 1" > "$T/state/.dev-idle-carol"
 HIVE_DISCORD_SH=$T/bin/pfd-fail bash "$AL" carol 50 "#900" --post >/dev/null 2>&1; rc=$?
-check "T10 failed post exits non-zero" "$rc" 1
-check "T10 failed post clears the throttle" "$([ -e "$T/state/.dev-idle-carol" ] && echo kept || echo cleared)" cleared
+check "T10 transient post failure exits non-zero" "$rc" 1
+check "T10 transient post failure clears the throttle" "$([ -e "$T/state/.dev-idle-carol" ] && echo kept || echo cleared)" cleared
+# not configured: exits 2, nothing posted, stamp kept, and the watcher does not wake DEV_IDLE again within 2 h
+notcfg() { # <name> <hive.conf to use> <grep for the reason>
+  echo "$now 1" > "$T/state/.dev-idle-carol"; : > "$HIVE_TEST_LOG"
+  HIVE_CONF=$2 HIVE_DISCORD_SH=$T/bin/pfd bash "$AL" carol 50 "#900" --post >/dev/null 2>"$T/err.txt"; rc=$?
+  check "T10 $1 exits 2" "$rc" 2
+  check "T10 $1 keeps the throttle" "$([ -e "$T/state/.dev-idle-carol" ] && echo kept || echo cleared)" kept
+  check "T10 $1 posts nothing" "$(grep -c '^post ' "$HIVE_TEST_LOG")" 0
+  check "T10 $1 says why" "$(grep -c "$3" "$T/err.txt")" 1
+}
+printf 'HIVE_DISCORD_ID_carol=123456789
+' > "$T/state/discord.conf"
+sed 's/^DISCORD=.*/DISCORD=1/' "$HIVE_CONF" > "$T/on.conf"
+sed 's/^DISCORD=.*/DISCORD=0/' "$HIVE_CONF" > "$T/off.conf"
+grep -v '^DISCORD_DEV_CHANNEL=' "$HIVE_CONF" > "$T/nodev.conf"
+notcfg "no token" "$T/on.conf" "no HIVE_DISCORD_TOKEN"
+printf 'HIVE_DISCORD_TOKEN=x
+HIVE_DISCORD_ID_carol=123456789
+' > "$T/state/discord.conf"
+notcfg "DISCORD=0" "$T/off.conf" "Discord is off"
+notcfg "empty DISCORD_DEV_CHANNEL" "$T/nodev.conf" "no DISCORD_DEV_CHANNEL"
+reset_state; hello 120; beacon 10 20 "$far" 3000; echo "$now 1" > "$T/state/.dev-idle-bob"
+check "T10 stamp kept: no DEV_IDLE re-wake within 2h" "$(HIVE_NOW=$((now + 1800)) run "$ISS_READY")" ""
+rm -f "$T/state/.dev-idle-bob"
+check "T10 control: stamp gone wakes again" "$(HIVE_NOW=$((now + 1800)) run "$ISS_READY")" "DEV_IDLE bob 80"
+printf 'HIVE_DISCORD_TOKEN=x
+HIVE_DISCORD_ID_carol=123456789
+' > "$T/state/discord.conf"
 # 2h+ with a very long list: the reassignment offer is still in the first 1990 characters
 long=$(printf 'x%.0s' $(seq 1 3000))
 a=$(bash "$AL" carol 130 "$long"); check "T10 long list keeps the offer" "$(echo "${a:0:1990}" | grep -c reassign)" 1

@@ -13,7 +13,7 @@ LOG=$HIVE_STATE/resume.log
 echo "$(date '+%F %T %Z') stalled on a usage limit; starting a resume run" >> "$LOG"
 prompt="AT resume (headless, started by tools/agents/hive-resume.sh): Claude work in this repo stopped on a usage limit and nothing has run for ${STALL_MINUTES}+ min. Continue the in-flight AT work autonomously under CLAUDE.md and docs/agents/hive.md: resume each open work package from its saved state (verify branches, worktrees and commits first; never duplicate a worker, commit or PR), then keep working ready tickets. Use simple one-line Bash commands. End with a 3-line plain-English summary."
 [ "$PRIVATE" = 1 ] && prompt+=" PRIVATE MODE: never mention AT, these tools or usage in any repo, commit, PR or client-facing text."
-out=$(cd "$ROOT" && claude -p "$prompt" </dev/null 2>>"$LOG"); rc=$?
+out=$(cd "$ROOT" && HIVE_SESSION=always-on claude -p "$prompt" </dev/null 2>>"$LOG"); rc=$?
 echo "$(date '+%F %T %Z') resume run exit $rc: ${out:0:300}" >> "$LOG"
 [ ${#out} -lt 400 ] && echo "$out" | grep -qiE 'limit|rate_limit|429' && exit 0   # still limited: next tick retries
 hive_outbox DONE "Resumed AT work after a usage limit: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400)"

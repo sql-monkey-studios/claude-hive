@@ -31,3 +31,13 @@ Get-CimInstance Win32_Process -Filter "Name='curl.exe'" |
 Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
   Where-Object { $_.CommandLine -match 'hive-voice\.mjs' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host "swept voice runner (pid $($_.ProcessId))" }
+# the always-on AT session (hive-keepalive.ps1) and the claude it spawned. The "hive AT session" scheduled task restarts
+# the keepalive within 5 minutes; to stop it for good, unregister that task (see README).
+foreach ($k in @("keepalive.pid", "keepalive-claude.pid")) {
+  $f = Join-Path $stateDir $k
+  if (-not (Test-Path $f)) { continue }
+  $id = [int](((Get-Content $f) | Select-Object -First 1) -split ' ')[0]
+  $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($proc) { & taskkill.exe /PID $id /T /F | Out-Null; Write-Host "$k : stopped (pid $id)" }
+  Remove-Item $f -Force -ErrorAction SilentlyContinue
+}

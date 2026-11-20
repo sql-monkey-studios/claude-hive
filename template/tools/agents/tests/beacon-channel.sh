@@ -11,6 +11,7 @@ cat > "$T/bin/curl" <<'STUB'
 #!/bin/bash
 cfg=$(cat); echo "curl $* | $cfg" >> "$HIVE_TEST_LOG"
 case $cfg in *poll=1*) cat "$HIVE_TEST_NTFY" 2>/dev/null;; esac
+case " $* " in *" -w "*) printf 200;; esac   # send reads the HTTP code (-w)
 exit 0
 STUB
 cat > "$T/bin/gh" <<'STUB'

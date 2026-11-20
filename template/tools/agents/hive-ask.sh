@@ -56,7 +56,7 @@ if found; then
   grep -vF -- "$id|" "$OPEN" > "$OPEN.tmp"; mv "$OPEN.tmp" "$OPEN"
   exit 0
 fi
-hb=$(awk -F'|' -v p="$to" '$2 == p && ($3 == "HELLO" || $3 == "USAGE") && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$INBOX" 2>/dev/null)
+hb=$(hive_peer_heard "$to")   # newest message of any type from it
 if [ "${hb:-0}" -gt 0 ]; then
   echo "$to hasn't answered (last heartbeat $(( ($(date -u +%s) - hb) / 60 )) min ago, $(hive_tzfmt "$hb" +%H:%M) $HIVE_TZ_LABEL)"
 else

@@ -3,8 +3,9 @@
 # change-request channel (DISCORD_BUGS_CHANNEL; each report is filed as needs-triage and waits for a dev's ✅) and, with
 # --dev first, the private dev channel (DISCORD_DEV_CHANNEL; a dev's report is already approved). Approvals:
 #   hive-discord-bugs.sh approvals      one line "<issue> <discord user>" per open needs-triage issue whose source
-#                                     message (a "Discord message: <id>" line in its body) has a ✅ from a DISCORD_DEV_ROLE member,
-#                                     or "<issue> hub" when a dev approved it in the hive hub (the issue has the approved label)
+#                                     message (the "Discord message: <id>" first line of a hive account's body) has a ✅ from a
+#                                     DISCORD_DEV_ROLE member (the bot's own reactions never count), or "<issue> hub" when a dev
+#                                     approved it in the hive hub (the issue has the approved label)
 #   hive-discord-bugs.sh check          exit 0 and print "N" when N messages from people (not bots) are not handled yet;
 #                                     exit 1 when there are none; exit 2 when not set up or Discord fails
 #   hive-discord-bugs.sh read           print those messages (id, time, author, text, attachment URLs), oldest first.
@@ -22,7 +23,9 @@
 . "$(dirname "$0")/hive-env.sh" || exit 1
 . "$(dirname "$0")/hive-discord-env.sh"
 if [ "${1:-}" = --dev ]; then shift; CH=$HIVE_DISCORD_DEV; K=dev; else CH=$HIVE_DISCORD_BUGS; K=bugs; fi
-[ -n "${1:-}" ] || { sed -n '2,19p' "$0"; exit 2; }
+# The header ends at the first non-comment line: keep every header line a '#' comment and put no code before the end of it.
+usage() { sed -n '2,/^[^#]/{/^#/p;}' "$0"; }   # the header comment block, so it cannot drift from the code
+[ -n "${1:-}" ] || { usage; exit 2; }
 LAST=$HIVE_STATE/.discord-$K-last
 HANDLED=$HIVE_STATE/.discord-$K-handled   # ids handled after the marker, one per line
 hive_discord_need_token hive-discord-bugs
@@ -93,12 +96,28 @@ case "${1:-}" in
   approvals)
     dev=$(dcurl "/guilds/$HIVE_DISCORD_GUILD/roles" | jq -r '.[] | select(.name == $r) | .id' --arg r "$DISCORD_DEV_ROLE" 2>/dev/null)
     [ -n "$dev" ] || { echo "hive-discord-bugs: no $DISCORD_DEV_ROLE role on the server (DISCORD_DEV_ROLE in hive.conf)" >&2; exit 2; }
-    gh issue list -R "$REPO" --state open --label needs-triage -L 200 --json number,body,labels \
-      -q '.[] | "\(.number) \(if any(.labels[]; .name == "approved") then "hub" else "-" end) \(.body | capture("Discord message: (?<id>[0-9]+)").id // "")"' 2>/dev/null |
-    while read -r n hub id; do
+    # Never the bot's own reactions (whatever roles it holds). Only a "Discord message: <id>" that is the FIRST line of a
+    # body written by a hive account counts: the reporter's quoted text comes after it, and a stranger's issue is skipped.
+    # The id is cached next to a hash of the token (never the token) after a good lookup, and reused when a later lookup
+    # fails only if the hash matches the current token: after a rotation to another bot, approvals fail closed.
+    tokhash=$( { printf '%s' "$HIVE_DISCORD_TOKEN" | sha256sum 2>/dev/null || printf '%s' "$HIVE_DISCORD_TOKEN" | shasum -a 256 2>/dev/null       || printf '%s' "$HIVE_DISCORD_TOKEN" | openssl dgst -sha256 2>/dev/null; } | grep -Eo '[0-9a-f]{64}' | head -1)
+    cache=$HIVE_STATE/discord-bot-id
+    me=$(dcurl "/users/@me" | jq -r '.id // empty' 2>/dev/null | tr -d '')
+    case $me in
+      ""|*[!0-9]*) me=; [ -n "$tokhash" ] && { read -r cid chash < "$cache" 2>/dev/null; [ "${chash:-}" = "$tokhash" ] && me=${cid:-}; } ;;
+      *) [ -n "$tokhash" ] && { printf '%s %s
+' "$me" "$tokhash" > "$cache.tmp.$$" 2>/dev/null && mv -f "$cache.tmp.$$" "$cache" 2>/dev/null || rm -f "$cache.tmp.$$" 2>/dev/null; } ;;
+    esac
+    case $me in ""|*[!0-9]*) echo "hive-discord-bugs: could not read the bot's own id from /users/@me (and no cached id for this token)" >&2; exit 2;; esac
+    handles=" $(hive_handles | tr '\n' ' ') "
+    gh issue list -R "$REPO" --state open --label needs-triage -L 200 --json number,author,body,labels \
+      -q '.[] | "\(.number) \(.author.login // "-") \(if any((.labels // [])[]; .name == "approved") then "hub" else "-" end) \((.body // "") | split("\n")[0] | rtrimstr("\r") | capture("^Discord message: (?<id>[0-9]+)$").id // "")"' 2>/dev/null | tr -d '\r' |   # jq.exe on Windows ends lines with CRLF
+    while read -r n author hub id; do
       [ -n "$id" ] || continue
       [ "$hub" = hub ] && { echo "$n hub"; continue; }
-      for u in $(dcurl "/channels/$HIVE_DISCORD_BUGS/messages/$id/reactions/%E2%9C%85?limit=100" | jq -r '.[]?.id' 2>/dev/null); do
+      case "$handles" in *" $author "*) ;; *) continue;; esac
+      for u in $(dcurl "/channels/$HIVE_DISCORD_BUGS/messages/$id/reactions/%E2%9C%85?limit=100" | jq -r '.[]?.id' 2>/dev/null | tr -d '\r'); do
+        [ "$u" = "$me" ] && continue
         who=$(dcurl "/guilds/$HIVE_DISCORD_GUILD/members/$u" | jq -r --arg d "$dev" 'select(.roles | index($d)) | .user.username' 2>/dev/null)
         [ -n "$who" ] && { echo "$n $who"; break; }
       done
@@ -136,5 +155,5 @@ case "${1:-}" in
     if [ -f "$LAST" ]; then n=$(bash "$0" check 2>/dev/null); echo "INFO unread reports: ${n:-0}"
     else echo "INFO no handled marker yet: the first read shows the channel's newest 50"; fi
     exit 0 ;;
-  *) sed -n '2,19p' "$0"; exit 2 ;;
+  *) usage; exit 2 ;;
 esac

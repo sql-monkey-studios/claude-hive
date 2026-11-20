@@ -64,6 +64,19 @@ hive_usage_backfill
 hive_channel_fresh || { [ "$DRY" = 1 ] && echo "no fresh channel data: no decision"; log "no fresh USAGE beacons on the channel (msg.conf missing or listener down?); no decision"; exit 0; }
 # able: fresh beacon (< BEACON_FRESH_HOURS); under the weekly handoff % or inside its reset grace window (rule 3); 5h not
 # full with >1h to go. An unknown 7d ("?", e.g. just after a reset) counts as able but ranks last for hand-backs.
+# Hand-back target only (#226, rule 5): a peer at or under its own MIN_WEEKLY_REMAINING_FOR_TICKETS (account conf, else
+# _shared.conf, else 0), or with unknown 7d while that cap is above 0, is never chosen as $best. This does not affect $needed.
+peer_min() {   # peer_min <handle>: that dev's ticket floor, always a non-negative integer
+  local m; m=$(hive_conf_of "$1" MIN_WEEKLY_REMAINING_FOR_TICKETS)
+  case $m in ''|*[!0-9]*) m=$(sed -n 's/^MIN_WEEKLY_REMAINING_FOR_TICKETS=//p' "$HIVE_DIR/accounts/_shared.conf" 2>/dev/null | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//' | head -n 1);; esac
+  case $m in ''|*[!0-9]*) m=0;; esac
+  echo "$m"
+}
+handback_ok() {   # handback_ok <handle>: may this able peer receive a hand-back? (uses b_used from hive_beacon)
+  local m; m=$(peer_min "$1")
+  if [ -z "$b_used" ]; then [ "$m" -eq 0 ]; return; fi
+  [ $((100 - b_used)) -gt "$m" ]
+}
 able() {
   [ "$b_age" -lt $(( BEACON_FRESH_HOURS * 3600 )) ] || return 1
   if [ -n "$b_used" ] && [ "$b_used" -ge "$HANDOFF_WEEKLY_USED" ]; then
@@ -76,7 +89,7 @@ needed=0; best=""; bestp=999; who=""
 for h in $(hive_handles); do
   hive_is_reserve "$h" && continue
   hive_beacon "$h"
-  if able; then p=${b_used:-100}; [ "$p" -lt "$bestp" ] && { best=$h; bestp=$p; }; who+="$h:able "
+  if able "$h"; then p=${b_used:-100}; handback_ok "$h" && [ "$p" -lt "$bestp" ] && { best=$h; bestp=$p; }; who+="$h:able "
   else needed=1; who+="$h:unable "; fi
 done
 # own budget: no new tickets at or below MIN_WEEKLY_REMAINING_FOR_TICKETS; nothing at all once hive_budget_ok says stop
@@ -157,4 +170,4 @@ sed -e "s#{{ACCOUNT}}#$HIVE_ACCOUNT#g" -e "s#{{TICKETS}}#${work[*]}#g" -e "s#{{R
 log "starting $SESSION for #${work[*]} (needed=$needed)"
 # absolute claude path and plain bash -c: a login shell resets PATH and loses ~/.local/bin
 cl=$(command -v claude) || { log "claude not on PATH"; exit 0; }
-screen -dmS "$SESSION" bash -c "export HIVE_ACCOUNT=$HIVE_ACCOUNT PATH=$(printf '%q' "$PATH"); cd $(printf '%q' "$ROOT") && $(printf '%q' "$cl") -p --dangerously-skip-permissions < $(printf '%q' "$pf") >> $(printf '%q' "$HIVE_STATE/reserve-session.log") 2>&1"
+screen -dmS "$SESSION" bash -c "export HIVE_ACCOUNT=$HIVE_ACCOUNT HIVE_SESSION=always-on PATH=$(printf '%q' "$PATH"); cd $(printf '%q' "$ROOT") && $(printf '%q' "$cl") -p --dangerously-skip-permissions < $(printf '%q' "$pf") >> $(printf '%q' "$HIVE_STATE/reserve-session.log") 2>&1"

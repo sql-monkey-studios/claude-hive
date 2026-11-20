@@ -33,6 +33,11 @@ build_prompt() {
   printf '%s' "$p"
 }
 [ "${1:-}" = "--print-prompt" ] && { build_prompt; echo; exit 0; }
+# keepalive.pid marks "a keepalive runs" for control-panel mode. A second copy must not overwrite it (its exit would delete the
+# file under the first): it leaves a live other keepalive's file alone and only the owner removes it.
+mkdir -p "$HIVE_STATE"; trap 'exit 0' INT TERM
+old=$(head -n 1 "$HIVE_STATE/keepalive.pid" 2>/dev/null | tr -d '\r'); old=${old%%[[:space:]]*}
+if [ -n "$old" ] && [ "$old" != "$$" ] && hive_keepalive_running; then :; else echo $$ > "$HIVE_STATE/keepalive.pid"; trap 'hive_pidunlock "$HIVE_STATE/keepalive.pid"' EXIT; fi
 
 # One keepalive per session. Restarting the keepalive's screen can orphan the old loop (its login/bash children
 # reparent to launchd and keep running), and on 2026-11-17 four loops were nudging the same session.
@@ -66,7 +71,7 @@ while true; do
   if ! session_up; then
     echo "$(date '+%F %T %Z') starting $SESSION"
     printf -v q '%q' "$(build_prompt)"
-    screen -dmS "$SESSION" bash -lc "export HIVE_ACCOUNT=$HIVE_ACCOUNT; cd $(printf '%q' "$ROOT") && claude $q"
+    screen -dmS "$SESSION" bash -lc "export HIVE_ACCOUNT=$HIVE_ACCOUNT HIVE_SESSION=always-on; cd $(printf '%q' "$ROOT") && claude $q"
   elif hive_login_expired && [ $(( $(date +%s) - relogged )) -ge 1800 ]; then
     # parked on an expired login: nudges do nothing, a fresh claude reads the current login from the keychain
     echo "$(date '+%F %T %Z') $SESSION login expired; restarting it"

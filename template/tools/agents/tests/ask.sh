@@ -12,9 +12,10 @@ hive_fixture "$T" || exit 1
 mkdir -p "$T/bin" "$T/state"
 cat > "$T/bin/curl" <<'STUB'
 #!/bin/bash
-cfg=$(cat); data=""
-while [ $# -gt 0 ]; do [ "$1" = -d ] && data=$2; shift; done
+cfg=$(cat); data=""; w=""
+while [ $# -gt 0 ]; do case $1 in -d) data=$2;; -w) w=$2;; esac; shift; done
 [ -n "$data" ] && echo "SEND $data" >> "$HIVE_TEST_LOG"
+[ -n "$w" ] && printf 200   # send reads the HTTP code (-w)
 case $cfg in *poll=1*) ;; */json*) cat "$HIVE_TEST_STREAM" 2>/dev/null;; esac
 exit 0
 STUB
@@ -39,7 +40,7 @@ listen_until() {
 sent_id() { sed -n 's/^SEND carol ASK @[^ ]* \[\(q[0-9]*\)\].*/\1/p' "$HIVE_TEST_LOG" | tail -n 1; }
 # answer_when_asked <from> <text>: once an ASK is sent, append <from>'s ANSWER "[q<id>] <text>" to the inbox
 answer_when_asked() {
-  ( for _ in $(seq 1 50); do id=$(sent_id); [ -n "$id" ] && break; sleep 0.1; done
+  ( for _ in $(seq 1 300); do id=$(sent_id); [ -n "$id" ] && break; sleep 0.1; done
     echo "$(date -u +%s)|$1|ANSWER|[$id] $2" >> "$INBOX" ) &
 }
 now=$(date -u +%s)
@@ -47,7 +48,7 @@ now=$(date -u +%s)
 # 1 the ASK is tagged and addressed; the answer is matched by id and printed without the tag
 : > "$HIVE_TEST_LOG"; : > "$INBOX"
 answer_when_asked bob "yes, the listener is up"
-out=$(ask bob "is your listener up?" 10); rc=$?; wait
+out=$(ask bob "is your listener up?" 60); rc=$?; wait
 check "answered: exit" "$rc" 0
 check "answered: text" "$out" "yes, the listener is up"
 check "ask format" "$(grep -c '^SEND carol ASK @bob \[q[0-9]\{11,\}\] is your listener up?$' "$HIVE_TEST_LOG")" 1
@@ -57,20 +58,23 @@ check "answered: nothing left open" "$(cat "$OPEN" 2>/dev/null | wc -l | tr -d '
 : > "$HIVE_TEST_LOG"
 { echo "$now|bob|ANSWER|[q1111111111999] an answer to someone else's question"
   echo "$now|bob|ANSWER|no tag at all"; } > "$INBOX"
-( for _ in $(seq 1 50); do id=$(sent_id); [ -n "$id" ] && break; sleep 0.1; done
+( for _ in $(seq 1 300); do id=$(sent_id); [ -n "$id" ] && break; sleep 0.1; done
   echo "$(date -u +%s)|alice|ANSWER|[$id] wrong account" >> "$INBOX"; sleep 1.5
   echo "$(date -u +%s)|bob|ANSWER|[$id] the right one" >> "$INBOX" ) &
-out=$(ask bob "which one?" 10); rc=$?; wait
+out=$(ask bob "which one?" 60); rc=$?; wait
 check "not crossed: exit" "$rc" 0
 check "not crossed: text" "$out" "the right one"
 
-# 3 two questions in flight at once each get their own answer
+# 3 two questions in flight at once each get their own answer (90 s windows, longer than both 30 s send waits: on slow Windows the second ask can
+#   take longer than 10 s to send, and each ask exits as soon as its answer lands)
 : > "$HIVE_TEST_LOG"; : > "$INBOX"
-ask bob "first?" 10 > "$T/a1" & A1=$!
-for _ in $(seq 1 50); do id1=$(sent_id); [ -n "$id1" ] && break; sleep 0.1; done
+ask bob "first?" 90 > "$T/a1" & A1=$!
+for _ in $(seq 1 300); do id1=$(sent_id); [ -n "$id1" ] && break; sleep 0.1; done
+[ -n "$id1" ] || { echo "FAIL in flight: first ask never sent"; fail=$((fail+1)); }
 sleep 1.1   # a different epoch second, so the ids differ even if the random part collides
-ask bob "second?" 10 > "$T/a2" & A2=$!
-for _ in $(seq 1 50); do id2=$(sent_id); [ "$id2" != "$id1" ] && break; sleep 0.1; done
+ask bob "second?" 90 > "$T/a2" & A2=$!
+for _ in $(seq 1 300); do id2=$(sent_id); [ -n "$id2" ] && [ "$id2" != "$id1" ] && break; sleep 0.1; done
+[ -n "$id2" ] && [ "$id2" != "$id1" ] || { echo "FAIL in flight: second ask never sent"; fail=$((fail+1)); }
 { echo "$(date -u +%s)|bob|ANSWER|[$id2] two"; echo "$(date -u +%s)|bob|ANSWER|[$id1] one"; } >> "$INBOX"
 wait $A1; wait $A2
 check "in flight: first" "$(cat "$T/a1")" "one"
@@ -114,6 +118,20 @@ ask carol "me?" >/dev/null 2>&1; check "self: exit" "$?" 2
 ask nobody "who?" >/dev/null 2>&1; check "unknown account: exit" "$?" 2
 ask bob "x" soon >/dev/null 2>&1; check "bad timeout: exit" "$?" 2
 check "errors sent nothing" "$(grep -c SEND "$HIVE_TEST_LOG")" 0
+
+# 7 an ASK wakes only its addressee: `@other` does not, `@me` does, a broadcast does
+wake_for() { # <id> <message>: run the listener over one fresh ASK, print the wake it wrote
+  rm -f "$WAKE" "$T/state/.msg-last-id"
+  echo "{\"id\":\"$1\",\"time\":$(date -u +%s),\"event\":\"message\",\"message\":\"$2\"}" > "$HIVE_TEST_STREAM"
+  listen_until "$1"; cat "$WAKE" 2>/dev/null
+}
+check "ask to other: no wake" "$(wake_for w1 'bob ASK @alice [q1] hello?')" ""
+check "ask to me: wake" "$(wake_for w2 'bob ASK @carol [q2] hello?')" "MSG ASK bob @carol [q2] hello?"
+check "ask to me, bare: wake" "$(wake_for w3 'bob ASK @carol')" "MSG ASK bob @carol"
+check "ask to me with colon: wake" "$(wake_for w7 'bob ASK @carol: hello')" "MSG ASK bob @carol: hello"
+check "ask to carolyn: no wake" "$(wake_for w4 'bob ASK @carolyn hi')" ""
+check "broadcast ask: wake" "$(wake_for w5 'bob ASK anyone up?')" "MSG ASK bob anyone up?"
+check "fire: wake" "$(wake_for w6 'bob FIRE peer-silent alice')" "MSG FIRE bob peer-silent alice"
 
 echo "ask: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
