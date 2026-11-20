@@ -241,11 +241,12 @@ hive_studio_sync() {
   done
   return 0
 }
-# hive_limits <handle>: sets l_5h (FIVE_H_STOP_USED) and l_wmin (MIN_WEEKLY_REMAINING_FOR_TICKETS) for that account. The
-# hub's studio hive/account-limits.conf ("<handle> five_h=<used %> weekly=<used %>", either key optional) wins; then the
-# account conf, then _shared.conf, then 90 and 0. weekly=W is stored as l_wmin = 100 - W. No forks in the common case.
+# hive_limits <handle>: sets l_5h (FIVE_H_STOP_USED), l_wmin (MIN_WEEKLY_REMAINING_FOR_TICKETS) and l_auto (AUTO_FILE, 0|1)
+# for that account. The hub's studio hive/account-limits.conf ("<handle> five_h=<used %> weekly=<used %> auto_file=0|1",
+# every key optional) wins; then the account conf, then _shared.conf, then 90, 0 and 0. weekly=W is stored as
+# l_wmin = 100 - W. No forks in the common case.
 hive_limits() {
-  local h k v kv rest f=$HIVE_STUDIO_CACHE/account-limits.conf; l_5h=""; l_wmin=""
+  local h k v kv rest f=$HIVE_STUDIO_CACHE/account-limits.conf; l_5h=""; l_wmin=""; l_auto=""
   if [ -n "$STUDIO_REPO" ] && [ -s "$f" ]; then
     while read -r h rest; do
       case $h in ''|'#'*) continue;; esac
@@ -253,6 +254,7 @@ hive_limits() {
       for kv in $rest; do
         k=${kv%%=*}; v=${kv#*=}
         case $v in ''|*[!0-9]*) continue;; esac
+        [ "$k" = auto_file ] && { case $v in 0|1) l_auto=$v;; esac; continue; }
         [ "$v" -ge 1 ] && [ "$v" -le 100 ] || continue
         case $k in five_h) l_5h=$v;; weekly) l_wmin=$(( 100 - v ));; esac
       done
@@ -260,8 +262,10 @@ hive_limits() {
   fi
   if [ "$1" = "$HIVE_ACCOUNT" ]; then
     [ -n "$l_5h" ] || l_5h=$FIVE_H_STOP_USED_CONF; [ -n "$l_wmin" ] || l_wmin=$MIN_WEEKLY_REMAINING_FOR_TICKETS_CONF
+    [ -n "$l_auto" ] || l_auto=$AUTO_FILE_CONF
     return 0
   fi
+  [ -n "$l_auto" ] || { l_auto=$(hive_conf_of "$1" AUTO_FILE); case $l_auto in 1) ;; *) l_auto=0;; esac; }
   for k in FIVE_H_STOP_USED MIN_WEEKLY_REMAINING_FOR_TICKETS; do
     case $k in FIVE_H_STOP_USED) [ -n "$l_5h" ] && continue;; *) [ -n "$l_wmin" ] && continue;; esac
     v=$(hive_conf_of "$1" "$k")
@@ -369,8 +373,9 @@ hive_queue() {
 hive_queue_top() { if hive_studio_on; then hive_queue | head -n 1; else hive_rank1; fi; }
 
 # this account's own limits: the hub's values replace the conf's (a 5h slow-down above the stop is pulled down to it)
-FIVE_H_STOP_USED_CONF=$FIVE_H_STOP_USED MIN_WEEKLY_REMAINING_FOR_TICKETS_CONF=$MIN_WEEKLY_REMAINING_FOR_TICKETS
-hive_limits "$HIVE_ACCOUNT"; FIVE_H_STOP_USED=$l_5h MIN_WEEKLY_REMAINING_FOR_TICKETS=$l_wmin
+case ${AUTO_FILE:-0} in 1) ;; *) AUTO_FILE=0;; esac
+FIVE_H_STOP_USED_CONF=$FIVE_H_STOP_USED MIN_WEEKLY_REMAINING_FOR_TICKETS_CONF=$MIN_WEEKLY_REMAINING_FOR_TICKETS AUTO_FILE_CONF=$AUTO_FILE
+hive_limits "$HIVE_ACCOUNT"; FIVE_H_STOP_USED=$l_5h MIN_WEEKLY_REMAINING_FOR_TICKETS=$l_wmin AUTO_FILE=$l_auto
 [ "$FIVE_H_SLOW_USED" -gt "$FIVE_H_STOP_USED" ] 2>/dev/null && FIVE_H_SLOW_USED=$FIVE_H_STOP_USED
 
 # ---- budget, pace ----------------------------------------------------------------------------------------
