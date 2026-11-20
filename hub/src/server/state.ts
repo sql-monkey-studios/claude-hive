@@ -1,0 +1,116 @@
+// Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
+// Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
+// (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
+import type { AccountState, ChannelMessage, ProjectState, SourceStatus, Ticket, TicketState } from "../shared/types.js";
+import type { Account, GhIssue } from "./github.js";
+import { linkedIssues, parseTm, parseUsage } from "./parse.js";
+
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+const STREAM_MAX = 300;
+
+export interface StateInput {
+  id: string;
+  name: string;
+  repo: string;
+  now: number;
+  accounts: Account[];
+  issues: GhIssue[];
+  /** channel messages from the last 24 h, oldest first */
+  recent: ChannelMessage[];
+  /** the newest message per sender and type, any age */
+  latest: ChannelMessage[];
+  sources: { github: SourceStatus; channel: SourceStatus };
+}
+
+const has = (i: GhIssue, label: string) => i.labels.some((l) => l.name === label);
+
+export function triagemaster(accounts: Account[], latest: ChannelMessage[], now: number): string | null {
+  const tms = latest
+    .filter((m) => m.type === "TM")
+    .map((m) => ({ m, tm: parseTm(m.text) }))
+    .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
+    .sort((a, b) => b.m.time - a.m.time);
+  const known = new Set(accounts.map((a) => a.handle));
+  const live = tms.find((x) => known.has(x.tm!.holder));
+  if (live) return live.tm!.holder;
+  return accounts.find((a) => a.rank === 1)?.handle ?? null;
+}
+
+/** issue number -> handle holding a CLAIM on it (newest claim wins; a RELEASE by the claimer clears it) */
+export function claims(recent: ChannelMessage[], now: number): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const m of recent) {
+    if (m.time + DAY < now) continue;
+    const n = Number(m.text.trim().split(/\s+/)[0]?.replace(/^#/, ""));
+    if (!Number.isInteger(n) || n <= 0) continue;
+    if (m.type === "CLAIM") out.set(n, m.from);
+    else if (m.type === "RELEASE" && out.get(n) === m.from) out.delete(n);
+  }
+  return out;
+}
+
+const STATE_ORDER: TicketState[] = ["review blocked", "working", "in review", "review passed", "queued"];
+const prio = (t: Ticket) => (t.priority ? Number(t.priority[1]) : 9);
+
+export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticket[] {
+  const prs = issues.filter((i) => i.pull_request);
+  const prFor = new Map<number, GhIssue>();
+  for (const pr of prs) for (const n of linkedIssues(`${pr.title}\n${pr.body ?? ""}`)) if (!prFor.has(n)) prFor.set(n, pr);
+  const out: Ticket[] = [];
+  for (const i of issues) {
+    if (i.pull_request) continue;
+    const pr = prFor.get(i.number);
+    const claimedBy = claimMap.get(i.number) ?? null;
+    if (!pr && !claimedBy && !has(i, "ready-for-agent")) continue;
+    let state: TicketState = "queued";
+    if (pr) state = has(pr, "review-blocked") ? "review blocked" : has(pr, "review-passed") ? "review passed" : "in review";
+    else if (claimedBy) state = "working";
+    const p = (["p1", "p2", "p3"] as const).find((l) => has(i, l)) ?? null;
+    out.push({
+      number: i.number,
+      title: i.title,
+      url: i.html_url,
+      priority: p,
+      assignee: i.assignees[0]?.login ?? null,
+      claimedBy,
+      state,
+      pr: pr ? { number: pr.number, url: pr.html_url } : null,
+      conflictRisk: has(i, "conflict-risk"),
+    });
+  }
+  return out.sort(
+    (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || prio(a) - prio(b) || a.number - b.number,
+  );
+}
+
+export function deriveState(s: StateInput): ProjectState {
+  const tm = triagemaster(s.accounts, s.latest, s.now);
+  const accounts: AccountState[] = s.accounts.map((a) => {
+    const mine = s.latest.filter((m) => m.from === a.handle);
+    const seen = mine.filter((m) => m.type === "HELLO" || m.type === "USAGE").map((m) => m.time);
+    const lastSeen = seen.length ? Math.max(...seen) : null;
+    const usageMsg = mine.find((m) => m.type === "USAGE");
+    return {
+      handle: a.handle,
+      displayName: a.displayName,
+      role: a.handle === tm ? "triagemaster" : a.reserve ? "reserve" : "dev",
+      lastSeen,
+      online: lastSeen !== null && s.now - lastSeen <= HOUR,
+      usage: usageMsg ? parseUsage(usageMsg.text) : null,
+    };
+  });
+  const day = s.recent.filter((m) => m.time + DAY >= s.now);
+  return {
+    id: s.id,
+    name: s.name,
+    repo: s.repo,
+    now: s.now,
+    triagemaster: tm,
+    accounts,
+    tickets: tickets(s.issues, claims(day, s.now)),
+    fires: day.filter((m) => m.type === "FIRE"),
+    stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE").slice(-STREAM_MAX),
+    sources: s.sources,
+  };
+}

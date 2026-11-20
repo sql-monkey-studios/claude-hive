@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.db
+*.db-*
+# instance-specific; copy hub.config.example.json
+hub.config.json
+.env*

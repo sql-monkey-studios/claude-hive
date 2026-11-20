@@ -1,0 +1,71 @@
+// Instance config (hub.config.json, committed by the instance) plus secrets from the environment (never committed).
+import { readFileSync } from "node:fs";
+
+export interface ProjectConfig {
+  /** short id used in URLs, e.g. "pickfight" */
+  id: string;
+  name: string;
+  /** owner/name on GitHub */
+  repo: string;
+  /** name of the env var holding this project's private ntfy topic (HIVE_MSG_TOPIC on the machines) */
+  topicEnv: string;
+  /** ntfy server, default https://ntfy.sh (HIVE_MSG_SERVER on the machines) */
+  ntfyServer?: string;
+}
+
+export interface HubConfig {
+  /** what the hive is called, e.g. "the SQL Monkey" */
+  hiveName: string;
+  studioName: string;
+  projects: ProjectConfig[];
+}
+
+export interface HubEnv {
+  port: number;
+  /** public URL of the hub, for the OAuth callback */
+  baseUrl: string;
+  dbPath: string;
+  githubToken: string;
+  githubClientId: string;
+  githubClientSecret: string;
+  sessionSecret: string;
+  /** local development only: skip GitHub login and act as this handle */
+  devUser: string | null;
+  production: boolean;
+}
+
+export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
+  const c = JSON.parse(readFileSync(path, "utf8")) as HubConfig;
+  if (!c.hiveName || !Array.isArray(c.projects) || c.projects.length === 0) throw new Error(`${path}: needs hiveName and projects`);
+  const ids = new Set<string>();
+  for (const p of c.projects) {
+    if (!/^[a-z0-9-]+$/.test(p.id)) throw new Error(`${path}: project id "${p.id}" must be lowercase letters, digits and dashes`);
+    if (ids.has(p.id)) throw new Error(`${path}: duplicate project id "${p.id}"`);
+    if (!/^[\w.-]+\/[\w.-]+$/.test(p.repo)) throw new Error(`${path}: project "${p.id}" repo must be owner/name`);
+    if (!p.topicEnv) throw new Error(`${path}: project "${p.id}" needs topicEnv`);
+    ids.add(p.id);
+  }
+  return c;
+}
+
+export function loadEnv(env = process.env): HubEnv {
+  const production = env.NODE_ENV === "production";
+  const devUser = !production && env.HUB_DEV_USER ? env.HUB_DEV_USER : null;
+  const need = (k: string) => {
+    const v = env[k];
+    if (!v && !devUser) throw new Error(`missing env ${k}`);
+    return v ?? "";
+  };
+  const port = Number(env.PORT ?? 8787);
+  return {
+    port,
+    baseUrl: (env.HUB_BASE_URL ?? `http://localhost:${port}`).replace(/\/$/, ""),
+    dbPath: env.HUB_DB ?? "hub.db",
+    githubToken: env.GITHUB_TOKEN ?? need("GITHUB_TOKEN"),
+    githubClientId: need("GITHUB_CLIENT_ID"),
+    githubClientSecret: need("GITHUB_CLIENT_SECRET"),
+    sessionSecret: devUser ? env.SESSION_SECRET || "dev-only-secret" : need("SESSION_SECRET"),
+    devUser,
+    production,
+  };
+}
