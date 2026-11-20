@@ -8,7 +8,7 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 
 ## Core
 - `accounts/<handle>.conf`: per-account settings (role, reserve, timezone, quiet hours, thresholds, display name). `_shared.conf` holds shared thresholds; `example-*.conf` (triagemaster, dev, reserve) are templates, never accounts.
-- `hive-env.sh`: sourced by all; resolves the account, conf and `HIVE_STATE` dir (moving a claude-autotriage `~/.claude/at/...` dir once); helpers `hive_budget_ok`, `hive_worker_target`, `hive_pace`, `hive_quiet`, `hive_is_triagemaster`, `hive_beacon`, `hive_usage_backfill`, `hive_review_passed`, `hive_mark_review`, `hive_pid_alive`, `hive_keepalive_running`, `hive_control_panel`, `hive_guard`, `hive_display_name`, `hive_fmt`, `hive_mtime`.
+- `hive-env.sh`: sourced by all; resolves the account, conf and `HIVE_STATE` dir (moving a claude-autotriage `~/.claude/at/...` dir once, or copying an old pf-* hive state dir per hive.conf `LEGACY_STATE` once); helpers `hive_budget_ok`, `hive_worker_target`, `hive_pace`, `hive_quiet`, `hive_is_triagemaster`, `hive_beacon`, `hive_usage_backfill`, `hive_review_passed`, `hive_mark_review`, `hive_pid_alive`, `hive_keepalive_running`, `hive_control_panel`, `hive_guard`, `hive_display_name`, `hive_fmt`, `hive_mtime`.
 - `hive-at-mode.sh`: prints `AT·on pace`, `AT·ahead` or `MT`; `hive-at-mode.sh AT|MT` switches.
 - `hive-ticketmaker.sh [on|off]`: the ticket-maker switch (rule 11); the status line shows `·TM off`.
 - `hive.sh status [--short] [--cached]`: one screen of the whole hive: every account's online state, role, usage, agents, claims, queue and PRs, then fires, unhandled Discord reports and owner decisions. `--short` is what "status" in the dev channel replies with.

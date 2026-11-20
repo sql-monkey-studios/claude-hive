@@ -111,6 +111,35 @@ if [ -z "${HIVE_STATE_DIR:-}" ] && [ ! -e "$HIVE_STATE" ] && [ -d "$HOME/.claude
   mkdir -p "${HIVE_STATE%/*}" && mv "$HOME/.claude/at/$HIVE_SLUG/$HIVE_ACCOUNT" "$HIVE_STATE" 2>/dev/null &&
     echo "hive-env: moved state ~/.claude/at/$HIVE_SLUG/$HIVE_ACCOUNT -> $HIVE_STATE" >&2
 fi
+# One-time import from the old pf-* hive (Pickfight, Match3). hive.conf LEGACY_STATE, written by install.sh from the old
+# pf-env.sh, names each account's old state dir relative to $HOME: space-separated "<handle>=<dir>" rules, then one bare
+# "<dir>" for every other handle, where {handle} stands for the handle. That dir can be ~/.claude itself (shared with
+# Claude Code and other projects), so only the known hive files are copied (never moved) under their hive names, private
+# (600), and the PF_ key prefix in the confs becomes HIVE_. Nothing is read aloud: the confs hold the channel topic and the
+# Discord token.
+hive_legacy_import() {
+  local r p="" src m f n c=0
+  for r in $LEGACY_STATE; do
+    case $r in *=*) [ "${r%%=*}" = "$HIVE_ACCOUNT" ] || continue; p=${r#*=};; *) p=$r;; esac; break
+  done
+  p=${p//\{handle\}/$HIVE_ACCOUNT}; src=$HOME/$p
+  [ -n "$p" ] && [ -d "$src" ] || return 0
+  mkdir -p "$HIVE_STATE" || return 0
+  for m in pf-msg.conf:msg.conf pf-discord.conf:discord.conf pf-triagemaster:triagemaster pf-ticketmaker:ticketmaker \
+           pf-takeover:takeover pf-at-mode:at-mode pf-stuck:stuck .pf-triage-seen:.triage-seen usage-snapshot.json \
+           msg-inbox.log .msg-last-id ask-open.txt reserve-last-launch "$src"/.discord-*-last "$src"/.discord-*-handled; do
+    f=${m%%:*}; f=${f##*/}; n=${m#*:}; n=${n##*/}
+    [ -e "$src/$f" ] || continue
+    case $f in
+      *.conf) ( umask 077; sed 's/^PF_/HIVE_/' "$src/$f" > "$HIVE_STATE/$n" );;
+      *) cp -Rp "$src/$f" "$HIVE_STATE/$n" || continue; [ -d "$HIVE_STATE/$n" ] || chmod 600 "$HIVE_STATE/$n";;
+    esac
+    c=$((c + 1))
+  done
+  [ $c -gt 0 ] && echo "hive-env: imported $c state files from ~/$p (the old pf-* hive; kept there) -> $HIVE_STATE" >&2
+  return 0
+}
+if [ -z "${HIVE_STATE_DIR:-}" ] && [ ! -e "$HIVE_STATE" ] && [ -n "${LEGACY_STATE:-}" ]; then hive_legacy_import; fi
 [ -d "$HIVE_STATE" ] || mkdir -p "$HIVE_STATE"; export HIVE_STATE ROOT HIVE_SLUG
 HIVE_OUTBOX=$HIVE_STATE/outbox.log
 
