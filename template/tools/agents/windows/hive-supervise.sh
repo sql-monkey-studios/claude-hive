@@ -9,6 +9,9 @@
 #                              private channel). On Windows the status line's own refresh can stop, which froze the beacon at 0%.
 #   hive-supervise.sh msg        keeps `hive-msg.sh listen` alive (private ntfy channel) and runs `hive-msg.sh heartbeat` every 60 s.
 #                              macOS: screen -dmS hive-msg-<account> bash tools/agents/windows/hive-supervise.sh msg
+#   hive-supervise.sh voice      keeps the hub voice runner (hive-voice.mjs) alive and rewrites voice-status.json every 60 s.
+#                              Only on a machine whose $HIVE_STATE/hub.conf (or env) has HUB_URL and HUB_VOICE_TOKEN; it
+#                              exits at once otherwise. Node 20.10-21 gets --experimental-websocket. Runner log: voice.log.
 # Needs HIVE_ACCOUNT in the environment (windows/hive-start.ps1 sets it). Output goes to $HIVE_STATE/*.log.
 . "$(dirname "$0")/../hive-env.sh" || exit 1
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -59,5 +62,27 @@ case $KIND in
       status running "listener pid $lp"
       sleep 60 & wait $!   # interruptible, so a stop signal is handled at once
     done;;
-  *) echo "usage: hive-supervise.sh triage|automerge|beacon|msg" >&2; exit 2;;
+  voice)
+    if [ -z "${HUB_URL:-}" ] || [ -z "${HUB_VOICE_TOKEN:-}" ]; then
+      for k in HUB_URL HUB_VOICE_TOKEN; do   # presence only: the token is never read into this script or printed
+        grep -Eq "^[[:space:]]*(export[[:space:]]+)?$k=[^[:space:]]" "$HIVE_STATE/hub.conf" 2>/dev/null \
+          || { echo "no hub.conf with HUB_URL and HUB_VOICE_TOKEN: no voice runner" >&2; status off "no hub.conf"; exit 0; }
+      done
+    fi
+    command -v node >/dev/null 2>&1 || { echo "node not found: no voice runner" >&2; status failed "node not found"; exit 1; }
+    major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)
+    flags=(); [ "${major:-0}" -lt 22 ] && flags=(--experimental-websocket)
+    vp=""
+    stop_runner() { [ -n "$vp" ] && kill "$vp" 2>/dev/null; }
+    trap 'stop_runner; exit 0' INT TERM
+    trap stop_runner EXIT
+    while true; do
+      if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then
+        [ -n "$vp" ] && echo "$(now) runner exited; restarting" >> "$HIVE_STATE/voice-runner.log"
+        node "${flags[@]}" "$HIVE_DIR/hive-voice.mjs" >> "$HIVE_STATE/voice-runner.log" 2>&1 & vp=$!
+      fi
+      status running "runner pid $vp"
+      sleep 60 & wait $!   # interruptible, so a stop signal is handled at once
+    done;;
+  *) echo "usage: hive-supervise.sh triage|automerge|beacon|msg|voice" >&2; exit 2;;
 esac

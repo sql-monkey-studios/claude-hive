@@ -6,7 +6,7 @@ param([Parameter(Mandatory = $true)][string]$Account)
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here "hive-common.ps1")
 $stateDir = Get-HiveStateDir (Find-GitBash) $here $Account
-foreach ($kind in @("triage", "automerge", "beacon", "msg")) {
+foreach ($kind in @("triage", "automerge", "beacon", "msg", "voice")) {
   $pidFile = Join-Path $stateDir "$kind.pid"
   if (-not (Test-Path $pidFile)) { Write-Host "$kind : no pid file"; continue }
   $id = [int](Get-Content $pidFile)
@@ -27,3 +27,7 @@ Get-CimInstance Win32_Process -Filter "Name='bash.exe'" |
 Get-CimInstance Win32_Process -Filter "Name='curl.exe'" |
   Where-Object { $_.CommandLine -match '/json\?since=' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host "swept channel listener curl (pid $($_.ProcessId))" }
+# the hub voice runner is a native node.exe, also outside the msys process group
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+  Where-Object { $_.CommandLine -match 'hive-voice\.mjs' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host "swept voice runner (pid $($_.ProcessId))" }

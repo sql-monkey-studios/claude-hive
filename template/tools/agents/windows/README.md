@@ -24,6 +24,8 @@ powershell -ExecutionPolicy Bypass -File tools\agents\windows\hive-stop.ps1   -A
 - `hive-supervise.sh msg` keeps `hive-msg.sh listen` alive and runs `hive-msg.sh heartbeat` every 60 s (HELLO on the
   private channel, a wake line when a peer goes silent). It needs `msg.conf` in the state folder (`hive-msg.sh init`, then
   share the topic out of band). It fills the inbox the other accounts' beacons are read from.
+- `hive-supervise.sh voice` keeps the hub voice runner (`hive-voice.mjs`) alive. It runs only when the state folder's
+  `hub.conf` holds `HUB_URL` and `HUB_VOICE_TOKEN` (never commit that file), and exits at once otherwise.
 - `hive-stop.ps1` kills the supervisors and sweeps any leftover `hive-*.sh` watcher process on the machine.
 - In `SINGLE_ACCOUNT` (and `PRIVATE`) mode the `beacon` and `msg` supervisors exit at once: there is no channel.
 

@@ -9,7 +9,7 @@ param([Parameter(Mandatory = $true)][string]$Account, [switch]$Ack)
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here "hive-common.ps1")
 $stateDir = Get-HiveStateDir (Find-GitBash) $here $Account
-foreach ($kind in @("triage", "automerge", "beacon", "msg")) {
+foreach ($kind in @("triage", "automerge", "beacon", "msg", "voice")) {
   $pidFile = Join-Path $stateDir "$kind.pid"
   $state = "stopped"
   if (Test-Path $pidFile) {
