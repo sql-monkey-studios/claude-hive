@@ -17,7 +17,7 @@ const store: StoreView = {
   state: (id) => (id === "pf" ? state : null),
   onChange: () => () => {},
   allowedHandles: () => new Set(["tk", "sam"]),
-  studioState: () => ({ repo: "o/studio", rosterFrom: "studio", accounts: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } }),
+  studioState: () => ({ repo: "o/studio", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } }),
   setActive: async (login, handle, on) => {
     if (handle === "nobody") throw Object.assign(new Error("nobody is not in the roster"), { status: 400 });
     calls.push(`${login} ${handle} ${on}`);

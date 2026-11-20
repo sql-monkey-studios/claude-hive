@@ -159,6 +159,7 @@ export class HubStore {
       repo: this.deps.config.studio?.repo ?? null,
       rosterFrom: from,
       accounts: accounts.map((a) => ({ handle: a.handle, displayName: a.displayName, active: this.isActive(a.handle) ?? true })),
+      triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
         const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
         return { repo, projectId: p?.id ?? null, name: p?.name ?? repo.split("/")[1] };

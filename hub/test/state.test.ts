@@ -24,7 +24,22 @@ describe("triagemaster", () => {
     expect(triagemaster(accounts, [msg("sam", "TM", `sam until failover ${NOW + 600}`)], NOW)).toBe("sam");
   });
   it("falls back to rank 1 once the stand-in expires", () => {
-    expect(triagemaster(accounts, [msg("sam", "TM", `sam until failover ${NOW - 1}`)], NOW)).toBe("tk");
+    expect(triagemaster(accounts, [msg("sam", "TM", `sam until failover ${NOW - 1}`), msg("tk", "HELLO", "up")], NOW)).toBe("tk");
+  });
+  it("passes down the queue to the highest account that is online with usage left", () => {
+    const later = new Date((NOW + 3600) * 1000).toISOString();
+    const hello = (h: string) => msg(h, "HELLO", "up");
+    // tk is offline: sam holds it
+    expect(triagemaster(accounts, [hello("sam")], NOW)).toBe("sam");
+    // tk is online but out of 5-hour usage until later: still sam
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `100% 40% ${later} r5=${later}`), hello("sam")], NOW)).toBe("sam");
+    // tk's window has reset: tk again
+    const past = new Date((NOW - 60) * 1000).toISOString();
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `100% 40% ${later} r5=${past}`), hello("sam")], NOW)).toBe("tk");
+    // a claim by an account that has since run out of usage is passed over
+    expect(triagemaster(accounts, [msg("tk", "TM", `tk until failover ${NOW + 600}`), msg("tk", "USAGE", `40% 100% ${later}`), hello("sam")], NOW)).toBe("sam");
+    // nobody viable: the top of the queue
+    expect(triagemaster(accounts, [], NOW)).toBe("tk");
   });
   it("ignores a holder not in the roster", () => {
     expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");
@@ -81,8 +96,9 @@ describe("deriveState", () => {
     const recent = [msg("sam", "HELLO", "", 200), msg("tk", "FIRE", "main red", 100), msg("tk", "INFO", "hi", 50), msg("old", "FIRE", "x", 90_000)];
     const latest = [msg("sam", "USAGE", usage, 120), msg("tk", "HELLO", "", 7200)];
     const s = deriveState({ id: "p", name: "P", repo: "o/r", now: NOW, accounts, issues: [], recent, latest, sources: { github: ok, channel: ok } });
-    expect(s.triagemaster).toBe("tk");
-    expect(s.accounts.map((a) => [a.handle, a.role, a.online])).toEqual([["tk", "triagemaster", false], ["sam", "dev", true], ["spare", "reserve", false]]);
+    // tk last checked in 2h ago, so the role passes to sam, who is online with usage left
+    expect(s.triagemaster).toBe("sam");
+    expect(s.accounts.map((a) => [a.handle, a.role, a.online])).toEqual([["tk", "dev", false], ["sam", "triagemaster", true], ["spare", "reserve", false]]);
     expect(s.accounts[1].usage?.mode).toBe("AT");
     expect(s.fires.map((f) => f.text)).toEqual(["main red"]);
     expect(s.stream.map((m) => m.type)).toEqual(["FIRE", "INFO"]);

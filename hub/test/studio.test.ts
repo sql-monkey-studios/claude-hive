@@ -119,6 +119,7 @@ describe("studio hive state", () => {
     expect(commits).toEqual(["hub: sam reordered the triagemaster queue"]);
     expect(store.studioState().accounts.map((a) => a.handle)).toEqual(["austin", "sam", "tk"]);
     expect(store.state("derelict")!.triagemaster).toBe("austin");
+    expect(store.studioState().triagemasters.find((t) => t.projectId === "derelict")!.handle).toBe("austin");
     expect(store.studioState().activity.at(-1)!.text).toBe("set the triagemaster order: AUSTIN > SAM > TK");
     await store.setActive("tk", "austin", false);
     expect(store.state("pickfight")!.triagemaster).toBe("tk");
