@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createApp, type StoreView } from "../src/server/app.js";
 import { signSession, verifySession } from "../src/server/auth.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
+import { HubDb } from "../src/server/db.js";
+import { VoiceHub } from "../src/server/voice.js";
 import type { ProjectState } from "../src/shared/types.js";
 
 const config: HubConfig = { hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] };
 const env: HubEnv = {
   port: 0, baseUrl: "https://hub.example", dbPath: ":memory:", githubToken: "t", githubClientId: "cid",
-  githubClientSecret: "cs", sessionSecret: "s3cret", devUser: null, production: true,
+  githubClientSecret: "cs", sessionSecret: "s3cret", devUser: null, production: true, voiceToken: null,
 };
 const state = { id: "pf", name: "Pickfight" } as ProjectState;
 const store: StoreView = {
@@ -25,6 +27,14 @@ const store: StoreView = {
   },
 };
 const calls: string[] = [];
+const voice = new VoiceHub({
+  chat: new HubDb(":memory:").chat,
+  token: null,
+  weekly: () => new Map(),
+  context: () => {
+    throw new Error("no host in these tests");
+  },
+});
 
 describe("sessions", () => {
   it("round-trips and rejects tampering and expiry", () => {
@@ -37,7 +47,7 @@ describe("sessions", () => {
 });
 
 describe("app", () => {
-  const app = createApp({ config, env, store, loginForCode: async (code) => (code === "good" ? "Sam" : "stranger") });
+  const app = createApp({ config, env, store, voice, loginForCode: async (code) => (code === "good" ? "Sam" : "stranger") });
   const cookie = (login: string) => ({ headers: { Cookie: `hub_session=${signSession(login, env.sessionSecret)}` } });
 
   it("requires login for the API", async () => {
@@ -80,5 +90,55 @@ describe("app", () => {
     expect((await put("/api/studio/stack", { repos: [1] })).status).toBe(400);
     expect((await put("/api/studio/accounts/nobody", { active: true })).status).toBe(400);
     expect((await app.request("/api/studio/stack", { method: "PUT", body: "{}" })).status).toBe(401);
+  });
+
+  describe("chat", () => {
+    const post = (body: unknown, login = "sam") =>
+      app.request("/api/chat", {
+        method: "POST",
+        headers: { ...cookie(login).headers, "Content-Type": "application/json" },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+
+    it("stores a scrubbed message and a queued reply while no host is up", async () => {
+      const r = await post({ text: "  my ssn is 123-45-6789  ", tab: "pf" });
+      expect(r.status).toBe(200);
+      const { message, reply } = await r.json();
+      expect(message).toMatchObject({ author: "sam", text: "my ssn is [redacted]", tab: "pf", status: "done", redacted: true });
+      expect(reply).toMatchObject({ author: "hive", text: "", tab: "pf", status: "queued", replyTo: message.id, host: null });
+      expect(voice.status()).toMatchObject({ state: "asleep", host: null, queued: 1 });
+      expect((await post({ text: "hi", tab: "studio" })).status).toBe(200);
+    });
+
+    it("validates text and tab", async () => {
+      expect((await post({ text: "   ", tab: "pf" })).status).toBe(400);
+      expect((await post({ text: "", tab: "pf" })).status).toBe(400);
+      expect((await post({ text: "x".repeat(8001), tab: "pf" })).status).toBe(400);
+      expect((await post({ text: ` ${"x".repeat(8000)} `, tab: "pf" })).status).toBe(200);
+      expect((await post({ text: 5, tab: "pf" })).status).toBe(400);
+      expect((await post({ text: "hi", tab: "nope" })).status).toBe(400);
+      expect((await post({ text: "hi" })).status).toBe(400);
+      expect((await post("not json")).status).toBe(400);
+      expect((await app.request("/api/chat", { method: "POST", body: JSON.stringify({ text: "hi", tab: "pf" }) })).status).toBe(401);
+    });
+
+    it("streams the chat state first, then new messages", async () => {
+      const r = await app.request("/api/chat/events", cookie("tk"));
+      expect(r.status).toBe(200);
+      const reader = r.body!.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      const until = async (re: RegExp) => {
+        while (!re.test(buf)) buf += dec.decode((await reader.read()).value);
+      };
+      await until(/event: chat\ndata: .*\n\n/);
+      const first = JSON.parse(/event: chat\ndata: (.*)\n/.exec(buf)![1]);
+      expect(first.voice.state).toBe("asleep");
+      expect(first.messages.length).toBeGreaterThan(0);
+      await post({ text: "anyone there?", tab: "pf" });
+      await until(/anyone there\?[\s\S]*event: voice/);
+      expect(buf).toMatch(/event: message\ndata: .*"anyone there\?"/);
+      await reader.cancel();
+    });
   });
 });

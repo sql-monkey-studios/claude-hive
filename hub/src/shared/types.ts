@@ -101,3 +101,57 @@ export interface StudioState {
   activity: ChannelMessage[];
   source: SourceStatus;
 }
+
+// ---- the voice (docs/hub/voice-protocol.md) ----
+
+export interface ChatMessage {
+  id: string;
+  /** epoch seconds */
+  time: number;
+  /** a member's GitHub login, or "hive" for the voice */
+  author: string;
+  text: string;
+  /** the tab open when it was sent (project id or "studio"); for hive replies, the tab of the question */
+  tab: string;
+  /** user messages are always "done"; hive replies go queued -> answering -> done | error */
+  status: "queued" | "answering" | "done" | "error";
+  /** for hive replies: the user message it answers */
+  replyTo: string | null;
+  /** which member's machine answered (hive replies) */
+  host: string | null;
+  /** true when the scrubber removed a sensitive identifier */
+  redacted: boolean;
+}
+
+export interface VoiceStatus {
+  state: "awake" | "asleep";
+  /** handle of the active host */
+  host: string | null;
+  /** handles of connected standby hosts */
+  standby: string[];
+  queued: number;
+}
+
+export interface ChatState {
+  messages: ChatMessage[];
+  voice: VoiceStatus;
+}
+
+export interface AskContext {
+  hiveName: string;
+  studioName: string;
+  tab: string;
+  project: ProjectState | null;
+  studio: StudioState;
+  history: ChatMessage[];
+}
+
+export type HostToHub =
+  | { type: "hello"; handle: string; version: string }
+  | { type: "delta"; id: string; text: string }
+  | { type: "done"; id: string; text: string }
+  | { type: "error"; id: string; error: string };
+
+export type HubToHost =
+  | { type: "role"; active: boolean }
+  | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext };

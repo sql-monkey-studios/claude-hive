@@ -73,4 +73,30 @@ describe("HubStore", () => {
     await store.start();
     expect(store.state("pf")!.sources.channel).toEqual({ ok: false, at: null, error: "HIVE_TOPIC_PF is not set" });
   });
+
+  it("returns each handle's newest USAGE across projects", () => {
+    const db = new HubDb(":memory:");
+    const store = new HubStore({
+      config: {
+        hiveName: "h",
+        studioName: "s",
+        projects: [
+          { id: "a", name: "A", repo: "o/a", topicEnv: "TA" },
+          { id: "b", name: "B", repo: "o/b", topicEnv: "TB" },
+        ],
+      },
+      db,
+      github: fakeGitHub,
+      topics: {},
+    });
+    const usage = (weekly: number, at: string) => `10% ${weekly}% 2026-11-25T00:00:00Z r5=2026-11-20T05:00:00Z agents=1 at=${at}`;
+    db.addMessage("a", { id: "1", time: 100, from: "TK", type: "USAGE", text: usage(40, "2026-11-20T01:00:00Z") });
+    db.addMessage("b", { id: "2", time: 90, from: "tk", type: "USAGE", text: usage(42, "2026-11-20T02:00:00Z") });
+    db.addMessage("b", { id: "3", time: 95, from: "sam", type: "USAGE", text: usage(7, "2026-11-20T00:00:00Z") });
+    db.addMessage("a", { id: "4", time: 99, from: "sam", type: "HELLO", text: "" });
+    const u = store.latestUsage();
+    expect([...u.keys()].sort()).toEqual(["sam", "tk"]);
+    expect(u.get("tk")!.weekly).toBe(42);
+    expect(u.get("sam")!.weekly).toBe(7);
+  });
 });

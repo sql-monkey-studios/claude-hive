@@ -1,9 +1,12 @@
 // SQLite storage. Slice 1 keeps the channel history, so the stream outlives ntfy's 12-hour cache and hub restarts.
+// Slice 2 adds the chat (chat.ts).
 import Database from "better-sqlite3";
 import type { ChannelMessage } from "../shared/types.js";
+import { ChatLog } from "./chat.js";
 
 export class HubDb {
   private db: Database.Database;
+  readonly chat: ChatLog;
 
   constructor(path: string) {
     this.db = new Database(path);
@@ -13,6 +16,7 @@ export class HubDb {
       sender TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (project, id));
     CREATE INDEX IF NOT EXISTS messages_time ON messages (project, time);`);
+    this.chat = new ChatLog(this.db);
   }
 
   /** true when the message was new */

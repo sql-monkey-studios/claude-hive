@@ -34,6 +34,8 @@ export interface HubEnv {
   /** local development only: skip GitHub login and act as this handle */
   devUser: string | null;
   production: boolean;
+  /** shared secret voice hosts send as a Bearer token on /voice/ws; null disables the voice */
+  voiceToken: string | null;
 }
 
 export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
@@ -70,5 +72,6 @@ export function loadEnv(env = process.env): HubEnv {
     sessionSecret: devUser ? env.SESSION_SECRET || "dev-only-secret" : need("SESSION_SECRET"),
     devUser,
     production,
+    voiceToken: env.HUB_VOICE_TOKEN || null,
   };
 }

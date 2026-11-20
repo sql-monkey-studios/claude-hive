@@ -22,6 +22,7 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
 | `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` |
+| `HUB_VOICE_TOKEN` | Optional. Shared secret that voice hosts send to `/voice/ws`. Generate it with `openssl rand -hex 32` and put the same value on each machine in `$HIVE_STATE/hub.conf` as `HUB_VOICE_TOKEN=`. Unset means the voice is off and stays asleep |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
 Only GitHub logins in the roster can sign in.

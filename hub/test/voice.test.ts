@@ -1,0 +1,320 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { HubDb } from "../src/server/db.js";
+import { askContext } from "../src/server/chat.js";
+import { VoiceHub, type VoiceOptions } from "../src/server/voice.js";
+import type { ChatMessage, HubToHost, StudioState } from "../src/shared/types.js";
+
+const TOKEN = "test-token-0123456789";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(cond: () => boolean, what: string) {
+  for (let i = 0; i < 300; i++) {
+    if (cond()) return;
+    await sleep(10);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+const studio: StudioState = { repo: "o/studio", rosterFrom: "studio", accounts: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } };
+
+let server: Server;
+let voice: VoiceHub;
+let db: HubDb;
+let url: string;
+let weekly: Map<string, number | null>;
+let sockets: WebSocket[];
+let events: { type: string; data: unknown }[];
+
+async function start(opts: Partial<VoiceOptions> = {}) {
+  db = new HubDb(":memory:");
+  voice = new VoiceHub({
+    chat: db.chat,
+    token: TOKEN,
+    weekly: () => weekly,
+    context: (tab, replyId) => askContext({ hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios" }, { state: () => null, studioState: () => studio }, db.chat, tab, replyId),
+    ...opts,
+  });
+  for (const type of ["message", "delta", "voice"] as const) voice.on(type, (data: unknown) => events.push({ type, data }));
+  server = createServer((_req, res) => res.end("ok"));
+  voice.attach(server);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/voice/ws`;
+}
+
+beforeEach(() => {
+  weekly = new Map();
+  sockets = [];
+  events = [];
+});
+afterEach(async () => {
+  for (const s of sockets) s.terminate();
+  voice?.stop();
+  await new Promise((r) => server?.close(r));
+});
+
+interface TestHost {
+  ws: WebSocket;
+  next<T extends HubToHost["type"]>(type: T): Promise<Extract<HubToHost, { type: T }>>;
+  none(type: HubToHost["type"], ms?: number): Promise<void>;
+  send(msg: unknown): void;
+}
+
+async function host(handle: string, o: { autoPong?: boolean } = {}): Promise<TestHost> {
+  const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${TOKEN}` }, autoPong: o.autoPong ?? true } as WebSocket.ClientOptions);
+  sockets.push(ws);
+  const inbox: HubToHost[] = [];
+  ws.on("message", (d) => inbox.push(JSON.parse(String(d)) as HubToHost));
+  await new Promise((r, j) => ws.once("open", r).once("error", j));
+  ws.send(JSON.stringify({ type: "hello", handle, version: "test" }));
+  return {
+    ws,
+    async next(type) {
+      for (let i = 0; i < 300; i++) {
+        const k = inbox.findIndex((m) => m.type === type);
+        if (k >= 0) return inbox.splice(k, 1)[0] as never;
+        await sleep(10);
+      }
+      throw new Error(`${handle}: no ${type}`);
+    },
+    async none(type, ms = 100) {
+      await sleep(ms);
+      expect(inbox.filter((m) => m.type === type)).toEqual([]);
+    },
+    send: (msg) => ws.send(JSON.stringify(msg)),
+  };
+}
+
+/** status code of a refused upgrade */
+function refusal(headers: Record<string, string>, path = "/voice/ws"): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url.replace("/voice/ws", path), { headers });
+    ws.on("unexpected-response", (_req, res) => {
+      resolve(res.statusCode ?? 0);
+      ws.terminate();
+    });
+    ws.on("open", () => reject(new Error("upgrade was accepted")));
+    ws.on("error", () => {});
+  });
+}
+
+const reply = (id: string) => db.chat.get(id)!;
+
+describe("voice: auth", () => {
+  it("refuses a wrong or missing token with 401, and other paths with 404", async () => {
+    await start();
+    expect(await refusal({ Authorization: "Bearer nope" })).toBe(401);
+    expect(await refusal({ Authorization: `Bearer ${TOKEN}x` })).toBe(401);
+    expect(await refusal({ Authorization: TOKEN })).toBe(401);
+    expect(await refusal({})).toBe(401);
+    expect(await refusal({ Authorization: `Bearer ${TOKEN}` }, "/other")).toBe(404);
+    const h = await host("tk");
+    expect(await h.next("role")).toEqual({ type: "role", active: true });
+  });
+
+  it("refuses everyone and stays asleep without HUB_VOICE_TOKEN", async () => {
+    await start({ token: null });
+    expect(voice.enabled).toBe(false);
+    expect(await refusal({ Authorization: "Bearer " })).toBe(401);
+    expect(await refusal({ Authorization: "Bearer anything" })).toBe(401);
+    voice.submit("sam", "hello?", "studio");
+    expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 1 });
+  });
+
+  it("closes a connection that never says hello", async () => {
+    await start({ helloMs: 50 });
+    const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    sockets.push(ws);
+    const code = await new Promise<number>((r) => ws.on("close", (c) => r(c)));
+    expect(code).toBe(1008);
+  });
+});
+
+describe("voice: picking the host", () => {
+  it("fails over to the lowest weekly %, unknown last, handle breaking ties", async () => {
+    weekly = new Map([["amy", 50], ["bo", 20], ["cy", 20]]);
+    await start();
+    const zed = await host("Zed"); // unknown %, but first in: active until it drops
+    expect(await zed.next("role")).toEqual({ type: "role", active: true });
+    const amy = await host("amy");
+    const cy = await host("cy");
+    const bo = await host("bo");
+    for (const h of [amy, cy, bo]) expect(await h.next("role")).toEqual({ type: "role", active: false });
+    await waitFor(() => voice.status().standby.length === 3, "standbys");
+    expect(voice.status()).toEqual({ state: "awake", host: "Zed", standby: ["amy", "bo", "cy"], queued: 0 });
+
+    zed.ws.close();
+    expect(await bo.next("role")).toEqual({ type: "role", active: true }); // 20%, ties with cy, bo < cy
+    expect(voice.status().host).toBe("bo");
+    bo.ws.close();
+    expect(await cy.next("role")).toEqual({ type: "role", active: true });
+    cy.ws.close();
+    expect(await amy.next("role")).toEqual({ type: "role", active: true });
+    amy.ws.close();
+    await waitFor(() => voice.status().state === "asleep", "asleep");
+    expect(events.filter((e) => e.type === "voice").at(-1)!.data).toEqual({ state: "asleep", host: null, standby: [], queued: 0 });
+  });
+
+  it("drops a host that stops answering pings and fails over", async () => {
+    await start({ pingMs: 40 });
+    const deaf = await host("deaf", { autoPong: false });
+    expect(await deaf.next("role")).toEqual({ type: "role", active: true });
+    const ok = await host("ok");
+    expect(await ok.next("role")).toEqual({ type: "role", active: false });
+    expect(await ok.next("role")).toEqual({ type: "role", active: true });
+    expect(voice.status()).toMatchObject({ host: "ok", standby: [] });
+    await sleep(150); // a host that pongs survives many checks
+    expect(voice.status().host).toBe("ok");
+  });
+
+  it("re-ranks with a 10-point hysteresis, and never mid-answer", async () => {
+    weekly = new Map([["amy", 50], ["bo", 45]]);
+    await start();
+    const amy = await host("amy");
+    await amy.next("role");
+    const bo = await host("bo");
+    await bo.next("role");
+    await waitFor(() => voice.status().standby.length === 1, "standby");
+
+    voice.rerank();
+    expect(voice.status().host).toBe("amy"); // only 5 points worse
+
+    weekly.set("bo", 40);
+    const { reply: r } = voice.submit("sam", "status?", "pf");
+    await amy.next("ask");
+    voice.rerank();
+    expect(voice.status().host).toBe("amy"); // 10 worse, but streaming
+
+    amy.send({ type: "done", id: r.id, text: "all good" });
+    await waitFor(() => reply(r.id).status === "done", "done");
+    voice.rerank();
+    expect(await amy.next("role")).toEqual({ type: "role", active: false });
+    expect(await bo.next("role")).toEqual({ type: "role", active: true });
+    expect(voice.status()).toMatchObject({ host: "bo", standby: ["amy"] });
+  });
+
+  it("moves off an active host with unknown % when a standby's % is known", async () => {
+    weekly = new Map([["bo", 90]]);
+    await start();
+    const amy = await host("amy");
+    await amy.next("role");
+    const bo = await host("bo");
+    await bo.next("role");
+    await waitFor(() => voice.status().standby.length === 1, "standby");
+    voice.rerank();
+    expect(await bo.next("role")).toEqual({ type: "role", active: true });
+  });
+
+  it("a reconnect from the same handle replaces the old connection", async () => {
+    await start();
+    const a1 = await host("amy");
+    await a1.next("role");
+    const a2 = await host("AMY");
+    expect(await a2.next("role")).toEqual({ type: "role", active: true });
+    await waitFor(() => a1.ws.readyState === WebSocket.CLOSED, "old closed");
+    expect(voice.status()).toMatchObject({ host: "AMY", standby: [] });
+  });
+});
+
+describe("voice: asking", () => {
+  it("queues while asleep, then drains oldest first, one at a time, when a host connects", async () => {
+    await start();
+    const first = voice.submit("sam", "first?", "studio");
+    const second = voice.submit("tk", "second?", "pf");
+    expect(first.reply.status).toBe("queued");
+    expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 2 });
+
+    const h = await host("amy");
+    expect(await h.next("role")).toEqual({ type: "role", active: true });
+    const ask1 = await h.next("ask");
+    expect(ask1).toMatchObject({ id: first.reply.id, from: "sam", tab: "studio", text: "first?" });
+    expect(ask1.context).toMatchObject({ hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios", tab: "studio", project: null, studio });
+    expect(ask1.context.history.map((m) => m.text)).toEqual(["first?", "second?", ""]);
+    expect(ask1.context.history.some((m) => m.id === first.reply.id)).toBe(false);
+    expect(reply(first.reply.id)).toMatchObject({ status: "answering", host: "amy" });
+    expect(voice.status()).toMatchObject({ state: "awake", host: "amy", queued: 1 });
+    await h.none("ask");
+
+    h.send({ type: "done", id: first.reply.id, text: "one" });
+    const ask2 = await h.next("ask");
+    expect(ask2).toMatchObject({ id: second.reply.id, from: "tk", tab: "pf", text: "second?" });
+    expect(reply(first.reply.id)).toMatchObject({ status: "done", text: "one", host: "amy" });
+    h.send({ type: "error", id: second.reply.id, error: "claude exited 1" });
+    await waitFor(() => reply(second.reply.id).status === "error", "error");
+    expect(reply(second.reply.id).text).toBe("claude exited 1");
+    expect(voice.status().queued).toBe(0);
+
+    // a message is emitted for a reply before any delta for it, and a new ask goes straight out
+    const third = voice.submit("sam", "third?", "studio");
+    expect(third.reply.status).toBe("answering");
+    await h.next("ask");
+  });
+
+  it("re-asks a reply on the next host when the active host drops mid-answer", async () => {
+    await start();
+    const amy = await host("amy");
+    await amy.next("role");
+    const bo = await host("bo");
+    await bo.next("role");
+    const { reply: r } = voice.submit("sam", "long one?", "studio");
+    expect((await amy.next("ask")).id).toBe(r.id);
+    amy.send({ type: "delta", id: r.id, text: "Partial answer so" });
+    await waitFor(() => reply(r.id).text.startsWith("Partial"), "partial");
+    amy.ws.terminate();
+
+    const again = await bo.next("ask");
+    expect(again).toMatchObject({ id: r.id, text: "long one?" });
+    expect(reply(r.id)).toMatchObject({ status: "answering", host: "bo", text: "" });
+    const states = events.filter((e) => e.type === "message" && (e.data as ChatMessage).id === r.id).map((e) => (e.data as ChatMessage).status);
+    expect(states).toEqual(["queued", "answering", "queued", "answering"]);
+
+    amy.send({ type: "done", id: r.id, text: "late" }); // from the dropped host: ignored
+    bo.send({ type: "done", id: r.id, text: "full answer" });
+    await waitFor(() => reply(r.id).status === "done", "done");
+    expect(reply(r.id)).toMatchObject({ text: "full answer", host: "bo" });
+  });
+
+  it("requeues replies a restart left answering", async () => {
+    await start();
+    const { reply: r } = voice.submit("sam", "q", "studio");
+    db.chat.update(r.id, { status: "answering", text: "half", host: "amy" });
+    const again = new VoiceHub({ chat: db.chat, token: TOKEN, weekly: () => weekly, context: () => ({}) as never });
+    expect(db.chat.get(r.id)).toMatchObject({ status: "queued", text: "", host: null });
+    expect(again.status().queued).toBe(1);
+  });
+
+  it("scrubs deltas and the final text, holding back a number until it is complete", async () => {
+    await start();
+    const h = await host("amy");
+    await h.next("role");
+    const { reply: r } = voice.submit("sam", "card?", "studio");
+    await h.next("ask");
+    for (const t of ["Your card ", "4111 11", "11 1111 ", "1111", " is on file. EIN 12-34", "56789."]) h.send({ type: "delta", id: r.id, text: t });
+    h.send({ type: "done", id: r.id, text: "Your card 4111 1111 1111 1111 is on file. EIN 12-3456789." });
+    await waitFor(() => reply(r.id).status === "done", "done");
+    const streamed = events
+      .filter((e) => e.type === "delta")
+      .map((e) => (e.data as { text: string }).text)
+      .join("");
+    expect(streamed).toBe("Your card [redacted] is on file. EIN [redacted].");
+    expect(streamed).not.toMatch(/\d/);
+    expect(reply(r.id)).toMatchObject({ text: "Your card [redacted] is on file. EIN [redacted].", redacted: true });
+    const firstDelta = events.findIndex((e) => e.type === "delta");
+    const answering = events.findIndex((e) => e.type === "message" && (e.data as ChatMessage).status === "answering");
+    expect(answering).toBeLessThan(firstDelta);
+  });
+
+  it("ignores frames for a reply the host was not asked", async () => {
+    await start();
+    const h = await host("amy");
+    await h.next("role");
+    const { reply: r } = voice.submit("sam", "q", "studio");
+    await h.next("ask");
+    h.send({ type: "done", id: "someone-else", text: "x" });
+    h.send("not json");
+    h.send({ type: "delta", id: r.id, text: "ok" });
+    await waitFor(() => reply(r.id).text === "ok", "delta");
+    expect(reply(r.id).status).toBe("answering");
+  });
+});

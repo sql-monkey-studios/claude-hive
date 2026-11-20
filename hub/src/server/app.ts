@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { Me, ProjectState, ProjectSummary, StudioState } from "../shared/types.js";
+import type { ChatMessage, ChatState, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -30,6 +30,18 @@ export interface StoreView {
   setStack(login: string, repos: string[]): Promise<void>;
 }
 
+/** what the chat routes need from the voice (voice.ts's VoiceHub) */
+export interface VoiceView {
+  chatState(n?: number): ChatState;
+  submit(author: string, text: string, tab: string): { message: ChatMessage; reply: ChatMessage };
+  on(event: "message", fn: (m: ChatMessage) => void): unknown;
+  on(event: "delta", fn: (d: { id: string; text: string }) => void): unknown;
+  on(event: "voice", fn: (v: VoiceStatus) => void): unknown;
+  off(event: "message" | "delta" | "voice", fn: (...args: never[]) => void): unknown;
+}
+
+export const MAX_CHAT_CHARS = 8000;
+
 /** change-event id for studio state (same as store.STUDIO) */
 const STUDIO = "_studio";
 
@@ -37,13 +49,14 @@ export interface AppDeps {
   config: HubConfig;
   env: HubEnv;
   store: StoreView;
+  voice: VoiceView;
   loginForCode?: typeof loginForCode;
 }
 
 type Vars = { Variables: { login: string } };
 
 export function createApp(deps: AppDeps): Hono<Vars> {
-  const { config, env, store } = deps;
+  const { config, env, store, voice } = deps;
   const exchange = deps.loginForCode ?? loginForCode;
   const redirectUri = `${env.baseUrl}/auth/callback`;
   const secure = env.baseUrl.startsWith("https://");
@@ -163,6 +176,45 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }
+  });
+
+  /** the shared chat: one "chat" event now, then message / delta / voice as they happen */
+  app.get("/api/chat/events", (c) =>
+    streamSSE(c, async (stream) => {
+      // keep the events in order: each write waits for the one before
+      let chain = Promise.resolve();
+      const push = (event: string, data: unknown) => {
+        chain = chain.then(() => (stream.aborted ? undefined : stream.writeSSE({ event, data: event === "ping" ? "" : JSON.stringify(data) }))).catch(() => {});
+      };
+      const onMessage = (m: ChatMessage) => push("message", m);
+      const onDelta = (d: { id: string; text: string }) => push("delta", d);
+      const onVoice = (v: VoiceStatus) => push("voice", v);
+      push("chat", voice.chatState(200));
+      voice.on("message", onMessage);
+      voice.on("delta", onDelta);
+      voice.on("voice", onVoice);
+      const off = () => {
+        voice.off("message", onMessage);
+        voice.off("delta", onDelta);
+        voice.off("voice", onVoice);
+      };
+      stream.onAbort(off);
+      while (!stream.aborted) {
+        await stream.sleep(25_000);
+        if (!stream.aborted) push("ping", "");
+      }
+      off();
+    }),
+  );
+
+  app.post("/api/chat", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { text?: unknown; tab?: unknown } | null;
+    const text = typeof body?.text === "string" ? body.text.trim() : "";
+    if (text.length < 1 || text.length > MAX_CHAT_CHARS) return c.json({ error: `text must be 1 to ${MAX_CHAT_CHARS} characters` }, 400);
+    const tab = body?.tab;
+    if (typeof tab !== "string" || (tab !== "studio" && !store.projects().some((p) => p.id === tab)))
+      return c.json({ error: 'tab must be "studio" or a project id' }, 400);
+    return c.json(voice.submit(c.get("login"), text, tab));
   });
 
   return app;
