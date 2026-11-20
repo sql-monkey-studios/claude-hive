@@ -31,6 +31,7 @@ function fakeStudio(files: Record<string, string>, studioAccounts: Account[], pr
     roster: async (repo: string, dir?: string) => (dir === "accounts" ? studioAccounts : projectAccounts),
     openIssues: async () => [],
     recentMerges: async () => [],
+    epics: async () => [],
     markdownDocs: async () => [{ path: "README.md", url: "u" }],
     file: async (_repo: string, path: string) => (path in files ? { text: files[path], sha: String(shas[path]) } : null),
     putFile: async (_repo: string, path: string, text: string, sha: string | null, message: string) => {

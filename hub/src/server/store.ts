@@ -8,7 +8,7 @@ import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
-import { deriveState, issueRef } from "./state.js";
+import { deriveState, issueRef, progressOf, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
@@ -30,6 +30,7 @@ interface StudioData {
   stack: string[];
   issues: IssueRef[];
   docs: { path: string; url: string }[];
+  epics: GhIssue[];
   source: SourceStatus;
 }
 
@@ -48,6 +49,7 @@ interface ProjectData {
   issues: GhIssue[];
   merges: Merge[];
   roadmapDoc: string | null;
+  epics: GhIssue[];
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
@@ -71,12 +73,12 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], issues: [], docs: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], issues: [], docs: [], epics: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
     for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, github: down(), channel: down(), rosterAt: 0 });
+      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, epics: [], github: down(), channel: down(), rosterAt: 0 });
   }
 
   projects() {
@@ -124,6 +126,13 @@ export class HubStore {
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
       issues: this.studio.issues,
       docs: this.studio.docs,
+      epics: toEpics(this.studio.epics),
+      progress: this.stackRepos().flatMap((repo) => {
+        const entry = [...this.data].find(([, d]) => d.cfg.repo.toLowerCase() === repo.toLowerCase());
+        if (!entry) return [];
+        const [id, d] = entry;
+        return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics))];
+      }),
       source: this.studio.source,
     };
   }
@@ -153,6 +162,7 @@ export class HubStore {
       issues: d.issues,
       merges: d.merges,
       roadmapDoc: d.roadmapDoc,
+      epics: d.epics,
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
       sources: { github: d.github, channel: d.channel },
@@ -239,6 +249,7 @@ export class HubStore {
           throw e;
         });
         this.studio.docs = await gh.markdownDocs(repo);
+        this.studio.epics = await gh.epics(repo).catch(() => this.studio.epics);
         this.studio.rosterAt = Date.now();
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
@@ -304,6 +315,7 @@ export class HubStore {
       if (force || Date.now() - d.rosterAt >= ROSTER_EVERY_MS) {
         d.accounts = await this.deps.github.roster(d.cfg.repo);
         d.roadmapDoc = (await this.deps.github.file(d.cfg.repo, "docs/roadmap.md").catch(() => null))?.text ?? null;
+        d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
         d.rosterAt = Date.now();
       }
       d.issues = await this.deps.github.openIssues(d.cfg.repo);

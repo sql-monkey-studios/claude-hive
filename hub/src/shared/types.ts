@@ -71,6 +71,8 @@ export interface ProjectState {
   /** PRs merged in the last 7 days, newest first */
   merges: Merge[];
   roadmap: Roadmap;
+  /** issues labelled epic, open and closed, in issue order: the roadmap map */
+  epics: Epic[];
   sources: { github: SourceStatus; channel: SourceStatus };
 }
 
@@ -104,6 +106,10 @@ export interface StudioState {
   stack: { repo: string; projectId: string | null; name: string }[];
   /** hub actions (toggles, reorders), newest last */
   activity: ChannelMessage[];
+  /** each game's progress, in stack order */
+  progress: ProjectProgress[];
+  /** epics in the studio repo */
+  epics: Epic[];
   /** open issues in the studio repo: studio business tasks */
   issues: IssueRef[];
   /** markdown docs at the studio repo's root and in docs/ */
@@ -197,4 +203,29 @@ export interface Roadmap {
   doc: string | null;
   /** open issues labelled roadmap */
   issues: IssueRef[];
+}
+
+export interface Epic {
+  number: number;
+  /** without a leading "Epic:" */
+  title: string;
+  url: string;
+  closed: boolean;
+  /** sub-issues, from GitHub's sub-issue summary */
+  total: number;
+  completed: number;
+  /** 0..100: closed = 100; otherwise completed / total, or 0 with no sub-issues */
+  percent: number;
+  /** the epic itself is a ticket in flight (working or in review) */
+  active: boolean;
+}
+
+export interface ProjectProgress {
+  id: string;
+  name: string;
+  /** mean of the epics' percents, 0 when there are none */
+  percent: number;
+  epics: number;
+  done: number;
+  underway: number;
 }

@@ -10,6 +10,7 @@ const issues: GhIssue[] = [
 const fakeGitHub = {
   roster: async () => accounts,
   openIssues: async () => issues,
+  epics: async () => [{ number: 5, title: "Epic: Saves", html_url: "u5", body: null, labels: [{ name: "epic" }], assignees: [], user: null, state: "open", sub_issues_summary: { total: 4, completed: 1, percent_completed: 25 } }],
   recentMerges: async () => [{ number: 9, title: "m", html_url: "u9", user: { login: "tk" }, merged_at: "2026-11-20T00:00:00Z" }],
   file: async () => ({ text: "# Roadmap", sha: "1" }),
 } as unknown as GitHub;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Ticket } from "../shared/types";
+import type { Epic, AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Ticket } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -113,11 +113,15 @@ function Project({ id }: { id: string }) {
           ))}
         </div>
       </section>
+      <section className="panel map">
+        <h2>Roadmap</h2>
+        <EpicMap epics={state.epics} repo={state.repo} />
+      </section>
       <section className="panel tickets">
         <h2>
           Tickets <span className="count">{state.tickets.length}</span>
         </h2>
-        <Tickets tickets={state.tickets} merges={state.merges} now={now} />
+        <Tickets tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
       </section>
       <section className="panel fires">
         <h2>
@@ -138,12 +142,6 @@ function Project({ id }: { id: string }) {
       <section className="panel stream">
         <h2>Channel</h2>
         <Stream messages={state.stream} />
-      </section>
-      <section className="panel prs">
-        <h2>
-          Pull requests <span className="count">{state.prs.length}</span>
-        </h2>
-        <Prs prs={state.prs} />
       </section>
       <section className="panel roadmap">
         <h2>Roadmap</h2>
@@ -248,8 +246,11 @@ const LANES: { key: string; title: string; hint: string; states: Ticket["state"]
 
 const MERGED_SHOWN = 8;
 
-function Tickets({ tickets, merges, now }: { tickets: Ticket[]; merges: ProjectState["merges"]; now: number }) {
+function Tickets({ tickets, prs, merges, now }: { tickets: Ticket[]; prs: ProjectState["prs"]; merges: ProjectState["merges"]; now: number }) {
   const [allMerged, setAllMerged] = useState(false);
+  // open PRs no in-flight ticket points at (plans, tooling, hand-made PRs) still wait for acceptance
+  const linked = new Set(tickets.flatMap((t) => (t.pr ? [t.pr.number] : [])));
+  const loose = prs.filter((p) => !linked.has(p.number));
   return (
     <div className="lanes">
       {LANES.map((lane) => {
@@ -259,16 +260,32 @@ function Tickets({ tickets, merges, now }: { tickets: Ticket[]; merges: ProjectS
         return (
           <div key={lane.key} className={`lane lane-${lane.key}`}>
             <h3 className="lane-head">
-              {lane.title} <span className="count">{items.length}</span>
+              {lane.title} <span className="count">{items.length + (lane.key === "accept" ? loose.length : 0)}</span>
               <span className="lane-hint">{lane.hint}</span>
             </h3>
-            {items.length === 0 ? (
+            {items.length === 0 && (lane.key !== "accept" || loose.length === 0) ? (
               <p className="calm small">Empty.</p>
             ) : (
               <ul className="list tickets-list">
                 {items.map((t) => (
                   <TicketRow key={t.number} t={t} showState={lane.key === "accept"} />
                 ))}
+                {lane.key === "accept" &&
+                  loose.map((p) => (
+                    <li key={`pr${p.number}`} className="ticket">
+                      <div className="ticket-main">
+                        <a href={p.url} target="_blank" rel="noreferrer" className="num">
+                          PR #{p.number}
+                        </a>{" "}
+                        <span className="title">{p.title}</span>
+                      </div>
+                      <div className="chips">
+                        <span className={prClass[p.state]}>{p.state === "review passed" ? "ready to merge" : p.state}</span>
+                        {p.draft && <span className="chip">draft</span>}
+                        {p.author && <span className="muted small">{p.author}</span>}
+                      </div>
+                    </li>
+                  ))}
               </ul>
             )}
           </div>
@@ -385,6 +402,10 @@ function Studio() {
           {problems.join(" · ")}
         </div>
       )}
+      <section className="panel map">
+        <h2>Studio roadmap</h2>
+        <StudioMap state={state} />
+      </section>
       <section className="panel">
         <h2>Hive members</h2>
         <p className="muted small">
@@ -481,30 +502,6 @@ const prClass: Record<ProjectState["prs"][number]["state"], string> = {
   "review passed": "chip good",
   "awaiting review": "chip",
 };
-
-function Prs({ prs }: { prs: ProjectState["prs"] }) {
-  if (prs.length === 0) return <p className="calm">No open pull requests.</p>;
-  return (
-    <ul className="list tickets-list">
-      {prs.map((p) => (
-        <li key={p.number} className="ticket">
-          <div className="ticket-main">
-            <a href={p.url} target="_blank" rel="noreferrer" className="num">
-              #{p.number}
-            </a>{" "}
-            <span className="title">{p.title}</span>
-          </div>
-          <div className="chips">
-            <span className={prClass[p.state]}>{p.state === "review passed" ? "ready to merge" : p.state}</span>
-            {p.draft && <span className="chip">draft</span>}
-            {p.issues.length > 0 && <span className="muted small">closes {p.issues.map((n) => `#${n}`).join(", ")}</span>}
-            {p.author && <span className="muted small">{p.author}</span>}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 function RoadmapPanel({ state }: { state: ProjectState }) {
   const [open, setOpen] = useState(false);
@@ -605,5 +602,114 @@ function RefreshButton() {
       </svg>
       <span>{busy ? "Refreshing" : failed ? "Retry" : "Refresh"}</span>
     </button>
+  );
+}
+
+/** a hex cell that fills with honey from the bottom as its work closes */
+function Cell({ percent, label, sub, href, state }: { percent: number; label: string; sub: string; href?: string; state: "done" | "active" | "underway" | "planned" }) {
+  const inner = (
+    <>
+      <span className="cell-hex" style={{ "--fill": `${percent}%` } as React.CSSProperties}>
+        <span className="cell-pct">{state === "done" ? "✓" : `${percent}%`}</span>
+      </span>
+      <span className="cell-label">{label}</span>
+      <span className="cell-sub">{sub}</span>
+    </>
+  );
+  const cls = `cell cell-${state}`;
+  return href ? (
+    <a className={cls} href={href} target="_blank" rel="noreferrer" title={`${label}: ${sub}`}>
+      {inner}
+    </a>
+  ) : (
+    <div className={cls} title={`${label}: ${sub}`}>
+      {inner}
+    </div>
+  );
+}
+
+const epicState = (e: Epic) => (e.percent === 100 ? "done" : e.active ? "active" : e.percent > 0 ? "underway" : "planned");
+
+function MapSummary({ percent, done, underway, total, noun }: { percent: number; done: number; underway: number; total: number; noun: string }) {
+  const planned = total - done - underway;
+  return (
+    <div className="map-summary">
+      <div className="map-pct">
+        {percent}
+        <span>%</span>
+      </div>
+      <div className="map-detail">
+        <div className="map-bar" aria-hidden="true">
+          <i className="seg-done" style={{ flexGrow: done }} />
+          <i className="seg-underway" style={{ flexGrow: underway }} />
+          <i className="seg-planned" style={{ flexGrow: planned }} />
+        </div>
+        <div className="map-legend">
+          <span><i className="seg-done" /> {done} done</span>
+          <span><i className="seg-underway" /> {underway} underway</span>
+          <span><i className="seg-planned" /> {planned} planned</span>
+          <span className="muted">of {total} {noun}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EpicMap({ epics, repo }: { epics: Epic[]; repo: string }) {
+  if (epics.length === 0)
+    return (
+      <p className="calm">
+        No epics yet. Label the big pieces of {repo} <code>epic</code> and give them sub-issues; each becomes a cell here that fills as its sub-issues close.
+      </p>
+    );
+  const percent = Math.round(epics.reduce((n, e) => n + e.percent, 0) / epics.length);
+  const done = epics.filter((e) => e.percent === 100).length;
+  const underway = epics.filter((e) => e.percent < 100 && (e.percent > 0 || e.active)).length;
+  return (
+    <>
+      <MapSummary percent={percent} done={done} underway={underway} total={epics.length} noun="epics" />
+      <div className="comb">
+        {epics.map((e) => (
+          <Cell
+            key={e.number}
+            percent={e.percent}
+            label={e.title}
+            sub={e.closed ? `#${e.number} · shipped` : e.total ? `#${e.number} · ${e.completed}/${e.total}` : `#${e.number}${e.active ? " · in flight" : ""}`}
+            href={e.url}
+            state={epicState(e)}
+          />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function StudioMap({ state }: { state: StudioState }) {
+  const games = state.progress;
+  if (games.length === 0 && state.epics.length === 0) return <p className="calm">No projects yet.</p>;
+  return (
+    <>
+      <div className="comb comb-games">
+        {games.map((g) => (
+          <Cell
+            key={g.id}
+            percent={g.percent}
+            label={g.name}
+            sub={g.epics ? `${g.done}/${g.epics} epics · ${g.underway} underway` : "no epics yet"}
+            state={g.percent === 100 ? "done" : g.underway > 0 ? "underway" : "planned"}
+          />
+        ))}
+      </div>
+      {state.epics.length > 0 && (
+        <>
+          <h3 className="sub">Studio epics</h3>
+          <div className="comb">
+            {state.epics.map((e) => (
+              <Cell key={e.number} percent={e.percent} label={e.title} sub={e.total ? `${e.completed}/${e.total}` : `#${e.number}`} href={e.url} state={epicState(e)} />
+            ))}
+          </div>
+        </>
+      )}
+    </>
   );
 }

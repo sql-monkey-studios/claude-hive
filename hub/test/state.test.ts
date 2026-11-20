@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelMessage } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
-import { claims, deriveState, tickets, triagemaster } from "../src/server/state.js";
+import { claims, deriveState, progressOf, tickets, toEpics, triagemaster } from "../src/server/state.js";
 
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
@@ -87,4 +87,25 @@ describe("deriveState", () => {
     expect(s.fires.map((f) => f.text)).toEqual(["main red"]);
     expect(s.stream.map((m) => m.type)).toEqual(["FIRE", "INFO"]);
   });
+
+describe("epics", () => {
+  const epic = (number: number, state: "open" | "closed", total = 0, completed = 0): GhIssue => ({
+    number, title: `Epic: Thing ${number}`, html_url: `u${number}`, body: null, labels: [{ name: "epic" }], assignees: [], user: null,
+    state, sub_issues_summary: { total, completed, percent_completed: 0 },
+  });
+
+  it("fills each epic from its sub-issues and marks the ones in flight", () => {
+    const e = toEpics([epic(3, "open", 4, 1), epic(1, "closed"), epic(2, "open")], new Set([2]));
+    expect(e.map((x) => [x.number, x.title, x.percent, x.active])).toEqual([
+      [1, "Thing 1", 100, false],
+      [2, "Thing 2", 0, true],
+      [3, "Thing 3", 25, false],
+    ]);
+    expect(progressOf("d", "D", e)).toEqual({ id: "d", name: "D", percent: 42, epics: 3, done: 1, underway: 2 });
+  });
+
+  it("reports zero for a project without epics", () => {
+    expect(progressOf("m", "M", [])).toMatchObject({ percent: 0, epics: 0, done: 0, underway: 0 });
+  });
+});
 });
