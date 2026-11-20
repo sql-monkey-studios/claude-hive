@@ -28,7 +28,7 @@ export HIVE_TEST_LOG=$T/state/curl.log PATH="$T/bin:$PATH" HIVE_STATE_DIR=$T/sta
 S=$T/state; PACE="$AG/hive-pace.sh"; SNAP=$S/usage-snapshot.json
 now=$(date -u +%s); export HIVE_NOW=$now
 pass=0; fail=0
-fmt_e() { if date --version >/dev/null 2>&1; then date -d "@$1" "$2"; else date -r "$1" "$2"; fi; }
+fmt_e() { ( . "$AG/hive-env.sh" && hive_fmt "$1" "$2" ); }
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
 # snap <used5> <secs left in the 5h window | 0 = none> <used7|?> <secs left in the week | 0 = none>; fresh unless a 5th arg (age s)
 snap() {
