@@ -2,6 +2,8 @@
   "hiveName": "the SQL Monkey",
   "studioName": "SQL Monkey Studios",
   "projects": [
-    { "id": "derelict", "name": "Derelict", "repo": "tkneeland/derelict", "topicEnv": "HIVE_TOPIC_DERELICT" }
+    { "id": "derelict", "name": "Derelict", "repo": "tkneeland/derelict", "topicEnv": "HIVE_TOPIC_DERELICT" },
+    { "id": "pickfight", "name": "Pickfight", "repo": "tkneeland/pickfight", "topicEnv": "HIVE_TOPIC_PICKFIGHT" },
+    { "id": "match3", "name": "Match3", "repo": "tkneeland/match3", "topicEnv": "HIVE_TOPIC_MATCH3" }
   ]
 }
