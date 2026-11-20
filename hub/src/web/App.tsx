@@ -117,7 +117,7 @@ function Project({ id }: { id: string }) {
         <h2>
           Tickets <span className="count">{state.tickets.length}</span>
         </h2>
-        <Tickets tickets={state.tickets} />
+        <Tickets tickets={state.tickets} merges={state.merges} now={now} />
       </section>
       <section className="panel fires">
         <h2>
@@ -144,26 +144,6 @@ function Project({ id }: { id: string }) {
           Pull requests <span className="count">{state.prs.length}</span>
         </h2>
         <Prs prs={state.prs} />
-      </section>
-      <section className="panel merges">
-        <h2>
-          Merged <span className="muted small">last 7 days</span>
-        </h2>
-        {state.merges.length === 0 ? (
-          <p className="calm">Nothing merged this week.</p>
-        ) : (
-          <ul className="list">
-            {state.merges.map((m) => (
-              <li key={m.number}>
-                <span className="time">{ago(now - m.mergedAt)}</span>{" "}
-                <a href={m.url} target="_blank" rel="noreferrer" className="num">
-                  #{m.number}
-                </a>{" "}
-                {m.title} {m.author && <span className="muted small">{m.author}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
       </section>
       <section className="panel roadmap">
         <h2>Roadmap</h2>
@@ -266,8 +246,10 @@ const LANES: { key: string; title: string; hint: string; states: Ticket["state"]
   { key: "accept", title: "Acceptance", hint: "waiting on the PR", states: ["review blocked", "in review", "review passed"] },
 ];
 
-function Tickets({ tickets }: { tickets: Ticket[] }) {
-  if (tickets.length === 0) return <p className="calm">Nothing in flight.</p>;
+const MERGED_SHOWN = 8;
+
+function Tickets({ tickets, merges, now }: { tickets: Ticket[]; merges: ProjectState["merges"]; now: number }) {
+  const [allMerged, setAllMerged] = useState(false);
   return (
     <div className="lanes">
       {LANES.map((lane) => {
@@ -292,6 +274,37 @@ function Tickets({ tickets }: { tickets: Ticket[] }) {
           </div>
         );
       })}
+      <div className="lane lane-done">
+        <h3 className="lane-head">
+          Merged <span className="count">{merges.length}</span>
+          <span className="lane-hint">last 7 days</span>
+        </h3>
+        {merges.length === 0 ? (
+          <p className="calm small">Nothing merged this week.</p>
+        ) : (
+          <ul className="list tickets-list">
+            {(allMerged ? merges : merges.slice(0, MERGED_SHOWN)).map((m) => (
+              <li key={m.number} className="ticket">
+                <div className="ticket-main">
+                  <a href={m.url} target="_blank" rel="noreferrer" className="num">
+                    #{m.number}
+                  </a>{" "}
+                  <span className="title">{m.title}</span>
+                </div>
+                <div className="chips">
+                  <span className="chip good">merged {ago(now - m.mergedAt)}</span>
+                  {m.author && <span className="muted small">{m.author}</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {merges.length > MERGED_SHOWN && (
+          <button className="link lane-more" onClick={() => setAllMerged((a) => !a)}>
+            {allMerged ? "Show fewer" : `Show all ${merges.length}`}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
