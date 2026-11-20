@@ -99,6 +99,25 @@ Re-run `install.sh` (from this repo) on the target repo. It:
 The per-machine state dir moves from `~/.claude/at/<repo>/<handle>/` to `~/.claude/hive/<repo>/<handle>/` by itself the
 first time a hive script runs on each machine, so teammates only need to pull.
 
+## Upgrading from the old pf-* hive
+
+A repo with `tools/agents/pf-env.sh` (Pickfight, Match3) runs the hive this one grew from. Re-run `install.sh` on it. It:
+
+- writes `hive.conf` with the repo-wide keys of `accounts/_shared.conf` (`REPO`, `TRUSTED_TICKET_AUTHORS`; they leave
+  `_shared.conf`), the project name and the Discord server and channel ids the pf scripts had built in;
+- renames retired keys in every account conf: `DAY_AGENTS` to `WORKER_TARGET`, `NIGHT_START`/`NIGHT_END` to
+  `QUIET_START`/`QUIET_END`, `INSTALL_SCRIPT` to `INSTALL_CMD`, drops `NIGHT_AGENTS`, and points comments at the `hive-*`
+  scripts;
+- moves game-specific `pf-*` helpers (no `hive-*` counterpart) to `tools/game/` instead of deleting them, and lists them:
+  fix the references and wire them back in (`TEST_CMD`, `CONFLICT_RESOLVER_CMD`, docs), since the hive scripts never call them;
+- points `.claude/settings.json` at `hive-join.sh` and `statusline.sh`, and removes the `pf-*` scripts.
+
+`hive.conf` also gets `LEGACY_STATE`, where each account's pf state lived (`~/.claude` itself for one account in Pickfight,
+`~/.claude/pf/<handle>` or `~/.claude/m3/<handle>` otherwise). The first time a hive script runs on a machine, it copies the
+known files (`pf-msg.conf`, `pf-discord.conf` with their `PF_` keys renamed `HIVE_`, triagemaster, mode, ticket-maker
+switch, takeover, inbox, Discord cursors, usage snapshot) into `~/.claude/hive/<repo>/<handle>/`, and never touches the
+rest of `~/.claude`.
+
 ## Private client mode
 
 For contract work in someone else's repo, where AT has to stay invisible:

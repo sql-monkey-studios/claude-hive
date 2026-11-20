@@ -15,6 +15,12 @@
 # Upgrading from claude-autotriage: autotriage.conf values are carried into a new hive.conf (the old file is kept), the
 # old vendored at-*.sh scripts and at-* templates are removed, and the per-machine state dir ~/.claude/at/<repo>/<handle>
 # moves to ~/.claude/hive/<repo>/<handle> by itself the first time a hive script runs on each machine.
+# Upgrading from the old pf-* hive (tools/agents/pf-env.sh; Pickfight, Match3): accounts/_shared.conf's repo-wide keys
+# (REPO, TRUSTED_TICKET_AUTHORS) and pf-discord-env.sh's server and channel ids go into a new hive.conf; the account confs'
+# retired keys are renamed in place (DAY_AGENTS -> WORKER_TARGET, NIGHT_START/END -> QUIET_START/END, NIGHT_AGENTS dropped,
+# INSTALL_SCRIPT -> INSTALL_CMD, pf-*.sh -> hive-*.sh); a game-specific pf-* helper with no hive counterpart moves to
+# tools/game/ instead of being pruned; hive.conf LEGACY_STATE records where each account's pf state lived, and hive-env.sh
+# copies it into ~/.claude/hive/<repo>/<handle> the first time a hive script runs on each machine.
 # --private: private client mode. Installs into a workspace dir that is NOT inside any git repo (refuses otherwise) and
 # drives the listed client checkouts from there: local markdown tracker, single account, nothing about AT on GitHub.
 set -euo pipefail
@@ -36,6 +42,61 @@ echo "Installing claude-hive into $TARGET$([ $PRIV = 1 ] && echo " (private clie
 NOTES=""; note() { NOTES+="  - $*"$'\n'; }
 
 mkdir -p "$TARGET/tools/agents/accounts" "$TARGET/docs/agents"
+A=$TARGET/tools/agents; X=$(mktemp -d "${TMPDIR:-/tmp}/hive-install.XXXXXX"); trap 'rm -rf "$X"' EXIT
+# The old pf-* hive (Pickfight, Match3): tools/agents/pf-env.sh marks it. What install needs from its scripts is read here,
+# before the prune below removes them: the per-account state layout (LEGACY_STATE in hive.conf; hive-env.sh imports that
+# state once per machine), the Discord ids and project name it hard-coded, and the name map for the renames.
+PF=0; [ -f "$A/pf-env.sh" ] && PF=1; MOVED=""; LEGACY=""; PFSED=$X/pf.sed; : > "$PFSED"
+pfmap() { case $1 in pf-hive.sh) echo hive.sh;; pf-hive-*) echo "hive-${1#pf-hive-}";; pf-*) echo "hive-${1#pf-}";; statusline-usage.sh) echo statusline.sh;; *) echo "$1";; esac; }
+if [ $PF = 1 ]; then
+  pfe=$(tr -d '\r' < "$A/pf-env.sh")
+  LEGACY=$(printf '%s\n' "$pfe" | sed -nE 's/.*"\$PF_ACCOUNT" = "?([A-Za-z0-9_-]+)"? \]; then PF_STATE=\$HOME\/([^;]*);.*/\1=\2/p')
+  LEGACY=$(echo $LEGACY $(printf '%s\n' "$pfe" | sed -nE 's/.*else PF_STATE=\$HOME\/([^;]*); fi.*/\1/p' | head -n 1) | sed 's/\$PF_ACCOUNT/{handle}/g; s/\${PF_ACCOUNT}/{handle}/g')
+  PF_NAME=$(printf '%s\n' "$pfe" | sed -n 's/.*with title \\"\([^\\]*\)\\".*/\1/p' | head -n 1)
+  pfd() { [ -f "$A/pf-discord-env.sh" ] && tr -d '\r' < "$A/pf-discord-env.sh" | sed -n "s/^PF_DISCORD_DEFAULT_$1=\([0-9]*\).*/\1/p" | head -n 1; }
+  PF_GUILD=$(pfd GUILD || true); PF_BUGS=$(pfd BUGS || true); PF_DEV=$(pfd DEV || true)
+  # renames for the team's confs and carried values: script names that have a hive counterpart, then the retired keys
+  for f in "$T"/tools/agents/hive-* pf-hive.sh pf-hive-join.sh pf-hive-failover.sh statusline-usage.sh; do
+    b=${f##*/}; case $b in hive-*) b=pf-${b#hive-};; esac; h=$(pfmap "$b")
+    [ -f "$T/tools/agents/$h" ] && printf 's/(^|[^A-Za-z0-9_.-])%s/\\1%s/g\n' "$(printf '%s' "$b" | sed 's/\./\\./g')" "$h" >> "$PFSED"
+  done
+  cat >> "$PFSED" <<'SED'
+s/(^|[^A-Za-z0-9_])PF_([A-Z][A-Z0-9_]*)/\1HIVE_\2/g
+s#docs/agents/autotriage(-debrief)?\.md#docs/agents/hive\1.md#g
+s/^DAY_AGENTS=/WORKER_TARGET=/
+/^NIGHT_AGENTS=/d
+s/^NIGHT_START=/QUIET_START=/
+s/^NIGHT_END=/QUIET_END=/
+s/^INSTALL_SCRIPT=([^[:space:]#]+)/INSTALL_CMD="bash \1"/
+s/^#[[:space:]]*INSTALL_SCRIPT=/# INSTALL_CMD=/
+s/day mode worker target/worker target/
+s/night mode begins at this hour/quiet hours begin: pings only for p1/
+s/night mode ends at this hour/quiet hours end/
+s#timezone for day/night#timezone for quiet hours#
+s/Sourced first;/Sourced after hive.conf;/
+SED
+  # game-specific helpers (no hive counterpart) are the game's: they move to tools/game/ instead of being pruned
+  for f in "$A"/*; do
+    [ -f "$f" ] || continue; b=${f##*/}
+    case $b in MANIFEST|.DS_Store) continue;; esac
+    [ -f "$T/tools/agents/$(pfmap "$b")" ] && continue
+    mkdir -p "$TARGET/tools/game"; d=$TARGET/tools/game/$b
+    if [ ! -e "$d" ]; then mv "$f" "$d"; elif cmp -s "$f" "$d"; then rm -f "$f"; else d=$d.from-agents; mv "$f" "$d"; fi
+    echo "  moved tools/agents/$b -> ${d#$TARGET/} (game-specific: no hive counterpart)"; MOVED+="${d#$TARGET/} "
+  done
+  [ -n "$MOVED" ] && note "Game-specific helpers moved out of tools/agents (the hive owns that dir): ${MOVED% }. Update every reference to their old tools/agents/ path (CLAUDE.md, docs, tests, other scripts). The hive scripts never call them: whatever pf-ship.sh or another pf-* script ran (version bump, font refresh, merge fixers) must be wired back in through hive.conf (TEST_CMD, INSTALL_CMD, WATCH_HOOKS) or the game's own docs. A helper that read PF_STATE or PF_ACCOUNT reads HIVE_STATE / HIVE_ACCOUNT now."
+  # the team's account confs: retired keys and script names (examples are refreshed from the template below)
+  for f in "$A"/accounts/*.conf; do
+    [ -f "$f" ] || continue; b=${f##*/}; case $b in example-*) continue;; esac
+    sed -E -f "$PFSED" "$f" > "$X/conf"
+    if cmp -s "$X/conf" "$f"; then :; else cat "$X/conf" > "$f"; echo "  renamed retired keys in tools/agents/accounts/$b"; fi
+  done
+  S=$TARGET/.claude/settings.json
+  if [ -f "$S" ] && grep -qE 'tools/agents/(pf-hive-join|statusline-usage)\.sh' "$S"; then
+    sed -e 's#tools/agents/pf-hive-join\.sh#tools/agents/hive-join.sh#g; s#tools/agents/statusline-usage\.sh#tools/agents/statusline.sh#g' "$S" > "$X/settings" && cat "$X/settings" > "$S"
+    echo "  pointed .claude/settings.json at hive-join.sh / statusline.sh"
+  fi
+fi
 # claude-autotriage leftovers: the vendored scripts and templates it installed (never accounts/ or docs, which are yours)
 OLD="at-atlas.sh at-automerge.sh at-dupe-check.sh at-env.sh at-keepalive.sh at-mode.sh at-msg-leakcheck.sh at-msg.sh
   at-notify.sh at-outbox-wait.sh at-rate.sh at-session-prompt.md at-ship.sh at-status-refresh.sh at-succession.sh
@@ -84,7 +145,45 @@ for b in autotriage.md autotriage-debrief.md; do
   [ -e "$TARGET/docs/agents/$b" ] && note "docs/agents/$b is kept. The current rules are in docs/agents/$([ $b = autotriage.md ] && echo hive.md || echo hive-debrief.md): carry your team's edits over, then git rm the old file and fix links to it (CLAUDE.md)."
 done
 
-# hive.conf: only when missing; from autotriage.conf when upgrading
+# hive.conf: only when missing; from autotriage.conf, or from the pf-* hive's accounts/_shared.conf, when upgrading
+cat > "$X/at.sed" <<'SED'
+s/(^|[^A-Za-z0-9_])at-([a-z-]+)\.sh/\1hive-\2.sh/g
+s/autotriage\.conf/hive.conf/g
+s/(^|[^A-Za-z0-9_])AT_([A-Z_]+)/\1HIVE_\2/g
+SED
+# carry <conf> <all> <sed-file>: each KEY=value line of <conf>, renamed by <sed-file>, goes into $tmp (the hive.conf being
+# written): a key the template has replaces its line in place; any other key is appended (all=1) or left out (all=0).
+# Two autotriage keys change meaning: DISCORD (was the Discord channel plugin, now the project bot) and the retired
+# BEACON_ISSUE / DISCORD_STATE_DIR (the usage beacon is on the private channel now).
+carry() {
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case $line in [A-Za-z_]*=*) ;; *) continue;; esac
+    k=${line%%=*}; case $k in *[!A-Za-z0-9_]*) continue;; esac
+    v=${line#*=}; v=${v%%#*}; v=$(printf '%s' "$v" | sed 's/[[:space:]]*$//; s/^"//; s/"$//')
+    case $k in
+      BEACON_ISSUE) [ -n "$v" ] && note "BEACON_ISSUE=$v was dropped: the usage beacon is a USAGE message on the private channel now (hive-beacon.sh). Issue #$v can be closed."; continue;;
+      DISCORD_STATE_DIR) [ -n "$v" ] && note "DISCORD_STATE_DIR was dropped: the Discord channel plugin is no longer used."; continue;;
+      DISCORD) if [ "$v" = 1 ]; then
+          note "DISCORD=1 meant the Discord channel plugin; in claude-hive DISCORD=1 is the project bot (hive.md rules 18-21), which needs DISCORD_GUILD, the channel ids and a bot token in each machine's discord.conf. It is set to DISCORD=0 until you set those up."
+        fi; continue;;
+    esac
+    line=$(printf '%s' "$line" | sed -E -f "$3"); [ -n "$line" ] || continue
+    k=${line%%=*}
+    if grep -q "^$k=" "$tmp"; then
+      putline "$k" "$line"
+    elif [ "$2" = 1 ]; then extra+="$line"$'\n'; fi
+  done < "$1"
+}
+# putline <KEY> <line>: <line> replaces the template's KEY= line in $tmp; a <line> without a comment keeps the template's
+putline() {
+  K=$1 L=$2 awk 'index($0, ENVIRON["K"] "=") == 1 && !d { s = ENVIRON["L"]; c = index($0, " #")
+      if (c && !index(s, " #")) { while (length(s) < c - 1) s = s " "; s = s substr($0, c) }
+      print s; d = 1; next } { print }' "$tmp" > "$tmp.n" && mv "$tmp.n" "$tmp"
+}
+# setkey <KEY> <value>: sets a template key in $tmp (quoted unless a number), keeping the line's comment
+setkey() { local q='"'; case $2 in ''|*[!0-9]*) ;; *) q="";; esac; putline "$1" "$1=$q$2$q"; }
 if [ ! -e "$TARGET/hive.conf" ]; then
   if [ $PRIV = 1 ]; then
     sed -e "s#{{REPO}}##" -e "s#{{TRACKER}}#local#" -e "s#{{TRACKER_DIR}}#.scratch#" -e "s#{{PRIVATE}}#1#g" -e "s#{{REPO_PATHS}}#$RP#" "$T/hive.conf.template" > "$TARGET/hive.conf"
@@ -94,38 +193,46 @@ if [ ! -e "$TARGET/hive.conf" ]; then
     sed -e "s#{{REPO}}#${slug:-owner/name}#" -e "s#{{TRACKER}}#github#" -e "s#{{TRACKER_DIR}}##" -e "s#{{PRIVATE}}#0#g" -e "s#{{REPO_PATHS}}##" "$T/hive.conf.template" > "$TARGET/hive.conf"
     msg="REPO=${slug:-owner/name}"
   fi
-  old=$TARGET/autotriage.conf
+  old=$TARGET/autotriage.conf; shared=$A/accounts/_shared.conf
+  tmp=$TARGET/hive.conf.tmp.$$; extra=""
   if [ -f "$old" ]; then
-    # Carry every KEY=value line over: a key the template has replaces its line in place; any other key is appended.
-    # Two keys change meaning: DISCORD (was the Discord channel plugin, now the project bot) and the retired
-    # BEACON_ISSUE / DISCORD_STATE_DIR (the usage beacon is on the private channel now).
-    tmp=$TARGET/hive.conf.tmp.$$; extra=""
-    cp "$TARGET/hive.conf" "$tmp"
-    while IFS= read -r line || [ -n "$line" ]; do
-      line=${line%$'\r'}
-      case $line in [A-Za-z_]*=*) ;; *) continue;; esac
-      k=${line%%=*}; case $k in *[!A-Za-z0-9_]*) continue;; esac
-      v=${line#*=}; v=${v%%#*}; v=$(printf '%s' "$v" | sed 's/[[:space:]]*$//; s/^"//; s/"$//')
-      case $k in
-        BEACON_ISSUE) [ -n "$v" ] && note "BEACON_ISSUE=$v was dropped: the usage beacon is a USAGE message on the private channel now (hive-beacon.sh). Issue #$v can be closed."; continue;;
-        DISCORD_STATE_DIR) [ -n "$v" ] && note "DISCORD_STATE_DIR was dropped: the Discord channel plugin is no longer used."; continue;;
-        DISCORD) if [ "$v" = 1 ]; then
-            note "DISCORD=1 meant the Discord channel plugin; in claude-hive DISCORD=1 is the project bot (hive.md rules 18-21), which needs DISCORD_GUILD, the channel ids and a bot token in each machine's discord.conf. It is set to DISCORD=0 until you set those up."
-          fi; continue;;
-      esac
-      line=$(printf '%s' "$line" | sed -E 's/(^|[^A-Za-z0-9_])at-([a-z-]+)\.sh/\1hive-\2.sh/g; s/autotriage\.conf/hive.conf/g; s/(^|[^A-Za-z0-9_])AT_([A-Z_]+)/\1HIVE_\2/g')
-      if grep -q "^$k=" "$tmp"; then
-        K=$k L=$line awk 'index($0, ENVIRON["K"] "=") == 1 && !d { print ENVIRON["L"]; d = 1; next } { print }' "$tmp" > "$tmp.n" && mv "$tmp.n" "$tmp"
-      else extra+="$line"$'\n'; fi
-    done < "$old"
+    cp "$TARGET/hive.conf" "$tmp"; carry "$old" 1 "$X/at.sed"
     [ -n "$extra" ] && printf '\n# --- Carried over from autotriage.conf (not in the hive template) ---\n%s' "$extra" >> "$tmp"
     mv "$tmp" "$TARGET/hive.conf"
     echo "  wrote hive.conf from autotriage.conf ($msg; autotriage.conf kept)"
     note "hive.conf was written from autotriage.conf. Review it (new keys: PROJECT_NAME, OWNER, HIVE_TZ, REQUIRE_REVIEW_PASS, TRUSTED_TICKET_AUTHORS, DISCORD_*), commit it, and git rm autotriage.conf. REQUIRE_REVIEW_PASS=1 is new and on: PRs merge only once they carry the review-passed label (create it, step 2); set 0 to keep the old behaviour."
+  elif [ $PF = 1 ]; then
+    # the pf-* hive kept its repo-wide values (REPO, TRUSTED_TICKET_AUTHORS) in accounts/_shared.conf: they move to hive.conf
+    cp "$TARGET/hive.conf" "$tmp"; [ -f "$shared" ] && carry "$shared" 0 "$PFSED"
+    [ -n "$PF_NAME" ] && setkey PROJECT_NAME "$PF_NAME"
+    if [ -n "$PF_GUILD" ]; then
+      setkey DISCORD 1; setkey DISCORD_GUILD "$PF_GUILD"
+      [ -n "$PF_BUGS" ] && setkey DISCORD_BUGS_CHANNEL "$PF_BUGS"; [ -n "$PF_DEV" ] && setkey DISCORD_DEV_CHANNEL "$PF_DEV"
+      note "DISCORD=1, with the server and channel ids pf-discord-env.sh had built in. Each machine's bot token comes along with its state (pf-discord.conf -> discord.conf)."
+    fi
+    mv "$tmp" "$TARGET/hive.conf"
+    if [ -f "$shared" ]; then   # drop the moved keys (and the comment block right above each) from _shared.conf
+      keys=" $(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$T/hive.conf.template" | tr '\n' ' ') "
+      K=$keys awk '/^[[:space:]]*#/ { buf = buf $0 "\n"; next }
+        /^[[:space:]]*\r?$/ { printf "%s", buf; buf = ""; print; next }
+        { k = $0; sub(/=.*/, "", k); if (index(ENVIRON["K"], " " k " ")) { buf = ""; next }; printf "%s", buf; buf = ""; print }
+        END { printf "%s", buf }' "$shared" > "$X/shared"
+      cmp -s "$X/shared" "$shared" || { cat "$X/shared" > "$shared"; echo "  moved the repo-wide keys of tools/agents/accounts/_shared.conf into hive.conf"; }
+    fi
+    echo "  wrote hive.conf from the pf-* hive ($msg)"
+    note "hive.conf was written from the pf-* hive (the repo-wide keys of accounts/_shared.conf, such as REPO and TRUSTED_TICKET_AUTHORS$([ -n "$PF_NAME" ] && echo ", PROJECT_NAME from pf-env.sh")). Review and commit it. The pf scripts hard-coded what hive.conf now holds: fill in DECISIONS_ISSUE, OWNER, HIVE_TZ, HOT_FILES, TEST_CMD, BOOT_CHECK_CMD, INSTALL_CMD, FEATURE_DOC/FEATURE_PATHS and REQUIRE_CI from the old pf-ship.sh / pf-automerge.sh (git show HEAD:tools/agents/pf-ship.sh). REQUIRE_REVIEW_PASS=1 is on: PRs merge only once they carry the review-passed label (create it, step 2); set 0 to keep the old behaviour."
   else echo "  wrote hive.conf ($msg)"; fi
 else
   echo "  kept hive.conf"
   [ -f "$TARGET/autotriage.conf" ] && note "autotriage.conf is no longer read (hive.conf is); git rm it once hive.conf has its values."
+fi
+if [ -n "$LEGACY" ] && ! grep -q '^LEGACY_STATE=' "$TARGET/hive.conf"; then
+  { echo; echo '# --- The old pf-* hive ---'
+    echo '# Its per-account state dirs, relative to $HOME: "<handle>=<dir>" rules, then the dir of every other handle. On each'
+    echo '# machine, the first hive script run copies the known files from there into ~/.claude/hive/<repo>/<handle>/ (hive-env.sh).'
+    echo '# Delete this block once every machine has run the hive.'
+    echo "LEGACY_STATE=\"$LEGACY\""; } >> "$TARGET/hive.conf"
+  echo "  added LEGACY_STATE=\"$LEGACY\" to hive.conf (one-time state import on each machine)"
 fi
 chmod +x "$TARGET"/tools/agents/*.sh "$TARGET"/tools/agents/tests/*.sh "$TARGET"/tools/agents/windows/*.sh 2>/dev/null || true
 
@@ -152,6 +259,16 @@ if [ $removed = 1 ] || [ -f "$TARGET/autotriage.conf" ]; then
     [ -e "$p" ] && note "Old resume job $p still runs tools/agents/at-resume.sh: unload and delete it, then install launchd/hive-resume.plist.template (step 7)."
   done
   note "Watcher guard: if a machine's .claude/settings.local.json has a Stop hook running at-watch-guard.sh, change it to HIVE_ACCOUNT=<handle> bash <repo>/tools/agents/hive-watch-guard.sh."
+fi
+# Old pf-* hive runtime pieces on this machine
+if [ $PF = 1 ]; then
+  note "State: each machine imports its pf-* state (msg.conf, discord.conf, triagemaster, mode, inbox, Discord cursors, usage snapshot) into ~/.claude/hive/<repo>/<handle>/ the first time a hive script runs there (LEGACY_STATE in hive.conf; the old files are copied, never moved). Stop the old pf-* screen sessions and supervisors first (screen -ls | grep pf), then start the hive ones."
+  note "Account confs: DAY_AGENTS is WORKER_TARGET, NIGHT_START/NIGHT_END are QUIET_START/QUIET_END, NIGHT_AGENTS is retired (one WORKER_TARGET, quiet hours only limit pings), INSTALL_SCRIPT is INSTALL_CMD. Commit the renamed confs."
+  note "Status line: in .claude/settings.local.json (each machine) change PF_ACCOUNT= to HIVE_ACCOUNT= and statusline-usage.sh to statusline.sh. Any Stop hook running pf-*.sh moves to its hive-*.sh name."
+  for p in "$HOME"/Library/LaunchAgents/*pf-*.plist "$HOME"/.config/systemd/user/*pf-*.service; do
+    [ -e "$p" ] && note "Old job $p still runs a pf-* script: unload and delete it, then install the hive-keepalive / hive-resume template (step 7)."
+  done
+  note "Windows: re-register the scheduled task with windows/hive-install-task.ps1 (the pf-* task runs scripts that are gone)."
 fi
 [ -n "$NOTES" ] && printf '\nUpgrade notes:\n%s' "$NOTES"
 
