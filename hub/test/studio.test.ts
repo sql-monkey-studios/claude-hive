@@ -30,6 +30,8 @@ function fakeStudio(files: Record<string, string>, studioAccounts: Account[], pr
   const gh = {
     roster: async (repo: string, dir?: string) => (dir === "accounts" ? studioAccounts : projectAccounts),
     openIssues: async () => [],
+    recentMerges: async () => [],
+    markdownDocs: async () => [{ path: "README.md", url: "u" }],
     file: async (_repo: string, path: string) => (path in files ? { text: files[path], sha: String(shas[path]) } : null),
     putFile: async (_repo: string, path: string, text: string, sha: string | null, message: string) => {
       if (raceOnce) {
@@ -82,6 +84,7 @@ describe("studio hive state", () => {
     // one userbase: derelict's tab shows sam even though only tk has a conf in the game repo
     expect(store.state("derelict")!.accounts.map((a) => [a.handle, a.active])).toEqual([["tk", true], ["sam", false]]);
     expect(store.allowedHandles()).toEqual(new Set(["tk", "sam"]));
+    expect(s.docs.map((d) => d.path)).toEqual(["README.md"]);
   });
 
   it("falls back to the union of game repo rosters while the studio repo has no accounts", async () => {

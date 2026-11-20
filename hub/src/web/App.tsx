@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Ticket } from "../shared/types";
+import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, putJson, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
@@ -136,6 +137,36 @@ function Project({ id }: { id: string }) {
       <section className="panel stream">
         <h2>Channel</h2>
         <Stream messages={state.stream} />
+      </section>
+      <section className="panel prs">
+        <h2>
+          Pull requests <span className="count">{state.prs.length}</span>
+        </h2>
+        <Prs prs={state.prs} />
+      </section>
+      <section className="panel merges">
+        <h2>
+          Merged <span className="muted small">last 7 days</span>
+        </h2>
+        {state.merges.length === 0 ? (
+          <p className="calm">Nothing merged this week.</p>
+        ) : (
+          <ul className="list">
+            {state.merges.map((m) => (
+              <li key={m.number}>
+                <span className="time">{ago(now - m.mergedAt)}</span>{" "}
+                <a href={m.url} target="_blank" rel="noreferrer" className="num">
+                  #{m.number}
+                </a>{" "}
+                {m.title} {m.author && <span className="muted small">{m.author}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section className="panel roadmap">
+        <h2>Roadmap</h2>
+        <RoadmapPanel state={state} />
       </section>
     </main>
   );
@@ -379,6 +410,7 @@ function Studio() {
           ))}
         </ol>
       </section>
+      <StudioBusiness state={state} />
       <section className="panel">
         <h2>
           Activity <span className="muted small">last 7 days</span>
@@ -396,5 +428,112 @@ function Studio() {
         )}
       </section>
     </main>
+  );
+}
+
+const prClass: Record<ProjectState["prs"][number]["state"], string> = {
+  "review blocked": "chip bad",
+  "review passed": "chip good",
+  "awaiting review": "chip",
+};
+
+function Prs({ prs }: { prs: ProjectState["prs"] }) {
+  if (prs.length === 0) return <p className="calm">No open pull requests.</p>;
+  return (
+    <ul className="list tickets-list">
+      {prs.map((p) => (
+        <li key={p.number} className="ticket">
+          <div className="ticket-main">
+            <a href={p.url} target="_blank" rel="noreferrer" className="num">
+              #{p.number}
+            </a>{" "}
+            <span className="title">{p.title}</span>
+          </div>
+          <div className="chips">
+            <span className={prClass[p.state]}>{p.state === "review passed" ? "ready to merge" : p.state}</span>
+            {p.draft && <span className="chip">draft</span>}
+            {p.issues.length > 0 && <span className="muted small">closes {p.issues.map((n) => `#${n}`).join(", ")}</span>}
+            {p.author && <span className="muted small">{p.author}</span>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RoadmapPanel({ state }: { state: ProjectState }) {
+  const [open, setOpen] = useState(false);
+  const { doc, issues } = state.roadmap;
+  if (!doc && issues.length === 0)
+    return (
+      <p className="calm">
+        No roadmap yet. Add <code>docs/roadmap.md</code> or label issues <code>roadmap</code> in {state.repo}.
+      </p>
+    );
+  return (
+    <>
+      {issues.length > 0 && (
+        <ul className="list">
+          {issues.map((i) => (
+            <li key={i.number}>
+              <a href={i.url} target="_blank" rel="noreferrer" className="num">
+                #{i.number}
+              </a>{" "}
+              {i.title}
+            </li>
+          ))}
+        </ul>
+      )}
+      {doc && (
+        <div className="roadmap-doc">
+          <button className="link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+            {open ? "Hide" : "Show"} docs/roadmap.md
+          </button>
+          {open && (
+            <div className="md">
+              <Markdown text={doc} />
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function StudioBusiness({ state }: { state: StudioState }) {
+  return (
+    <section className="panel business">
+      <h2>
+        Studio business <span className="count">{state.issues.length}</span>
+      </h2>
+      {state.issues.length === 0 ? (
+        <p className="calm">No open business tasks{state.repo ? ` in ${state.repo}` : ""}.</p>
+      ) : (
+        <ul className="list">
+          {state.issues.map((i) => (
+            <li key={i.number}>
+              <a href={i.url} target="_blank" rel="noreferrer" className="num">
+                #{i.number}
+              </a>{" "}
+              {i.title} {i.labels.length > 0 && <span className="muted small">{i.labels.join(", ")}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.docs.length > 0 && (
+        <>
+          <h3 className="sub">Docs</h3>
+          <ul className="list">
+            {state.docs.map((d) => (
+              <li key={d.path}>
+                <a href={d.url} target="_blank" rel="noreferrer">
+                  {d.path}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
   );
 }

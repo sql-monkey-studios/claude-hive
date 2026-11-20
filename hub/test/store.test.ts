@@ -7,7 +7,12 @@ const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve
 const issues: GhIssue[] = [
   { number: 7, title: "Save bug", html_url: "u7", body: null, labels: [{ name: "ready-for-agent" }], assignees: [], user: null },
 ];
-const fakeGitHub = { roster: async () => accounts, openIssues: async () => issues } as unknown as GitHub;
+const fakeGitHub = {
+  roster: async () => accounts,
+  openIssues: async () => issues,
+  recentMerges: async () => [{ number: 9, title: "m", html_url: "u9", user: { login: "tk" }, merged_at: "2026-11-20T00:00:00Z" }],
+  file: async () => ({ text: "# Roadmap", sha: "1" }),
+} as unknown as GitHub;
 
 let stores: HubStore[] = [];
 afterEach(() => {
@@ -60,6 +65,8 @@ describe("HubStore", () => {
     expect(changes).toBeGreaterThan(0);
     expect(store.allowedHandles()).toEqual(new Set(["tk"]));
     expect(db.lastId("pf")).toBe("c");
+    expect(s.merges.map((m) => m.number)).toEqual([9]);
+    expect(s.roadmap.doc).toBe("# Roadmap");
   });
 
   it("reports a project with no topic instead of failing", async () => {
@@ -98,5 +105,30 @@ describe("HubStore", () => {
     expect([...u.keys()].sort()).toEqual(["sam", "tk"]);
     expect(u.get("tk")!.weekly).toBe(42);
     expect(u.get("sam")!.weekly).toBe(7);
+  });
+
+  it("shows an account's usage on every project tab, whichever project heard it", async () => {
+    const db = new HubDb(":memory:");
+    const store = new HubStore({
+      config: {
+        hiveName: "h",
+        studioName: "s",
+        projects: [
+          { id: "a", name: "A", repo: "o/a", topicEnv: "TA" },
+          { id: "b", name: "B", repo: "o/b", topicEnv: "TB" },
+        ],
+      },
+      db,
+      github: fakeGitHub,
+      topics: {},
+    });
+    const now = Math.floor(Date.now() / 1000);
+    db.addMessage("a", { id: "1", time: now - 60, from: "tk", type: "USAGE", text: "10% 33% 2026-11-25T00:00:00Z r5=2026-11-20T05:00:00Z agents=1" });
+    db.addMessage("a", { id: "2", time: now - 30, from: "tk", type: "HELLO", text: "" });
+    await store.refreshGitHub("b", true);
+    const b = store.state("b")!;
+    const tk = b.accounts.find((x) => x.handle === "tk")!;
+    expect(tk.usage?.weekly).toBe(33);
+    expect(tk.online).toBe(true);
   });
 });

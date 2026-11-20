@@ -1,7 +1,7 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
-import type { AccountState, ChannelMessage, ProjectState, SourceStatus, Ticket, TicketState } from "../shared/types.js";
+import type { AccountState, ChannelMessage, IssueRef, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { linkedIssues, parseTm, parseUsage } from "./parse.js";
 
@@ -20,6 +20,8 @@ export interface StateInput {
   /** false when the instance has no studio repo: accounts then show active as null */
   hasStudio?: boolean;
   issues: GhIssue[];
+  merges?: Merge[];
+  roadmapDoc?: string | null;
   /** channel messages from the last 24 h, oldest first */
   recent: ChannelMessage[];
   /** the newest message per sender and type, any age */
@@ -88,6 +90,27 @@ export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticke
   );
 }
 
+const PR_ORDER: PullRequest["state"][] = ["review blocked", "review passed", "awaiting review"];
+
+export function pullRequests(issues: GhIssue[]): PullRequest[] {
+  return issues
+    .filter((i) => i.pull_request)
+    .map((i) => ({
+      number: i.number,
+      title: i.title,
+      url: i.html_url,
+      author: i.user?.login ?? null,
+      state: (has(i, "review-blocked") ? "review blocked" : has(i, "review-passed") ? "review passed" : "awaiting review") as PullRequest["state"],
+      draft: !!(i as { draft?: boolean }).draft,
+      issues: linkedIssues(`${i.title}\n${i.body ?? ""}`),
+    }))
+    .sort((a, b) => PR_ORDER.indexOf(a.state) - PR_ORDER.indexOf(b.state) || a.number - b.number);
+}
+
+export function issueRef(i: GhIssue): IssueRef {
+  return { number: i.number, title: i.title, url: i.html_url, labels: i.labels.map((l) => l.name) };
+}
+
 export function deriveState(s: StateInput): ProjectState {
   const tm = triagemaster(s.accounts, s.latest, s.now);
   const accounts: AccountState[] = s.accounts.map((a) => {
@@ -116,6 +139,12 @@ export function deriveState(s: StateInput): ProjectState {
     tickets: tickets(s.issues, claims(day, s.now)),
     fires: day.filter((m) => m.type === "FIRE"),
     stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE").slice(-STREAM_MAX),
+    prs: pullRequests(s.issues),
+    merges: s.merges ?? [],
+    roadmap: {
+      doc: s.roadmapDoc ?? null,
+      issues: s.issues.filter((i) => !i.pull_request && has(i, "roadmap")).map(issueRef),
+    },
     sources: s.sources,
   };
 }

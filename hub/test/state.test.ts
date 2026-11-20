@@ -62,6 +62,17 @@ describe("tickets", () => {
     ]);
     expect(t.find((x) => x.number === 4)?.pr?.number).toBe(100);
   });
+
+  it("lists PRs blocked first, then ready to merge, then awaiting review, and roadmap issues", () => {
+    const s = deriveState({
+      id: "p", name: "P", repo: "o/r", now: NOW, accounts, recent: [], latest: [], sources: { github: ok, channel: ok },
+      issues: [issue(1, ["roadmap"]), pr(10, "Fixes #1"), pr(11, "", ["review-passed"]), pr(12, "Closes #3", ["review-blocked"])],
+    });
+    expect(s.prs.map((p) => [p.number, p.state, p.issues])).toEqual([
+      [12, "review blocked", [3]], [11, "review passed", []], [10, "awaiting review", [1]],
+    ]);
+    expect(s.roadmap.issues.map((i) => i.number)).toEqual([1]);
+  });
 });
 
 describe("deriveState", () => {

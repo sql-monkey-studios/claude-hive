@@ -66,6 +66,11 @@ export interface ProjectState {
   fires: ChannelMessage[];
   /** newest last; heartbeats (HELLO, USAGE) left out */
   stream: ChannelMessage[];
+  /** open PRs, blocked first */
+  prs: PullRequest[];
+  /** PRs merged in the last 7 days, newest first */
+  merges: Merge[];
+  roadmap: Roadmap;
   sources: { github: SourceStatus; channel: SourceStatus };
 }
 
@@ -99,6 +104,10 @@ export interface StudioState {
   stack: { repo: string; projectId: string | null; name: string }[];
   /** hub actions (toggles, reorders), newest last */
   activity: ChannelMessage[];
+  /** open issues in the studio repo: studio business tasks */
+  issues: IssueRef[];
+  /** markdown docs at the studio repo's root and in docs/ */
+  docs: { path: string; url: string }[];
   source: SourceStatus;
 }
 
@@ -155,3 +164,37 @@ export type HostToHub =
 export type HubToHost =
   | { type: "role"; active: boolean }
   | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext };
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  author: string | null;
+  state: "review blocked" | "review passed" | "awaiting review";
+  draft: boolean;
+  /** issues it says it closes */
+  issues: number[];
+}
+
+export interface Merge {
+  number: number;
+  title: string;
+  url: string;
+  author: string | null;
+  /** epoch seconds */
+  mergedAt: number;
+}
+
+export interface IssueRef {
+  number: number;
+  title: string;
+  url: string;
+  labels: string[];
+}
+
+export interface Roadmap {
+  /** docs/roadmap.md, null when the repo has none */
+  doc: string | null;
+  /** open issues labelled roadmap */
+  issues: IssueRef[];
+}
