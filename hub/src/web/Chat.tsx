@@ -5,8 +5,23 @@ import { type Block, type Inline, parseMarkdown } from "./chat-logic";
 import { Hex } from "./Hex";
 
 const STUDIO_TAB = "studio";
+const DOCK_KEY = "hub.chatDock";
+const DOCK_MIN = 160;
+const DOCK_COLLAPSED = 56;
 
-/** the one shared hive conversation, beside every tab */
+function loadDock(): { h: number; collapsed: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(DOCK_KEY) ?? "null") as { h?: unknown; collapsed?: unknown } | null;
+    if (v && typeof v.h === "number") return { h: v.h, collapsed: v.collapsed === true };
+  } catch {
+    /* storage blocked: use the default */
+  }
+  return { h: Math.round(window.innerHeight * 0.35), collapsed: false };
+}
+
+const clampDock = (h: number) => Math.round(Math.max(DOCK_MIN, Math.min(h, window.innerHeight * 0.85)));
+
+/** the one shared hive conversation, docked along the bottom of every tab */
 export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projects: ProjectSummary[] }) {
   const { state, connected, dispatch } = useChat();
   const [open, setOpen] = useState(false);
@@ -16,6 +31,35 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
   const input = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
+  const [dock, setDock] = useState(loadDock);
+
+  // the page leaves room for the dock; remember the size per viewer
+  useEffect(() => {
+    const h = dock.collapsed ? DOCK_COLLAPSED : clampDock(dock.h);
+    document.documentElement.style.setProperty("--dock-h", `${h}px`);
+    try {
+      localStorage.setItem(DOCK_KEY, JSON.stringify(dock));
+    } catch {
+      /* storage blocked */
+    }
+  }, [dock]);
+
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    document.body.classList.add("dragging");
+    const move = (ev: PointerEvent) => setDock({ h: clampDock(window.innerHeight - ev.clientY), collapsed: false });
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      document.body.classList.remove("dragging");
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
 
   const tabName = (t: string) => (t === STUDIO_TAB ? "Studio" : (projects.find((p) => p.id === t)?.name ?? t));
   const messages = state?.messages ?? [];
@@ -67,13 +111,43 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
       <button className="chat-fab" onClick={() => setOpen(true)} aria-expanded={open} aria-controls="hive-chat">
         <Hex size={20} /> Chat
       </button>
-      <aside id="hive-chat" className={open ? "chat open" : "chat"} aria-labelledby="hive-chat-title">
+      <aside
+        id="hive-chat"
+        className={`chat${open ? " open" : ""}${dock.collapsed ? " collapsed" : ""}`}
+        aria-labelledby="hive-chat-title"
+      >
+        <div
+          className="chat-grip"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize chat"
+          aria-valuenow={dock.collapsed ? DOCK_COLLAPSED : clampDock(dock.h)}
+          tabIndex={0}
+          onPointerDown={startDrag}
+          onDoubleClick={() => setDock((d) => ({ ...d, collapsed: !d.collapsed }))}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              e.preventDefault();
+              setDock((d) => ({ h: clampDock((d.collapsed ? DOCK_MIN : d.h) + (e.key === "ArrowUp" ? 40 : -40)), collapsed: false }));
+            }
+          }}
+        >
+          <span />
+        </div>
         <header className="chat-head">
           <Hex size={24} />
           <div className="chat-title">
             <h2 id="hive-chat-title">Talk to {me.hiveName}</h2>
             <VoiceLine voice={state?.voice ?? null} />
           </div>
+          <button
+            className="icon chat-min"
+            onClick={() => setDock((d) => ({ ...d, collapsed: !d.collapsed }))}
+            aria-label={dock.collapsed ? "Expand chat" : "Collapse chat"}
+            aria-expanded={!dock.collapsed}
+          >
+            {dock.collapsed ? "▴" : "▾"}
+          </button>
           <button className="icon chat-close" onClick={() => setOpen(false)} aria-label="Close chat">
             ✕
           </button>
