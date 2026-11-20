@@ -86,12 +86,18 @@ h2 { font-size: 13px; font-weight: 650; letter-spacing: .04em; text-transform: u
 .who { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .who img { width: 26px; height: 26px; border-radius: 50%; }
 
-.grid { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "tickets fires" "tickets stream"; }
+.grid { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "tickets fires" "tickets stream" "prs roadmap" "merges roadmap"; }
 .banner { grid-area: banner; background: var(--warn-soft); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; }
 .accounts { grid-area: accounts; }
 .tickets { grid-area: tickets; }
 .fires { grid-area: fires; }
 .stream { grid-area: stream; }
+.prs { grid-area: prs; }
+.merges { grid-area: merges; }
+.roadmap { grid-area: roadmap; }
+.roadmap-doc { margin-top: 10px; }
+.roadmap-doc .md { margin-top: 8px; font-size: 14px; max-height: 480px; overflow: auto; }
+h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; min-width: 0; }
 .count { background: var(--chip); color: var(--text); border-radius: 999px; padding: 0 8px; font-size: 12px; }
 
@@ -233,7 +239,7 @@ h2 { font-size: 13px; font-weight: 650; letter-spacing: .04em; text-transform: u
 }
 
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "fires" "tickets" "stream"; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "fires" "tickets" "prs" "stream" "merges" "roadmap"; }
   .who span { display: none; }
   .top { gap: 10px; }
   .tabs { order: 3; flex-basis: 100%; }

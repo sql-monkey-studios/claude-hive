@@ -1,13 +1,13 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, ProjectState, SourceStatus, StudioState, Usage } from "../shared/types.js";
+import type { ChannelMessage, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Usage } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
-import { deriveState } from "./state.js";
+import { deriveState, issueRef } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
@@ -27,6 +27,8 @@ interface StudioData {
   rosterAt: number;
   active: Map<string, boolean>;
   stack: string[];
+  issues: IssueRef[];
+  docs: { path: string; url: string }[];
   source: SourceStatus;
 }
 
@@ -43,6 +45,8 @@ interface ProjectData {
   cfg: ProjectConfig;
   accounts: Account[];
   issues: GhIssue[];
+  merges: Merge[];
+  roadmapDoc: string | null;
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
@@ -66,12 +70,12 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), stack: [], issues: [], docs: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
     for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], github: down(), channel: down(), rosterAt: 0 });
+      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, github: down(), channel: down(), rosterAt: 0 });
   }
 
   projects() {
@@ -117,6 +121,8 @@ export class HubStore {
         return { repo, projectId: p?.id ?? null, name: p?.name ?? repo.split("/")[1] };
       }),
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
+      issues: this.studio.issues,
+      docs: this.studio.docs,
       source: this.studio.source,
     };
   }
@@ -144,10 +150,27 @@ export class HubStore {
       active: new Map(roster.map((a) => [a.handle, this.isActive(a.handle) ?? true])),
       hasStudio: !!this.deps.config.studio,
       issues: d.issues,
+      merges: d.merges,
+      roadmapDoc: d.roadmapDoc,
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
-      latest: this.deps.db.latestPerSenderType(id),
+      latest: this.latestFor(id),
       sources: { github: d.github, channel: d.channel },
     });
+  }
+
+  /** this project's newest message per sender and type, except USAGE and HELLO, which come from whichever
+   * project heard the account last: one account works every project, so its pulse is studio-wide */
+  private latestFor(id: string): ChannelMessage[] {
+    const own = this.deps.db.latestPerSenderType(id).filter((m) => m.type !== "USAGE" && m.type !== "HELLO");
+    const pulse = new Map<string, ChannelMessage>();
+    for (const pid of this.data.keys())
+      for (const m of this.deps.db.latestPerSenderType(pid)) {
+        if (m.type !== "USAGE" && m.type !== "HELLO") continue;
+        const key = `${m.from.toLowerCase()} ${m.type}`;
+        const had = pulse.get(key);
+        if (!had || m.time > had.time) pulse.set(key, m);
+      }
+    return [...own, ...pulse.values()];
   }
 
   /** per handle (lowercased), the newest USAGE beacon across all projects */
@@ -192,8 +215,10 @@ export class HubStore {
           if (e instanceof GitHubError && e.status === 404) return [];
           throw e;
         });
+        this.studio.docs = await gh.markdownDocs(repo);
         this.studio.rosterAt = Date.now();
       }
+      this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
       const [active, stack] = await Promise.all([gh.file(repo, ACTIVE_PATH), gh.file(repo, STACK_PATH)]);
       this.studio.active = parseActive(active?.text ?? "");
       this.studio.stack = parseStack(stack?.text ?? "");
@@ -255,9 +280,17 @@ export class HubStore {
     try {
       if (force || Date.now() - d.rosterAt >= ROSTER_EVERY_MS) {
         d.accounts = await this.deps.github.roster(d.cfg.repo);
+        d.roadmapDoc = (await this.deps.github.file(d.cfg.repo, "docs/roadmap.md").catch(() => null))?.text ?? null;
         d.rosterAt = Date.now();
       }
       d.issues = await this.deps.github.openIssues(d.cfg.repo);
+      d.merges = (await this.deps.github.recentMerges(d.cfg.repo)).map((p) => ({
+        number: p.number,
+        title: p.title,
+        url: p.html_url,
+        author: p.user?.login ?? null,
+        mergedAt: Math.floor(Date.parse(p.merged_at) / 1000),
+      }));
       d.github = { ok: true, at: nowS(), error: null };
     } catch (e) {
       d.github = { ...d.github, ok: false, error: e instanceof Error ? e.message : String(e) };

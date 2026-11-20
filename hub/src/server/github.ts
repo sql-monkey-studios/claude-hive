@@ -59,6 +59,28 @@ export class GitHub {
     return res;
   }
 
+  /** PRs merged in the last `days` days, newest first */
+  async recentMerges(repo: string, days = 7): Promise<{ number: number; title: string; html_url: string; user: { login: string } | null; merged_at: string }[]> {
+    const res = await this.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`);
+    const since = Date.now() - days * 86400_000;
+    const all = (await res.json()) as { number: number; title: string; html_url: string; user: { login: string } | null; merged_at: string | null }[];
+    return all
+      .filter((p): p is typeof p & { merged_at: string } => !!p.merged_at && Date.parse(p.merged_at) >= since)
+      .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
+  }
+
+  /** markdown files at the repo root and in docs/ */
+  async markdownDocs(repo: string): Promise<{ path: string; url: string }[]> {
+    const out: { path: string; url: string }[] = [];
+    for (const dir of ["", "docs"]) {
+      const res = await this.call(`/repos/${repo}/contents/${dir}`);
+      if (!res.ok) continue;
+      for (const f of (await res.json()) as { type: string; path: string; html_url: string }[])
+        if (f.type === "file" && f.path.toLowerCase().endsWith(".md")) out.push({ path: f.path, url: f.html_url });
+    }
+    return out;
+  }
+
   /** a text file and its blob sha, or null when it does not exist */
   async file(repo: string, path: string): Promise<{ text: string; sha: string } | null> {
     const res = await this.call(`/repos/${repo}/contents/${path}`);
