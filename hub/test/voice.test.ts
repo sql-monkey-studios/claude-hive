@@ -33,7 +33,7 @@ async function start(opts: Partial<VoiceOptions> = {}) {
     chat: db.chat,
     token: TOKEN,
     weekly: () => weekly,
-    context: (tab, replyId) => askContext({ hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios" }, { state: () => null, studioState: () => studio }, db.chat, tab, replyId),
+    context: (tab, replyId) => askContext({ hiveName: "the hive", studioName: "SQL Monkey Studios" }, { state: () => null, studioState: () => studio }, db.chat, tab, replyId),
     ...opts,
   });
   for (const type of ["message", "delta", "voice"] as const) voice.on(type, (data: unknown) => events.push({ type, data }));
@@ -229,7 +229,7 @@ describe("voice: asking", () => {
     expect(await h.next("role")).toEqual({ type: "role", active: true });
     const ask1 = await h.next("ask");
     expect(ask1).toMatchObject({ id: first.reply.id, from: "sam", tab: "studio", text: "first?" });
-    expect(ask1.context).toMatchObject({ hiveName: "the SQL Monkey", studioName: "SQL Monkey Studios", tab: "studio", project: null, studio });
+    expect(ask1.context).toMatchObject({ hiveName: "the hive", studioName: "SQL Monkey Studios", tab: "studio", project: null, studio });
     expect(ask1.context.history.map((m) => m.text)).toEqual(["first?", "second?", ""]);
     expect(ask1.context.history.some((m) => m.id === first.reply.id)).toBe(false);
     expect(reply(first.reply.id)).toMatchObject({ status: "answering", host: "amy" });

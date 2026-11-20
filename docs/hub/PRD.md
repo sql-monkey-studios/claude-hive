@@ -19,7 +19,7 @@ Discord dev channel. Four things hurt:
 
 One hosted web app where everyone on the team sees the whole hive and talks to it in a shared, fast conversation, for every
 game and for studio business. The hive speaks as one voice with one memory. Its name is set per instance; this instance is
-**the SQL Monkey**.
+**the hive** (renamed from "the SQL Monkey" on 2026-11-20).
 
 ## Non-goals
 

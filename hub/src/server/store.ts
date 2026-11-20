@@ -298,6 +298,22 @@ export class HubStore {
     this.changed(id);
   }
 
+  private refreshing: Promise<void> | null = null;
+  private refreshedAt = 0;
+
+  /** the refresh button: re-read every project and the studio repo now. Calls within 10s of the last one share it. */
+  refreshAll(): Promise<void> {
+    if (this.refreshing) return this.refreshing;
+    if (Date.now() - this.refreshedAt < 10_000) return Promise.resolve();
+    this.refreshing = Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)])
+      .then(() => undefined)
+      .finally(() => {
+        this.refreshedAt = Date.now();
+        this.refreshing = null;
+      });
+    return this.refreshing;
+  }
+
   /** first GitHub read for every project (so login works at once), then the pollers and channel streams */
   async start(): Promise<void> {
     await Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)]);

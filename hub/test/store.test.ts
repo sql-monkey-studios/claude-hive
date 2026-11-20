@@ -131,4 +131,14 @@ describe("HubStore", () => {
     expect(tk.usage?.weekly).toBe(33);
     expect(tk.online).toBe(true);
   });
+
+  it("coalesces refresh clicks", async () => {
+    const db = new HubDb(":memory:");
+    let reads = 0;
+    const gh = { ...fakeGitHub, openIssues: async () => (reads++, issues) } as unknown as GitHub;
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {} });
+    await Promise.all([store.refreshAll(), store.refreshAll()]);
+    await store.refreshAll();
+    expect(reads).toBe(1);
+  });
 });
