@@ -115,7 +115,7 @@ function Project({ id }: { id: string }) {
       </section>
       <section className="panel tickets">
         <h2>
-          Tickets in flight <span className="count">{state.tickets.length}</span>
+          Tickets <span className="count">{state.tickets.length}</span>
         </h2>
         <Tickets tickets={state.tickets} />
       </section>
@@ -260,32 +260,63 @@ const stateClass: Record<Ticket["state"], string> = {
   "review blocked": "chip bad",
 };
 
+const LANES: { key: string; title: string; hint: string; states: Ticket["state"][] }[] = [
+  { key: "todo", title: "Not started", hint: "ready, nobody on it yet", states: ["queued"] },
+  { key: "dev", title: "In dev", hint: "an agent is building it", states: ["working"] },
+  { key: "accept", title: "Acceptance", hint: "waiting on the PR", states: ["review blocked", "in review", "review passed"] },
+];
+
 function Tickets({ tickets }: { tickets: Ticket[] }) {
   if (tickets.length === 0) return <p className="calm">Nothing in flight.</p>;
   return (
-    <ul className="list tickets-list">
-      {tickets.map((t) => (
-        <li key={t.number} className="ticket">
-          <div className="ticket-main">
-            <a href={t.url} target="_blank" rel="noreferrer" className="num">
-              #{t.number}
-            </a>{" "}
-            <span className="title">{t.title}</span>
-          </div>
-          <div className="chips">
-            {t.priority && <span className={t.priority === "p1" ? "chip bad" : "chip"}>{t.priority}</span>}
-            <span className={stateClass[t.state]}>{t.state}</span>
-            {t.conflictRisk && <span className="chip warn">conflict-risk</span>}
-            {(t.claimedBy ?? t.assignee) && <span className="muted small">{t.claimedBy ?? t.assignee}</span>}
-            {t.pr && (
-              <a href={t.pr.url} target="_blank" rel="noreferrer" className="small">
-                PR #{t.pr.number}
-              </a>
+    <div className="lanes">
+      {LANES.map((lane) => {
+        const items = tickets
+          .filter((t) => lane.states.includes(t.state))
+          .sort((a, b) => lane.states.indexOf(a.state) - lane.states.indexOf(b.state));
+        return (
+          <div key={lane.key} className={`lane lane-${lane.key}`}>
+            <h3 className="lane-head">
+              {lane.title} <span className="count">{items.length}</span>
+              <span className="lane-hint">{lane.hint}</span>
+            </h3>
+            {items.length === 0 ? (
+              <p className="calm small">Empty.</p>
+            ) : (
+              <ul className="list tickets-list">
+                {items.map((t) => (
+                  <TicketRow key={t.number} t={t} showState={lane.key === "accept"} />
+                ))}
+              </ul>
             )}
           </div>
-        </li>
-      ))}
-    </ul>
+        );
+      })}
+    </div>
+  );
+}
+
+function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
+  return (
+    <li className="ticket">
+      <div className="ticket-main">
+        <a href={t.url} target="_blank" rel="noreferrer" className="num">
+          #{t.number}
+        </a>{" "}
+        <span className="title">{t.title}</span>
+      </div>
+      <div className="chips">
+        {t.priority && <span className={t.priority === "p1" ? "chip bad" : "chip"}>{t.priority}</span>}
+        {showState && <span className={stateClass[t.state]}>{t.state === "review passed" ? "ready to merge" : t.state}</span>}
+        {t.conflictRisk && <span className="chip warn">conflict-risk</span>}
+        {(t.claimedBy ?? t.assignee) && <span className="muted small">{t.claimedBy ?? t.assignee}</span>}
+        {t.pr && (
+          <a href={t.pr.url} target="_blank" rel="noreferrer" className="small">
+            PR #{t.pr.number}
+          </a>
+        )}
+      </div>
+    </li>
   );
 }
 

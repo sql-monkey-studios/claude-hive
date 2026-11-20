@@ -93,7 +93,7 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .who { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .who img { width: 26px; height: 26px; border-radius: 50%; }
 
-.grid { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "tickets fires" "tickets stream" "prs roadmap" "merges roadmap"; }
+.grid { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "accounts accounts" "tickets tickets" "stream fires" "stream prs" "merges roadmap"; }
 .banner { grid-area: banner; background: var(--warn-soft); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; }
 .accounts { grid-area: accounts; }
 .tickets { grid-area: tickets; }
@@ -140,6 +140,14 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .ticket .muted.small, .list .muted.small { font-weight: 550; }
 .panel .list:not(.tickets-list):not(.stream-list) > li { padding: 8px 0; border-top: 1px solid var(--line); line-height: 1.4; }
 .panel .list:not(.tickets-list):not(.stream-list) > li:first-child { border-top: 0; padding-top: 0; }
+.lanes { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+.lane { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+.lane-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 14px; font-weight: 750; }
+.lane-hint { flex-basis: 100%; font-size: 12px; font-weight: 500; color: var(--muted); }
+.lane-todo { border-top: 3px solid var(--muted); }
+.lane-dev { border-top: 3px solid var(--honey); }
+.lane-accept { border-top: 3px solid var(--good); }
+.lane .ticket { font-size: 14.5px; }
 .fire { color: var(--bad); padding: 6px 0; }
 .time { color: var(--muted); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 6px; }
 
@@ -252,6 +260,7 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 
 @media (max-width: 860px) {
   .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "accounts" "fires" "tickets" "prs" "stream" "merges" "roadmap"; }
+  .lanes { grid-template-columns: minmax(0, 1fr); }
   .who span, .refresh span { display: none; }
   .refresh { padding: 7px; }
   .top { gap: 10px; }
