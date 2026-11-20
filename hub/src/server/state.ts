@@ -22,7 +22,6 @@ export interface StateInput {
   hasStudio?: boolean;
   issues: GhIssue[];
   merges?: Merge[];
-  roadmapDoc?: string | null;
   epics?: GhIssue[];
   /** GitHub blocked-by links per epic */
   epicLinks?: Map<number, number[]>;
@@ -282,10 +281,6 @@ export function deriveState(s: StateInput): ProjectState {
     stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE").slice(-STREAM_MAX),
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
-    roadmap: {
-      doc: s.roadmapDoc ?? null,
-      issues: s.issues.filter((i) => !i.pull_request && has(i, "roadmap")).map(issueRef),
-    },
     suggestions: suggestions(s.issues),
     gates: s.gates ?? [],
     controls: s.controls ?? [],

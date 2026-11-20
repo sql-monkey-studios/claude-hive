@@ -71,7 +71,6 @@ interface ProjectData {
   accounts: Account[];
   issues: GhIssue[];
   merges: Merge[];
-  roadmapDoc: string | null;
   epics: GhIssue[];
   epicLinks: Map<number, number[]>;
   gates: Gate[];
@@ -108,7 +107,7 @@ export class HubStore {
       project TEXT NOT NULL, key TEXT NOT NULL, answer TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL,
       PRIMARY KEY (project, key));`);
     for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], roadmapDoc: null, epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null });
+      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null });
   }
 
   projects() {
@@ -211,7 +210,6 @@ export class HubStore {
       hasStudio: !!this.deps.config.studio,
       issues: d.issues,
       merges: d.merges,
-      roadmapDoc: d.roadmapDoc,
       epics: d.epics,
       epicLinks: d.epicLinks,
       gates: d.gates,
@@ -529,7 +527,6 @@ export class HubStore {
     try {
       if (force || Date.now() - d.rosterAt >= ROSTER_EVERY_MS) {
         d.accounts = await this.deps.github.roster(d.cfg.repo);
-        d.roadmapDoc = (await this.deps.github.file(d.cfg.repo, "docs/roadmap.md").catch(() => null))?.text ?? null;
         d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
         await this.readDeps(d.cfg.repo, d, d.issues.map((i) => i.number));
         await this.readDecisions(id, d);

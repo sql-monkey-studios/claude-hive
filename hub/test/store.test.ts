@@ -67,7 +67,6 @@ describe("HubStore", () => {
     expect(store.allowedHandles()).toEqual(new Set(["tk"]));
     expect(db.lastId("pf")).toBe("c");
     expect(s.merges.map((m) => m.number)).toEqual([9]);
-    expect(s.roadmap.doc).toBe("# Roadmap");
   });
 
   it("reports a project with no topic instead of failing", async () => {
