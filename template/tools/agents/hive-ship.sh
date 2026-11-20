@@ -37,6 +37,8 @@ fi
 if ! hive_run_tests; then echo "TESTS FAILED $i (TEST_CMD)"; exit 1; fi
 if ! hive_fresh_clone_check; then echo "BOOT CHECK FAILED $i (BOOT_CHECK_CMD in a fresh clone)"; exit 1; fi
 bash "$HIVE_DIR/hive-msg-leakcheck.sh" "$PWD" || { echo "ABORT $i: a channel secret would be pushed"; exit 1; }
+# hive files are installed copies of claude-hive, never edited in a game (exit 2 = installed before manifests: allowed)
+if [ "$PRIVATE" != 1 ]; then bash "$HIVE_DIR/hive-drift.sh" "$PWD" >/dev/null; [ $? = 1 ] && { bash "$HIVE_DIR/hive-drift.sh" "$PWD" | sed 's/^/  /'; echo "ABORT $i: edits hive files; make the change in claude-hive and re-install"; exit 1; }; fi
 git push -qu origin HEAD 2>&1 | grep -v remote; [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "ABORT $i: git push failed"; exit 1; }
 if [ "$PRIVATE" = 1 ]; then
   body="$b
