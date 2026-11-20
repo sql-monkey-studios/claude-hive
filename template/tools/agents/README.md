@@ -7,9 +7,9 @@ GNU for Linux and Git Bash on Windows. Needs `gh`, `jq`, `curl`; `screen` on mac
 Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<handle>/`, never in the repo.
 
 ## Core
-- `accounts/<handle>.conf`: per-account settings (role, reserve, timezone, night hours, thresholds, display name). `_shared.conf` holds shared thresholds; `example-*.conf` (triagemaster, dev, reserve) are templates, never accounts.
-- `hive-env.sh`: sourced by all; resolves the account, conf and `HIVE_STATE` dir (moving a claude-autotriage `~/.claude/at/...` dir once); helpers `hive_budget_ok`, `hive_worker_target`, `hive_daynight`, `hive_is_triagemaster`, `hive_beacon`, `hive_usage_backfill`, `hive_review_passed`, `hive_mark_review`, `hive_display_name`, `hive_fmt`, `hive_mtime`.
-- `hive-at-mode.sh`: prints `AT·day`, `AT·night` or `MT`; `hive-at-mode.sh AT|MT` switches; `hive-at-mode.sh day <hours>` overrides night.
+- `accounts/<handle>.conf`: per-account settings (role, reserve, timezone, quiet hours, thresholds, display name). `_shared.conf` holds shared thresholds; `example-*.conf` (triagemaster, dev, reserve) are templates, never accounts.
+- `hive-env.sh`: sourced by all; resolves the account, conf and `HIVE_STATE` dir (moving a claude-autotriage `~/.claude/at/...` dir once); helpers `hive_budget_ok`, `hive_worker_target`, `hive_pace`, `hive_quiet`, `hive_is_triagemaster`, `hive_beacon`, `hive_usage_backfill`, `hive_review_passed`, `hive_mark_review`, `hive_display_name`, `hive_fmt`, `hive_mtime`.
+- `hive-at-mode.sh`: prints `AT·on pace`, `AT·ahead` or `MT`; `hive-at-mode.sh AT|MT` switches.
 - `hive-ticketmaker.sh [on|off]`: the ticket-maker switch (rule 11); the status line shows `·TM off`.
 - `hive.sh status [--short] [--cached]`: one screen of the whole hive: every account's online state, role, usage, agents, claims, queue and PRs, then fires, unhandled Discord reports and owner decisions. `--short` is what "status" in the dev channel replies with.
 - `hive-join.sh`: the SessionStart hook (install.sh merges it into `.claude/settings.json`): reminds the session to read team-memory.md, restarts a dead channel supervisor, prints the cached hive status. Never blocks the session.

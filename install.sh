@@ -196,7 +196,7 @@ Done. Remaining manual steps:
 8. Windows teammates: add to .gitattributes so Git Bash never sees CRLF scripts:
      tools/agents/** text eol=lf
      hive.conf text eol=lf
-9. Check: HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh   (prints AT·day or AT·night)
+9. Check: HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh   (prints AT·on pace or AT·ahead)
           bash tools/agents/hive.sh status                           (the whole hive)
           bash tools/agents/tests/all.sh                             (offline tests)
 MSG

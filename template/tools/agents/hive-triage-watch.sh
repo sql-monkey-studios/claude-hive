@@ -6,9 +6,9 @@
 #   FEATURES? PR <n>   (triagemaster only, needs FEATURE_DOC + FEATURE_PATHS) PR touches those paths without FEATURE_DOC (once per PR)
 #   PEER_BEACON <h>    a peer account's USAGE beacon (private channel, msg-inbox.log) became fresh (once)
 #   DEV_IDLE <account> <minutes>  (triagemaster only) a peer with live heartbeats has ready work (ready-for-agent ticket without a
-#                      PR, or a review-blocked PR with no fix since) and its USAGE claude_at is 45+ min old; by day, at night only p1;
+#                      PR, or a review-blocked PR with no fix since) and its USAGE claude_at is 45+ min old; in its quiet hours only p1;
 #                      never for an account at its 5h/weekly stop; once per 2 h, plus one wake at 120 min (docs/agents/hive.md rule 21)
-#   IDLE_SLOTS <n>/<target>  hourly: fewer active work packages than hive_worker_target (day DAY_AGENTS, night NIGHT_AGENTS, 1 past
+#   IDLE_SLOTS <n>/<target>  hourly: fewer active work packages than hive_worker_target (WORKER_TARGET on pace, 1 ahead of pace or past
 #                      FIVE_H_SLOW_USED, 0 past FIVE_H_STOP_USED or the weekly stop). Ticket-maker off: only if a ready ticket is startable
 #   PEER_QUEUE_LOW <n> <peer>  (triagemaster only, ticket-maker on) hourly: a peer has fewer than PEER_QUEUE_MIN ready dev tickets
 #   <hook line>        the first non-empty stdout line of any WATCH_HOOKS command (run every poll, zero tokens)
@@ -50,18 +50,18 @@ hive_dev_throttled() {
   return 1
 }
 # hive_dev_waiting <handle> <issues> <pr_tickets> <cr_busy>: 0 when work waits on the handle (hive.md rule 21): a ready-for-agent
-# ticket with no open PR, or a review-blocked PR of theirs with no commit pushed since the block. At night only p1.
+# ticket with no open PR, or a review-blocked PR of theirs with no commit pushed since the block. In the handle's quiet hours only p1.
 hive_dev_waiting() {
-  local h=$1 night=0 n cr p
-  [ "$(hive_daynight)" = night ] && night=1
-  for n in $(echo "$2" | jq -r --arg h "$h" --argjson ni "$night" '.[] | select(.pull_request==null) | select(any(.assignees[]; .login==$h)) | select(any(.labels[]; .name=="ready-for-agent")) | select($ni==0 or any(.labels[]; .name=="p1")) | "\(.number)|\(any(.labels[]; .name=="conflict-risk"))"'); do
+  local h=$1 quiet=0 n cr p
+  hive_quiet "$h" && quiet=1
+  for n in $(echo "$2" | jq -r --arg h "$h" --argjson ni "$quiet" '.[] | select(.pull_request==null) | select(any(.assignees[]; .login==$h)) | select(any(.labels[]; .name=="ready-for-agent")) | select($ni==0 or any(.labels[]; .name=="p1")) | "\(.number)|\(any(.labels[]; .name=="conflict-risk"))"'); do
     cr=${n#*|}; n=${n%%|*}
     case " ${META_TICKETS:-} " in *" $n "*) continue;; esac
     case " $3 " in *" $n "*) continue;; esac
     [ "$cr" = true ] && [ "$4" = 1 ] && continue
     return 0
   done
-  for p in $(gh pr list --repo "$REPO" --state open -L 100 --author "$h" --label review-blocked --json number,labels 2>/dev/null | jq -r --argjson ni "$night" '.[] | select($ni==0 or any(.labels[]; .name=="p1")) | .number'); do
+  for p in $(gh pr list --repo "$REPO" --state open -L 100 --author "$h" --label review-blocked --json number,labels 2>/dev/null | jq -r --argjson ni "$quiet" '.[] | select($ni==0 or any(.labels[]; .name=="p1")) | .number'); do
     gh api --paginate "repos/$REPO/issues/$p/timeline?per_page=100" 2>/dev/null | jq -s -e 'add // [] | (map(select(.event=="labeled" and .label.name=="review-blocked")) | last | .created_at) as $b | $b != null and ([.[] | select((.event=="committed" or .event=="head_ref_force_pushed") and ((.created_at // .committer.date // .author.date // "") > $b))] | length == 0)' >/dev/null 2>&1 && return 0
   done
   return 1
