@@ -58,6 +58,14 @@ store.onDecision((d) => {
   const sent = relay?.send({ project: d.project, to: "tm", text: note.ask }, msg, d.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: d.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
+store.onOwnerAnswer((a) => {
+  const projectName = config.projects.find((p) => p.id === a.project)?.name ?? a.project;
+  const chat = `🧭 **${a.login} decided** on ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}`;
+  const msg = voice.post({ author: a.login, text: chat, tab: a.project, status: "done", replyTo: null, host: null, redacted: false });
+  const ask = `Owner decision #${a.issue} answered in the hub. ${a.label}: ${a.answer}. Apply it and move the item from Open to Decided on #${a.issue}.`;
+  const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
+  if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
+});
 const app = createApp({ config, env, store, voice, controls });
 
 const web = "dist/web";

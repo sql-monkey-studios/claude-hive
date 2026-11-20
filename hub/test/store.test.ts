@@ -176,3 +176,46 @@ describe("HubStore", () => {
   });
 });
 
+
+describe("owner decisions", () => {
+  const conf = 'REPO="o/a"\nDECISIONS_ISSUE=1   # decisions\nOWNER="tk"\n';
+  const body = "## Open\n- [ ] **#154 H1** Server default port 24600?\n- [ ] **Hold Q** pick one\n## Decided\n";
+  function make(issueBody: { v: string }, writes: string[]) {
+    const gh = {
+      ...fakeGitHub,
+      file: async (_r: string, path: string) => (path === "hive.conf" ? { text: conf, sha: "c" } : { text: "# Roadmap", sha: "1" }),
+      issue: async (_r: string, n: number) => (n === 1 ? { number: 1, title: "Owner decisions", html_url: "u1", body: issueBody.v, labels: [], assignees: [], user: null, state: "open" } : null),
+      comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
+    } as unknown as GitHub;
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db: new HubDb(":memory:"), github: gh, topics: {} });
+    stores.push(store);
+    return store;
+  }
+
+  it("lists the open items; only the owner answers, on the issue; the answer hides once the item leaves Open", async () => {
+    const b = { v: body };
+    const writes: string[] = [];
+    const store = make(b, writes);
+    const seen: string[] = [];
+    store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.label} ${a.answer}`));
+    await store.refreshGitHub("a", true);
+    const dec = store.state("a")!.decisions!;
+    expect(dec).toMatchObject({ issue: 1, url: "u1", owner: "tk" });
+    expect(dec.items.map((i) => [i.label, i.answered])).toEqual([["#154 H1", null], ["Hold Q", null]]);
+
+    await expect(store.answerDecision("sam", "a", "#154 H1", "yes")).rejects.toMatchObject({ status: 403 });
+    await expect(store.answerDecision("tk", "a", "gone", "yes")).rejects.toMatchObject({ status: 404 });
+    await store.answerDecision("TK", "a", "#154 H1", "Yes, 24600. SSN 123-45-6789");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/^comment o\/a#1 \*\*#154 H1\*\*: Yes, 24600\./);
+    expect(writes[0]).not.toContain("123-45-6789");
+    expect(writes[0]).toMatch(/answered in the hive hub by @TK$/);
+    expect(seen).toHaveLength(1);
+    expect(store.state("a")!.decisions!.items[0].answered).toMatchObject({ by: "TK" });
+
+    // the triagemaster moves it to Decided: the hub forgets its answer
+    b.v = "## Open\n- [ ] **Hold Q** pick one\n## Decided\n- [x] **#154 H1** 24600\n";
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions!.items.map((i) => [i.label, i.answered])).toEqual([["Hold Q", null]]);
+  });
+});

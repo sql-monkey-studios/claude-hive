@@ -1,7 +1,7 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM, else SUCCESSION_RANK 1 (hive-succession.sh, hive_rank1).
-import type { AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control } from "../shared/types.js";
+import type { AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { linkedIssues, parseTm, parseUsage } from "./parse.js";
 
@@ -28,6 +28,7 @@ export interface StateInput {
   /** plain tickets the epics depend on */
   gates?: Gate[];
   controls?: Control[];
+  decisions?: OwnerDecisions | null;
   /** channel messages from the last 24 h, oldest first */
   recent: ChannelMessage[];
   /** the newest message per sender and type, any age */
@@ -270,7 +271,40 @@ export function deriveState(s: StateInput): ProjectState {
     suggestions: suggestions(s.issues),
     gates: s.gates ?? [],
     controls: s.controls ?? [],
+    decisions: s.decisions ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,
   };
+}
+
+/** OWNER and DECISIONS_ISSUE from a hive.conf (KEY=value, optional quotes, # comments) */
+export function parseHiveConf(text: string): { owner: string | null; decisionsIssue: number | null } {
+  const get = (k: string) => {
+    const m = new RegExp(`^\\s*(?:export\\s+)?${k}=(?:"([^"]*)"|'([^']*)'|([^\\s#]*))`, "m").exec(text);
+    const v = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+    return v || null;
+  };
+  const n = Number(get("DECISIONS_ISSUE"));
+  return { owner: get("OWNER"), decisionsIssue: Number.isInteger(n) && n > 0 ? n : null };
+}
+
+/** the unchecked "- [ ]" items under the decisions issue's "## Open" heading, up to the next heading */
+export function openDecisions(body: string): Omit<OwnerDecision, "answered">[] {
+  const out: Omit<OwnerDecision, "answered">[] = [];
+  let open = false;
+  for (const line of body.split(/\r?\n/)) {
+    const h = /^#{1,6}\s+(.*)$/.exec(line);
+    if (h) {
+      open = /^open\b/i.test(h[1].trim());
+      continue;
+    }
+    const m = open && /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const item = m[1].trim();
+    const b = /^\*\*(.+?)\*\*\s*:?\s*(.*)$/.exec(item);
+    const label = (b ? b[1] : item.split(/\s+/).slice(0, 8).join(" ")).replace(/:$/, "").trim();
+    const text = b ? b[2].replace(/^:\s*/, "") : item;
+    if (label && !out.some((o) => o.key === label)) out.push({ key: label, label, text });
+  }
+  return out;
 }

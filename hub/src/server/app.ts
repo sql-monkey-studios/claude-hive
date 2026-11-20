@@ -16,9 +16,9 @@ import {
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 
-const statusOf = (e: unknown): 400 | 404 | 409 | 502 => {
+const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
-  return st === 400 || st === 404 || st === 409 ? st : 502;
+  return st === 400 || st === 403 || st === 404 || st === 409 ? st : 502;
 };
 
 export interface StoreView {
@@ -31,6 +31,8 @@ export interface StoreView {
   setStack(login: string, repos: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
+  /** the owner answers an open item on the project's decisions issue */
+  answerDecision(login: string, id: string, key: string, answer: string): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
 }
@@ -211,6 +213,18 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const reason = typeof body?.reason === "string" && body.reason.trim() ? body.reason : null;
     try {
       await store.decide(c.get("login"), c.req.param("id"), n, verdict, reason);
+      return c.body(null, 204);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** the owner's answer to an open decision: {key, answer}; anyone else gets 403 */
+  app.post("/api/projects/:id/decisions", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { key?: unknown; answer?: unknown } | null;
+    if (typeof body?.key !== "string" || typeof body.answer !== "string" || !body.answer.trim()) return c.json({ error: "key and answer are required" }, 400);
+    try {
+      await store.answerDecision(c.get("login"), c.req.param("id"), body.key, body.answer);
       return c.body(null, 204);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

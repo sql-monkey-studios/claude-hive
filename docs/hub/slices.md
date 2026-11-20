@@ -46,7 +46,9 @@ from the app changes `$HIVE_STATE/ticketmaker` on the right machine and the stre
 ## 5. The remaining panels
 
 PRs (review-passed, review-blocked, awaiting merge); digest decisions answered inline and written back to the decisions
-issue; incoming Discord reports; history; the Roadmap panel per game; the Studio tab backed by the `studio` repo. Plus the
+issue (an Owner decisions panel lists the open items of hive.conf's DECISIONS_ISSUE; only OWNER answers, as a comment on
+that issue, and the triagemaster is asked to apply it and move the item to Decided; everyone else gets Discuss); incoming
+Discord reports; history; the Roadmap panel per game; the Studio tab backed by the `studio` repo. Plus the
 sensitive-identifier scrubber on everything the hub stores.
 
 ## 6. Phone polish and push

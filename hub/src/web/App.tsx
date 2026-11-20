@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountState, ChannelMessage, Control, ControlAction, Me, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
+import type { Epic, AccountState, ChannelMessage, Control, ControlAction, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -88,7 +88,7 @@ export function App() {
         </div>
       </header>
       <div className="body">
-        <div className="content">{active === STUDIO_TAB ? <Studio /> : active && <Project id={active} />}</div>
+        <div className="content">{active === STUDIO_TAB ? <Studio /> : active && <Project id={active} login={me.login} />}</div>
         <Chat me={me} tab={active} projects={projects} />
       </div>
     </div>
@@ -108,7 +108,7 @@ function Login() {
   );
 }
 
-function Project({ id }: { id: string }) {
+function Project({ id, login }: { id: string; login: string }) {
   const { state, connected } = useProjectState(id);
   const now = useNow();
   if (!state) return <div className="center muted">Loading…</div>;
@@ -140,6 +140,17 @@ function Project({ id }: { id: string }) {
           ))}
         </div>
       </section>
+      {state.decisions && (
+        <section className="panel decisions">
+          <h2>
+            Owner decisions <span className="count">{state.decisions.items.filter((d) => !d.answered).length}</span>{" "}
+            <a className="muted small" href={state.decisions.url} target="_blank" rel="noreferrer">
+              #{state.decisions.issue}
+            </a>
+          </h2>
+          <Decisions project={state.id} projectName={state.name} d={state.decisions} login={login} />
+        </section>
+      )}
       <section className="panel map">
         <h2>Roadmap</h2>
         <EpicTree epics={state.epics} gates={state.gates} repo={state.repo} scope={state.id} />
@@ -449,6 +460,98 @@ function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
 /** prefill the hive chat (opens and expands it) */
 export function compose(text: string) {
   window.dispatchEvent(new CustomEvent("hub:compose", { detail: text }));
+}
+
+const DEC_SHOWN = 4;
+
+function Decisions({ project, projectName, d, login }: { project: string; projectName: string; d: OwnerDecisions; login: string }) {
+  const isOwner = !!d.owner && d.owner.toLowerCase() === login.toLowerCase();
+  const [all, setAll] = useState(false);
+  if (d.items.length === 0) return <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>;
+  return (
+    <>
+      {!isOwner && <p className="muted small dec-note">{d.owner ?? "The owner"} has the final say on these. Discuss one to weigh in.</p>}
+      <ul className="list dec-list">
+        {(all ? d.items : d.items.slice(0, DEC_SHOWN)).map((item) => (
+          <DecisionCard key={item.key} project={project} projectName={projectName} item={item} isOwner={isOwner} />
+        ))}
+      </ul>
+      {d.items.length > DEC_SHOWN && (
+        <button className="link dec-more" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${d.items.length}`}
+        </button>
+      )}
+    </>
+  );
+}
+
+function DecisionCard({ project, projectName, item, isOwner }: { project: string; projectName: string; item: OwnerDecision; isOwner: boolean }) {
+  const [answer, setAnswer] = useState("");
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions`, { key: item.key, answer: answer.trim() });
+      setAnswer("");
+      setOpen(false);
+    } catch (e) {
+      if (e instanceof LoginRequired) location.reload();
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li className={item.answered ? "dec answered" : "dec"}>
+      <div className="dec-q">
+        <b>{item.label}</b> <Markdown text={item.text} />
+      </div>
+      {item.answered ? (
+        <p className="small dec-done">
+          ✓ {item.answered.by} answered: <i>{item.answered.answer}</i>. <span className="muted">The triagemaster applies it and files it under Decided.</span>
+        </p>
+      ) : (
+        <form
+          className="dec-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (answer.trim()) void send();
+          }}
+        >
+          {isOwner && !open && (
+            <button type="button" className="btn approve" onClick={() => setOpen(true)}>
+              Decide
+            </button>
+          )}
+          {isOwner && open && (
+            <>
+              <input
+                autoFocus
+                value={answer}
+                maxLength={1000}
+                onChange={(e) => setAnswer(e.target.value)}
+                placeholder="Your call"
+                aria-label={`Answer for ${item.label}`}
+              />
+              <button type="submit" className="btn approve" disabled={busy || !answer.trim()}>
+                {busy ? "Sending…" : "Send"}
+              </button>
+              <button type="button" className="btn ghost" onClick={() => setOpen(false)} disabled={busy}>
+                Cancel
+              </button>
+            </>
+          )}
+          <button type="button" className="btn ghost" onClick={() => compose(`About ${projectName} decision ${item.label}: `)}>
+            Discuss
+          </button>
+        </form>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </li>
+  );
 }
 
 function Suggestions({ id, items }: { id: string; items: Suggestion[] }) {
