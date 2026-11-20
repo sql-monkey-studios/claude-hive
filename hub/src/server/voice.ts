@@ -1,0 +1,336 @@
+// The voice: members' machines connect out to /voice/ws and answer the shared chat (docs/hub/voice-protocol.md).
+// Exactly one connected host is active (lowest weekly %); the rest are standbys. Asks go one at a time to the active host.
+import { EventEmitter } from "node:events";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer } from "ws";
+import type { AskContext, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
+import type { ChatLog } from "./chat.js";
+import { scrub } from "./scrub.js";
+
+export const VOICE_PATH = "/voice/ws";
+/** the role moves on a re-rank only when the active host is this many weekly points worse than the best standby */
+export const HYSTERESIS = 10;
+
+export interface VoiceOptions {
+  chat: ChatLog;
+  /** HUB_VOICE_TOKEN; null disables the voice (every host is refused, status stays asleep) */
+  token: string | null;
+  /** weekly % per handle (lowercased) from the latest USAGE beacons */
+  weekly: () => Map<string, number | null>;
+  /** the context sent with an ask, built when the ask goes out */
+  context: (tab: string, replyId: string) => AskContext;
+  /** epoch ms */
+  now?: () => number;
+  /** liveness check: a host that answers nothing (pong or frame) for one interval is dropped */
+  pingMs?: number;
+  rerankMs?: number;
+  /** a connection that sends no hello in this time is closed */
+  helloMs?: number;
+  log?: (line: string) => void;
+}
+
+interface Host {
+  ws: WebSocket;
+  handle: string | null;
+  alive: boolean;
+  /** reply id in flight */
+  current: string | null;
+  /** unscrubbed text streamed so far, and the scrubbed prefix already relayed */
+  raw: string;
+  sent: string;
+  helloTimer: NodeJS.Timeout | null;
+}
+
+export interface VoiceEvents {
+  message: [ChatMessage];
+  delta: [{ id: string; text: string }];
+  voice: [VoiceStatus];
+}
+
+const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const digest = (s: string) => createHash("sha256").update(s).digest();
+
+/** digits, spaces and dashes at the end of a stream may be the start of a number the scrubber can't judge yet */
+const UNSETTLED_TAIL = /[\d\s-]*$/;
+
+export class VoiceHub extends EventEmitter<VoiceEvents> {
+  private hosts = new Set<Host>();
+  private active: Host | null = null;
+  private wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+  private timers: NodeJS.Timeout[] = [];
+  private lastStatus = "";
+  private now: () => number;
+
+  constructor(private opts: VoiceOptions) {
+    super();
+    this.setMaxListeners(0);
+    this.now = opts.now ?? Date.now;
+    // a hub restart drops every host: replies it left mid-answer go back to the queue
+    opts.chat.requeueAnswering();
+    this.lastStatus = JSON.stringify(this.status());
+  }
+
+  get enabled(): boolean {
+    return !!this.opts.token;
+  }
+
+  // ---- browser side ----
+
+  status(): VoiceStatus {
+    return {
+      state: this.active ? "awake" : "asleep",
+      host: this.active?.handle ?? null,
+      standby: [...this.hosts]
+        .filter((h) => h.handle && h !== this.active)
+        .map((h) => h.handle!)
+        .sort(),
+      queued: this.opts.chat.queued().length,
+    };
+  }
+
+  chatState(n = 200): ChatState {
+    return { messages: this.opts.chat.recent(n), voice: this.status() };
+  }
+
+  /** store a member's message (scrubbed) and its hive reply, queued or sent to the active host */
+  submit(author: string, text: string, tab: string): { message: ChatMessage; reply: ChatMessage } {
+    const time = Math.floor(this.now() / 1000);
+    const s = scrub(text.trim());
+    const message: ChatMessage = { id: this.newId(), time, author, text: s.text, tab, status: "done", replyTo: null, host: null, redacted: s.redacted };
+    const queued: ChatMessage = { id: this.newId(), time, author: "hive", text: "", tab, status: "queued", replyTo: message.id, host: null, redacted: false };
+    this.opts.chat.add(message);
+    this.opts.chat.add(queued);
+    this.emit("message", message);
+    this.emit("message", queued);
+    this.pump();
+    this.emitStatus();
+    return { message, reply: this.opts.chat.get(queued.id) ?? queued };
+  }
+
+  // ---- host side ----
+
+  /** take websocket upgrades on /voice/ws from the hub's http server, and start the ping and re-rank timers */
+  attach(server: Pick<Server, "on">): void {
+    server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => this.upgrade(req, socket, head));
+    this.timers.push(setInterval(() => this.ping(), this.opts.pingMs ?? 30_000));
+    this.timers.push(setInterval(() => this.rerank(), this.opts.rerankMs ?? 5 * 60_000));
+  }
+
+  stop(): void {
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+    for (const h of [...this.hosts]) {
+      this.drop(h);
+      h.ws.terminate();
+    }
+    this.wss.close();
+  }
+
+  private authorized(header: string | undefined): boolean {
+    const token = this.opts.token;
+    if (!token || !header) return false;
+    const m = /^Bearer (.+)$/.exec(header.trim());
+    // compare fixed-length digests so neither the length nor the content leaks through timing
+    return !!m && timingSafeEqual(digest(m[1]), digest(token));
+  }
+
+  private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    const path = new URL(req.url ?? "/", "http://hub").pathname;
+    const refuse = (code: number, reason: string) => {
+      socket.end(`HTTP/1.1 ${code} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      socket.destroy();
+    };
+    if (path !== VOICE_PATH) return refuse(404, "Not Found");
+    if (!this.authorized(req.headers.authorization)) return refuse(401, "Unauthorized");
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws));
+  }
+
+  /** a host socket that already passed auth (exposed for tests) */
+  connect(ws: WebSocket): void {
+    const host: Host = { ws, handle: null, alive: true, current: null, raw: "", sent: "", helloTimer: null };
+    this.hosts.add(host);
+    host.helloTimer = setTimeout(() => {
+      if (!host.handle) ws.close(1008, "hello first");
+    }, this.opts.helloMs ?? 10_000);
+    ws.on("message", (data, isBinary) => {
+      host.alive = true;
+      if (isBinary) return;
+      let msg: HostToHub;
+      try {
+        msg = JSON.parse(data.toString()) as HostToHub;
+      } catch {
+        return;
+      }
+      this.frame(host, msg);
+    });
+    ws.on("pong", () => {
+      host.alive = true;
+    });
+    ws.on("close", () => this.drop(host));
+    ws.on("error", () => this.drop(host));
+  }
+
+  private frame(host: Host, msg: HostToHub) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "hello") return this.hello(host, msg.handle);
+    if (!host.handle || typeof msg.id !== "string" || msg.id !== host.current) return;
+    if (msg.type === "delta" && typeof msg.text === "string") this.delta(host, msg.text);
+    else if (msg.type === "done" && typeof msg.text === "string") this.finish(host, "done", msg.text || host.raw);
+    else if (msg.type === "error") this.finish(host, "error", String(msg.error ?? "error"));
+  }
+
+  private hello(host: Host, handle: unknown) {
+    if (host.handle) return;
+    if (typeof handle !== "string" || !HANDLE.test(handle)) {
+      host.ws.close(1008, "bad hello");
+      return;
+    }
+    // a reconnect from the same member replaces the old connection
+    for (const old of [...this.hosts])
+      if (old !== host && old.handle?.toLowerCase() === handle.toLowerCase()) {
+        this.drop(old);
+        old.ws.terminate();
+      }
+    if (host.helloTimer) clearTimeout(host.helloTimer);
+    host.handle = handle;
+    this.opts.log?.(`voice: ${handle} connected`);
+    if (this.active) this.send(host, { type: "role", active: false });
+    else this.elect();
+    this.emitStatus();
+  }
+
+  private weeklyOf(h: Host): number | null {
+    return this.opts.weekly().get(h.handle!.toLowerCase()) ?? null;
+  }
+
+  /** best first: lowest weekly %, unknown last, then handle */
+  private ranked(hosts: Host[]): Host[] {
+    const w = this.opts.weekly();
+    const pct = (h: Host) => w.get(h.handle!.toLowerCase()) ?? Infinity;
+    return hosts.filter((h) => h.handle).sort((a, b) => pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
+  }
+
+  private elect() {
+    if (this.active) return;
+    const best = this.ranked([...this.hosts])[0];
+    if (!best) return;
+    this.active = best;
+    this.opts.log?.(`voice: ${best.handle} is active`);
+    this.send(best, { type: "role", active: true });
+    this.pump();
+  }
+
+  /** every few minutes: move the role to a standby whose weekly % is HYSTERESIS points better, never mid-answer */
+  rerank(): void {
+    const cur = this.active;
+    if (!cur || cur.current) return;
+    const best = this.ranked([...this.hosts].filter((h) => h !== cur))[0];
+    if (!best) return;
+    const wa = this.weeklyOf(cur);
+    const wb = this.weeklyOf(best);
+    if (wb === null || (wa !== null && wa - wb < HYSTERESIS)) return;
+    this.send(cur, { type: "role", active: false });
+    this.active = best;
+    this.opts.log?.(`voice: ${best.handle} is active (re-rank)`);
+    this.send(best, { type: "role", active: true });
+    this.pump();
+    this.emitStatus();
+  }
+
+  /** liveness: drop any host that sent nothing and answered no ping since the last check */
+  ping(): void {
+    for (const h of [...this.hosts]) {
+      if (!h.alive) {
+        this.drop(h);
+        h.ws.terminate();
+        continue;
+      }
+      h.alive = false;
+      if (h.ws.readyState === WebSocket.OPEN) h.ws.ping();
+    }
+  }
+
+  private drop(host: Host) {
+    if (!this.hosts.delete(host)) return;
+    if (host.helloTimer) clearTimeout(host.helloTimer);
+    if (host.handle) this.opts.log?.(`voice: ${host.handle} disconnected`);
+    if (host.current) {
+      // back to the queue with the partial text cleared; the next active host is asked again
+      const m = this.opts.chat.update(host.current, { status: "queued", text: "", host: null, redacted: false });
+      host.current = null;
+      if (m) this.emit("message", m);
+    }
+    if (this.active === host) {
+      this.active = null;
+      this.elect();
+    }
+    this.emitStatus();
+  }
+
+  /** send the oldest queued ask to the active host, if it is free */
+  private pump() {
+    const host = this.active;
+    while (host && !host.current) {
+      const next = this.opts.chat.queued()[0];
+      if (!next) return;
+      const question = next.replyTo ? this.opts.chat.get(next.replyTo) : null;
+      let context: AskContext;
+      try {
+        if (!question) throw new Error("the question is missing");
+        context = this.opts.context(next.tab, next.id);
+      } catch (e) {
+        const m = this.opts.chat.update(next.id, { status: "error", text: e instanceof Error ? e.message : String(e) });
+        if (m) this.emit("message", m);
+        continue;
+      }
+      const m = this.opts.chat.update(next.id, { status: "answering", text: "", host: host.handle, redacted: false })!;
+      host.current = next.id;
+      host.raw = "";
+      host.sent = "";
+      this.emit("message", m);
+      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context });
+      this.emitStatus();
+    }
+  }
+
+  private delta(host: Host, text: string) {
+    host.raw += text;
+    // relay only what the scrubber can judge: hold back a trailing run that may still grow into a number
+    const settled = scrub(host.raw.replace(UNSETTLED_TAIL, "")).text;
+    if (!settled.startsWith(host.sent) || settled.length === host.sent.length) return;
+    const piece = settled.slice(host.sent.length);
+    host.sent = settled;
+    this.opts.chat.update(host.current!, { text: settled });
+    this.emit("delta", { id: host.current!, text: piece });
+  }
+
+  private finish(host: Host, status: "done" | "error", text: string) {
+    const id = host.current!;
+    const s = scrub(text);
+    host.current = null;
+    host.raw = "";
+    host.sent = "";
+    const m = this.opts.chat.update(id, { status, text: s.text, redacted: s.redacted });
+    if (m) this.emit("message", m);
+    this.pump();
+    this.emitStatus();
+  }
+
+  private send(host: Host, msg: HubToHost) {
+    if (host.ws.readyState === WebSocket.OPEN) host.ws.send(JSON.stringify(msg));
+  }
+
+  private emitStatus() {
+    const s = this.status();
+    const j = JSON.stringify(s);
+    if (j === this.lastStatus) return;
+    this.lastStatus = j;
+    this.emit("voice", s);
+  }
+
+  private newId(): string {
+    return `${this.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+  }
+}

@@ -15,13 +15,15 @@
   "dependencies": {
     "@hono/node-server": "1.13.7",
     "better-sqlite3": "11.7.0",
-    "hono": "4.6.14"
+    "hono": "4.6.14",
+    "ws": "8.18.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "7.6.12",
     "@types/node": "20.17.10",
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
+    "@types/ws": "8.5.13",
     "@vitejs/plugin-react": "4.3.4",
     "concurrently": "9.1.0",
     "react": "18.3.1",

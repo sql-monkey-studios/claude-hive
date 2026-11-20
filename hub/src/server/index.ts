@@ -1,19 +1,29 @@
 // Entry point: load config and secrets, start the store, serve the API and the built web app.
 import { serve } from "@hono/node-server";
+import type { Server } from "node:http";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { existsSync, readFileSync } from "node:fs";
 import { createApp } from "./app.js";
 import { loadConfig, loadEnv } from "./config.js";
 import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
+import { askContext } from "./chat.js";
 import { HubStore } from "./store.js";
+import { VoiceHub } from "./voice.js";
 
 const config = loadConfig();
 const env = loadEnv();
 const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
 const store = new HubStore({ config, db, github: new GitHub(env.githubToken), topics });
-const app = createApp({ config, env, store });
+const voice = new VoiceHub({
+  chat: db.chat,
+  token: env.voiceToken,
+  weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
+  context: (tab, replyId) => askContext(config, store, db.chat, tab, replyId),
+  log: (line) => console.log(`hub: ${line}`),
+});
+const app = createApp({ config, env, store, voice });
 
 const web = "dist/web";
 if (existsSync(web)) {
@@ -25,9 +35,12 @@ if (existsSync(web)) {
 if (env.devUser) console.log(`hub: dev mode, logged in as ${env.devUser} without GitHub`);
 await store.start();
 const server = serve({ fetch: app.fetch, port: env.port }, () => console.log(`hub: listening on :${env.port}`));
+voice.attach(server as Server);
+if (!voice.enabled) console.log("hub: HUB_VOICE_TOKEN is not set, the voice is off");
 
 const shutdown = () => {
   store.stop();
+  voice.stop();
   server.close();
   db.close();
   process.exit(0);

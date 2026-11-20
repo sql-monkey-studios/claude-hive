@@ -1,12 +1,12 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { ChannelMessage, ProjectState, SourceStatus, StudioState } from "../shared/types.js";
+import type { ChannelMessage, ProjectState, SourceStatus, StudioState, Usage } from "../shared/types.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { parseActive, parseStack, renderStack, setConfLines } from "./parse.js";
+import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
 import { deriveState } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
@@ -148,6 +148,21 @@ export class HubStore {
       latest: this.deps.db.latestPerSenderType(id),
       sources: { github: d.github, channel: d.channel },
     });
+  }
+
+  /** per handle (lowercased), the newest USAGE beacon across all projects */
+  latestUsage(): Map<string, Usage> {
+    const best = new Map<string, { at: number; usage: Usage }>();
+    for (const id of this.data.keys())
+      for (const m of this.deps.db.latestPerSenderType(id)) {
+        if (m.type !== "USAGE") continue;
+        const usage = parseUsage(m.text);
+        const at = usage.at ?? m.time;
+        const key = m.from.toLowerCase();
+        const had = best.get(key);
+        if (!had || at > had.at) best.set(key, { at, usage });
+      }
+    return new Map([...best].map(([k, v]) => [k, v.usage]));
   }
 
   onChange(id: string, fn: () => void): () => void {

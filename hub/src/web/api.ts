@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import type { ProjectState, StudioState } from "../shared/types";
+import { useEffect, useReducer, useState } from "react";
+import type { ChatMessage, ChatState, ProjectState, StudioState } from "../shared/types";
+import { type ChatEvent, chatReducer } from "./chat-logic";
 
 export class LoginRequired extends Error {}
 
@@ -48,6 +49,54 @@ export async function putJson<T>(path: string, body: unknown): Promise<T> {
   if (res.status === 401) throw new LoginRequired();
   if (!res.ok) throw new Error((j as { error?: string }).error ?? `${res.status}`);
   return j as T;
+}
+
+/** POST JSON; resolves to the response body, throws with the server's error text */
+export async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new LoginRequired();
+  if (!res.ok) throw new Error((j as { error?: string }).error ?? `${res.status}`);
+  return j as T;
+}
+
+/**
+ * the shared hive conversation, live from /api/chat/events.
+ * `connected` is false until the first `chat` snapshot and whenever the stream drops (EventSource reconnects on its own).
+ */
+export function useChat(): { state: ChatState | null; connected: boolean; dispatch: (e: ChatEvent) => void } {
+  const [state, dispatch] = useReducer(chatReducer, null);
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    const es = new EventSource("/api/chat/events");
+    const on = <T,>(name: string, f: (data: T) => ChatEvent) =>
+      es.addEventListener(name, (e) => {
+        try {
+          dispatch(f(JSON.parse((e as MessageEvent).data) as T));
+        } catch {
+          /* a malformed frame is dropped; the next snapshot heals it */
+        }
+      });
+    on<ChatState>("chat", (s) => {
+      setConnected(true);
+      return { type: "chat", state: s };
+    });
+    on<ChatMessage>("message", (message) => ({ type: "message", message }));
+    on<{ id: string; text: string }>("delta", (d) => ({ type: "delta", id: d.id, text: d.text }));
+    on<ChatState["voice"]>("voice", (voice) => ({ type: "voice", voice }));
+    es.onerror = () => setConnected(false);
+    return () => es.close();
+  }, []);
+  return { state, connected, dispatch };
+}
+
+export function sendChat(text: string, tab: string) {
+  return postJson<{ message: ChatMessage; reply: ChatMessage }>("/api/chat", { text, tab });
 }
 
 /** current time in epoch seconds, ticking so "3m ago" labels stay true */
