@@ -15,7 +15,16 @@ const store: StoreView = {
   state: (id) => (id === "pf" ? state : null),
   onChange: () => () => {},
   allowedHandles: () => new Set(["tk", "sam"]),
+  studioState: () => ({ repo: "o/studio", rosterFrom: "studio", accounts: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } }),
+  setActive: async (login, handle, on) => {
+    if (handle === "nobody") throw Object.assign(new Error("nobody is not in the roster"), { status: 400 });
+    calls.push(`${login} ${handle} ${on}`);
+  },
+  setStack: async (login, repos) => {
+    calls.push(`${login} ${repos.join(",")}`);
+  },
 };
+const calls: string[] = [];
 
 describe("sessions", () => {
   it("round-trips and rejects tampering and expiry", () => {
@@ -59,5 +68,17 @@ describe("app", () => {
     expect(ok.headers.get("set-cookie")).toMatch(/hub_session=Sam\./);
     const no = await app.request("/auth/callback?code=bad&state=x", { headers: { Cookie: "hub_oauth_state=x" } });
     expect(no.status).toBe(403);
+  });
+
+  it("switches accounts and reorders the stack as the logged-in member", async () => {
+    const put = (path: string, body: unknown) =>
+      app.request(path, { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    expect((await put("/api/studio/accounts/tk", { active: false })).status).toBe(200);
+    expect((await put("/api/studio/stack", { repos: ["o/b", "o/a"] })).status).toBe(200);
+    expect(calls).toEqual(["sam tk false", "sam o/b,o/a"]);
+    expect((await put("/api/studio/accounts/tk", { active: "no" })).status).toBe(400);
+    expect((await put("/api/studio/stack", { repos: [1] })).status).toBe(400);
+    expect((await put("/api/studio/accounts/nobody", { active: true })).status).toBe(400);
+    expect((await app.request("/api/studio/stack", { method: "PUT", body: "{}" })).status).toBe(401);
   });
 });

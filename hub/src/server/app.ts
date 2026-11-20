@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { Me, ProjectState, ProjectSummary } from "../shared/types.js";
+import type { Me, ProjectState, ProjectSummary, StudioState } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -15,12 +15,23 @@ import {
 } from "./auth.js";
 import type { HubConfig, HubEnv } from "./config.js";
 
+const statusOf = (e: unknown): 400 | 409 | 502 => {
+  const st = (e as { status?: unknown })?.status;
+  return st === 400 || st === 409 ? st : 502;
+};
+
 export interface StoreView {
   projects(): ProjectSummary[];
   state(id: string): ProjectState | null;
   onChange(id: string, fn: () => void): () => void;
   allowedHandles(): Set<string>;
+  studioState(): StudioState;
+  setActive(login: string, handle: string, on: boolean): Promise<void>;
+  setStack(login: string, repos: string[]): Promise<void>;
 }
+
+/** change-event id for studio state (same as store.STUDIO) */
+const STUDIO = "_studio";
 
 export interface AppDeps {
   config: HubConfig;
@@ -65,7 +76,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.text("GitHub login failed. Go back and try again.", 502);
     }
     if (!store.allowedHandles().has(login.toLowerCase()))
-      return c.text(`${login} is not in this hive's roster (tools/agents/accounts/${login}.conf in any project).`, 403);
+      return c.text(`${login} is not in this hive's roster (no account conf for ${login} in the studio roster).`, 403);
     setCookie(c, SESSION_COOKIE, signSession(login, env.sessionSecret), {
       httpOnly: true,
       secure,
@@ -97,14 +108,13 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     return s ? c.json(s) : c.json({ error: "no such project" }, 404);
   });
 
-  app.get("/api/projects/:id/events", (c) => {
-    const id = c.req.param("id");
-    if (!store.state(id)) return c.json({ error: "no such project" }, 404);
-    return streamSSE(c, async (stream) => {
+  /** live state over server-sent events: one "state" event now and after every change (bursts coalesced) */
+  const live = (c: Context, id: string, read: () => unknown) =>
+    streamSSE(c, async (stream) => {
       let pending = false;
       const send = async () => {
         pending = false;
-        const s = store.state(id);
+        const s = read();
         if (s) await stream.writeSSE({ event: "state", data: JSON.stringify(s) });
       };
       // coalesce bursts (a backfill can add hundreds of messages) into one push
@@ -122,6 +132,37 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       }
       off();
     });
+
+  app.get("/api/projects/:id/events", (c) => {
+    const id = c.req.param("id");
+    if (!store.state(id)) return c.json({ error: "no such project" }, 404);
+    return live(c, id, () => store.state(id));
+  });
+
+  app.get("/api/studio", (c) => c.json(store.studioState()));
+  app.get("/api/studio/events", (c) => live(c, STUDIO, () => store.studioState()));
+
+  app.put("/api/studio/accounts/:handle", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { active?: unknown } | null;
+    if (typeof body?.active !== "boolean") return c.json({ error: "body must be {active: boolean}" }, 400);
+    try {
+      await store.setActive(c.get("login"), c.req.param("handle"), body.active);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  app.put("/api/studio/stack", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
+    const repos = body?.repos;
+    if (!Array.isArray(repos) || !repos.every((r) => typeof r === "string")) return c.json({ error: "body must be {repos: string[]}" }, 400);
+    try {
+      await store.setStack(c.get("login"), repos);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
   });
 
   return app;

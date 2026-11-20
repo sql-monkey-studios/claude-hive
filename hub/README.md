@@ -6,20 +6,25 @@ Slice 1 is a read-only dashboard per project: who's triagemaster, each account's
 
 ## Config
 
-`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names the env var that holds that project's private channel topic.
+`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names the env var that holds that project's private channel topic. `studio.repo` names the studio repo, which holds the studio hive's shared config:
+- `accounts/*.conf`: the one roster, shared by every project.
+- `hive/accounts-active.conf`: which accounts are switched in or out of the hive.
+- `hive/projects.conf`: the project priority stack.
+
+The Studio tab edits the last two by commit, and each change shows in every project's stream. Until the studio repo has accounts, the hub uses the combined rosters of the game repos.
 
 Secrets come from the environment only. Never commit them, and never log the topic.
 
 | Var | What |
 | --- | --- |
-| `GITHUB_TOKEN` | Reads issues, PRs and the account roster (`tools/agents/accounts/*.conf`) |
+| `GITHUB_TOKEN` | Reads issues, PRs and the rosters. Commits to the studio repo's `hive/` files, so it needs contents write on that repo |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app for login. Callback URL: `<HUB_BASE_URL>/auth/callback` |
 | `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
 | `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
-Only GitHub logins that have a conf in a project's roster can sign in.
+Only GitHub logins in the roster can sign in.
 
 ## Run locally
 

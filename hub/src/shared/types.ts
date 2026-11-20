@@ -35,6 +35,8 @@ export interface AccountState {
   /** epoch seconds of the last HELLO or USAGE, null when never heard */
   lastSeen: number | null;
   online: boolean;
+  /** switched into the studio hive (studio/hive/accounts-active.conf); null when there is no studio repo */
+  active: boolean | null;
   usage: Usage | null;
 }
 
@@ -84,4 +86,18 @@ export interface Me {
   login: string;
   hiveName: string;
   studioName: string;
+}
+
+/** the studio hive's shared config, from the studio repo */
+export interface StudioState {
+  /** owner/name of the studio repo, null when the hub config names none */
+  repo: string | null;
+  /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
+  rosterFrom: "studio" | "projects";
+  accounts: { handle: string; displayName: string; active: boolean }[];
+  /** project priority stack, top first */
+  stack: { repo: string; projectId: string | null; name: string }[];
+  /** hub actions (toggles, reorders), newest last */
+  activity: ChannelMessage[];
+  source: SourceStatus;
 }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import type { AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, Ticket } from "../shared/types";
-import { LoginRequired, ago, clock, getJson, resetLabel, useNow, useProjectState } from "./api";
+import type { AccountState, ChannelMessage, Me, ProjectState, ProjectSummary, StudioState, Ticket } from "../shared/types";
+import { LoginRequired, ago, clock, getJson, putJson, resetLabel, useNow, useProjectState, useStudioState } from "./api";
+
+const STUDIO_TAB = "studio";
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -15,7 +17,7 @@ export function App() {
         setMe(m);
         setProjects(p);
         document.title = `${m.hiveName} · ${m.studioName}`;
-        setActive((a) => (a && p.some((x) => x.id === a) ? a : (p[0]?.id ?? null)));
+        setActive((a) => (a && (a === STUDIO_TAB || p.some((x) => x.id === a)) ? a : (p[0]?.id ?? null)));
       })
       .catch((e) => (e instanceof LoginRequired ? setNeedLogin(true) : setError(String(e))));
   }, []);
@@ -44,6 +46,9 @@ export function App() {
               {p.name}
             </button>
           ))}
+          <button className={active === STUDIO_TAB ? "tab on" : "tab"} onClick={() => setActive(STUDIO_TAB)}>
+            Studio
+          </button>
         </nav>
         <div className="who">
           <img src={`https://github.com/${me.login}.png?size=64`} alt="" />
@@ -57,7 +62,7 @@ export function App() {
           </button>
         </div>
       </header>
-      {active && <Project id={active} />}
+      {active === STUDIO_TAB ? <Studio /> : active && <Project id={active} />}
     </div>
   );
 }
@@ -168,7 +173,7 @@ function AccountCard({ a, now }: { a: AccountState; now: number }) {
   const u = a.usage;
   const stale = u?.at ? now - u.at >= 3600 : false;
   return (
-    <article className={a.online ? "card" : "card off"}>
+    <article className={a.online && a.active !== false ? "card" : "card off"}>
       <div className="card-head">
         <span className={a.online ? "dot on" : "dot"} title={a.online ? "online" : "offline"} />
         <div className="card-name">
@@ -177,6 +182,7 @@ function AccountCard({ a, now }: { a: AccountState; now: number }) {
         </div>
         {a.role === "triagemaster" && <span className="chip honey">Triagemaster</span>}
         {a.role === "reserve" && <span className="chip">Reserve</span>}
+        {a.active === false && <span className="chip warn">Switched out</span>}
       </div>
       <div className="chips">
         {u?.mode && <span className={u.mode === "AT" ? "chip good" : "chip"}>{u.mode}</span>}
@@ -257,5 +263,132 @@ function Stream({ messages }: { messages: ChannelMessage[] }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+function Studio() {
+  const { state, connected, setState } = useStudioState();
+  const now = useNow();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!state) return <div className="center muted">Loading…</div>;
+
+  const run = async (key: string, f: () => Promise<StudioState>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      setState(await f());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const toggle = (handle: string, active: boolean) =>
+    run(`a:${handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(handle)}`, { active }));
+  const move = (i: number, to: number) => {
+    if (to < 0 || to >= state.stack.length || to === i) return;
+    const repos = state.stack.map((s) => s.repo);
+    const [r] = repos.splice(i, 1);
+    repos.splice(to, 0, r);
+    void run("stack", () => putJson<StudioState>("/api/studio/stack", { repos }));
+  };
+  const locked = !state.repo || busy !== null;
+  const problems = [!connected && "Reconnecting to the hub…", error, !state.source.ok && `Studio repo: ${state.source.error}`].filter(Boolean);
+
+  return (
+    <main className="grid studio">
+      {problems.length > 0 && (
+        <div className="banner" role="status">
+          {problems.join(" · ")}
+        </div>
+      )}
+      <section className="panel">
+        <h2>Hive members</h2>
+        <p className="muted small">
+          Switch an account out to take it off hive work. It finishes or hands back what it holds and starts nothing new.
+          {state.rosterFrom === "projects" && " Roster read from the game repos until the studio repo has accounts."}
+        </p>
+        <ul className="list members">
+          {state.accounts.map((a) => (
+            <li key={a.handle} className="member">
+              <img src={`https://github.com/${a.handle}.png?size=48`} alt="" />
+              <span className="member-name">
+                <b>{a.displayName}</b>
+                {a.displayName !== a.handle && <span className="muted"> @{a.handle}</span>}
+              </span>
+              <label className={busy === `a:${a.handle}` ? "switch busy" : "switch"}>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={a.active}
+                  disabled={locked}
+                  onChange={(e) => void toggle(a.handle, e.target.checked)}
+                  aria-label={`${a.displayName} in the hive`}
+                />
+                <span className="slider" />
+                <span className="switch-label">{a.active ? "In" : "Out"}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="panel">
+        <h2>Project priority</h2>
+        <p className="muted small">Workers take tickets from the top project first, then by p1, p2, p3. Drag or use the arrows.</p>
+        <ol className="list stack">
+          {state.stack.map((p, i) => (
+            <li
+              key={p.repo}
+              className="stack-item"
+              draggable={!locked}
+              onDragStart={(e) => e.dataTransfer.setData("text/plain", String(i))}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                move(Number(e.dataTransfer.getData("text/plain")), i);
+              }}
+            >
+              <span className="rank">{i + 1}</span>
+              <span className="grip" aria-hidden="true">
+                ⋮⋮
+              </span>
+              <span className="stack-name">
+                <b>{p.name}</b> <span className="muted small">{p.repo}</span>
+              </span>
+              <span className="arrows">
+                <button className="icon" disabled={locked || i === 0} onClick={() => move(i, i - 1)} aria-label={`Move ${p.name} up`}>
+                  ↑
+                </button>
+                <button
+                  className="icon"
+                  disabled={locked || i === state.stack.length - 1}
+                  onClick={() => move(i, i + 1)}
+                  aria-label={`Move ${p.name} down`}
+                >
+                  ↓
+                </button>
+              </span>
+            </li>
+          ))}
+        </ol>
+      </section>
+      <section className="panel">
+        <h2>
+          Activity <span className="muted small">last 7 days</span>
+        </h2>
+        {state.activity.length === 0 ? (
+          <p className="calm">No changes yet.</p>
+        ) : (
+          <ul className="list">
+            {[...state.activity].reverse().map((m) => (
+              <li key={m.id}>
+                <span className="time">{ago(now - m.time)}</span> <b>{m.from}</b> {m.text}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </main>
   );
 }
