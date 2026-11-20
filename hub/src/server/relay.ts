@@ -1,0 +1,116 @@
+// The bridge from the chat to the dev sessions (docs/hub/voice-protocol.md, "Relaying to the sessions").
+// The voice ends a reply with `@relay <project> <handle|tm> <message>` lines. The hub strips them, posts
+// `hub ASK @<handle> [q<id>] <message>` on that project's channel, and when the session answers
+// `ANSWER [q<id>] ...` the answer joins the chat thread.
+import { randomBytes } from "node:crypto";
+import type Database from "better-sqlite3";
+import type { ChannelMessage, ChatMessage } from "../shared/types.js";
+import { scrub } from "./scrub.js";
+
+/** the machines' listener keeps 300 characters of a message; the prefix and the attribution need the rest */
+export const RELAY_MAX = 180;
+/** the sender name on the channel: never a member's handle, because each machine ignores its own handle's messages */
+export const HUB_SENDER = "hub";
+
+const DIRECTIVE = /^[ \t]*@relay[ \t]+(\S+)[ \t]+(\S+)[ \t]+(.+?)[ \t]*$/gm;
+const ANSWER_TAG = /^\[(q[0-9a-z]+)\]\s*/;
+
+export interface RelayDeps {
+  db: Database.Database;
+  /** project ids and names */
+  projects: () => { id: string; name: string }[];
+  /** the project's current triagemaster, or null */
+  triagemaster: (project: string) => string | null;
+  /** handles allowed to receive (the studio roster) */
+  handles: () => Set<string>;
+  /** post on a project's channel; rejects when the project has no channel or ntfy refuses */
+  publish: (project: string, text: string) => Promise<void>;
+  /** add a chat message and tell the browsers */
+  post: (m: Omit<ChatMessage, "id" | "time">) => void;
+  now?: () => number;
+}
+
+export interface RelayRequest {
+  project: string;
+  to: string;
+  text: string;
+}
+
+export function parseRelays(text: string): { visible: string; requests: RelayRequest[] } {
+  const requests: RelayRequest[] = [];
+  const visible = text
+    .replace(DIRECTIVE, (_l, project: string, to: string, msg: string) => {
+      requests.push({ project, to, text: msg });
+      return "";
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { visible, requests };
+}
+
+export class Relay {
+  private now: () => number;
+
+  constructor(private deps: RelayDeps) {
+    this.now = deps.now ?? Date.now;
+    deps.db.exec(`CREATE TABLE IF NOT EXISTS relays (
+      qid TEXT PRIMARY KEY, project TEXT NOT NULL, handle TEXT NOT NULL, reply_id TEXT NOT NULL,
+      asker TEXT NOT NULL, time INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0);`);
+  }
+
+  /**
+   * A finished hive reply: strip its relay lines, send each one, and return the text to show, with a line per
+   * relay saying where it went (or why it could not go).
+   */
+  handleReply(reply: ChatMessage, asker: string): string {
+    const { visible, requests } = parseRelays(reply.text);
+    if (requests.length === 0) return reply.text;
+    const notes = requests.slice(0, 3).map((r) => this.send(r, reply, asker));
+    if (requests.length > 3) notes.push("_Only the first 3 relays were sent._");
+    return [visible, ...notes].filter(Boolean).join("\n\n");
+  }
+
+  private send(r: RelayRequest, reply: ChatMessage, asker: string): string {
+    const project = this.deps.projects().find((p) => p.id.toLowerCase() === r.project.toLowerCase());
+    if (!project) return `_Couldn't relay: there is no project "${r.project}"._`;
+    const roster = this.deps.handles();
+    const handle = r.to.toLowerCase() === "tm" ? this.deps.triagemaster(project.id) : r.to.replace(/^@/, "");
+    if (!handle) return `_Couldn't relay: ${project.name} has no triagemaster right now._`;
+    const known = [...roster].find((h) => h.toLowerCase() === handle.toLowerCase());
+    if (!known) return `_Couldn't relay: ${handle} is not in the studio roster._`;
+    const clean = scrub(r.text.replace(/\s+/g, " ").trim()).text;
+    const body = clean.length > RELAY_MAX ? `${clean.slice(0, RELAY_MAX - 1)}…` : clean;
+    const qid = `q${this.now()}${randomBytes(2).readUInt16BE(0)}`;
+    this.deps.db
+      .prepare("INSERT INTO relays (qid, project, handle, reply_id, asker, time) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(qid, project.id, known, reply.id, asker, Math.floor(this.now() / 1000));
+    this.deps
+      .publish(project.id, `ASK @${known} [${qid}] ${body} (from ${asker} via the hub)`)
+      .catch((e: unknown) => {
+        this.deps.db.prepare("DELETE FROM relays WHERE qid = ?").run(qid);
+        this.deps.post({
+          author: "hive", text: `_The message to ${known} on ${project.name} didn't go out: ${e instanceof Error ? e.message : String(e)}._`,
+          tab: reply.tab, status: "error", replyTo: reply.id, host: null, redacted: false,
+        });
+      });
+    return `→ **Sent to ${known}'s session** on ${project.name}: “${body}” Their answer will show up here.`;
+  }
+
+  /** a channel message: an ANSWER carrying an open relay's tag joins the chat */
+  onChannel(project: string, m: ChannelMessage): void {
+    if (m.type !== "ANSWER") return;
+    const tag = ANSWER_TAG.exec(m.text);
+    if (!tag) return;
+    const row = this.deps.db
+      .prepare("SELECT qid, handle, reply_id AS replyId FROM relays WHERE qid = ? AND project = ? AND answered = 0")
+      .get(tag[1], project) as { qid: string; handle: string; replyId: string } | undefined;
+    if (!row || row.handle.toLowerCase() !== m.from.toLowerCase()) return;
+    this.deps.db.prepare("UPDATE relays SET answered = 1 WHERE qid = ?").run(row.qid);
+    const s = scrub(m.text.slice(tag[0].length));
+    const name = this.deps.projects().find((p) => p.id === project)?.name ?? project;
+    this.deps.post({
+      author: "hive", text: `**${m.from}'s session** on ${name} answered: ${s.text}`,
+      tab: project, status: "done", replyTo: row.replyId, host: m.from, redacted: s.redacted,
+    });
+  }
+}

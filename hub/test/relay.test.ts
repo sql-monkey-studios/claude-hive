@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+import { HubDb } from "../src/server/db.js";
+import { Relay, parseRelays } from "../src/server/relay.js";
+import type { ChatMessage } from "../src/shared/types.js";
+
+function setup(publish: (p: string, t: string) => Promise<void> = async () => {}) {
+  const db = new HubDb(":memory:");
+  const sent: { project: string; text: string }[] = [];
+  const posted: Omit<ChatMessage, "id" | "time">[] = [];
+  const relay = new Relay({
+    db: db.raw,
+    projects: () => [{ id: "derelict", name: "Derelict" }],
+    triagemaster: () => "tkneeland",
+    handles: () => new Set(["tkneeland", "agage-JG"]),
+    publish: async (project, text) => {
+      sent.push({ project, text });
+      await publish(project, text);
+    },
+    post: (m) => void posted.push(m),
+    now: () => 1_763_600_000_000,
+  });
+  return { relay, sent, posted };
+}
+
+const reply = (text: string): ChatMessage => ({
+  id: "r1", time: 1, author: "hive", text, tab: "derelict", status: "done", replyTo: "u1", host: "tkneeland", redacted: false,
+});
+
+describe("relay", () => {
+  it("parses and strips directive lines", () => {
+    const r = parseRelays("Passing it on.\n\n@relay derelict tm please look at #81\n");
+    expect(r.visible).toBe("Passing it on.");
+    expect(r.requests).toEqual([{ project: "derelict", to: "tm", text: "please look at #81" }]);
+  });
+
+  it("sends to the triagemaster as hub and threads the session's answer back", async () => {
+    const { relay, sent, posted } = setup();
+    const shown = relay.handleReply(reply("Passing it on.\n@relay derelict tm why is #363 conflict-risk?"), "sam");
+    expect(shown).toContain("Passing it on.");
+    expect(shown).toContain("Sent to tkneeland's session");
+    expect(shown).not.toContain("@relay");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toMatch(/^ASK @tkneeland \[q\d+\] why is #363 conflict-risk\? \(from sam via the hub/);
+    const qid = /\[(q\d+)\]/.exec(sent[0].text)![1];
+
+    // someone else's answer with that tag, or a reply without the tag, is ignored
+    relay.onChannel("derelict", { id: "a", time: 2, from: "agage-JG", type: "ANSWER", text: `[${qid}] not me` });
+    relay.onChannel("derelict", { id: "b", time: 2, from: "tkneeland", type: "ANSWER", text: "no tag" });
+    expect(posted).toHaveLength(0);
+
+    relay.onChannel("derelict", { id: "c", time: 3, from: "tkneeland", type: "ANSWER", text: `[${qid}] it touches the same file as #411` });
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ author: "hive", replyTo: "r1", host: "tkneeland", tab: "derelict" });
+    expect(posted[0].text).toContain("it touches the same file as #411");
+
+    // answered once
+    relay.onChannel("derelict", { id: "d", time: 4, from: "tkneeland", type: "ANSWER", text: `[${qid}] again` });
+    expect(posted).toHaveLength(1);
+  });
+
+  it("uses the roster's spelling and refuses unknown targets", () => {
+    const { relay, sent } = setup();
+    const shown = relay.handleReply(reply("@relay derelict agage-jg hi\n@relay derelict nobody hi\n@relay nope tm hi"), "sam");
+    expect(sent.map((s) => s.text.split(" ")[1])).toEqual(["@agage-JG"]);
+    expect(shown).toContain("nobody is not in the studio roster");
+    expect(shown).toContain('no project "nope"');
+  });
+
+  it("scrubs and caps the relayed text", () => {
+    const { relay, sent } = setup();
+    relay.handleReply(reply(`@relay derelict tm my SSN is 123-45-6789 ${"x".repeat(400)}`), "sam");
+    expect(sent[0].text).not.toContain("123-45-6789");
+    expect(sent[0].text.length).toBeLessThan(300);
+  });
+
+  it("reports a send that fails", async () => {
+    const { relay, posted } = setup(async () => {
+      throw new Error("Derelict has no channel configured");
+    });
+    relay.handleReply(reply("@relay derelict tm hi"), "sam");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(posted[0]).toMatchObject({ status: "error" });
+    expect(posted[0].text).toContain("no channel configured");
+  });
+
+  it("leaves a reply without directives alone", () => {
+    const { relay, sent } = setup();
+    expect(relay.handleReply(reply("Just an answer."), "sam")).toBe("Just an answer.");
+    expect(sent).toHaveLength(0);
+  });
+});

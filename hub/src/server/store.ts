@@ -7,6 +7,7 @@ import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { parseActive, parseStack, parseUsage, renderStack, setConfLines } from "./parse.js";
+import { HUB_SENDER } from "./relay.js";
 import { deriveState, issueRef } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
@@ -193,6 +194,28 @@ export class HubStore {
     return () => this.events.off(id, fn);
   }
 
+  private channelListeners: ((project: string, m: ChannelMessage) => void)[] = [];
+
+  /** called with every new message read from a project's channel */
+  onChannelMessage(fn: (project: string, m: ChannelMessage) => void): void {
+    this.channelListeners.push(fn);
+  }
+
+  /** post `hub <text>` on a project's channel. The topic is a secret: it never appears in an error. */
+  async publish(id: string, text: string): Promise<void> {
+    const d = this.data.get(id);
+    const topic = this.deps.topics[id];
+    if (!d || !topic) throw new Error(`${d?.cfg.name ?? id} has no channel configured`);
+    const server = (d.cfg.ntfyServer ?? "https://ntfy.sh").replace(/\/$/, "");
+    const res = await (this.deps.fetchImpl ?? fetch)(`${server}/${encodeURIComponent(topic)}`, { method: "POST", body: `${HUB_SENDER} ${text}` });
+    if (!res.ok) throw new Error(`the channel refused it (${res.status})`);
+  }
+
+  /** the project's current triagemaster handle, or null */
+  triagemaster(id: string): string | null {
+    return this.state(id)?.accounts.find((a) => a.role === "triagemaster")?.handle ?? null;
+  }
+
   private changed(id: string) {
     this.events.emit(id);
   }
@@ -332,7 +355,10 @@ export class HubStore {
           since: () => this.deps.db.lastId(id) ?? "12h",
           onMessage: (m) => {
             d.channel = { ok: true, at: nowS(), error: null };
-            if (this.deps.db.addMessage(id, m)) this.changed(id);
+            if (this.deps.db.addMessage(id, m)) {
+              this.changed(id);
+              for (const fn of this.channelListeners) fn(id, m);
+            }
           },
           onStatus: (ok, error) => {
             d.channel = { ok, at: ok ? nowS() : d.channel.at, error };

@@ -9,6 +9,7 @@ import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
 import { HubStore } from "./store.js";
+import { Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
 
 const config = loadConfig();
@@ -16,13 +17,24 @@ const env = loadEnv();
 const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
 const store = new HubStore({ config, db, github: new GitHub(env.githubToken), topics });
+let relay: Relay | null = null;
 const voice = new VoiceHub({
   chat: db.chat,
   token: env.voiceToken,
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
   context: (tab, replyId) => askContext(config, store, db.chat, tab, replyId),
   log: (line) => console.log(`hub: ${line}`),
+  onDone: (reply, asker) => relay?.handleReply(reply, asker) ?? reply.text,
 });
+relay = new Relay({
+  db: db.raw,
+  projects: () => config.projects.map((p) => ({ id: p.id, name: p.name })),
+  triagemaster: (id) => store.triagemaster(id),
+  handles: () => new Set(store.roster().accounts.map((a) => a.handle)),
+  publish: (id, text) => store.publish(id, text),
+  post: (m) => void voice.post(m),
+});
+store.onChannelMessage((id, m) => relay?.onChannel(id, m));
 const app = createApp({ config, env, store, voice });
 
 const web = "dist/web";

@@ -29,6 +29,8 @@ export interface VoiceOptions {
   /** a connection that sends no hello in this time is closed */
   helloMs?: number;
   log?: (line: string) => void;
+  /** a finished reply's text (already scrubbed) and the question's author; returns the text to store (the relay bridge) */
+  onDone?: (reply: ChatMessage, asker: string) => string;
 }
 
 interface Host {
@@ -107,6 +109,14 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.pump();
     this.emitStatus();
     return { message, reply: this.opts.chat.get(queued.id) ?? queued };
+  }
+
+  /** add a hive message outside an ask (a relayed session's answer) and tell the browsers */
+  post(fields: Omit<ChatMessage, "id" | "time">): ChatMessage {
+    const m: ChatMessage = { ...fields, id: this.newId(), time: Math.floor(this.now() / 1000) };
+    this.opts.chat.add(m);
+    this.emit("message", m);
+    return m;
   }
 
   // ---- host side ----
@@ -312,7 +322,17 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     host.current = null;
     host.raw = "";
     host.sent = "";
-    const m = this.opts.chat.update(id, { status, text: s.text, redacted: s.redacted });
+    let m = this.opts.chat.update(id, { status, text: s.text, redacted: s.redacted });
+    if (m && status === "done" && this.opts.onDone) {
+      const asker = (m.replyTo && this.opts.chat.get(m.replyTo)?.author) || "a member";
+      let text = m.text;
+      try {
+        text = this.opts.onDone(m, asker);
+      } catch (e) {
+        this.opts.log?.(`voice: relay failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (text !== m.text) m = this.opts.chat.update(id, { text }) ?? m;
+    }
     if (m) this.emit("message", m);
     this.pump();
     this.emitStatus();
