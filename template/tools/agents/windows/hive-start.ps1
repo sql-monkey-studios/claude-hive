@@ -4,7 +4,7 @@
 .PARAMETER Account
   GitHub handle (HIVE_ACCOUNT); tools\agents\accounts\<Account>.conf must exist.
 .PARAMETER Only
-  triage, automerge, beacon, msg, or both (default: all four).
+  triage, automerge, beacon, msg, voice, or both (default: all five; voice exits at once without hub.conf).
 .NOTES
   State, pid files and logs live in the folder hive-env.sh calls HIVE_STATE (%USERPROFILE%\.claude\hive\<repo>\<Account>).
   Safe to re-run: a watcher that is already running is left alone. In SINGLE_ACCOUNT mode beacon and msg exit at once.
@@ -12,7 +12,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Account,
-  [ValidateSet("both", "triage", "automerge", "beacon", "msg")][string]$Only = "both"
+  [ValidateSet("both", "triage", "automerge", "beacon", "msg", "voice")][string]$Only = "both"
 )
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -22,7 +22,7 @@ $sup = (Join-Path $here "hive-supervise.sh").Replace("\", "/")
 $stateDir = Get-HiveStateDir $bash $here $Account
 $env:HIVE_ACCOUNT = $Account
 
-foreach ($kind in @("triage", "automerge", "beacon", "msg")) {
+foreach ($kind in @("triage", "automerge", "beacon", "msg", "voice")) {
   if ($Only -ne "both" -and $Only -ne $kind) { continue }
   $pidFile = Join-Path $stateDir "$kind.pid"
   if (Test-Path $pidFile) {

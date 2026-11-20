@@ -54,6 +54,7 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
 - Reads `HUB_URL` and `HUB_VOICE_TOKEN` from `$HIVE_STATE/hub.conf` (or env).
 - Its handle comes from `HIVE_HANDLE` (env) or `gh api user -q .login`.
 - Reconnects with backoff (1s doubling to 60s).
+- Kept alive by `windows/hive-supervise.sh voice` (any OS; macOS and Linux run it in `screen` as `hive-voice-<handle>`). `hive-join.sh` restarts it when `voice-status.json` is over 3 minutes old, and `hive-start.ps1` starts it on Windows. Machines without a `hub.conf` skip it.
 - For each `ask` it runs: `claude -p --output-format stream-json --include-partial-messages --verbose --model ${HIVE_VOICE_MODEL:-sonnet} --append-system-prompt <voice prompt> --allowedTools "Bash(gh issue create:*)" "Bash(gh issue list:*)" "Bash(gh issue view:*)" "Bash(gh pr list:*)" "Bash(gh pr view:*)"`.
   - The prompt (context JSON plus the question) goes in on stdin.
   - It runs in a scratch dir, never in a repo checkout.
