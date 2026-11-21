@@ -26,7 +26,10 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
 
 ## Voice host ⇄ hub (websocket `GET /voice/ws`)
 
-- Auth: header `Authorization: Bearer <HUB_VOICE_TOKEN>`. The hub env holds the token; on each machine it's in `$HIVE_STATE/hub.conf` as `HUB_VOICE_TOKEN=`, next to `HUB_URL=`.
+- Auth, either:
+  - `Authorization: GitHub <token>`: the member's own `gh auth token`. The hub asks GitHub's `/user` whose it is (cached 10 minutes by its hash, never stored or logged), accepts roster logins only, and the hello must name that login. This is the default: nothing secret is copied between machines.
+  - `Authorization: Bearer <HUB_VOICE_TOKEN>`: a shared secret in the hub env and `$HIVE_STATE/hub.conf`. Optional, for hubs that set it.
+- After hello the runner may send `{type: "topics", topics: {"owner/game": "<ntfy topic>"}}`, read from each `~/.claude/hive/<owner>__<game>/<handle>/msg.conf`. The hub adopts a topic only for a project that has none (its env topic and the first report win), stores it in SQLite and starts reading that channel. Topics are never logged or shown.
   - A wrong or missing token is refused (401) before the upgrade.
 - JSON text frames. The `type` field picks the shape in `HostToHub` / `HubToHost`.
 - The host sends `hello {handle, version}` first. The hub replies `role {active}`.
@@ -51,10 +54,10 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
 ## The runner (`hive-voice.mjs`)
 
 - Requires Node 20.10+ (run with `node --experimental-websocket` on Node 20; the global WebSocket is built in from Node 22). No npm dependencies.
-- Reads `HUB_URL` and `HUB_VOICE_TOKEN` from `$HIVE_STATE/hub.conf` (or env).
+- Reads `HUB_URL` from env, `$HIVE_STATE/hub.conf` or `hive.conf`; `HUB_VOICE_TOKEN` from env or hub.conf, else signs in with `gh auth token`.
 - Its handle comes from `HIVE_HANDLE` (env) or `gh api user -q .login`.
 - Reconnects with backoff (1s doubling to 60s).
-- Kept alive by `windows/hive-supervise.sh voice` (any OS; macOS and Linux run it in `screen` as `hive-voice-<handle>`). `hive-join.sh` restarts it when `voice-status.json` is over 3 minutes old, and `hive-start.ps1` starts it on Windows. Machines without a `hub.conf` skip it.
+- Kept alive by `windows/hive-supervise.sh voice` (any OS; macOS and Linux run it in `screen` as `hive-voice-<handle>`). `hive-join.sh` restarts it when `voice-status.json` is over 3 minutes old, and `hive-start.ps1` starts it on Windows. Machines without a `HUB_URL` or a `gh` login skip it.
 - For each `ask` it runs: `claude -p --output-format stream-json --include-partial-messages --verbose --model ${HIVE_VOICE_MODEL:-sonnet} --append-system-prompt <voice prompt> --allowedTools "Bash(gh issue create:*)" "Bash(gh issue list:*)" "Bash(gh issue view:*)" "Bash(gh pr list:*)" "Bash(gh pr view:*)"`.
   - The prompt (context JSON plus the question) goes in on stdin.
   - It runs in a scratch dir, never in a repo checkout.

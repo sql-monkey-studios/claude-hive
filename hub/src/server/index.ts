@@ -22,6 +22,12 @@ let relay: Relay | null = null;
 const voice = new VoiceHub({
   chat: db.chat,
   token: env.voiceToken,
+  verifyGitHub: (t) => GitHub.loginOf(t),
+  members: () => store.allowedHandles(),
+  onTopics: (handle, topics) => {
+    for (const [repo, topic] of Object.entries(topics))
+      if (store.offerTopic(repo, topic, handle)) console.log(`hub: ${repo} channel connected (topic from ${handle}'s machine)`);
+  },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
   context: (tab, replyId) => askContext(config, store, db.chat, tab, replyId),
   log: (line) => console.log(`hub: ${line}`),
@@ -79,7 +85,6 @@ if (env.devUser) console.log(`hub: dev mode, logged in as ${env.devUser} without
 await store.start();
 const server = serve({ fetch: app.fetch, port: env.port }, () => console.log(`hub: listening on :${env.port}`));
 voice.attach(server as Server);
-if (!voice.enabled) console.log("hub: HUB_VOICE_TOKEN is not set, the voice is off");
 
 const shutdown = () => {
   store.stop();

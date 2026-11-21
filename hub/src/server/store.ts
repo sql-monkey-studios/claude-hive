@@ -109,13 +109,20 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
+  /** project id -> ntfy topic: from the hub's env, else reported by a member's voice runner (offerTopic) */
+  private topics: Record<string, string | undefined>;
+  private started = false;
   private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
     deps.db.raw.exec(`CREATE TABLE IF NOT EXISTS owner_answers (
       project TEXT NOT NULL, key TEXT NOT NULL, answer TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL,
-      PRIMARY KEY (project, key));`);
+      PRIMARY KEY (project, key));
+    CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);`);
+    this.topics = { ...deps.topics };
+    const saved = deps.db.raw.prepare("SELECT project, topic FROM channel_topics").all() as { project: string; topic: string }[];
+    for (const r of saved) if (!this.topics[r.project]) this.topics[r.project] = r.topic;
     for (const cfg of deps.config.projects)
       this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null });
   }
@@ -346,7 +353,7 @@ export class HubStore {
   /** post `hub <text>` on a project's channel. The topic is a secret: it never appears in an error. */
   async publish(id: string, text: string): Promise<void> {
     const d = this.data.get(id);
-    const topic = this.deps.topics[id];
+    const topic = this.topics[id];
     if (!d || !topic) throw new Error(`${d?.cfg.name ?? id} has no channel configured`);
     const server = (d.cfg.ntfyServer ?? "https://ntfy.sh").replace(/\/$/, "");
     const res = await (this.deps.fetchImpl ?? fetch)(`${server}/${encodeURIComponent(topic)}`, { method: "POST", body: `${HUB_SENDER} ${text}` });
@@ -605,34 +612,57 @@ export class HubStore {
   async start(): Promise<void> {
     await Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)]);
     if (this.deps.config.studio) this.timers.push(setInterval(() => void this.refreshStudio(), ISSUES_EVERY_MS));
-    for (const [id, d] of this.data) {
+    for (const id of this.data.keys()) {
       this.timers.push(setInterval(() => void this.refreshGitHub(id), ISSUES_EVERY_MS));
-      const topic = this.deps.topics[id];
-      if (!topic) {
-        d.channel = { ok: false, at: null, error: `${d.cfg.topicEnv} is not set` };
-        continue;
-      }
-      void followChannel(
-        d.cfg.ntfyServer ?? "https://ntfy.sh",
-        topic,
-        {
-          since: () => this.deps.db.lastId(id) ?? "12h",
-          onMessage: (m) => {
-            d.channel = { ok: true, at: nowS(), error: null };
-            if (this.deps.db.addMessage(id, m)) {
-              this.changed(id);
-              for (const fn of this.channelListeners) fn(id, m);
-            }
-          },
-          onStatus: (ok, error) => {
-            d.channel = { ok, at: ok ? nowS() : d.channel.at, error };
-            this.changed(id);
-          },
-        },
-        this.abort.signal,
-        this.deps.fetchImpl,
-      );
+      this.follow(id);
     }
+    this.started = true;
+  }
+
+  /**
+   * A member's voice runner reports the channel topic its machine uses for `repo` (owner/name), so nobody has to copy
+   * the topic into the hub by hand. Taken only for a project with no topic yet: the hub's env and the first report win.
+   * The topic is a secret: it is stored, never logged or shown. Returns true when it was taken.
+   */
+  offerTopic(repo: string, topic: string, by: string): boolean {
+    if (typeof repo !== "string" || typeof topic !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(topic)) return false;
+    const d = [...this.data.values()].find((x) => x.cfg.repo.toLowerCase() === repo.toLowerCase());
+    if (!d || this.topics[d.cfg.id]) return false;
+    this.topics[d.cfg.id] = topic;
+    this.deps.db.raw
+      .prepare("INSERT OR REPLACE INTO channel_topics (project, topic, by, at) VALUES (?, ?, ?, ?)")
+      .run(d.cfg.id, topic, by, nowS());
+    if (this.started) this.follow(d.cfg.id);
+    return true;
+  }
+
+  private follow(id: string) {
+    const d = this.data.get(id)!;
+    const topic = this.topics[id];
+    if (!topic) {
+      d.channel = { ok: false, at: null, error: "no channel yet: it connects when a member's hub connector reports it" };
+      return;
+    }
+    void followChannel(
+      d.cfg.ntfyServer ?? "https://ntfy.sh",
+      topic,
+      {
+        since: () => this.deps.db.lastId(id) ?? "12h",
+        onMessage: (m) => {
+          d.channel = { ok: true, at: nowS(), error: null };
+          if (this.deps.db.addMessage(id, m)) {
+            this.changed(id);
+            for (const fn of this.channelListeners) fn(id, m);
+          }
+        },
+        onStatus: (ok, error) => {
+          d.channel = { ok, at: ok ? nowS() : d.channel.at, error };
+          this.changed(id);
+        },
+      },
+      this.abort.signal,
+      this.deps.fetchImpl,
+    );
   }
 
   stop() {

@@ -6,7 +6,7 @@ Slice 1 is a read-only dashboard per project: who's triagemaster, each account's
 
 ## Config
 
-`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names the env var that holds that project's private channel topic. `studio.repo` names the studio repo, which holds the studio hive's shared config:
+`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names an optional env var holding that project's private channel topic. Without it, the hub takes the topic from the first member's voice runner that reports it. `studio.repo` names the studio repo, which holds the studio hive's shared config:
 - `accounts/*.conf`: the one roster, shared by every project.
 - `hive/accounts-active.conf`: which accounts are switched in or out of the hive.
 - `hive/projects.conf`: the project priority stack.
@@ -22,7 +22,7 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
 | `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` |
-| `HUB_VOICE_TOKEN` | Optional. Shared secret that voice hosts send to `/voice/ws`. Generate it with `openssl rand -hex 32` and put the same value on each machine in `$HIVE_STATE/hub.conf` as `HUB_VOICE_TOKEN=`. Unset means the voice is off and stays asleep |
+| `HUB_VOICE_TOKEN` | Optional. Voice runners sign in with their member's own GitHub login (roster handles only), so nothing has to be shared. Set this only to also accept a shared secret from `$HIVE_STATE/hub.conf` |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
 Only GitHub logins in the roster can sign in.

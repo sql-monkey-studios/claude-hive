@@ -78,7 +78,33 @@ describe("HubStore", () => {
     });
     stores.push(store);
     await store.start();
-    expect(store.state("pf")!.sources.channel).toEqual({ ok: false, at: null, error: "HIVE_TOPIC_PF is not set" });
+    expect(store.state("pf")!.sources.channel).toMatchObject({ ok: false, at: null });
+    expect(store.state("pf")!.sources.channel.error).toMatch(/hub connector/);
+  });
+
+  it("takes a channel topic a member's runner reports, keeps it across restarts, and never replaces one", async () => {
+    const seen: string[] = [];
+    const db = new HubDb(":memory:");
+    const config = { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "P", repo: "o/pf", topicEnv: "T" }, { id: "m3", name: "M", repo: "o/m3", topicEnv: "T3" }] };
+    const store = new HubStore({ config, db, github: fakeGitHub, topics: { m3: "env-topic-1" }, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], seen) });
+    stores.push(store);
+    await store.start();
+    expect(store.offerTopic("o/pf", "short", "tk")).toBe(false);
+    expect(store.offerTopic("o/pf", "bad topic!!", "tk")).toBe(false);
+    expect(store.offerTopic("o/other", "machine-topic-1", "tk")).toBe(false);
+    expect(store.offerTopic("o/m3", "machine-topic-2", "tk")).toBe(false); // the env topic wins
+    expect(store.offerTopic("O/PF", "machine-topic-1", "tk")).toBe(true);
+    expect(store.offerTopic("o/pf", "machine-topic-9", "sam")).toBe(false); // the first report wins
+    await new Promise((r) => setTimeout(r, 50));
+    expect(seen.some((u) => u.startsWith("https://ntfy.sh/machine-topic-1/json"))).toBe(true);
+    expect(store.state("pf")!.sources.channel.ok).toBe(true);
+
+    const again = new HubStore({ config, db, github: fakeGitHub, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], seen) });
+    stores.push(again);
+    expect(again.offerTopic("o/pf", "machine-topic-9", "sam")).toBe(false);
+    await again.start();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(again.state("pf")!.sources.channel.ok).toBe(true);
   });
 
   it("returns each handle's newest USAGE across projects", () => {
