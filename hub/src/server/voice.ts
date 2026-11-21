@@ -15,7 +15,7 @@ export const HYSTERESIS = 10;
 
 export interface VoiceOptions {
   chat: ChatLog;
-  /** HUB_VOICE_TOKEN; null disables the voice (every host is refused, status stays asleep) */
+  /** HUB_VOICE_TOKEN, or null. With neither it nor verifyGitHub the voice is off (every host refused, status asleep) */
   token: string | null;
   /** weekly % per handle (lowercased) from the latest USAGE beacons */
   weekly: () => Map<string, number | null>;
@@ -33,6 +33,15 @@ export interface VoiceOptions {
   onDone?: (reply: ChatMessage, asker: string) => string;
   /** a runner said hello (control.ts sends it the presses waiting for it) */
   onHello?: (handle: string) => void;
+  /**
+   * GitHub sign-in for runners without HUB_VOICE_TOKEN: the runner sends `Authorization: GitHub <its gh token>`; this
+   * returns the token's login (GitHub's /user), or null. The token is checked and dropped, never stored or logged.
+   */
+  verifyGitHub?: (token: string) => Promise<string | null>;
+  /** lowercased handles that may connect by GitHub sign-in (the roster) */
+  members?: () => Set<string>;
+  /** a runner reported the channel topics its machine uses, repo (owner/name) -> topic */
+  onTopics?: (handle: string, topics: Record<string, string>) => void;
   /** a runner's answer to a control */
   onControlResult?: (handle: string, msg: Extract<HostToHub, { type: "control-result" }>) => void;
 }
@@ -40,6 +49,8 @@ export interface VoiceOptions {
 interface Host {
   ws: WebSocket;
   handle: string | null;
+  /** the GitHub login the connection signed in as; its hello must name it. null for the shared token */
+  verified: string | null;
   alive: boolean;
   /** reply id in flight */
   current: string | null;
@@ -63,6 +74,8 @@ const UNSETTLED_TAIL = /[\d\s-]*$/;
 
 export class VoiceHub extends EventEmitter<VoiceEvents> {
   private hosts = new Set<Host>();
+  /** sha256 of a GitHub token -> its login, for 10 minutes (reconnects don't each call GitHub) */
+  private ghCache = new Map<string, { login: string; until: number }>();
   private active: Host | null = null;
   private wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   private timers: NodeJS.Timeout[] = [];
@@ -79,7 +92,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   }
 
   get enabled(): boolean {
-    return !!this.opts.token;
+    return !!this.opts.token || !!this.opts.verifyGitHub;
   }
 
   // ---- browser side ----
@@ -158,12 +171,25 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.wss.close();
   }
 
-  private authorized(header: string | undefined): boolean {
+  /** the shared token: true. GitHub sign-in: the verified roster login. Otherwise false. */
+  private async authorized(header: string | undefined): Promise<true | string | false> {
+    if (!header) return false;
     const token = this.opts.token;
-    if (!token || !header) return false;
     const m = /^Bearer (.+)$/.exec(header.trim());
     // compare fixed-length digests so neither the length nor the content leaks through timing
-    return !!m && timingSafeEqual(digest(m[1]), digest(token));
+    if (m) return !!token && timingSafeEqual(digest(m[1]), digest(token));
+    const g = /^GitHub (\S+)$/.exec(header.trim());
+    if (!g || !this.opts.verifyGitHub) return false;
+    const now = this.opts.now?.() ?? Date.now();
+    const key = digest(g[1]).toString("hex");
+    let login = this.ghCache.get(key);
+    if (!login || login.until < now) {
+      const l = await this.opts.verifyGitHub(g[1]).catch(() => null);
+      if (!l) return false;
+      login = { login: l, until: now + 10 * 60_000 };
+      this.ghCache.set(key, login);
+    }
+    return this.opts.members?.().has(login.login.toLowerCase()) ? login.login : false;
   }
 
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
@@ -173,13 +199,15 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       socket.destroy();
     };
     if (path !== VOICE_PATH) return refuse(404, "Not Found");
-    if (!this.authorized(req.headers.authorization)) return refuse(401, "Unauthorized");
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws));
+    void this.authorized(req.headers.authorization).then((who) => {
+      if (!who) return refuse(401, "Unauthorized");
+      this.wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws, who === true ? null : who));
+    });
   }
 
   /** a host socket that already passed auth (exposed for tests) */
-  connect(ws: WebSocket): void {
-    const host: Host = { ws, handle: null, alive: true, current: null, raw: "", sent: "", helloTimer: null };
+  connect(ws: WebSocket, verified: string | null = null): void {
+    const host: Host = { ws, handle: null, verified, alive: true, current: null, raw: "", sent: "", helloTimer: null };
     this.hosts.add(host);
     host.helloTimer = setTimeout(() => {
       if (!host.handle) ws.close(1008, "hello first");
@@ -205,6 +233,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   private frame(host: Host, msg: HostToHub) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "hello") return this.hello(host, msg.handle);
+    if (msg.type === "topics") {
+      if (host.handle && msg.topics && typeof msg.topics === "object") this.opts.onTopics?.(host.handle, msg.topics);
+      return;
+    }
     if (msg.type === "control-result") {
       if (host.handle) this.opts.onControlResult?.(host.handle, msg);
       return;
@@ -217,7 +249,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   private hello(host: Host, handle: unknown) {
     if (host.handle) return;
-    if (typeof handle !== "string" || !HANDLE.test(handle)) {
+    if (typeof handle !== "string" || !HANDLE.test(handle) || (host.verified && host.verified.toLowerCase() !== handle.toLowerCase())) {
       host.ws.close(1008, "bad hello");
       return;
     }

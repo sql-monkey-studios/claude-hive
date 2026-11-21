@@ -122,6 +122,36 @@ describe("voice: auth", () => {
     expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 1 });
   });
 
+  it("signs a runner in with its own GitHub token: a roster login, and only as itself", async () => {
+    const calls: string[] = [];
+    const topics: [string, Record<string, string>][] = [];
+    await start({
+      token: null,
+      verifyGitHub: async (t) => (calls.push(t), t === "gh-sam" ? "Sam" : t === "gh-eve" ? "eve" : null),
+      members: () => new Set(["sam", "tk"]),
+      onTopics: (h, t) => topics.push([h, t]),
+    });
+    expect(voice.enabled).toBe(true);
+    expect(await refusal({ Authorization: "GitHub nope" })).toBe(401);
+    expect(await refusal({ Authorization: "GitHub gh-eve" })).toBe(401); // a real login, not in the roster
+    expect(await refusal({ Authorization: "Bearer gh-sam" })).toBe(401); // no shared token on this hub
+    const gh = (handle: string) => {
+      const ws = new WebSocket(url, { headers: { Authorization: "GitHub gh-sam" } });
+      sockets.push(ws);
+      const inbox: HubToHost[] = [];
+      ws.on("message", (d) => inbox.push(JSON.parse(String(d)) as HubToHost));
+      return new Promise<{ ws: WebSocket; inbox: HubToHost[] }>((r) => ws.once("open", () => (ws.send(JSON.stringify({ type: "hello", handle, version: "t" })), r({ ws, inbox }))));
+    };
+    const bad = await gh("tk");
+    expect(await new Promise<number>((r) => bad.ws.on("close", (c) => r(c)))).toBe(1008);
+    const ok = await gh("sam");
+    await waitFor(() => ok.inbox.some((m) => m.type === "role"), "role");
+    ok.ws.send(JSON.stringify({ type: "topics", topics: { "o/pf": "topic-123456" } }));
+    await waitFor(() => topics.length > 0, "topics");
+    expect(topics).toEqual([["sam", { "o/pf": "topic-123456" }]]);
+    expect(calls.filter((c) => c === "gh-sam").length).toBe(1); // cached: the second sign-in did not call GitHub
+  });
+
   it("closes a connection that never says hello", async () => {
     await start({ helloMs: 50 });
     const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${TOKEN}` } });

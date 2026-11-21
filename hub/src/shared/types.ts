@@ -241,6 +241,7 @@ export interface Control {
 
 export type HostToHub =
   | { type: "hello"; handle: string; version: string }
+  | { type: "topics"; topics: Record<string, string> }
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }

@@ -37,6 +37,16 @@ export class GitHubError extends Error {
 }
 
 export class GitHub {
+  /** the login a member's own token belongs to (voice runner sign-in), or null. The token is not kept. */
+  static async loginOf(token: string, fetchImpl: Fetch = fetch): Promise<string | null> {
+    const res = await fetchImpl("https://api.github.com/user", {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "hive-hub" },
+    });
+    if (!res.ok) return null;
+    const u = (await res.json()) as { login?: unknown };
+    return typeof u.login === "string" ? u.login : null;
+  }
+
   constructor(
     private token: string,
     private fetchImpl: Fetch = fetch,

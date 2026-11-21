@@ -13,6 +13,8 @@ OWNER=""                        # GitHub handle of the project owner (decisions,
 STUDIO_REPO=""                  # studio repo the hive hub edits (owner/name); its hive/account-limits.conf sets each
                                 # account's ticket limits, and hive/accounts-active.conf switches accounts in or out and
                                 # orders the triagemaster queue. Empty = account confs, SUCCESSION_RANK and hive-at-mode.sh
+HUB_URL=""                      # the hive hub (https://...). Set: each member's machine runs the hub connector, signed in
+                                # with their own gh login, and reports this game's channel to the hub. Empty = no connector
 HIVE_TZ=""                      # timezone for hive-wide times (hive.sh, hive-ask.sh); empty = this account's TZ
 
 # --- Optional ---------------------------------------------------------------------------------------------
