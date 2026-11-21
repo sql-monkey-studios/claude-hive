@@ -662,11 +662,11 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   if (!editable)
     return (
       <span className="limits muted small">
-        Stops at 5h {limits.fiveHour === null ? "default" : `${limits.fiveHour}%`} · weekly {limits.weekly === null ? "default" : `${limits.weekly}%`}
+        Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}%
       </span>
     );
   const parse = (s: string) => (s.trim() === "" ? null : Number(s));
-  const valid = (n: number | null) => n === null || (Number.isInteger(n) && n >= 1 && n <= 100);
+  const valid = (n: number | null) => n !== null && Number.isInteger(n) && n >= 1 && n <= 100;
   const next = { fiveHour: parse(five), weekly: parse(week) };
   const ok = valid(next.fiveHour) && valid(next.weekly);
   const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly;
@@ -680,11 +680,11 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
     >
       <label>
         5h %
-        <input type="number" min={1} max={100} step={1} value={five} placeholder="game default" onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour ticket limit, percent used`} />
+        <input type="number" min={1} max={100} step={1} value={five} required onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour ticket limit, percent used`} />
       </label>
       <label>
         Weekly %
-        <input type="number" min={1} max={100} step={1} value={week} placeholder="game default" onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly ticket limit, percent used`} />
+        <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly ticket limit, percent used`} />
       </label>
       <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
         {busy ? "Saving…" : "Save"}
@@ -694,7 +694,7 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   );
 }
 
-/** an account's auto-file setting: a default / on / off choice for the studio owner, read-only for everyone else */
+/** an account's auto-file setting: on / off for the studio owner, read-only for everyone else */
 function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
   handle: string;
   value: boolean | null;
@@ -703,7 +703,7 @@ function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
   disabled: boolean;
   onSave: (v: boolean | null) => void;
 }) {
-  const label = (v: boolean | null) => (v === null ? "default" : v ? "on" : "off");
+  const label = (v: boolean | null) => (v === false ? "off" : "on");
   const hint = <span className="muted small limits-hint">Lets this Claude file tickets on its own (after a duplicate check).</span>;
   if (!editable)
     return (
@@ -719,10 +719,9 @@ function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
         <select
           value={label(value)}
           disabled={disabled}
-          onChange={(e) => onSave(e.target.value === "default" ? null : e.target.value === "on")}
+          onChange={(e) => onSave(e.target.value === "on")}
           aria-label={`${handle} auto-file tickets`}
         >
-          <option value="default">Game default</option>
           <option value="on">On</option>
           <option value="off">Off</option>
         </select>
