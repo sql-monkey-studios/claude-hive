@@ -126,7 +126,7 @@ export function parseLimits(text: string): Map<string, AccountLimits> {
   const out = new Map<string, AccountLimits>();
   for (const raw of text.split(/\r?\n/)) {
     const [handle, ...kvs] = raw.replace(/#.*$/, "").trim().split(/\s+/);
-    if (!handle || !/^[\w.-]+$/.test(handle) || out.has(handle.toLowerCase())) continue;
+    if (!handle || !/^(\*|[\w.-]+)$/.test(handle) || out.has(handle.toLowerCase())) continue;
     const limits: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
     for (const kv of kvs) {
       const m = /^(five_h|weekly)=(\d+)$/.exec(kv);

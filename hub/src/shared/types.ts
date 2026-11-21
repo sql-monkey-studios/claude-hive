@@ -102,7 +102,7 @@ export interface Me {
   studioName: string;
 }
 
-/** an account's ticket limits (studio/hive/account-limits.conf); null = the game's account conf decides */
+/** an account's ticket limits (studio/hive/account-limits.conf); null = the "*" line, the studio default for everyone */
 export interface AccountLimits {
   /** stop taking tickets at this % of the 5-hour window used (FIVE_H_STOP_USED) */
   fiveHour: number | null;
@@ -115,8 +115,14 @@ export interface AccountLimits {
 /** the PUT .../limits body: autoFile left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
 export type LimitsUpdate = Omit<AccountLimits, "autoFile"> & { autoFile?: boolean | null };
 
-/** an account with no line in the limits file: every key the game's default */
+/** an account with no line in the limits file */
 export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
+
+/** the limits file's line for everyone (an account's own line wins key by key) */
+export const DEFAULT_LIMITS_KEY = "*";
+
+/** the studio default until the limits file has a "*" line: stop tickets at 95% of the 5h window and 90% of the week, auto-file on */
+export const STUDIO_DEFAULT_LIMITS: { fiveHour: number; weekly: number; autoFile: boolean } = { fiveHour: 95, weekly: 90, autoFile: true };
 
 /** The studio owner. The hub config has no owner field, so it is fixed here: the owner may also edit reserve accounts' limits, and sets every account's auto-file. */
 export const STUDIO_OWNER = "tkneeland";
