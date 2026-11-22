@@ -240,9 +240,10 @@ describe("voice: picking the host", () => {
     await start();
     const a1 = await host("amy");
     await a1.next("role");
+    const closed = new Promise<number>((r) => a1.ws.on("close", (c) => r(c)));
     const a2 = await host("AMY");
     expect(await a2.next("role")).toEqual({ type: "role", active: true });
-    await waitFor(() => a1.ws.readyState === WebSocket.CLOSED, "old closed");
+    expect(await closed).toBe(4000);
     expect(voice.status()).toMatchObject({ host: "AMY", standby: [] });
   });
 });

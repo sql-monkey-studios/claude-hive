@@ -10,6 +10,8 @@ import type { ChatLog } from "./chat.js";
 import { scrub } from "./scrub.js";
 
 export const VOICE_PATH = "/voice/ws";
+/** close code for a connection replaced by a newer one from the same member */
+export const REPLACED = 4000;
 /** the role moves on a re-rank only when the active host is this many weekly points worse than the best standby */
 export const HYSTERESIS = 10;
 
@@ -253,11 +255,13 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       host.ws.close(1008, "bad hello");
       return;
     }
-    // a reconnect from the same member replaces the old connection
+    // a reconnect from the same member replaces the old connection. Close code 4000 tells that runner it was replaced,
+    // so a second runner on the member's machines backs off for 10 minutes instead of taking the slot back at once.
     for (const old of [...this.hosts])
       if (old !== host && old.handle?.toLowerCase() === handle.toLowerCase()) {
         this.drop(old);
-        old.ws.terminate();
+        old.ws.close(REPLACED, "replaced by a newer connection");
+        setTimeout(() => old.ws.terminate(), 2000).unref();
       }
     if (host.helloTimer) clearTimeout(host.helloTimer);
     host.handle = handle;
