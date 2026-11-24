@@ -162,10 +162,10 @@ describe("voice: auth", () => {
 });
 
 describe("voice: picking the host", () => {
-  it("fails over to the lowest weekly %, unknown last, handle breaking ties", async () => {
-    weekly = new Map([["amy", 50], ["bo", 20], ["cy", 20]]);
+  it("fails over to the lowest weekly %, handle breaking ties", async () => {
+    weekly = new Map([["Zed", 25], ["amy", 50], ["bo", 20], ["cy", 20]].map(([h, w]) => [String(h).toLowerCase(), Number(w)]));
     await start();
-    const zed = await host("Zed"); // unknown %, but first in: active until it drops
+    const zed = await host("Zed"); // first in, within the hysteresis of the best: active until it drops
     expect(await zed.next("role")).toEqual({ type: "role", active: true });
     const amy = await host("amy");
     const cy = await host("cy");
@@ -222,6 +222,63 @@ describe("voice: picking the host", () => {
     expect(await amy.next("role")).toEqual({ type: "role", active: false });
     expect(await bo.next("role")).toEqual({ type: "role", active: true });
     expect(voice.status()).toMatchObject({ host: "bo", standby: ["amy"] });
+  });
+
+  it("a member reconnecting takes the role back at once from a host that is out of usage", async () => {
+    weekly = new Map([["sam", 100], ["tk", 91]]);
+    const spent = new Set(["sam"]);
+    await start({ spent: () => spent });
+    const sam = await host("sam");
+    expect(await sam.next("role")).toEqual({ type: "role", active: true }); // the only host: it answers
+    const tk = await host("tk");
+    expect(await tk.next("role")).toEqual({ type: "role", active: false });
+    expect(await tk.next("role")).toEqual({ type: "role", active: true }); // no wait for the re-rank
+    expect(await sam.next("role")).toEqual({ type: "role", active: false });
+    expect(voice.status()).toMatchObject({ host: "tk", standby: ["sam"] });
+  });
+
+  it("an out-of-usage host never takes the role from one with usage left, whatever the weekly %", async () => {
+    weekly = new Map([["amy", 10], ["bo", 80]]);
+    const spent = new Set(["amy"]);
+    await start({ spent: () => spent });
+    const bo = await host("bo");
+    await bo.next("role");
+    const amy = await host("amy");
+    await amy.next("role");
+    voice.rerank();
+    expect(voice.status()).toMatchObject({ host: "bo", standby: ["amy"] });
+  });
+
+  it("retries a failed ask once on the next host, which takes the role", async () => {
+    weekly = new Map([["amy", 10], ["bo", 80]]);
+    await start();
+    const amy = await host("amy");
+    await amy.next("role");
+    const bo = await host("bo");
+    await bo.next("role");
+    await waitFor(() => voice.status().standby.length === 1, "standby");
+    const { reply: r } = voice.submit("tk", "status?", "pf");
+    const a = await amy.next("ask");
+    amy.send({ type: "error", id: a.id, error: "claude exited 1: usage limit reached" });
+    expect(await bo.next("role")).toEqual({ type: "role", active: true });
+    const b = await bo.next("ask");
+    expect(b.id).toBe(r.id);
+    bo.send({ type: "done", id: r.id, text: "all good" });
+    await waitFor(() => reply(r.id).status === "done", "done");
+    expect(reply(r.id)).toMatchObject({ text: "all good", host: "bo" });
+    voice.rerank(); // amy is 70 points better but just failed: bo keeps it
+    expect(voice.status().host).toBe("bo");
+  });
+
+  it("a failed ask with no other host to try is an error", async () => {
+    await start();
+    const amy = await host("amy");
+    await amy.next("role");
+    const { reply: r } = voice.submit("tk", "status?", "pf");
+    const a = await amy.next("ask");
+    amy.send({ type: "error", id: a.id, error: "usage limit reached" });
+    await waitFor(() => reply(r.id).status === "error", "error");
+    expect(reply(r.id).text).toContain("usage limit");
   });
 
   it("moves off an active host with unknown % when a standby's % is known", async () => {

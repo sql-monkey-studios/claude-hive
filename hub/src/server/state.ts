@@ -2,13 +2,17 @@
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM from an account that is in, else the first account in the
 // roster's order that is in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
-import type { AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
+import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 const STREAM_MAX = 300;
+/** hive.conf defaults the scripts' hive_viable uses (HANDOFF_WEEKLY_USED, HANDOFF_HARD_WEEKLY_USED, RESET_GRACE_HOURS) */
+export const HANDOFF_WEEKLY_USED = 85;
+export const HANDOFF_HARD_WEEKLY_USED = 95;
+const RESET_GRACE = 24 * HOUR;
 
 export interface StateInput {
   id: string;
@@ -33,12 +37,20 @@ export interface StateInput {
   recent: ChannelMessage[];
   /** the newest message per sender and type, any age */
   latest: ChannelMessage[];
+  /** each account's own stops (the studio limits file); without it only the hive.conf handoff levels apply */
+  limits?: (handle: string) => AccountLimits;
   sources: { github: SourceStatus; channel: SourceStatus };
 }
 
 const has = (i: GhIssue, label: string) => i.labels.some((l) => l.name === label);
 
-export function triagemaster(accounts: Account[], latest: ChannelMessage[], now: number, active?: Map<string, boolean>): string | null {
+export function triagemaster(
+  accounts: Account[],
+  latest: ChannelMessage[],
+  now: number,
+  active?: Map<string, boolean>,
+  limits?: (handle: string) => AccountLimits,
+): string | null {
   const isIn = (h: string) => active?.get(h) ?? true;
   const tms = latest
     .filter((m) => m.type === "TM")
@@ -46,25 +58,36 @@ export function triagemaster(accounts: Account[], latest: ChannelMessage[], now:
     .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
     .sort((a, b) => b.m.time - a.m.time);
   const known = new Set(accounts.filter((a) => isIn(a.handle)).map((a) => a.handle));
-  const live = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now));
+  const live = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now, limits));
   if (live) return live.tm!.holder;
   // the queue: the highest account that is in and viable; with nobody viable, the highest that is in
   const queue = accounts.filter((a) => isIn(a.handle));
-  return (queue.find((a) => viable(a.handle, latest, now)) ?? queue[0])?.handle ?? null;
+  return (queue.find((a) => viable(a.handle, latest, now, limits)) ?? queue[0])?.handle ?? null;
 }
 
 /**
- * Can this account hold the triagemaster role right now? Its machine has checked in (HELLO, USAGE or a TM claim) within the hour, and its last
- * usage report doesn't show a 5-hour or weekly window used up (a window whose reset has passed counts as fresh).
+ * Can this account hold the triagemaster role right now? The hub's copy of the scripts' hive_viable: its machine has checked
+ * in (HELLO, USAGE or a TM claim) within the hour, and its last usage report shows none of these (a window whose reset has
+ * passed counts as fresh):
+ * - 5-hour at or over its own stop (100 without one);
+ * - weekly at or over HANDOFF_HARD_WEEKLY_USED;
+ * - weekly at or over its own weekly stop or HANDOFF_WEEKLY_USED, with the reset more than a day away (the last day spends what is left).
  */
-export function viable(handle: string, latest: ChannelMessage[], now: number): boolean {
+export function viable(handle: string, latest: ChannelMessage[], now: number, limits?: (handle: string) => AccountLimits): boolean {
   const mine = latest.filter((m) => m.from === handle && (m.type === "HELLO" || m.type === "USAGE" || m.type === "TM"));
   if (!mine.some((m) => now - m.time <= HOUR)) return false;
   const report = mine.filter((m) => m.type === "USAGE").sort((a, b) => b.time - a.time)[0];
   if (!report) return true;
   const u = parseUsage(report.text);
-  const spent = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
-  return !spent(u.fiveHour, u.fiveHourReset) && !spent(u.weekly, u.weeklyReset);
+  const own = limits?.(handle);
+  const r5 = isoToEpoch(u.fiveHourReset ?? undefined) ?? Infinity;
+  if (u.fiveHour !== null && u.fiveHour >= (own?.fiveHour ?? 100) && r5 > now) return false;
+  if (u.weekly === null) return true;
+  const rw = isoToEpoch(u.weeklyReset ?? undefined) ?? Infinity;
+  if (rw <= now) return true;
+  if (u.weekly >= HANDOFF_HARD_WEEKLY_USED) return false;
+  const stop = Math.min(own?.weekly ?? 100, HANDOFF_WEEKLY_USED);
+  return !(u.weekly >= stop && rw - now > RESET_GRACE);
 }
 
 /** issue number -> handle holding a CLAIM on it (newest claim wins; a RELEASE by the claimer clears it) */
@@ -251,7 +274,7 @@ export function progressOf(id: string, name: string, epics: Epic[]): ProjectProg
 }
 
 export function deriveState(s: StateInput): ProjectState {
-  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined);
+  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits);
   const accounts: AccountState[] = s.accounts.map((a) => {
     const mine = s.latest.filter((m) => m.from === a.handle);
     const seen = mine.filter((m) => m.type === "HELLO" || m.type === "USAGE").map((m) => m.time);
