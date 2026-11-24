@@ -35,6 +35,7 @@ export interface StoreView {
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
   /** studio-wide settings; 403 unless the studio owner, 400 for an unknown key or out-of-range value */
   setSettings(login: string, update: Partial<StudioSettings>): Promise<void>;
+  setTicketMaker(login: string, repo: string, mode: unknown): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
@@ -227,6 +228,18 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be an object of settings" }, 400);
     try {
       await store.setSettings(c.get("login"), body as Partial<StudioSettings>);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** a game's ticket-maker: {repo, mode: full|suggestions|off}; studio owner only */
+  app.put("/api/studio/ticket-maker", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { repo?: unknown; mode?: unknown } | null;
+    if (typeof body?.repo !== "string") return c.json({ error: "body must be {repo, mode}" }, 400);
+    try {
+      await store.setTicketMaker(c.get("login"), body.repo, body.mode);
       return c.json(store.studioState());
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

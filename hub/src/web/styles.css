@@ -288,6 +288,16 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .settings .setting-hint { padding-left: calc(11em + 8px); }
 .settings .btn { align-self: flex-start; }
 @media (max-width: 640px) { .settings .setting-hint { padding-left: 0; } }
+.tmaker { display: flex; flex-direction: column; gap: 10px; }
+.tmaker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tmaker-name { min-width: 7em; }
+.tm-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tm-opt { padding: 4px 12px; border: 0; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.tm-opt + .tm-opt { border-left: 1px solid var(--line); }
+.tm-opt.on { background: var(--honey); color: #1b1606; font-weight: 600; }
+.tm-opt:disabled { cursor: default; }
+.tm-opt:disabled:not(.on) { opacity: 0.6; }
+.tmaker-hint { flex-basis: 100%; }
 .limits .btn { padding: 4px 12px; }
 .limits-hint { flex-basis: 100%; }
 @media (max-width: 600px) { .limits { padding-left: 0; } }

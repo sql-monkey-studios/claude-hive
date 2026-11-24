@@ -28,7 +28,7 @@ that contradicts it.
 - **Script repeatable work.** Deterministic, repeated steps become zero-token scripts in `tools/agents/`. Use the existing ones (`hive-ship.sh`, `hive-automerge.sh`, `hive-dupe-check.sh`, ...) before hand-rolling their jobs.
 - **Supervise your daemons.** A dead listener, watcher or automerger gets restarted by the machine itself, never discovered by a dev asking.
 - **Every Discord report becomes a ticket**, bugs and feature requests alike (rule 18). Each message is handled on its own.
-- **Ticket-maker switch:** check `hive-ticketmaker.sh` before any proactive ticket-making. While it's off, tickets only come from devs, users, review bugs and CI.
+- **Ticket-maker mode:** check `hive-ticketmaker.sh` (full, suggestions or off; set per game in the hub) before any proactive ticket-making. Only full makes its own tickets. In suggestions, tickets come from devs, users and CI, and review bugs wait for a member's approval on the decisions issue. In off, nothing new is filed unless a member asks in chat.
 - **Reviewers run `/code-review medium` on every PR**, plus `mattpocock-skills:code-review` on p1, `conflict-risk` and `needs-plan` PRs (rule 12, changed 2026-11-13 by the owner to save tokens). Never add `review-passed` without the required pass.
 - **Devs never self-assign** (rule 5, owner 2026-11-13): only tickets the triagemaster assigned; ask when idle.
 - **A review-blocked PR stalled for more than 2h** on another account's reviewer gets re-checked by ours (rule 12).

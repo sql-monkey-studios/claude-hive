@@ -25,7 +25,8 @@ export interface Usage {
   pace: "AHEAD" | "ON_PACE" | "BEHIND" | null;
   /** last closed 5h window: final 5h % and idle minutes with ready work */
   lastWindow: { used: number; idleMinutes: number } | null;
-  ticketMaker: "on" | "off" | null;
+  /** the ticket-maker mode the machine runs (its beacon's tmaker=; an old "on" reads as full) */
+  ticketMaker: TicketMakerMode | null;
 }
 
 export interface AccountState {
@@ -143,6 +144,15 @@ export interface StudioSettings {
   chatSwitchMargin: number;
 }
 export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5, chatSwitchMargin: 10 };
+
+/**
+ * a game's ticket-maker (studio hive/ticket-maker.conf, owner-only). full: the triagemaster also files its own ideas and bug
+ * hunts. suggestions: only what people report (public reports still need an approval) and owner/dev asks; reviewer-found bugs
+ * go to the decisions tab and become tickets only once approved. off: the hive files nothing and works the existing tickets.
+ */
+export type TicketMakerMode = "full" | "suggestions" | "off";
+export const TICKET_MAKER_MODES: readonly TicketMakerMode[] = ["full", "suggestions", "off"];
+export const isTicketMakerMode = (v: unknown): v is TicketMakerMode => typeof v === "string" && (TICKET_MAKER_MODES as readonly string[]).includes(v);
 /** each setting's file key and allowed range (integers) */
 export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; min: number; max: number }> = {
   resetSpendHours: { key: "reset_spend_hours", min: 0, max: 72 },
@@ -169,6 +179,8 @@ export interface StudioState {
   accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];
   /** studio-wide hive settings (defaults filled in) */
   settings: StudioSettings;
+  /** each game's ticket-maker mode, in stack order ("full" when the file names none) */
+  ticketMaker: { repo: string; name: string; mode: TicketMakerMode }[];
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */
   triagemasters: { projectId: string; name: string; handle: string | null }[];
   /** project priority stack, top first */

@@ -1,6 +1,6 @@
 // Pure parsers for what the hive scripts put on the private channel and in account confs.
 // Formats: template/tools/agents/hive-msg.sh ("<handle> <TYPE> <text>") and hive-beacon.sh (the USAGE text).
-import { STUDIO_SETTINGS_SPEC, isMaxWorkers, type AccountLimits, type ChannelMessage, type StudioSettings, type Usage } from "../shared/types.js";
+import { STUDIO_SETTINGS_SPEC, isMaxWorkers, isTicketMakerMode, type AccountLimits, type ChannelMessage, type StudioSettings, type TicketMakerMode, type Usage } from "../shared/types.js";
 
 export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
 
@@ -26,7 +26,7 @@ export const isoToEpoch = (s: string | undefined): number | null => {
 };
 
 /** USAGE text: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<ISO> [claude_at=<ISO>] [pace=AHEAD|ON_PACE|BEHIND
- * [win5=<n> idle=<n>]] [mode=AT|MT] [tmaker=on|off]" (pace from hive-pace.sh; mode and tmaker once the beacon carries them) */
+ * [win5=<n> idle=<n>]] [mode=AT|MT] [tmaker=full|suggestions|off]" (pace from hive-pace.sh; mode and tmaker once the beacon carries them) */
 export function parseUsage(text: string): Usage {
   const [p5, p7, r7] = text.trim().split(/\s+/);
   const kv: Record<string, string> = {};
@@ -48,7 +48,7 @@ export function parseUsage(text: string): Usage {
     mode: kv.mode === "AT" || kv.mode === "MT" ? kv.mode : null,
     pace: kv.pace === "AHEAD" || kv.pace === "ON_PACE" || kv.pace === "BEHIND" ? kv.pace : null,
     lastWindow: /^\d+$/.test(kv.win5 ?? "") && /^\d+$/.test(kv.idle ?? "") ? { used: Number(kv.win5), idleMinutes: Number(kv.idle) } : null,
-    ticketMaker: kv.tmaker === "on" || kv.tmaker === "off" ? kv.tmaker : null,
+    ticketMaker: isTicketMakerMode(kv.tmaker) ? kv.tmaker : kv.tmaker === "on" ? "full" : null,
   };
 }
 
@@ -172,6 +172,16 @@ export function linkedIssues(text: string): number[] {
   const out = new Set<number>();
   for (const m of text.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs)\s*:?\s*#(\d+)/gi)) out.add(Number(m[1]));
   return [...out];
+}
+
+/** studio/hive/ticket-maker.conf: "<owner/repo>=full|suggestions|off" lines, # comments; keyed by lowercased repo, bad lines ignored */
+export function parseTicketMaker(text: string): Map<string, TicketMakerMode> {
+  const out = new Map<string, TicketMakerMode>();
+  for (const raw of text.split(/\r?\n/)) {
+    const m = /^([\w.-]+\/[\w.-]+)\s*=\s*(\w+)$/.exec(raw.replace(/#.*$/, "").trim());
+    if (m && isTicketMakerMode(m[2])) out.set(m[1].toLowerCase(), m[2]);
+  }
+  return out;
 }
 
 /** studio/hive/settings.conf: key=value lines, # comments; unknown keys and out-of-range or non-integer values are ignored */
