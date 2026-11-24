@@ -48,9 +48,9 @@ grep -q '^DISCORD=1' "$C" && grep -q '^DISCORD_GUILD=111 ' "$C" && grep -q '^DIS
   ok "Discord ids from pf-discord-env.sh" || bad "Discord keys: $(grep '^DISCORD' "$C")"
 grep -qx 'LEGACY_STATE="tkneeland=.claude .claude/pf/{handle}"' "$C" && ok "LEGACY_STATE from pf-env.sh" || bad "LEGACY_STATE: $(grep LEGACY "$C")"
 S=$A/accounts/_shared.conf
-grep -q '^WORKER_TARGET=4 ' "$S" && ! grep -q 'DAY_AGENTS\|NIGHT_AGENTS' "$S" && ok "_shared.conf: DAY_AGENTS -> WORKER_TARGET, NIGHT_AGENTS gone" || bad "_shared.conf: $(cat "$S")"
-! grep -q '^REPO=\|^TRUSTED_TICKET_AUTHORS=\|pf-reserve' "$S" && grep -q '^HANDOFF_WEEKLY_USED=80' "$S" &&
-  ok "_shared.conf: repo-wide keys (and their comment) moved out, thresholds kept" || bad "_shared.conf: $(cat "$S")"
+! grep -q 'DAY_AGENTS\|NIGHT_AGENTS\|WORKER_TARGET\|HANDOFF_' "$S" && ok "_shared.conf: DAY_AGENTS, NIGHT_AGENTS and HANDOFF_* gone" || bad "_shared.conf: $(cat "$S")"
+! grep -q '^REPO=\|^TRUSTED_TICKET_AUTHORS=\|pf-reserve' "$S" && [ -f "$S" ] &&
+  ok "_shared.conf: repo-wide keys (and their comment) moved out" || bad "_shared.conf: $(cat "$S")"
 T=$A/accounts/tkneeland.conf
 grep -q '^QUIET_START=21 ' "$T" && grep -q '^QUIET_END=8 ' "$T" && ! grep -q NIGHT_ "$T" && ok "NIGHT_START/END -> QUIET_START/END" || bad "tkneeland.conf: $(cat "$T")"
 grep -q 'via hive-dupe-check.sh' "$T" && grep -q 'docs/agents/hive.md' "$T" && ! grep -q 'pf-' "$T" && ok "comments name the hive scripts and rules" || bad "comments: $(cat "$T")"

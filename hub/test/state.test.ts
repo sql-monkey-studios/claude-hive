@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChannelMessage } from "../src/shared/types.js";
+import { STUDIO_SETTINGS_DEFAULTS, type ChannelMessage, type StudioSettings } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
 import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, parseHiveConf } from "../src/server/state.js";
 
@@ -41,22 +41,32 @@ describe("triagemaster", () => {
     // nobody viable: the top of the queue
     expect(triagemaster(accounts, [], NOW)).toBe("tk");
   });
-  it("passes over an account at its own weekly stop or the handoff level, except in the last day before its reset", () => {
+  it("follows the same stops as taking tickets: own weekly stop, the reset-day spend, 100% always", () => {
     const inDays = (d: number) => new Date((NOW + d * 86400) * 1000).toISOString();
     const hello = (h: string) => msg(h, "HELLO", "up");
-    const limits = (h: string) => ({ fiveHour: 95, weekly: h === "tk" ? 90 : 99, autoFile: true });
+    const limits = (h: string) => ({ fiveHour: 95, weekly: h === "tk" ? 90 : 80, autoFile: true });
+    const tm = (ms: ChannelMessage[], settings?: StudioSettings) => triagemaster(accounts, ms, NOW, undefined, limits, settings);
     // tk at 91% with its 90% stop two days off: sam (the queue: tk, sam)
-    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
-    // a TM claim from tk doesn't hold either
-    expect(triagemaster(accounts, [msg("tk", "TM", `tk until failover ${NOW + 600}`), msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
-    // in the last day before the reset the stop is ignored
-    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 91% ${inDays(0.5)}`), hello("sam")], NOW, undefined, limits)).toBe("tk");
-    // the hard handoff level holds even then
-    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 96% ${inDays(0.5)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
-    // sam's own stop is 99, but the 85% handoff level still applies
-    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 91% ${inDays(2)}`), msg("sam", "USAGE", `5% 86% ${inDays(2)}`)], NOW, undefined, limits)).toBe("tk");
+    expect(tm([msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")])).toBe("sam");
+    // at 89% tk keeps it: no hidden 85% level
+    expect(tm([msg("tk", "USAGE", `5% 89% ${inDays(2)}`), hello("sam")])).toBe("tk");
+    // a TM claim from tk over its stop doesn't hold
+    expect(tm([msg("tk", "TM", `tk until failover ${NOW + 600}`), msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")])).toBe("sam");
+    // inside the reset-day spend (default 24h) the stop is ignored, like tickets
+    expect(tm([msg("tk", "USAGE", `5% 97% ${inDays(0.5)}`), hello("sam")])).toBe("tk");
+    // a shorter reset-day spend setting
+    expect(tm([msg("tk", "USAGE", `5% 97% ${inDays(0.5)}`), hello("sam")], { ...STUDIO_SETTINGS_DEFAULTS, resetSpendHours: 6 })).toBe("sam");
+    // 100% even then
+    expect(tm([msg("tk", "USAGE", `5% 100% ${inDays(0.5)}`), hello("sam")])).toBe("sam");
+    // sam's own 80% stop
+    expect(tm([msg("tk", "USAGE", `5% 91% ${inDays(2)}`), msg("sam", "USAGE", `5% 81% ${inDays(2)}`)])).toBe("tk");
     // 5h at its own 95% stop with the window open
-    expect(triagemaster(accounts, [msg("tk", "USAGE", `95% 10% ${inDays(2)} r5=${inDays(0.1)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
+    expect(tm([msg("tk", "USAGE", `95% 10% ${inDays(2)} r5=${inDays(0.1)}`), hello("sam")])).toBe("sam");
+  });
+  it("counts a machine offline after offline_hours", () => {
+    const old = msg("tk", "HELLO", "up", 3 * 3600);
+    expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW)).toBe("tk");
+    expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW, undefined, undefined, { ...STUDIO_SETTINGS_DEFAULTS, offlineHours: 2 })).toBe("sam");
   });
   it("ignores a holder not in the roster", () => {
     expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");
@@ -110,7 +120,7 @@ describe("deriveState", () => {
   it("builds accounts, fires and a heartbeat-free stream", () => {
     const usage = "10% 20% 2026-11-24T14:00:00Z r5=2026-11-20T15:10:00Z agents=1 at=2026-11-20T12:00:00Z pace=ON_PACE mode=AT tmaker=on";
     const recent = [msg("sam", "HELLO", "", 200), msg("tk", "FIRE", "main red", 100), msg("tk", "INFO", "hi", 50), msg("old", "FIRE", "x", 90_000)];
-    const latest = [msg("sam", "USAGE", usage, 120), msg("tk", "HELLO", "", 7200)];
+    const latest = [msg("sam", "USAGE", usage, 120), msg("tk", "HELLO", "", 8 * 3600)];
     const s = deriveState({ id: "p", name: "P", repo: "o/r", now: NOW, accounts, issues: [], recent, latest, sources: { github: ok, channel: ok } });
     // tk last checked in 2h ago, so the role passes to sam, who is online with usage left
     expect(s.triagemaster).toBe("sam");

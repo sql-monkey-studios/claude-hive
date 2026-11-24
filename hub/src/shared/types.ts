@@ -110,10 +110,12 @@ export interface AccountLimits {
   weekly: number | null;
   /** auto_file=1/0: this account's Claude may file tickets on its own (always after a dupe check); null = the game's default */
   autoFile: boolean | null;
+  /** max_workers=1-6: the most workers this account's machine runs at once (the pace governor's ceiling); null/absent = the studio default */
+  maxWorkers?: number | null;
 }
 
 /** the PUT .../limits body: autoFile left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
-export type LimitsUpdate = Omit<AccountLimits, "autoFile"> & { autoFile?: boolean | null };
+export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { autoFile?: boolean | null; maxWorkers?: number | null };
 
 /** an account with no line in the limits file */
 export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
@@ -122,10 +124,32 @@ export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile
 export const DEFAULT_LIMITS_KEY = "*";
 
 /** the studio default until the limits file has a "*" line: stop tickets at 95% of the 5h window and 90% of the week, auto-file on */
-export const STUDIO_DEFAULT_LIMITS: { fiveHour: number; weekly: number; autoFile: boolean } = { fiveHour: 95, weekly: 90, autoFile: true };
+export const STUDIO_DEFAULT_LIMITS: { fiveHour: number; weekly: number; autoFile: boolean; maxWorkers: number } = { fiveHour: 95, weekly: 90, autoFile: true, maxWorkers: 3 };
+/** a max_workers value: an integer 1-6 */
+export const isMaxWorkers = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 6;
 
 /** The studio owner. The hub config has no owner field, so it is fixed here: the owner may also edit reserve accounts' limits, and sets every account's auto-file. */
 export const STUDIO_OWNER = "tkneeland";
+
+/** studio-wide hive settings: studio/hive/settings.conf, edited from the hub; the scripts and the hub both read it */
+export interface StudioSettings {
+  /** reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used */
+  resetSpendHours: number;
+  /** offline_hours: a machine silent this long counts as offline (no triagemaster, no hand-backs) */
+  offlineHours: number;
+  /** ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this */
+  readyTicketMin: number;
+  /** chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower */
+  chatSwitchMargin: number;
+}
+export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5, chatSwitchMargin: 10 };
+/** each setting's file key and allowed range (integers) */
+export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; min: number; max: number }> = {
+  resetSpendHours: { key: "reset_spend_hours", min: 0, max: 72 },
+  offlineHours: { key: "offline_hours", min: 1, max: 48 },
+  readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
+  chatSwitchMargin: { key: "chat_switch_margin", min: 0, max: 50 },
+};
 
 /** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */
 export function mayEditLimits(login: string, account: { handle: string; reserve: boolean }): boolean {
@@ -143,6 +167,8 @@ export interface StudioState {
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
   accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];
+  /** studio-wide hive settings (defaults filled in) */
+  settings: StudioSettings;
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */
   triagemasters: { projectId: string; name: string; handle: string | null }[];
   /** project priority stack, top first */

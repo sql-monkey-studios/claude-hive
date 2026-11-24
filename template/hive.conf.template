@@ -11,8 +11,9 @@ DECISIONS_ISSUE=                # issue number where owner decisions accumulate;
 PROJECT_NAME=""                 # human name shown in hive.sh status and Discord text; empty = the repo name
 OWNER=""                        # GitHub handle of the project owner (decisions, hive.sh); empty = the rank-1 account
 STUDIO_REPO=""                  # studio repo the hive hub edits (owner/name); its hive/account-limits.conf sets each
-                                # account's ticket limits, and hive/accounts-active.conf switches accounts in or out and
-                                # orders the triagemaster queue. Empty = account confs, SUCCESSION_RANK and hive-at-mode.sh
+                                # person's 5h stop, weekly stop and auto-file, hive/settings.conf the studio-wide settings,
+                                # and hive/accounts-active.conf switches accounts in or out and orders the triagemaster
+                                # queue. Empty = account confs, SUCCESSION_RANK and hive-at-mode.sh
 HUB_URL=""                      # the hive hub (https://...). Set: each member's machine runs the hub connector, signed in
                                 # with their own gh login, and reports this game's channel to the hub. Empty = no connector
 HIVE_TZ=""                      # timezone for hive-wide times (hive.sh, hive-ask.sh); empty = this account's TZ
