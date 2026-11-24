@@ -6,8 +6,8 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNER, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
-import { parseActive, parseLimits, parseStack, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
+import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNER, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
+import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
@@ -24,10 +24,19 @@ const ACTIVE_HEADER = `# Accounts switched in (on) or out (off) of the studio hi
 `;
 const LIMITS_PATH = "hive/account-limits.conf";
 const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited from the hub app.
-# five_h: stop taking tickets at this % of the 5-hour window used. weekly: stop at this % of the weekly budget used
-# (ignored in the last 24h before the account's weekly reset). auto_file=1/0: this account's Claude may (or may not)
+# five_h: start no work at this % of the 5-hour window used. weekly: at this % of the weekly budget used, take no tickets,
+# start no work and pass on the triagemaster role (ignored in the last reset_spend_hours before the account's weekly
+# reset, settings.conf; 100% always stops). auto_file=1/0: this account's Claude may (or may not)
 # file tickets on its own, always after a dupe check; set by the studio owner only.
+# max_workers: the most workers this account's machine runs at once.
 # The "*" line is the studio default for everyone; an account's own line wins key by key.
+`;
+const SETTINGS_PATH = "hive/settings.conf";
+const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (studio owner only).
+# reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
+# offline_hours: a machine silent this long counts as offline.
+# ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
+# chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
@@ -39,6 +48,7 @@ interface StudioData {
   active: Map<string, boolean>;
   /** keyed by lowercased handle */
   limits: Map<string, AccountLimits>;
+  settings: Partial<StudioSettings>;
   stack: string[];
   issues: IssueRef[];
   docs: { path: string; url: string }[];
@@ -112,7 +122,7 @@ export class HubStore {
   /** project id -> ntfy topic: from the hub's env, else reported by a member's voice runner (offerTopic) */
   private topics: Record<string, string | undefined>;
   private started = false;
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
@@ -181,6 +191,7 @@ export class HubStore {
         reserve: a.reserve,
         limits: this.limitsOf(a.handle),
       })),
+      settings: this.settings(),
       triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
         const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
@@ -239,6 +250,7 @@ export class HubStore {
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
       limits: (h) => this.limitsOf(h),
+      settings: this.settings(),
       sources: { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
       decisions: this.decisionsOf(id, d),
@@ -476,7 +488,13 @@ export class HubStore {
         this.studio.rosterAt = Date.now();
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
-      const [active, stack, limits] = await Promise.all([gh.file(repo, ACTIVE_PATH), gh.file(repo, STACK_PATH), gh.file(repo, LIMITS_PATH)]);
+      const [active, stack, limits, settings] = await Promise.all([
+        gh.file(repo, ACTIVE_PATH),
+        gh.file(repo, STACK_PATH),
+        gh.file(repo, LIMITS_PATH),
+        gh.file(repo, SETTINGS_PATH),
+      ]);
+      this.studio.settings = parseSettings(settings?.text ?? "");
       this.studio.active = parseActive(active?.text ?? "");
       this.studio.limits = parseLimits(limits?.text ?? "");
       this.studio.stack = parseStack(stack?.text ?? "");
@@ -531,6 +549,7 @@ export class HubStore {
       fiveHour: own.fiveHour ?? all.fiveHour ?? STUDIO_DEFAULT_LIMITS.fiveHour,
       weekly: own.weekly ?? all.weekly ?? STUDIO_DEFAULT_LIMITS.weekly,
       autoFile: own.autoFile ?? all.autoFile ?? STUDIO_DEFAULT_LIMITS.autoFile,
+      maxWorkers: own.maxWorkers ?? all.maxWorkers ?? STUDIO_DEFAULT_LIMITS.maxWorkers,
     };
   }
 
@@ -543,18 +562,45 @@ export class HubStore {
       fiveHour: update.fiveHour ?? all.fiveHour,
       weekly: update.weekly ?? all.weekly,
       autoFile: update.autoFile === undefined ? current.autoFile : (update.autoFile ?? all.autoFile),
+      maxWorkers: update.maxWorkers === undefined ? current.maxWorkers : (update.maxWorkers ?? all.maxWorkers),
     };
-    const pctChanged = limits.fiveHour !== current.fiveHour || limits.weekly !== current.weekly;
+    const pctChanged = limits.fiveHour !== current.fiveHour || limits.weekly !== current.weekly || limits.maxWorkers !== current.maxWorkers;
     const autoChanged = limits.autoFile !== current.autoFile;
     if (autoChanged && !mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may set ${a.handle}'s auto-file`);
     if (!mayEditLimits(login, a) && (pctChanged || !mayEditAutoFile(login))) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
     const v = (n: number | null) => (n === null ? "default" : String(n));
-    const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
+    const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)} max_workers=${v(limits.maxWorkers ?? null)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
     // the "*" line goes in first if the file has none, so machines and the hub agree on the default
     const withDefault = (t: string) => (parseLimits(t).has(DEFAULT_LIMITS_KEY) ? t : setLimitsLine(t, DEFAULT_LIMITS_KEY, STUDIO_DEFAULT_LIMITS));
     await this.commitStudio(LIMITS_PATH, LIMITS_HEADER, (t) => setLimitsLine(withDefault(t), a.handle, limits), `hub: ${login} set ${a.handle} ticket limits ${summary}`);
     this.studio.limits.set(a.handle.toLowerCase(), { ...limits });
     this.announce(login, `set ${a.handle}'s ticket limits: ${summary}`);
+    this.changedAll();
+  }
+
+  /** the studio settings in force: the file's values over STUDIO_SETTINGS_DEFAULTS */
+  settings(): StudioSettings {
+    return { ...STUDIO_SETTINGS_DEFAULTS, ...this.studio.settings };
+  }
+
+  /** change studio settings (studio owner only); every key given must be in range. The file is written in full. */
+  async setSettings(login: string, update: Partial<StudioSettings>): Promise<void> {
+    if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the studio settings`);
+    const names = Object.keys(update) as (keyof StudioSettings)[];
+    if (!names.length) throw new StudioError(400, "no settings given");
+    for (const n of names) {
+      if (!(n in STUDIO_SETTINGS_SPEC)) throw new StudioError(400, `unknown setting ${n}`);
+      const { min, max } = STUDIO_SETTINGS_SPEC[n];
+      if (!isSetting(n, update[n])) throw new StudioError(400, `${n} must be a whole number from ${min} to ${max}`);
+    }
+    const next = { ...this.settings(), ...update };
+    const changed = names.filter((n) => next[n] !== this.settings()[n]);
+    if (!changed.length) return;
+    const all = (Object.keys(STUDIO_SETTINGS_SPEC) as (keyof StudioSettings)[]).map((n) => [STUDIO_SETTINGS_SPEC[n].key, String(next[n])] as [string, string]);
+    const summary = changed.map((n) => `${STUDIO_SETTINGS_SPEC[n].key}=${next[n]}`).join(" ");
+    await this.commitStudio(SETTINGS_PATH, SETTINGS_HEADER, (t) => setConfLines(t, all), `hub: ${login} set studio settings ${summary}`);
+    this.studio.settings = next;
+    this.announce(login, `set studio settings: ${summary}`);
     this.changedAll();
   }
 

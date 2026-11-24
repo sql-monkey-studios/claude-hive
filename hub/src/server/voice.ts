@@ -14,7 +14,7 @@ import { scrub } from "./scrub.js";
 export const VOICE_PATH = "/voice/ws";
 /** close code for a connection replaced by a newer one from the same member */
 export const REPLACED = 4000;
-/** the role moves on a re-rank only when the active host is this many weekly points worse than the best standby */
+/** default chat switch margin: the role moves on a re-rank only when the active host is this many weekly points worse than the best standby */
 export const HYSTERESIS = 10;
 /** a host whose ask errored (e.g. its Claude is out of usage) is passed over this long */
 export const SICK_MS = 30 * 60_000;
@@ -25,6 +25,8 @@ export interface VoiceOptions {
   token: string | null;
   /** weekly % per handle (lowercased) from the latest USAGE beacons */
   weekly: () => Map<string, number | null>;
+  /** the studio's chat_switch_margin (default HYSTERESIS) */
+  margin?: () => number;
   /** lowercased handles whose latest USAGE shows the 5-hour or weekly window used up, reset still ahead */
   spent?: () => Set<string>;
   /** the context sent with an ask, built when the ask goes out */
@@ -315,7 +317,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /**
    * every few minutes, when a host connects and after a failed ask: move the role to the best standby, never mid-answer.
-   * It moves when the active host can't answer and the standby can, or when the standby's weekly % is HYSTERESIS points better.
+   * It moves when the active host can't answer and the standby can, or when the standby's weekly % is the chat switch margin better.
    */
   rerank(): void {
     const cur = this.active;
@@ -325,7 +327,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (this.usable(cur)) {
       const wa = this.weeklyOf(cur);
       const wb = this.weeklyOf(best);
-      if (wb === null || (wa !== null && wa - wb < HYSTERESIS)) return;
+      if (wb === null || (wa !== null && wa - wb < (this.opts.margin?.() ?? HYSTERESIS))) return;
     }
     this.send(cur, { type: "role", active: false });
     this.active = best;

@@ -30,6 +30,7 @@ const voice = new VoiceHub({
       if (store.offerTopic(repo, topic, handle)) console.log(`hub: ${repo} channel connected (topic from ${handle}'s machine)`);
   },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
+  margin: () => store.settings().chatSwitchMargin,
   spent: () => {
     const now = Math.floor(Date.now() / 1000);
     const out = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;

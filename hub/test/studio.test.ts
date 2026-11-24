@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
-import { parseActive, parseLimits, parseStack, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
+import { parseActive, parseLimits, parseSettings, parseStack, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
 import { HubStore } from "../src/server/store.js";
 
 describe("studio file parsers", () => {
@@ -158,19 +158,19 @@ describe("studio hive state", () => {
       [acct("tkneeland", 1), acct("sam", 2), reserve],
     );
     const limits = () => Object.fromEntries(store.studioState().accounts.map((a) => [a.handle, a.limits]));
-    const dflt = { fiveHour: 95, weekly: 90, autoFile: true };
-    expect(limits()).toEqual({ tkneeland: dflt, sam: { fiveHour: 90, weekly: 70, autoFile: true }, res: dflt });
+    const dflt = { fiveHour: 95, weekly: 90, autoFile: true, maxWorkers: 3 };
+    expect(limits()).toEqual({ tkneeland: dflt, sam: { fiveHour: 90, weekly: 70, autoFile: true, maxWorkers: 3 }, res: dflt });
 
     // the first save adds the "*" line, and writes the account's whole line
     await store.setLimits("Sam", "SAM", { fiveHour: 90, weekly: 60 });
-    expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam five_h=90 weekly=60 auto_file=1\n* five_h=95 weekly=90 auto_file=1\n");
-    expect(commits.at(-1)).toBe("hub: Sam set sam ticket limits 5h=90 weekly=60");
-    expect(store.studioState().activity.at(-1)!.text).toBe("set sam's ticket limits: 5h=90 weekly=60");
-    expect(limits().sam).toEqual({ fiveHour: 90, weekly: 60, autoFile: true });
+    expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam five_h=90 weekly=60 auto_file=1 max_workers=3\n* five_h=95 weekly=90 auto_file=1 max_workers=3\n");
+    expect(commits.at(-1)).toBe("hub: Sam set sam ticket limits 5h=90 weekly=60 max_workers=3");
+    expect(store.studioState().activity.at(-1)!.text).toBe("set sam's ticket limits: 5h=90 weekly=60 max_workers=3");
+    expect(limits().sam).toEqual({ fiveHour: 90, weekly: 60, autoFile: true, maxWorkers: 3 });
 
     // a null (older client) means the studio default
     await store.setLimits("tkneeland", "res", { fiveHour: 80, weekly: null });
-    expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam five_h=90 weekly=60 auto_file=1\n* five_h=95 weekly=90 auto_file=1\nres five_h=80 weekly=90 auto_file=1\n");
+    expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam five_h=90 weekly=60 auto_file=1 max_workers=3\n* five_h=95 weekly=90 auto_file=1 max_workers=3\nres five_h=80 weekly=90 auto_file=1 max_workers=3\n");
 
     await expect(store.setLimits("sam", "tkneeland", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
     await expect(store.setLimits("sam", "res", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
@@ -182,7 +182,7 @@ describe("studio hive state", () => {
   it("a \"*\" line in the file is the default for everyone without their own value", async () => {
     const { store } = await makeStore({ "hive/account-limits.conf": "* five_h=97 auto_file=0\nsam weekly=80\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
     const limits = () => Object.fromEntries(store.studioState().accounts.map((a) => [a.handle, a.limits]));
-    expect(limits()).toEqual({ tkneeland: { fiveHour: 97, weekly: 90, autoFile: false }, sam: { fiveHour: 97, weekly: 80, autoFile: false } });
+    expect(limits()).toEqual({ tkneeland: { fiveHour: 97, weekly: 90, autoFile: false, maxWorkers: 3 }, sam: { fiveHour: 97, weekly: 80, autoFile: false, maxWorkers: 3 } });
   });
 
   it("lets only the owner set auto-file, on any account; a body without autoFile keeps it", async () => {
@@ -194,23 +194,47 @@ describe("studio hive state", () => {
     expect(auto()).toEqual({ tkneeland: true, sam: true });
 
     await store.setLimits("sam", "sam", { fiveHour: 80, weekly: 70 });
-    expect(files["hive/account-limits.conf"]).toBe("* five_h=95 weekly=90 auto_file=1\nsam five_h=80 weekly=70 auto_file=1\n");
-    await store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: true });
+    expect(files["hive/account-limits.conf"]).toBe("* five_h=95 weekly=90 auto_file=1\nsam five_h=80 weekly=70 auto_file=1 max_workers=3\n");
+    await store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: true, maxWorkers: 3 });
 
-    await expect(store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: false })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: false, maxWorkers: 3 })).rejects.toMatchObject({ status: 403 });
 
-    await store.setLimits("tkneeland", "sam", { fiveHour: 75, weekly: 70, autoFile: false });
-    expect(files["hive/account-limits.conf"]).toBe("* five_h=95 weekly=90 auto_file=1\nsam five_h=75 weekly=70 auto_file=0\n");
-    expect(commits.at(-1)).toBe("hub: tkneeland set sam ticket limits 5h=75 weekly=70 auto_file=0");
+    await store.setLimits("tkneeland", "sam", { fiveHour: 75, weekly: 70, autoFile: false, maxWorkers: 3 });
+    expect(files["hive/account-limits.conf"]).toBe("* five_h=95 weekly=90 auto_file=1\nsam five_h=75 weekly=70 auto_file=0 max_workers=3\n");
+    expect(commits.at(-1)).toBe("hub: tkneeland set sam ticket limits 5h=75 weekly=70 max_workers=3 auto_file=0");
     expect(auto().sam).toBe(false);
-    await expect(store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 70, autoFile: true })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 70, autoFile: true, maxWorkers: 3 })).rejects.toMatchObject({ status: 403 });
     expect(commits).toHaveLength(3);
   });
 
   it("creates the limits file with its header and the studio default line", async () => {
     const { store, files } = await makeStore({});
     await store.setLimits("tk", "tk", { fiveHour: 90, weekly: 70 });
-    expect(files["hive/account-limits.conf"]).toMatch(/^# Per-account ticket limits for the studio hive\. Edited from the hub app\.\n(#.*\n)+\* five_h=95 weekly=90 auto_file=1\ntk five_h=90 weekly=70 auto_file=1\n$/);
+    expect(files["hive/account-limits.conf"]).toMatch(/^# Per-account ticket limits for the studio hive\. Edited from the hub app\.\n(#.*\n)+\* five_h=95 weekly=90 auto_file=1 max_workers=3\ntk five_h=90 weekly=70 auto_file=1 max_workers=3\n$/);
+  });
+
+  it("parses studio settings, keeping only known keys in range", () => {
+    expect(parseSettings("# reset_spend_hours=1\nreset_spend_hours = 12 # note\noffline_hours=0\nready_ticket_min=x\nchat_switch_margin=50\nbogus=3\n")).toEqual({
+      resetSpendHours: 12,
+      chatSwitchMargin: 50,
+    });
+  });
+
+  it("lets only the owner change studio settings, writing every key", async () => {
+    const { store, files, commits } = await makeStore({ "hive/settings.conf": "offline_hours=8\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
+    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5, chatSwitchMargin: 10 });
+    await expect(store.setSettings("sam", { resetSpendHours: 12 })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setSettings("tkneeland", { resetSpendHours: 99 })).rejects.toMatchObject({ status: 400 });
+    await expect(store.setSettings("tkneeland", {})).rejects.toMatchObject({ status: 400 });
+    await store.setSettings("tkneeland", { resetSpendHours: 12 });
+    expect(files["hive/settings.conf"]).toContain("reset_spend_hours=12\n");
+    expect(files["hive/settings.conf"]).toContain("offline_hours=8\n");
+    expect(files["hive/settings.conf"]).toContain("chat_switch_margin=10\n");
+    expect(commits.at(-1)).toBe("hub: tkneeland set studio settings reset_spend_hours=12");
+    expect(store.settings().resetSpendHours).toBe(12);
+    const n = commits.length;
+    await store.setSettings("tkneeland", { resetSpendHours: 12 });
+    expect(commits).toHaveLength(n);
   });
 
   it("reorders the stack, creating the file if missing, and refuses a stale list", async () => {

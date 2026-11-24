@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioState, Suggestion, Ticket } from "../shared/types";
-import { NO_LIMITS, mayEditAutoFile, mayEditLimits } from "../shared/types";
+import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, Suggestion, Ticket } from "../shared/types";
+import { NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -655,21 +655,24 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   const str = (n: number | null) => (n === null ? "" : String(n));
   const [five, setFive] = useState(str(limits.fiveHour));
   const [week, setWeek] = useState(str(limits.weekly));
+  const [workers, setWorkers] = useState(str(limits.maxWorkers ?? null));
   useEffect(() => {
     setFive(str(limits.fiveHour));
     setWeek(str(limits.weekly));
-  }, [limits.fiveHour, limits.weekly]);
+    setWorkers(str(limits.maxWorkers ?? null));
+  }, [limits.fiveHour, limits.weekly, limits.maxWorkers]);
   if (!editable)
     return (
       <span className="limits muted small">
-        Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}%
+        Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}% · up to {limits.maxWorkers ?? "?"} workers
       </span>
     );
   const parse = (s: string) => (s.trim() === "" ? null : Number(s));
   const valid = (n: number | null) => n !== null && Number.isInteger(n) && n >= 1 && n <= 100;
-  const next = { fiveHour: parse(five), weekly: parse(week) };
-  const ok = valid(next.fiveHour) && valid(next.weekly);
-  const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly;
+  const next = { fiveHour: parse(five), weekly: parse(week), maxWorkers: parse(workers) };
+  const okWorkers = next.maxWorkers !== null && Number.isInteger(next.maxWorkers) && next.maxWorkers >= 1 && next.maxWorkers <= 6;
+  const ok = valid(next.fiveHour) && valid(next.weekly) && okWorkers;
+  const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly || next.maxWorkers !== (limits.maxWorkers ?? null);
   return (
     <form
       className="limits"
@@ -686,10 +689,16 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
         Weekly %
         <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly ticket limit, percent used`} />
       </label>
+      <label>
+        Max workers
+        <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
+      </label>
       <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
         {busy ? "Saving…" : "Save"}
       </button>
-      <span className="muted small limits-hint">Stop taking tickets at this % used. Weekly: Ignored in the last 24h before your weekly reset, so the rest of the week gets used.</span>
+      <span className="muted small limits-hint">
+        Max workers: the most this machine runs at once (fewer when the 5-hour window is going too fast). Stops: at this % used: no new tickets, no new work, and the triagemaster role passes on. The weekly stop is ignored in the reset-day spend before your weekly reset (Hive settings), so the rest of the week gets used; 100% always stops.
+      </span>
     </form>
   );
 }
@@ -729,6 +738,78 @@ function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
       {busy && <span className="muted small">Saving…</span>}
       {hint}
     </div>
+  );
+}
+
+const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; hint: string }[] = [
+  { name: "resetSpendHours", label: "Reset-day spend", unit: "hours", hint: "This close to someone's weekly reset, their weekly stop is ignored so leftover credits get used. 100% still stops." },
+  { name: "offlineHours", label: "Offline after", unit: "hours", hint: "A machine silent this long counts as offline: no triagemaster role, no work handed back to it." },
+  { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },
+  { name: "chatSwitchMargin", label: "Chat switch margin", unit: "weekly points", hint: "Hive chat moves to another member's Claude only when that one's weekly use is this much lower." },
+];
+
+/** studio-wide hive settings: inputs and Save for the studio owner, read-only for everyone else */
+function Settings({ settings, editable, busy, disabled, onSave }: {
+  settings: StudioSettings;
+  editable: boolean;
+  busy: boolean;
+  disabled: boolean;
+  onSave: (s: Partial<StudioSettings>) => void;
+}) {
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  useEffect(() => setDraft({}), [JSON.stringify(settings)]);
+  const value = (n: keyof StudioSettings) => draft[n] ?? String(settings[n]);
+  const valid = (n: keyof StudioSettings) => {
+    const v = value(n).trim();
+    const { min, max } = STUDIO_SETTINGS_SPEC[n];
+    return /^\d+$/.test(v) && Number(v) >= min && Number(v) <= max;
+  };
+  const changed = SETTING_ROWS.filter((r) => value(r.name).trim() !== String(settings[r.name]));
+  const ok = SETTING_ROWS.every((r) => valid(r.name));
+  return (
+    <form
+      className="settings"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!ok || !changed.length) return;
+        onSave(Object.fromEntries(changed.map((r) => [r.name, Number(value(r.name))])) as Partial<StudioSettings>);
+      }}
+    >
+      {SETTING_ROWS.map((r) => {
+        const { min, max } = STUDIO_SETTINGS_SPEC[r.name];
+        return (
+          <div className="setting" key={r.name}>
+            <label>
+              <span className="setting-label">{r.label}</span>
+              {editable ? (
+                <input
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={1}
+                  required
+                  value={value(r.name)}
+                  onChange={(e) => setDraft({ ...draft, [r.name]: e.target.value })}
+                  aria-label={`${r.label}, ${r.unit}`}
+                />
+              ) : (
+                <b>{settings[r.name]}</b>
+              )}
+              <span className="muted small">
+                {r.unit}
+                {settings[r.name] !== STUDIO_SETTINGS_DEFAULTS[r.name] && ` (default ${STUDIO_SETTINGS_DEFAULTS[r.name]})`}
+              </span>
+            </label>
+            <span className="muted small setting-hint">{r.hint}</span>
+          </div>
+        );
+      })}
+      {editable && (
+        <button className="btn" type="submit" disabled={disabled || !ok || !changed.length}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+      )}
+    </form>
   );
 }
 
@@ -848,13 +929,26 @@ function Studio({ login }: { login: string }) {
                 disabled={locked}
                 onSave={(autoFile) => {
                   const l = a.limits ?? NO_LIMITS;
-                  const body: LimitsUpdate = { fiveHour: l.fiveHour, weekly: l.weekly, autoFile };
+                  const body: LimitsUpdate = { fiveHour: l.fiveHour, weekly: l.weekly, autoFile };  // maxWorkers left out: kept
                   void run(`f:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, body));
                 }}
               />
             </li>
           ))}
         </ol>
+      </section>
+      <section className="panel">
+        <h2>Hive settings</h2>
+        <p className="muted small">
+          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!mayEditAutoFile(login) && " Only the studio owner can change these."}
+        </p>
+        <Settings
+          settings={state.settings ?? STUDIO_SETTINGS_DEFAULTS}
+          editable={!!state.repo && mayEditAutoFile(login)}
+          busy={busy === "settings"}
+          disabled={locked}
+          onSave={(update) => void run("settings", () => putJson<StudioState>("/api/studio/settings", update))}
+        />
       </section>
       <section className="panel">
         <h2>Project priority</h2>

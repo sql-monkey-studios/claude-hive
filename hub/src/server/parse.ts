@@ -1,6 +1,6 @@
 // Pure parsers for what the hive scripts put on the private channel and in account confs.
 // Formats: template/tools/agents/hive-msg.sh ("<handle> <TYPE> <text>") and hive-beacon.sh (the USAGE text).
-import type { AccountLimits, ChannelMessage, Usage } from "../shared/types.js";
+import { STUDIO_SETTINGS_SPEC, isMaxWorkers, type AccountLimits, type ChannelMessage, type StudioSettings, type Usage } from "../shared/types.js";
 
 export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
 
@@ -121,7 +121,7 @@ const LIMIT_KEYS = { five_h: "fiveHour", weekly: "weekly" } as const;
 /** a ticket limit: an integer percent 1-100 */
 export const isLimitPct = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 100;
 
-/** studio/hive/account-limits.conf: "<handle> [five_h=<1-100>] [weekly=<1-100>] [auto_file=<0|1>]" lines, # comments; keyed by lowercased handle */
+/** studio/hive/account-limits.conf: "<handle> [five_h=<1-100>] [weekly=<1-100>] [auto_file=<0|1>] [max_workers=<1-6>]" lines, # comments; keyed by lowercased handle */
 export function parseLimits(text: string): Map<string, AccountLimits> {
   const out = new Map<string, AccountLimits>();
   for (const raw of text.split(/\r?\n/)) {
@@ -133,6 +133,8 @@ export function parseLimits(text: string): Map<string, AccountLimits> {
       if (m && isLimitPct(Number(m[2]))) limits[LIMIT_KEYS[m[1] as keyof typeof LIMIT_KEYS]] = Number(m[2]);
       const f = /^auto_file=([01])$/.exec(kv);
       if (f) limits.autoFile = f[1] === "1";
+      const w = /^max_workers=(\d+)$/.exec(kv);
+      if (w && isMaxWorkers(Number(w[1]))) limits.maxWorkers = Number(w[1]);
     }
     out.set(handle.toLowerCase(), limits);
   }
@@ -149,7 +151,8 @@ export function setLimitsLine(text: string, handle: string, limits: AccountLimit
     ...(limits.fiveHour === null ? [] : [`five_h=${limits.fiveHour}`]),
     ...(limits.weekly === null ? [] : [`weekly=${limits.weekly}`]),
     ...(limits.autoFile === null ? [] : [`auto_file=${limits.autoFile ? 1 : 0}`]),
-    ...rest.filter((kv) => !/^(five_h|weekly|auto_file)=/.test(kv)),
+    ...(limits.maxWorkers == null ? [] : [`max_workers=${limits.maxWorkers}`]),
+    ...rest.filter((kv) => !/^(five_h|weekly|auto_file|max_workers)=/.test(kv)),
   ];
   const line = keys.length ? `${name} ${keys.join(" ")}` : null;
   if (i >= 0 && line) lines[i] = line;
@@ -170,3 +173,24 @@ export function linkedIssues(text: string): number[] {
   for (const m of text.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs)\s*:?\s*#(\d+)/gi)) out.add(Number(m[1]));
   return [...out];
 }
+
+/** studio/hive/settings.conf: key=value lines, # comments; unknown keys and out-of-range or non-integer values are ignored */
+export function parseSettings(text: string): Partial<StudioSettings> {
+  const out: Partial<StudioSettings> = {};
+  const byKey = new Map(Object.entries(STUDIO_SETTINGS_SPEC).map(([name, spec]) => [spec.key, { name: name as keyof StudioSettings, ...spec }]));
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, "").trim();
+    const i = line.indexOf("=");
+    if (i < 0) continue;
+    const spec = byKey.get(line.slice(0, i).trim());
+    const v = line.slice(i + 1).trim();
+    if (!spec || !/^\d+$/.test(v)) continue;
+    const n = Number(v);
+    if (n >= spec.min && n <= spec.max) out[spec.name] = n;
+  }
+  return out;
+}
+
+/** is this a valid value for that setting */
+export const isSetting = (name: keyof StudioSettings, n: unknown): n is number =>
+  typeof n === "number" && Number.isInteger(n) && n >= STUDIO_SETTINGS_SPEC[name].min && n <= STUDIO_SETTINGS_SPEC[name].max;

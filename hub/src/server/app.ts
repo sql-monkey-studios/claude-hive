@@ -2,7 +2,7 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -14,6 +14,7 @@ import {
   verifySession,
 } from "./auth.js";
 import { isLimitPct } from "./parse.js";
+import { isMaxWorkers } from "../shared/types.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 
@@ -32,6 +33,8 @@ export interface StoreView {
   setStack(login: string, repos: string[]): Promise<void>;
   /** an account's ticket limits; 403 unless the login owns it (or is the studio owner and it is a reserve), or if a non-owner changes autoFile */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
+  /** studio-wide settings; 403 unless the studio owner, 400 for an unknown key or out-of-range value */
+  setSettings(login: string, update: Partial<StudioSettings>): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
@@ -201,15 +204,29 @@ export function createApp(deps: AppDeps): Hono<Vars> {
    * autoFile: boolean or null for the game's default; left out keeps the current value. Only the studio owner may change it.
    */
   app.put("/api/studio/accounts/:handle/limits", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; autoFile?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; autoFile?: unknown; maxWorkers?: unknown } | null;
     const ok = (v: unknown) => v === null || isLimitPct(v);
     const okAuto = (v: unknown) => v === undefined || v === null || typeof v === "boolean";
-    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okAuto(body.autoFile))
-      return c.json({ error: "body must be {fiveHour, weekly, autoFile?}: fiveHour and weekly each an integer 1-100 or null, autoFile a boolean or null" }, 400);
+    const okWorkers = (v: unknown) => v === undefined || v === null || isMaxWorkers(v);
+    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okAuto(body.autoFile) || !okWorkers(body.maxWorkers))
+      return c.json({ error: "body must be {fiveHour, weekly, autoFile?, maxWorkers?}: fiveHour and weekly each an integer 1-100 or null, autoFile a boolean or null, maxWorkers an integer 1-6 or null" }, 400);
     try {
       const update: LimitsUpdate = { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null };
       if (body.autoFile !== undefined) update.autoFile = body.autoFile as boolean | null;
+      if (body.maxWorkers !== undefined) update.maxWorkers = body.maxWorkers as number | null;
       await store.setLimits(c.get("login"), c.req.param("handle"), update);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** studio-wide hive settings: any subset of StudioSettings, each a whole number in its range. Studio owner only. */
+  app.put("/api/studio/settings", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be an object of settings" }, 400);
+    try {
+      await store.setSettings(c.get("login"), body as Partial<StudioSettings>);
       return c.json(store.studioState());
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

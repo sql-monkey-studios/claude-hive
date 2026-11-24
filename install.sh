@@ -17,7 +17,7 @@
 # moves to ~/.claude/hive/<repo>/<handle> by itself the first time a hive script runs on each machine.
 # Upgrading from the old pf-* hive (tools/agents/pf-env.sh; Pickfight, Match3): accounts/_shared.conf's repo-wide keys
 # (REPO, TRUSTED_TICKET_AUTHORS) and pf-discord-env.sh's server and channel ids go into a new hive.conf; the account confs'
-# retired keys are renamed in place (DAY_AGENTS -> WORKER_TARGET, NIGHT_START/END -> QUIET_START/END, NIGHT_AGENTS dropped,
+# retired keys are renamed in place (NIGHT_START/END -> QUIET_START/END, DAY_AGENTS and NIGHT_AGENTS dropped,
 # INSTALL_SCRIPT -> INSTALL_CMD, pf-*.sh -> hive-*.sh); a game-specific pf-* helper with no hive counterpart moves to
 # tools/game/ instead of being pruned; hive.conf LEGACY_STATE records where each account's pf state lived, and hive-env.sh
 # copies it into ~/.claude/hive/<repo>/<handle> the first time a hive script runs on each machine.
@@ -63,7 +63,7 @@ if [ $PF = 1 ]; then
   cat >> "$PFSED" <<'SED'
 s/(^|[^A-Za-z0-9_])PF_([A-Z][A-Z0-9_]*)/\1HIVE_\2/g
 s#docs/agents/autotriage(-debrief)?\.md#docs/agents/hive\1.md#g
-s/^DAY_AGENTS=/WORKER_TARGET=/
+/^DAY_AGENTS=/d
 /^NIGHT_AGENTS=/d
 s/^NIGHT_START=/QUIET_START=/
 s/^NIGHT_END=/QUIET_END=/
@@ -117,6 +117,15 @@ for f in "$T"/tools/agents/accounts/*.conf; do
   if [ -e "$TARGET/tools/agents/accounts/$b" ]; then
     case $b in example-*) cp -p "$f" "$TARGET/tools/agents/accounts/$b";; esac   # examples track the template
   else cp -p "$f" "$TARGET/tools/agents/accounts/$b"; echo "  added tools/agents/accounts/$b"; fi
+done
+# the team's account confs: keys the hive no longer reads are dropped (the hub's per-account limits and pace governor
+# replaced them), so no stale threshold sits next to the one the hub app shows; with a studio, MAX_WORKERS is the hub's too
+RETIRED='HANDOFF_[A-Z_]*|FIVE_H_SLOW_USED|WORKER_TARGET|PACE_SLACK|DAY_AGENTS|NIGHT_AGENTS'
+grep -qE '^STUDIO_REPO=[^[:space:]#]' "$TARGET/hive.conf" 2>/dev/null && RETIRED="$RETIRED|MAX_WORKERS"
+for f in "$TARGET"/tools/agents/accounts/*.conf; do
+  [ -f "$f" ] || continue; b=${f##*/}; case $b in example-*) continue;; esac
+  sed -E "/^[[:space:]]*($RETIRED)=/d" "$f" > "$X/conf"
+  cmp -s "$X/conf" "$f" || { cat "$X/conf" > "$f"; echo "  dropped retired keys from tools/agents/accounts/$b"; }
 done
 # docs: the hive's rules track the template; the team's own docs only when missing
 HIVE_DOCS="hive.md hive-debrief.md discord.md"
@@ -263,7 +272,7 @@ fi
 # Old pf-* hive runtime pieces on this machine
 if [ $PF = 1 ]; then
   note "State: each machine imports its pf-* state (msg.conf, discord.conf, triagemaster, mode, inbox, Discord cursors, usage snapshot) into ~/.claude/hive/<repo>/<handle>/ the first time a hive script runs there (LEGACY_STATE in hive.conf; the old files are copied, never moved). Stop the old pf-* screen sessions and supervisors first (screen -ls | grep pf), then start the hive ones."
-  note "Account confs: DAY_AGENTS is WORKER_TARGET, NIGHT_START/NIGHT_END are QUIET_START/QUIET_END, NIGHT_AGENTS is retired (one WORKER_TARGET, quiet hours only limit pings), INSTALL_SCRIPT is INSTALL_CMD. Commit the renamed confs."
+  note "Account confs: NIGHT_START/NIGHT_END are QUIET_START/QUIET_END, DAY_AGENTS and NIGHT_AGENTS are retired (the pace governor sets the worker count; quiet hours only limit pings), INSTALL_SCRIPT is INSTALL_CMD. Commit the renamed confs."
   note "Status line: in .claude/settings.local.json (each machine) change PF_ACCOUNT= to HIVE_ACCOUNT= and statusline-usage.sh to statusline.sh. Any Stop hook running pf-*.sh moves to its hive-*.sh name."
   for p in "$HOME"/Library/LaunchAgents/*pf-*.plist "$HOME"/.config/systemd/user/*pf-*.service; do
     [ -e "$p" ] && note "Old job $p still runs a pf-* script: unload and delete it, then install the hive-keepalive / hive-resume template (step 7)."

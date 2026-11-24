@@ -280,6 +280,14 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .limits label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .limits select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .limits input { width: 9.5em; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.settings { display: flex; flex-direction: column; gap: 10px; }
+.settings .setting { display: flex; flex-direction: column; gap: 2px; }
+.settings label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+.settings .setting-label { min-width: 11em; font-weight: 600; }
+.settings input { width: 6em; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+.settings .setting-hint { padding-left: calc(11em + 8px); }
+.settings .btn { align-self: flex-start; }
+@media (max-width: 640px) { .settings .setting-hint { padding-left: 0; } }
 .limits .btn { padding: 4px 12px; }
 .limits-hint { flex-basis: 100%; }
 @media (max-width: 600px) { .limits { padding-left: 0; } }
