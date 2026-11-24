@@ -322,7 +322,7 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .msg.mine { justify-content: flex-end; }
 .msg-avatar { flex: none; width: 28px; height: 28px; }
 .msg-avatar img { width: 28px; height: 28px; border-radius: 50%; display: block; }
-.msg-body { min-width: 0; max-width: 85%; display: grid; gap: 3px; }
+.msg-body { min-width: 0; max-width: 92%; display: grid; gap: 3px; }
 .msg.mine .msg-body { justify-items: end; }
 .msg-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12px; color: var(--muted); }
 .msg-meta b { color: var(--text); font-weight: 600; }
@@ -378,7 +378,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
   .chat-grip:focus-visible { outline: none; }
   .chat-head { padding: 8px 16px; }
   .chat-min { display: inline-grid; place-items: center; font-size: 18px; }
-  .chat-list, .chat-input { width: 100%; max-width: 1100px; margin: 0 auto; }
+  .chat-list, .chat-input { width: 100%; max-width: 1720px; margin: 0 auto; }
   .chat-input { border-top: 0; }
   .chat.collapsed .chat-list, .chat.collapsed .chat-input, .chat.collapsed .chat-hint { display: none; }
   .chat.collapsed .chat-head { border-bottom: 0; }
