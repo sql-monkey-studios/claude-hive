@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
-import { parseActive, parseLimits, parseSettings, parseStack, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
+import { parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
 import { HubStore } from "../src/server/store.js";
 
 describe("studio file parsers", () => {
@@ -234,6 +234,30 @@ describe("studio hive state", () => {
     expect(store.settings().resetSpendHours).toBe(12);
     const n = commits.length;
     await store.setSettings("tkneeland", { resetSpendHours: 12 });
+    expect(commits).toHaveLength(n);
+  });
+
+  it("parses ticket-maker modes per game, ignoring bad lines", () => {
+    expect([...parseTicketMaker("# o/a=off\nO/Derelict = suggestions\r\no/pf=maybe\nnot a repo=off\no/m3=off # note\n")]).toEqual([
+      ["o/derelict", "suggestions"],
+      ["o/m3", "off"],
+    ]);
+  });
+
+  it("lets only the owner set a game's ticket-maker; a game not listed is full", async () => {
+    const { store, files, commits } = await makeStore({ "hive/projects.conf": "o/derelict\no/pickfight\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
+    const modes = () => store.studioState().ticketMaker.map((g) => `${g.name}:${g.mode}`);
+    expect(modes()).toEqual(["Derelict:full", "Pickfight:full"]);
+    await expect(store.setTicketMaker("sam", "o/derelict", "off")).rejects.toMatchObject({ status: 403 });
+    await expect(store.setTicketMaker("tkneeland", "o/derelict", "on")).rejects.toMatchObject({ status: 400 });
+    await expect(store.setTicketMaker("tkneeland", "o/nope", "off")).rejects.toMatchObject({ status: 400 });
+    await store.setTicketMaker("tkneeland", "O/Derelict", "suggestions");
+    expect(files["hive/ticket-maker.conf"]).toMatch(/^# Each game's ticket-maker.*\n(#.*\n)*o\/derelict=suggestions\n$/);
+    expect(commits.at(-1)).toBe("hub: tkneeland set Derelict ticket-maker suggestions");
+    expect(store.studioState().activity.at(-1)!.text).toBe("set the Derelict ticket-maker to suggestions only");
+    expect(modes()).toEqual(["Derelict:suggestions", "Pickfight:full"]);
+    const n = commits.length;
+    await store.setTicketMaker("tkneeland", "o/derelict", "suggestions");
     expect(commits).toHaveLength(n);
   });
 

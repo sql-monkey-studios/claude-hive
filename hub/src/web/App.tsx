@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, Suggestion, Ticket } from "../shared/types";
+import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
 import { NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -239,7 +239,7 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
       </div>
       <div className="chips">
         {u?.pace && <span className={paceClass[u.pace]}>{paceLabel[u.pace]}</span>}
-        {u?.ticketMaker === "off" && <span className="chip">ticket-maker off</span>}
+        {u?.ticketMaker && u.ticketMaker !== "full" && <span className="chip">ticket-maker {u.ticketMaker === "off" ? "off" : "suggestions only"}</span>}
         {u?.agents != null && (
           <span className="chip">
             {u.agents} worker{u.agents === 1 ? "" : "s"}
@@ -285,14 +285,6 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
   };
   const name = a.displayName;
   const rows: { action: ControlAction; label: string; values: [string, string][]; beacon: string | null; ask: Record<string, string> }[] = [];
-  if (a.role === "triagemaster")
-    rows.push({
-      action: "ticketmaker",
-      label: "Ticket-maker",
-      values: [["on", "On"], ["off", "Off"]],
-      beacon: a.usage?.ticketMaker ?? null,
-      ask: { off: `Turn the ticket-maker off on ${projectName}? The triagemaster stops writing its own tickets; reported bugs still get filed.` },
-    });
   if (rows.length === 0) return null;
   return (
     <div className="ctl">
@@ -749,6 +741,16 @@ const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; h
 ];
 
 /** studio-wide hive settings: inputs and Save for the studio owner, read-only for everyone else */
+const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
+  { mode: "full", label: "Full", hint: "Files its own ideas and bug hunts, plus everything people report." },
+  {
+    mode: "suggestions",
+    label: "Suggestions only",
+    hint: "Files only what people report; public reports need an approval. Reviewer-found bugs go to Decisions and are filed once approved.",
+  },
+  { mode: "off", label: "Off", hint: "Files nothing; the hive works the tickets already there." },
+];
+
 function Settings({ settings, editable, busy, disabled, onSave }: {
   settings: StudioSettings;
   editable: boolean;
@@ -949,6 +951,35 @@ function Studio({ login }: { login: string }) {
           disabled={locked}
           onSave={(update) => void run("settings", () => putJson<StudioState>("/api/studio/settings", update))}
         />
+      </section>
+      <section className="panel">
+        <h2>Ticket-maker</h2>
+        <p className="muted small">
+          What each game's hive may turn into tickets.{!mayEditAutoFile(login) && " Only the studio owner can change these."}
+        </p>
+        <ul className="list tmaker">
+          {(state.ticketMaker ?? []).map((g) => (
+            <li key={g.repo} className="tmaker-row">
+              <b className="tmaker-name">{g.name}</b>
+              <span className="tm-seg" role="radiogroup" aria-label={`${g.name} ticket-maker`}>
+                {TICKET_MAKER_OPTIONS.map((o) => (
+                  <button
+                    key={o.mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={g.mode === o.mode}
+                    className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
+                    disabled={locked || !state.repo || !mayEditAutoFile(login) || busy === `tmaker:${g.repo}`}
+                    onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </span>
+              <span className="muted small tmaker-hint">{TICKET_MAKER_OPTIONS.find((o) => o.mode === g.mode)?.hint}</span>
+            </li>
+          ))}
+        </ul>
       </section>
       <section className="panel">
         <h2>Project priority</h2>

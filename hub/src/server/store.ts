@@ -6,8 +6,8 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNER, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
-import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
+import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNER, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
+import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
@@ -32,6 +32,13 @@ const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited f
 # The "*" line is the studio default for everyone; an account's own line wins key by key.
 `;
 const SETTINGS_PATH = "hive/settings.conf";
+const TICKET_MAKER_PATH = "hive/ticket-maker.conf";
+const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (studio owner only). A game not listed is full.
+# full: the triagemaster also files its own ideas and bug hunts. suggestions: only what people report (public reports
+# still need an approval) and owner/dev asks; reviewer-found bugs go to the decisions tab first and are filed once approved.
+# off: the hive files nothing and works the existing tickets.
+`;
+const TICKET_MAKER_LABEL: Record<TicketMakerMode, string> = { full: "full", suggestions: "suggestions only", off: "off" };
 const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (studio owner only).
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
@@ -49,6 +56,8 @@ interface StudioData {
   /** keyed by lowercased handle */
   limits: Map<string, AccountLimits>;
   settings: Partial<StudioSettings>;
+  /** keyed by lowercased repo */
+  ticketMaker: Map<string, TicketMakerMode>;
   stack: string[];
   issues: IssueRef[];
   docs: { path: string; url: string }[];
@@ -122,7 +131,7 @@ export class HubStore {
   /** project id -> ntfy topic: from the hub's env, else reported by a member's voice runner (offerTopic) */
   private topics: Record<string, string | undefined>;
   private started = false;
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
@@ -192,6 +201,11 @@ export class HubStore {
         limits: this.limitsOf(a.handle),
       })),
       settings: this.settings(),
+      ticketMaker: this.stackRepos().map((repo) => ({
+        repo,
+        name: this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? repo.split("/")[1],
+        mode: this.ticketMakerOf(repo),
+      })),
       triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
         const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
@@ -488,13 +502,15 @@ export class HubStore {
         this.studio.rosterAt = Date.now();
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
-      const [active, stack, limits, settings] = await Promise.all([
+      const [active, stack, limits, settings, tmaker] = await Promise.all([
         gh.file(repo, ACTIVE_PATH),
         gh.file(repo, STACK_PATH),
         gh.file(repo, LIMITS_PATH),
         gh.file(repo, SETTINGS_PATH),
+        gh.file(repo, TICKET_MAKER_PATH),
       ]);
       this.studio.settings = parseSettings(settings?.text ?? "");
+      this.studio.ticketMaker = parseTicketMaker(tmaker?.text ?? "");
       this.studio.active = parseActive(active?.text ?? "");
       this.studio.limits = parseLimits(limits?.text ?? "");
       this.studio.stack = parseStack(stack?.text ?? "");
@@ -575,6 +591,25 @@ export class HubStore {
     await this.commitStudio(LIMITS_PATH, LIMITS_HEADER, (t) => setLimitsLine(withDefault(t), a.handle, limits), `hub: ${login} set ${a.handle} ticket limits ${summary}`);
     this.studio.limits.set(a.handle.toLowerCase(), { ...limits });
     this.announce(login, `set ${a.handle}'s ticket limits: ${summary}`);
+    this.changedAll();
+  }
+
+  /** a game's ticket-maker mode: its line in hive/ticket-maker.conf, else full */
+  ticketMakerOf(repo: string): TicketMakerMode {
+    return this.studio.ticketMaker.get(repo.toLowerCase()) ?? "full";
+  }
+
+  /** set a game's ticket-maker mode (studio owner only) */
+  async setTicketMaker(login: string, repo: string, mode: unknown): Promise<void> {
+    if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the ticket-maker`);
+    const r = this.stackRepos().find((x) => x.toLowerCase() === String(repo).toLowerCase());
+    if (!r) throw new StudioError(400, `${repo} is not a studio game`);
+    if (!isTicketMakerMode(mode)) throw new StudioError(400, "mode must be full, suggestions or off");
+    if (this.ticketMakerOf(r) === mode) return;
+    const name = this.deps.config.projects.find((x) => x.repo.toLowerCase() === r.toLowerCase())?.name ?? r.split("/")[1];
+    await this.commitStudio(TICKET_MAKER_PATH, TICKET_MAKER_HEADER, (t) => setConfLines(t, [[r, mode]]), `hub: ${login} set ${name} ticket-maker ${mode}`);
+    this.studio.ticketMaker.set(r.toLowerCase(), mode);
+    this.announce(login, `set the ${name} ticket-maker to ${TICKET_MAKER_LABEL[mode]}`);
     this.changedAll();
   }
 
