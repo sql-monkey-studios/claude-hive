@@ -1,5 +1,7 @@
 // The voice: members' machines connect out to /voice/ws and answer the shared chat (docs/hub/voice-protocol.md).
-// Exactly one connected host is active (lowest weekly %); the rest are standbys. Asks go one at a time to the active host.
+// Exactly one connected host is active (lowest weekly %, never one out of usage while another has some); the rest are
+// standbys. Asks go one at a time to the active host. An ask that errors is retried once on the next host, and the host
+// that failed sits out for SICK_MS.
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
@@ -14,6 +16,8 @@ export const VOICE_PATH = "/voice/ws";
 export const REPLACED = 4000;
 /** the role moves on a re-rank only when the active host is this many weekly points worse than the best standby */
 export const HYSTERESIS = 10;
+/** a host whose ask errored (e.g. its Claude is out of usage) is passed over this long */
+export const SICK_MS = 30 * 60_000;
 
 export interface VoiceOptions {
   chat: ChatLog;
@@ -21,6 +25,8 @@ export interface VoiceOptions {
   token: string | null;
   /** weekly % per handle (lowercased) from the latest USAGE beacons */
   weekly: () => Map<string, number | null>;
+  /** lowercased handles whose latest USAGE shows the 5-hour or weekly window used up, reset still ahead */
+  spent?: () => Set<string>;
   /** the context sent with an ask, built when the ask goes out */
   context: (tab: string, replyId: string) => AskContext;
   /** epoch ms */
@@ -60,6 +66,8 @@ interface Host {
   raw: string;
   sent: string;
   helloTimer: NodeJS.Timeout | null;
+  /** epoch ms until which this host is passed over: its last ask errored */
+  sickUntil: number;
 }
 
 export interface VoiceEvents {
@@ -82,6 +90,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   private wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   private timers: NodeJS.Timeout[] = [];
   private lastStatus = "";
+  /** reply ids already retried on another host after an error */
+  private retried = new Set<string>();
   private now: () => number;
 
   constructor(private opts: VoiceOptions) {
@@ -209,7 +219,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /** a host socket that already passed auth (exposed for tests) */
   connect(ws: WebSocket, verified: string | null = null): void {
-    const host: Host = { ws, handle: null, verified, alive: true, current: null, raw: "", sent: "", helloTimer: null };
+    const host: Host = { ws, handle: null, verified, alive: true, current: null, raw: "", sent: "", helloTimer: null, sickUntil: 0 };
     this.hosts.add(host);
     host.helloTimer = setTimeout(() => {
       if (!host.handle) ws.close(1008, "hello first");
@@ -266,8 +276,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (host.helloTimer) clearTimeout(host.helloTimer);
     host.handle = handle;
     this.opts.log?.(`voice: ${handle} connected`);
-    if (this.active) this.send(host, { type: "role", active: false });
-    else this.elect();
+    if (this.active) {
+      this.send(host, { type: "role", active: false });
+      // a member coming back after a network blip takes the role back now, not at the next re-rank
+      this.rerank();
+    } else this.elect();
     this.emitStatus();
     this.opts.onHello?.(handle);
   }
@@ -276,11 +289,18 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return this.opts.weekly().get(h.handle!.toLowerCase()) ?? null;
   }
 
-  /** best first: lowest weekly %, unknown last, then handle */
+  /** can this host answer: its usage isn't used up and its last ask didn't error within SICK_MS */
+  private usable(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): boolean {
+    return h.sickUntil <= this.now() && !spent.has(h.handle!.toLowerCase());
+  }
+
+  /** best first: usable hosts, then lowest weekly %, unknown last, then handle */
   private ranked(hosts: Host[]): Host[] {
     const w = this.opts.weekly();
+    const spent = this.opts.spent?.() ?? new Set<string>();
     const pct = (h: Host) => w.get(h.handle!.toLowerCase()) ?? Infinity;
-    return hosts.filter((h) => h.handle).sort((a, b) => pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
+    const bad = (h: Host) => (this.usable(h, spent) ? 0 : 1);
+    return hosts.filter((h) => h.handle).sort((a, b) => bad(a) - bad(b) || pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
   }
 
   private elect() {
@@ -293,15 +313,20 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.pump();
   }
 
-  /** every few minutes: move the role to a standby whose weekly % is HYSTERESIS points better, never mid-answer */
+  /**
+   * every few minutes, when a host connects and after a failed ask: move the role to the best standby, never mid-answer.
+   * It moves when the active host can't answer and the standby can, or when the standby's weekly % is HYSTERESIS points better.
+   */
   rerank(): void {
     const cur = this.active;
     if (!cur || cur.current) return;
     const best = this.ranked([...this.hosts].filter((h) => h !== cur))[0];
-    if (!best) return;
-    const wa = this.weeklyOf(cur);
-    const wb = this.weeklyOf(best);
-    if (wb === null || (wa !== null && wa - wb < HYSTERESIS)) return;
+    if (!best || !this.usable(best)) return;
+    if (this.usable(cur)) {
+      const wa = this.weeklyOf(cur);
+      const wb = this.weeklyOf(best);
+      if (wb === null || (wa !== null && wa - wb < HYSTERESIS)) return;
+    }
     this.send(cur, { type: "role", active: false });
     this.active = best;
     this.opts.log?.(`voice: ${best.handle} is active (re-rank)`);
@@ -383,6 +408,22 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     host.current = null;
     host.raw = "";
     host.sent = "";
+    if (status === "error") {
+      host.sickUntil = this.now() + SICK_MS;
+      this.opts.log?.(`voice: ${host.handle}'s ask failed; passed over for ${SICK_MS / 60_000} min`);
+      const other = [...this.hosts].some((h) => h !== host && h.handle && this.usable(h));
+      if (other && !this.retried.has(id)) {
+        // ask again on the next host: back to the front of the queue, then hand the role over
+        this.retried.add(id);
+        const m = this.opts.chat.update(id, { status: "queued", text: "", host: null, redacted: false });
+        if (m) this.emit("message", m);
+        this.rerank();
+        this.pump();
+        this.emitStatus();
+        return;
+      }
+    }
+    this.retried.delete(id);
     let m = this.opts.chat.update(id, { status, text: s.text, redacted: s.redacted });
     if (m && status === "done" && this.opts.onDone) {
       const asker = (m.replyTo && this.opts.chat.get(m.replyTo)?.author) || "a member";

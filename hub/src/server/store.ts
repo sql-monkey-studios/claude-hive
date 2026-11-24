@@ -238,6 +238,7 @@ export class HubStore {
       gates: d.gates,
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
+      limits: (h) => this.limitsOf(h),
       sources: { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
       decisions: this.decisionsOf(id, d),

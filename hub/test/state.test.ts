@@ -41,6 +41,23 @@ describe("triagemaster", () => {
     // nobody viable: the top of the queue
     expect(triagemaster(accounts, [], NOW)).toBe("tk");
   });
+  it("passes over an account at its own weekly stop or the handoff level, except in the last day before its reset", () => {
+    const inDays = (d: number) => new Date((NOW + d * 86400) * 1000).toISOString();
+    const hello = (h: string) => msg(h, "HELLO", "up");
+    const limits = (h: string) => ({ fiveHour: 95, weekly: h === "tk" ? 90 : 99, autoFile: true });
+    // tk at 91% with its 90% stop two days off: sam (the queue: tk, sam)
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
+    // a TM claim from tk doesn't hold either
+    expect(triagemaster(accounts, [msg("tk", "TM", `tk until failover ${NOW + 600}`), msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
+    // in the last day before the reset the stop is ignored
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 91% ${inDays(0.5)}`), hello("sam")], NOW, undefined, limits)).toBe("tk");
+    // the hard handoff level holds even then
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 96% ${inDays(0.5)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
+    // sam's own stop is 99, but the 85% handoff level still applies
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `5% 91% ${inDays(2)}`), msg("sam", "USAGE", `5% 86% ${inDays(2)}`)], NOW, undefined, limits)).toBe("tk");
+    // 5h at its own 95% stop with the window open
+    expect(triagemaster(accounts, [msg("tk", "USAGE", `95% 10% ${inDays(2)} r5=${inDays(0.1)}`), hello("sam")], NOW, undefined, limits)).toBe("sam");
+  });
   it("ignores a holder not in the roster", () => {
     expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");
   });

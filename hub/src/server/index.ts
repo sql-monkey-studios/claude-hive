@@ -11,6 +11,7 @@ import { askContext } from "./chat.js";
 import { HubStore } from "./store.js";
 import { decisionNote, Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
+import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
 
 const config = loadConfig();
@@ -29,6 +30,11 @@ const voice = new VoiceHub({
       if (store.offerTopic(repo, topic, handle)) console.log(`hub: ${repo} channel connected (topic from ${handle}'s machine)`);
   },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
+  spent: () => {
+    const now = Math.floor(Date.now() / 1000);
+    const out = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
+    return new Set([...store.latestUsage()].filter(([, u]) => out(u.fiveHour, u.fiveHourReset) || out(u.weekly, u.weeklyReset)).map(([h]) => h));
+  },
   context: (tab, replyId) => askContext(config, store, db.chat, tab, replyId),
   log: (line) => console.log(`hub: ${line}`),
   onDone: (reply, asker) => relay?.handleReply(reply, asker) ?? reply.text,

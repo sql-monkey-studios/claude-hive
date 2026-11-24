@@ -35,9 +35,11 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
 - The host sends `hello {handle, version}` first. The hub replies `role {active}`.
 - **Picking the active host:** exactly one connected host is active.
   - It's the host whose handle has the lowest weekly % in its latest USAGE beacon across all projects. Unknown % sorts last; handle breaks ties.
+  - A host that can't answer sorts after every host that can, whatever its %. That means its latest USAGE shows the 5-hour or weekly window at 100% with the reset still ahead, or its last ask errored in the past 30 minutes.
   - Inactive hosts stay connected as standbys.
   - When the active host disconnects or stops answering pings (30s), the next best becomes active and gets `role {active: true}`.
-  - Every 5 minutes the hub re-ranks. It moves the role only when the active host's weekly % is 10 points worse than the best standby's, and never while a reply is streaming.
+  - The hub re-ranks every 5 minutes, whenever a host connects, and after a failed ask. It moves the role when the active host can't answer and the best standby can, or when the active host's weekly % is 10 points worse than the best standby's. It never moves while a reply is streaming.
+  - An ask that errors is retried once on the next host that can answer, which takes the role. With no such host the reply shows the error.
 - **Asking:** `ask {id, from, tab, text, context}` goes only to the active host.
   - `id` is the hive reply message's id.
   - `context` is `{hiveName, studioName, tab, project: ProjectState | null, studio: StudioState, history: ChatMessage[]}`, where `history` is the last 30 messages, oldest first.
