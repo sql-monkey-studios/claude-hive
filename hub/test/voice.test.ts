@@ -326,6 +326,45 @@ describe("voice: picking the host", () => {
     expect((await sam.next("ask")).id).toBe(r.id);
   });
 
+  it("the triagemaster speaks: it takes the role on connect, whatever the weekly %", async () => {
+    weekly = new Map([["amy", 5], ["tm", 80]]);
+    await start({ preferred: () => ["tm"] });
+    const amy = await host("amy");
+    expect(await amy.next("role")).toEqual({ type: "role", active: true });
+    const tm = await host("tm");
+    expect(await tm.next("role")).toEqual({ type: "role", active: false });
+    expect(await tm.next("role")).toEqual({ type: "role", active: true });
+    expect(await amy.next("role")).toEqual({ type: "role", active: false });
+    voice.rerank(); // amy is 75 points better, but tm is the triagemaster
+    expect(voice.status()).toMatchObject({ host: "tm", standby: ["amy"] });
+  });
+
+  it("a triagemaster out of usage doesn't speak; the next host with usage does", async () => {
+    weekly = new Map([["amy", 50], ["tm", 10]]);
+    const spent = new Set(["tm"]);
+    await start({ preferred: () => ["tm"], spent: () => spent });
+    const tm = await host("tm");
+    const amy = await host("amy");
+    expect(await amy.next("role")).toEqual({ type: "role", active: true });
+    expect(voice.status()).toMatchObject({ host: "amy", standby: ["tm"] });
+    spent.clear();
+    voice.rerank();
+    expect(await tm.next("role")).toEqual({ type: "role", active: true });
+  });
+
+  it("the role follows the triagemaster when the role moves", async () => {
+    let pref = ["amy"];
+    await start({ preferred: () => pref });
+    const amy = await host("amy");
+    await amy.next("role");
+    const bo = await host("bo");
+    await bo.next("role");
+    expect(voice.status().host).toBe("amy");
+    pref = ["bo"];
+    voice.rerank();
+    expect(await bo.next("role")).toEqual({ type: "role", active: true });
+  });
+
   it("moves off an active host with unknown % when a standby's % is known", async () => {
     weekly = new Map([["bo", 90]]);
     await start();

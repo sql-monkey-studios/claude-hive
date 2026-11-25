@@ -1,5 +1,6 @@
 // The voice: members' machines connect out to /voice/ws and answer the shared chat (docs/hub/voice-protocol.md).
-// At most one connected host is active (lowest weekly %, and never one out of usage); the rest are standbys. With no
+// At most one connected host is active: the triagemaster when its runner is connected and can answer, else the lowest
+// weekly %, and never one out of usage; the rest are standbys. With no
 // host that can answer the voice is asleep and asks wait in the queue. Asks go one at a time to the active host. An ask
 // that errors is retried once on the next host, and the host that failed sits out for SICK_MS (LIMIT_MS when its Claude
 // said it is out of usage; that ask always waits for a host with usage instead of failing).
@@ -30,6 +31,11 @@ export interface VoiceOptions {
   token: string | null;
   /** weekly % per handle (lowercased) from the latest USAGE beacons */
   weekly: () => Map<string, number | null>;
+  /**
+   * lowercased handles that should speak, best first: the triagemasters, the one holding the most projects first. The
+   * first of them that is connected and can answer is the voice; the weekly % only orders hosts outside this list.
+   */
+  preferred?: () => string[];
   /** the studio's chat_switch_margin (default HYSTERESIS) */
   margin?: () => number;
   /** lowercased handles whose latest USAGE shows the 5-hour or weekly window used up, reset still ahead */
@@ -301,13 +307,24 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return h.sickUntil <= this.now() && !spent.has(h.handle!.toLowerCase());
   }
 
-  /** best first: usable hosts, then lowest weekly %, unknown last, then handle */
+  /** where this host stands in the preferred (triagemaster) order; Infinity when it isn't in it */
+  private prefOf(h: Host, pref = this.opts.preferred?.() ?? []): number {
+    const i = pref.indexOf(h.handle!.toLowerCase());
+    return i < 0 ? Infinity : i;
+  }
+
+  /** best first: usable hosts, then the triagemaster order, then lowest weekly %, unknown last, then handle */
   private ranked(hosts: Host[]): Host[] {
     const w = this.opts.weekly();
     const spent = this.opts.spent?.() ?? new Set<string>();
+    const pref = this.opts.preferred?.() ?? [];
     const pct = (h: Host) => w.get(h.handle!.toLowerCase()) ?? Infinity;
     const bad = (h: Host) => (this.usable(h, spent) ? 0 : 1);
-    return hosts.filter((h) => h.handle).sort((a, b) => bad(a) - bad(b) || pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
+    const order = (a: Host, b: Host) => {
+      const pa = this.prefOf(a, pref), pb = this.prefOf(b, pref);
+      return pa === pb ? 0 : pa < pb ? -1 : 1;
+    };
+    return hosts.filter((h) => h.handle).sort((a, b) => bad(a) - bad(b) || order(a, b) || pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
   }
 
   /** make the best usable host active; with none the voice stays asleep and asks wait */
@@ -345,10 +362,18 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       return;
     }
     if (this.usable(cur)) {
+      // the triagemaster speaks: it takes the role at once, and nobody takes it from a triagemaster ranked higher
+      const pc = this.prefOf(cur), pb = this.prefOf(best);
+      if (pc < pb) return;
+      if (pb < pc) return this.handOver(cur, best);
       const wa = this.weeklyOf(cur);
       const wb = this.weeklyOf(best);
       if (wb === null || (wa !== null && wa - wb < (this.opts.margin?.() ?? HYSTERESIS))) return;
     }
+    this.handOver(cur, best);
+  }
+
+  private handOver(cur: Host, best: Host) {
     this.send(cur, { type: "role", active: false });
     this.active = best;
     this.opts.log?.(`voice: ${best.handle} is active (re-rank)`);
