@@ -31,6 +31,12 @@ const voice = new VoiceHub({
   },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
   margin: () => store.settings().chatSwitchMargin,
+  preferred: () => {
+    // the triagemasters, the one holding the most projects first (ties: the first project's)
+    const count = new Map<string, number>();
+    for (const t of store.studioState().triagemasters) if (t.handle) count.set(t.handle.toLowerCase(), (count.get(t.handle.toLowerCase()) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1]).map(([h]) => h);
+  },
   spent: () => {
     const now = Math.floor(Date.now() / 1000);
     const out = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
