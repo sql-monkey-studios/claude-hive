@@ -224,17 +224,43 @@ describe("voice: picking the host", () => {
     expect(voice.status()).toMatchObject({ host: "bo", standby: ["amy"] });
   });
 
-  it("a member reconnecting takes the role back at once from a host that is out of usage", async () => {
+  it("a host out of usage never speaks, even alone: the voice sleeps until a host with usage connects", async () => {
     weekly = new Map([["sam", 100], ["tk", 91]]);
     const spent = new Set(["sam"]);
     await start({ spent: () => spent });
     const sam = await host("sam");
-    expect(await sam.next("role")).toEqual({ type: "role", active: true }); // the only host: it answers
+    await waitFor(() => voice.status().standby.length === 1, "standby");
+    expect(voice.status()).toMatchObject({ state: "asleep", host: null, standby: ["sam"] });
+    const { reply: r } = voice.submit("tk", "status?", "pf");
+    await sam.none("ask");
+    expect(reply(r.id).status).toBe("queued");
     const tk = await host("tk");
-    expect(await tk.next("role")).toEqual({ type: "role", active: false });
     expect(await tk.next("role")).toEqual({ type: "role", active: true }); // no wait for the re-rank
-    expect(await sam.next("role")).toEqual({ type: "role", active: false });
+    expect((await tk.next("ask")).id).toBe(r.id);
     expect(voice.status()).toMatchObject({ host: "tk", standby: ["sam"] });
+  });
+
+  it("an asleep hub wakes on the re-rank once a host's usage resets", async () => {
+    const spent = new Set(["sam"]);
+    await start({ spent: () => spent });
+    const sam = await host("sam");
+    await waitFor(() => voice.status().standby.length === 1, "standby");
+    voice.submit("tk", "status?", "pf");
+    spent.clear();
+    voice.rerank();
+    expect(await sam.next("role")).toEqual({ type: "role", active: true });
+    await sam.next("ask");
+  });
+
+  it("the active host steps down when its usage runs out and no standby has any", async () => {
+    const spent = new Set<string>();
+    await start({ spent: () => spent });
+    const sam = await host("sam");
+    expect(await sam.next("role")).toEqual({ type: "role", active: true });
+    spent.add("sam");
+    voice.rerank();
+    expect(await sam.next("role")).toEqual({ type: "role", active: false });
+    expect(voice.status()).toMatchObject({ state: "asleep", standby: ["sam"] });
   });
 
   it("an out-of-usage host never takes the role from one with usage left, whatever the weekly %", async () => {
@@ -276,9 +302,28 @@ describe("voice: picking the host", () => {
     await amy.next("role");
     const { reply: r } = voice.submit("tk", "status?", "pf");
     const a = await amy.next("ask");
-    amy.send({ type: "error", id: a.id, error: "usage limit reached" });
+    amy.send({ type: "error", id: a.id, error: "claude exited 1: could not start" });
     await waitFor(() => reply(r.id).status === "error", "error");
-    expect(reply(r.id).text).toContain("usage limit");
+    expect(reply(r.id).text).toContain("could not start");
+  });
+
+  it("an ask that hits a spend limit is never shown: the host steps down and the ask waits for one with usage", async () => {
+    let t = 1_000_000;
+    await start({ now: () => t });
+    const tk = await host("tk");
+    await tk.next("role");
+    const { reply: r } = voice.submit("sam", "roadmap?", "pf");
+    const a = await tk.next("ask");
+    tk.send({ type: "error", id: a.id, error: "claude exited 1: You've hit your individual spend limit · your weekly limit resets 12pm" });
+    expect(await tk.next("role")).toEqual({ type: "role", active: false });
+    await waitFor(() => reply(r.id).status === "queued", "queued");
+    expect(voice.status()).toMatchObject({ state: "asleep", standby: ["tk"], queued: 1 });
+    t += 60 * 60_000; // an hour on, still out (a plain error would have been retried after 30 min)
+    voice.rerank();
+    expect(voice.status().state).toBe("asleep");
+    const sam = await host("sam");
+    expect(await sam.next("role")).toEqual({ type: "role", active: true });
+    expect((await sam.next("ask")).id).toBe(r.id);
   });
 
   it("moves off an active host with unknown % when a standby's % is known", async () => {
