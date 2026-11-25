@@ -384,6 +384,9 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 
 .chat-grip { display: none; }
 .chat-min { display: none; flex: none; }
+.chat-transcript { margin-left: auto; font-size: 12px; text-decoration: none; white-space: nowrap; }
+.chat-transcript:hover { text-decoration: underline; }
+.chat-head h2 .muted { font-weight: 400; }
 body.dragging { cursor: ns-resize; user-select: none; }
 
 /* wide screens: the chat docks along the bottom, full width, resizable from its top edge */

@@ -111,7 +111,7 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
   - recent merges and history
   - a **Roadmap** panel (game-specific business: Steam page, release date, marketing beats)
 - **A Studio tab** for studio-wide business: the LLC, finances, branding, the business plan.
-- **One shared chat panel** beside every tab, with the same conversation everywhere.
+- **One chat panel** docked on every tab, holding that tab's own conversation: each game's chat is about that game, and the studio tab's is about the hive and the studio as a whole, with every game in view (owner, 2026-11-25).
 
 ### Business
 

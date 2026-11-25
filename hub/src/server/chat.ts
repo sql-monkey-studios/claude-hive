@@ -1,4 +1,6 @@
-// Chat memory: the shared chat's messages in SQLite, plus the context a voice host gets with each ask.
+// Chat memory: the chat's messages in SQLite (each tab is its own conversation), the context a voice host gets with each
+// ask, and the transcript: every finished message appended to one text file next to the database, for recovery and audit.
+import { appendFileSync, existsSync } from "node:fs";
 import type Database from "better-sqlite3";
 import type { AskContext, ChatMessage, ProjectState, StudioState } from "../shared/types.js";
 
@@ -28,19 +30,58 @@ const toMessage = (r: Row): ChatMessage => ({
 
 const COLS = "id, time, author, text, tab, status, reply_to, host, redacted";
 
+const STAMP = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZoneName: "short",
+});
+
+/** one transcript entry: a header line, the text, a blank line */
+export function transcriptEntry(m: ChatMessage, edited = false): string {
+  const p = Object.fromEntries(STAMP.formatToParts(new Date(m.time * 1000)).map((x) => [x.type, x.value]));
+  const when = `${p.year}-${p.month}-${p.day} ${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second} ${p.timeZoneName}`;
+  const who = m.author === "hive" ? `hive${m.host ? ` via ${m.host}` : ""}` : m.author;
+  const tags = [m.status === "error" ? "ERROR" : null, edited ? "edited" : null, m.redacted ? "a number was removed" : null].filter(Boolean);
+  const head = `=== ${when} | ${m.tab} | ${who}${tags.length ? ` | ${tags.join(", ")}` : ""} | id ${m.id}${m.replyTo ? ` re ${m.replyTo}` : ""}`;
+  return `${head}\n${m.text.replace(/\r\n?/g, "\n").trimEnd()}\n\n`;
+}
+
+const FINAL = new Set<ChatMessage["status"]>(["done", "error"]);
+
 export class ChatLog {
-  constructor(private db: Database.Database) {
+  /**
+   * `transcript`: the text file every finished message is appended to (null: none). A new file starts with the whole
+   * history already in the database, so it holds every conversation, not just those since it was added.
+   */
+  constructor(private db: Database.Database, private transcript: string | null = null) {
     db.exec(`CREATE TABLE IF NOT EXISTS chat (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, time INTEGER NOT NULL,
       author TEXT NOT NULL, text TEXT NOT NULL, tab TEXT NOT NULL, status TEXT NOT NULL,
       reply_to TEXT, host TEXT, redacted INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX IF NOT EXISTS chat_status ON chat (status, seq);`);
+    CREATE INDEX IF NOT EXISTS chat_status ON chat (status, seq);
+    CREATE INDEX IF NOT EXISTS chat_tab ON chat (tab, seq);`);
+    if (transcript && !existsSync(transcript)) {
+      const all = (this.db.prepare(`SELECT ${COLS} FROM chat ORDER BY seq`).all() as Row[]).map(toMessage);
+      this.write(
+        `# ${"Hive chat transcript"}: every finished message, oldest first. Append-only; times in ET.\n\n` +
+          all.filter((m) => FINAL.has(m.status)).map((m) => transcriptEntry(m)).join(""),
+      );
+    }
+  }
+
+  private write(text: string) {
+    if (!this.transcript || !text) return;
+    try {
+      appendFileSync(this.transcript, text);
+    } catch {
+      /* a full or read-only disk must never stop the chat; the database still has every message */
+    }
   }
 
   add(m: ChatMessage): void {
     this.db
       .prepare(`INSERT INTO chat (${COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(m.id, m.time, m.author, m.text, m.tab, m.status, m.replyTo, m.host, m.redacted ? 1 : 0);
+    if (FINAL.has(m.status)) this.write(transcriptEntry(m));
   }
 
   /** change status, text, host or redacted; returns the updated message, or null when there is no such id */
@@ -51,6 +92,8 @@ export class ChatLog {
     this.db
       .prepare("UPDATE chat SET status = ?, text = ?, host = ?, redacted = ? WHERE id = ?")
       .run(m.status, m.text, m.host, m.redacted ? 1 : 0, id);
+    // a reply is written once it finishes; a finished message whose text changes later (a control's progress) again, marked edited
+    if (FINAL.has(m.status) && (!FINAL.has(cur.status) || m.text !== cur.text)) this.write(transcriptEntry(m, FINAL.has(cur.status)));
     return m;
   }
 
@@ -65,6 +108,25 @@ export class ChatLog {
     return rows.reverse().map(toMessage);
   }
 
+  /** the last `n` messages of every tab, oldest first */
+  recentPerTab(n: number): ChatMessage[] {
+    const rows = this.db
+      .prepare(`SELECT ${COLS} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY tab ORDER BY seq DESC) AS k FROM chat) WHERE k <= ? ORDER BY seq`)
+      .all(n) as Row[];
+    return rows.map(toMessage);
+  }
+
+  /** the last `n` messages of one tab, oldest first */
+  recentIn(tab: string, n: number): ChatMessage[] {
+    const rows = this.db.prepare(`SELECT ${COLS} FROM chat WHERE tab = ? ORDER BY seq DESC LIMIT ?`).all(tab, n) as Row[];
+    return rows.reverse().map(toMessage);
+  }
+
+  /** the transcript file's path, or null */
+  get transcriptPath(): string | null {
+    return this.transcript;
+  }
+
   /** hive replies waiting for a host, oldest first */
   queued(): ChatMessage[] {
     return (this.db.prepare(`SELECT ${COLS} FROM chat WHERE status = 'queued' ORDER BY seq`).all() as Row[]).map(toMessage);
@@ -77,23 +139,36 @@ export class ChatLog {
 }
 
 export const HISTORY = 30;
+/** on the studio tab each game's state comes with only its newest channel messages */
+export const STUDIO_STREAM = 20;
 
-/** what a voice host gets with an ask: the open tab's state, the studio, and the last 30 messages (the reply itself left out) */
+/**
+ * what a voice host gets with an ask: the open tab's state, the studio, and that tab's last 30 messages (the reply itself
+ * left out). A game tab sees its game; the studio tab sees every game (`projects`), so it can talk about the whole hive.
+ */
 export function askContext(
   names: { hiveName: string; studioName: string },
-  store: { state(id: string): ProjectState | null; studioState(): StudioState },
+  store: { state(id: string): ProjectState | null; studioState(): StudioState; projectIds?(): string[] },
   chat: ChatLog,
   tab: string,
   replyId: string,
 ): AskContext {
+  const studio = tab === "studio";
+  const projects = studio
+    ? (store.projectIds?.() ?? [])
+        .map((id) => store.state(id))
+        .filter((p): p is ProjectState => !!p)
+        .map((p) => ({ ...p, stream: p.stream.slice(-STUDIO_STREAM) }))
+    : undefined;
   return {
     hiveName: names.hiveName,
     studioName: names.studioName,
     tab,
-    project: tab === "studio" ? null : store.state(tab),
+    project: studio ? null : store.state(tab),
+    ...(projects ? { projects } : {}),
     studio: store.studioState(),
     history: chat
-      .recent(HISTORY + 1)
+      .recentIn(tab, HISTORY + 1)
       .filter((m) => m.id !== replyId)
       .slice(-HISTORY),
   };

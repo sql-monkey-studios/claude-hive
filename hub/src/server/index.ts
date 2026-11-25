@@ -31,10 +31,16 @@ const voice = new VoiceHub({
   },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
   margin: () => store.settings().chatSwitchMargin,
-  preferred: () => {
-    // the triagemasters, the one holding the most projects first (ties: the first project's)
+  tabs: () => ["studio", ...config.projects.map((p) => p.id)],
+  preferred: (tab) => {
+    // a game's tab: its triagemaster. The studio: the triagemasters, the one holding the most games first (ties: the first game's)
+    const tms = store.studioState().triagemasters;
+    if (tab !== "studio") {
+      const h = tms.find((t) => t.projectId === tab)?.handle;
+      return h ? [h.toLowerCase()] : [];
+    }
     const count = new Map<string, number>();
-    for (const t of store.studioState().triagemasters) if (t.handle) count.set(t.handle.toLowerCase(), (count.get(t.handle.toLowerCase()) ?? 0) + 1);
+    for (const t of tms) if (t.handle) count.set(t.handle.toLowerCase(), (count.get(t.handle.toLowerCase()) ?? 0) + 1);
     return [...count].sort((a, b) => b[1] - a[1]).map(([h]) => h);
   },
   spent: () => {
@@ -42,7 +48,14 @@ const voice = new VoiceHub({
     const out = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
     return new Set([...store.latestUsage()].filter(([, u]) => out(u.fiveHour, u.fiveHourReset) || out(u.weekly, u.weeklyReset)).map(([h]) => h));
   },
-  context: (tab, replyId) => askContext(config, store, db.chat, tab, replyId),
+  context: (tab, replyId) =>
+    askContext(
+      config,
+      { state: (id) => store.state(id), studioState: () => store.studioState(), projectIds: () => config.projects.map((p) => p.id) },
+      db.chat,
+      tab,
+      replyId,
+    ),
   log: (line) => console.log(`hub: ${line}`),
   onDone: (reply, asker) => relay?.handleReply(reply, asker) ?? reply.text,
   onHello: (handle) => controls.online(handle),
@@ -85,7 +98,7 @@ store.onOwnerAnswer((a) => {
   const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
-const app = createApp({ config, env, store, voice, controls });
+const app = createApp({ config, env, store, voice, controls, transcript: db.chat.transcriptPath });
 
 const web = "dist/web";
 if (existsSync(web)) {

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createApp, type StoreView } from "../src/server/app.js";
 import { signSession, verifySession } from "../src/server/auth.js";
@@ -67,6 +70,24 @@ describe("sessions", () => {
 describe("app", () => {
   const app = createApp({ config, env, store, voice, loginForCode: async (code) => (code === "good" ? "Sam" : "stranger") });
   const cookie = (login: string) => ({ headers: { Cookie: `hub_session=${signSession(login, env.sessionSecret)}` } });
+
+  it("serves the chat transcript to members only, and 404 when there is none", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hub-app-"));
+    try {
+      const path = join(dir, "chat-transcript.txt");
+      writeFileSync(path, "=== a | derelict | tom | id 1\nhello\n\n");
+      const withLog = createApp({ config, env, store, voice, transcript: path });
+      expect((await withLog.request("/api/chat/transcript")).status).toBe(401);
+      const r = await withLog.request("/api/chat/transcript", cookie("tk"));
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toMatch(/^text\/plain/);
+      expect(r.headers.get("content-disposition")).toContain("hive-chat-transcript.txt");
+      expect(await r.text()).toContain("hello");
+      expect((await app.request("/api/chat/transcript", cookie("tk"))).status).toBe(404);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("requires login for the API", async () => {
     expect((await app.request("/api/me")).status).toBe(401);

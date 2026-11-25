@@ -228,6 +228,8 @@ export interface VoiceStatus {
   /** handles of connected standby hosts */
   standby: string[];
   queued: number;
+  /** tab (game id or "studio") -> the handle answering it; a tab missing here is asleep */
+  speakers: Record<string, string>;
 }
 
 export interface ChatState {
@@ -240,7 +242,10 @@ export interface AskContext {
   studioName: string;
   tab: string;
   project: ProjectState | null;
+  /** the studio tab only: every game's state (each with its newest channel messages), for questions about the whole hive */
+  projects?: ProjectState[];
   studio: StudioState;
+  /** the open tab's conversation, oldest first */
   history: ChatMessage[];
 }
 
