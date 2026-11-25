@@ -203,13 +203,14 @@ export class HubStore {
       settings: this.settings(),
       ticketMaker: this.stackRepos().map((repo) => ({
         repo,
-        name: this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? repo.split("/")[1],
+        name: this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? (/\/claude-hive$/i.test(repo) ? "The hive" : repo.split("/")[1]),
         mode: this.ticketMakerOf(repo),
       })),
       triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
         const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
-        return { repo, projectId: p?.id ?? null, name: p?.name ?? repo.split("/")[1] };
+        // the hive's own repo is listed by name so it reads as "The hive", not a repo slug
+        return { repo, projectId: p?.id ?? null, name: p?.name ?? (/\/claude-hive$/i.test(repo) ? "The hive" : repo.split("/")[1]) };
       }),
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
       issues: this.studio.issues,
