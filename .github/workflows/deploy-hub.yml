@@ -1,0 +1,41 @@
+# Deploys the hive hub (hub/) to Fly.io whenever a change to it reaches main, after its tests pass, so hive work done from
+# the hub's studio chat ships without anyone at a terminal. Secrets: FLY_API_TOKEN (a deploy token for the hive-hub app)
+# and HUB_CONFIG_JSON (the instance's hub.config.json, which is gitignored). Run it by hand from the Actions tab to redeploy.
+name: deploy hub
+on:
+  push:
+    branches: [main]
+    paths: ["hub/**"]
+  workflow_dispatch:
+concurrency:
+  group: deploy-hub
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: hub/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      - uses: superfly/flyctl-actions/setup-flyctl@1.5
+      - name: hub.config.json from the secret
+        env:
+          HUB_CONFIG_JSON: ${{ secrets.HUB_CONFIG_JSON }}
+        run: |
+          [ -n "$HUB_CONFIG_JSON" ] || { echo "HUB_CONFIG_JSON secret is missing" >&2; exit 1; }
+          printf '%s' "$HUB_CONFIG_JSON" > hub.config.json
+      - name: deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only -a hive-hub
