@@ -47,3 +47,10 @@ fly volumes create hub_data --size 1
 fly secrets set GITHUB_TOKEN=... GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=$(openssl rand -hex 32) HUB_BASE_URL=https://<app>.fly.dev HIVE_TOPIC_DERELICT=... HIVE_TOPIC_PICKFIGHT=... HIVE_TOPIC_MATCH3=...
 fly deploy
 ```
+
+After the first deploy, deploys are automatic: the `deploy hub` GitHub Action (`.github/workflows/deploy-hub.yml`) runs the
+hub's typecheck and tests and deploys whenever a change under `hub/` reaches `main`. It needs two repository secrets:
+`FLY_API_TOKEN` (`fly tokens create deploy -a <app>`) and `HUB_CONFIG_JSON` (this instance's `hub.config.json`, which is
+gitignored). Run it from the Actions tab to redeploy by hand.
+
+The chat transcript (every finished message on every tab) is `chat-transcript.txt` next to the database: `/data` on Fly.
