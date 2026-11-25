@@ -6,7 +6,7 @@ Three parts, each its own files:
 | --- | --- | --- |
 | Hub server | `hub/src/server/voice.ts`, `hub/src/server/chat.ts`, `hub/src/server/scrub.ts`, edits to `db.ts`, `app.ts`, `index.ts`, `config.ts`, `package.json`, tests in `hub/test/` | websocket for voice hosts, chat API, host selection, chat memory in SQLite, the sensitive-identifier scrubber |
 | Voice runner | `template/tools/agents/hive-voice.mjs`, `tests/voice.sh` | runs on members' machines, connects out to the hub, answers with Claude Code |
-| Web chat panel | `hub/src/web/Chat.tsx`, edits to `App.tsx`, `api.ts`, `styles.css` | one shared chat panel beside every tab |
+| Web chat panel | `hub/src/web/Chat.tsx`, edits to `App.tsx`, `api.ts`, `styles.css` | the chat panel docked on every tab, one conversation per tab |
 
 Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `ChatState`, and the `HostToHub` / `HubToHost` unions). Nobody changes them without updating this doc.
 
@@ -33,28 +33,26 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
   - A wrong or missing token is refused (401) before the upgrade.
 - JSON text frames. The `type` field picks the shape in `HostToHub` / `HubToHost`.
 - The host sends `hello {handle, version}` first. The hub replies `role {active}`.
-- **Picking the active host:** exactly one connected host is active.
-  - It's the host whose handle has the lowest weekly % in its latest USAGE beacon across all projects. Unknown % sorts last; handle breaks ties.
-  - A host that can't answer sorts after every host that can, whatever its %. That means its latest USAGE shows the 5-hour or weekly window at 100% with the reset still ahead, or its last ask errored in the past 30 minutes.
-  - Inactive hosts stay connected as standbys.
-  - When the active host disconnects or stops answering pings (30s), the next best becomes active and gets `role {active: true}`.
-  - The hub re-ranks every 5 minutes, whenever a host connects, and after a failed ask. It moves the role when the active host can't answer and the best standby can, or when the active host's weekly % is 10 points worse than the best standby's. It never moves while a reply is streaming.
-  - The triagemaster speaks: the hub ranks the connected hosts by the triagemaster order (the account holding the role on the most projects first), then by weekly %. A triagemaster's runner takes the role as soon as it connects or the role moves to it, with no weekly margin; a host outside that order only speaks when no triagemaster's runner can answer.
-  - A host out of usage (its last USAGE shows the 5-hour or weekly window at 100%, or its last ask failed on a usage or spend limit, which benches it for 5 hours) never holds the role, even as the only host. With no host that can answer, the active host steps down and the voice is `asleep`; asks wait in the queue and the re-rank wakes it once a host can answer.
-  - An ask that errors on a usage or spend limit goes back to the queue (never shown) for the next host that can answer. Any other error is retried once on the next host that can answer, which takes the role; with no such host the reply shows the error.
+- **Tabs and speakers:** every chat tab is its own conversation: one per game (its project id) and `studio`, for the hive itself and the studio as a whole. Each tab has its own speaker, and tabs are answered in parallel, so two members talking about two games never wait on each other. The status's `speakers` maps each tab to the handle answering it; a tab missing there is asleep. `host` is the studio's speaker (for older pages).
+  - A game's speaker is its triagemaster when that runner is connected and can answer. The studio's is the triagemaster holding the most games. Otherwise it is the connected host with the lowest weekly % in its latest USAGE beacon; unknown % sorts last, handle breaks ties. A triagemaster takes its tab as soon as it connects or the role moves to it, with no weekly margin.
+  - The hub re-picks every tab's speaker every 5 minutes, whenever a host connects or drops, and after each ask. A speaker moves when it can't answer and another host can, or when another host's weekly % is 10 points (the studio's chat switch margin) better. It never moves while that tab's reply is streaming.
+  - A host out of usage (its last USAGE shows the 5-hour or weekly window at 100% with the reset ahead, or its last ask failed on a usage or spend limit, which benches it for 5 hours) never speaks, even as the only host. With no host that can answer, the tab is `asleep`: its asks wait in the queue and the re-pick wakes it once a host can answer.
+  - A host whose last ask failed for another reason is the last choice for 30 minutes: it answers only when no other host can.
+  - Each host gets `role {active}`: true while it speaks for at least one tab. Hosts speaking for none stay connected as standbys.
+  - An ask that errors on a usage or spend limit goes back to the queue (never shown) for the next host that can answer. Any other error is retried once on the next host that can answer; with no such host the reply shows the error.
   - The runner sends `done` whenever claude produced a result, even if claude then exits non-zero (a SessionEnd hook failing after the answer).
-- **Asking:** `ask {id, from, tab, text, context}` goes only to the active host.
+- **Asking:** `ask {id, from, tab, text, context}` goes to that tab's speaker, one at a time per tab. A host may have asks for several tabs in flight at once.
   - `id` is the hive reply message's id.
-  - `context` is `{hiveName, studioName, tab, project: ProjectState | null, studio: StudioState, history: ChatMessage[]}`, where `history` is the last 30 messages, oldest first.
+  - `context` is `{hiveName, studioName, tab, project: ProjectState | null, projects?: ProjectState[], studio: StudioState, history: ChatMessage[]}`. `history` is that tab's last 30 messages, oldest first. On the studio tab `project` is null and `projects` holds every game's state, each with its 20 newest channel messages.
 - **Answering:**
   - the host streams `delta {id, text}` chunks;
   - then sends `done {id, text}`, where `text` is the full answer;
   - or sends `error {id, error}`.
 - The hub scrubs every delta and the final text before storing or relaying them.
-- **Queueing:** while no host is active, new messages get a `queued` reply and the voice status is `asleep`.
-  - When a host becomes active, the hub sends every queued ask, oldest first, one at a time.
-  - If the active host drops mid-answer, that reply goes back to `queued` with its partial text cleared, and is re-asked on the next active host.
-- One ask at a time per host. The next ask goes out after `done` or `error`.
+- **Queueing:** while a tab has no speaker, its new messages get a `queued` reply.
+  - When the tab gets a speaker, the hub sends that tab's queued asks, oldest first, one at a time.
+  - If a speaker drops mid-answer, that reply goes back to `queued` with its partial text cleared, and is re-asked on the tab's next speaker.
+- **Transcript:** every finished message (members' messages, the hive's answers and errors, relayed session answers) is appended to `chat-transcript.txt` next to the hub's database (on Fly, the `/data` volume): a header line with the time in ET, the tab, the author (and which machine answered), the message id and the question it answers, then the text. A message whose text changes after it finished is written again, marked `edited`. A new file starts with the whole stored history. Members download it at `GET /api/chat/transcript` (the chat's Transcript link). It holds the scrubbed text, the same as the chat.
 
 ## The runner (`hive-voice.mjs`)
 

@@ -1,4 +1,6 @@
 // HTTP routes: GitHub login, the JSON API with a live event stream per project, and the built web app.
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
@@ -72,6 +74,8 @@ export interface AppDeps {
   voice: VoiceView;
   controls?: ControlView;
   loginForCode?: typeof loginForCode;
+  /** the chat transcript file (chat.ts), served to members at /api/chat/transcript; null or missing: 404 */
+  transcript?: string | null;
 }
 
 type Vars = { Variables: { login: string } };
@@ -341,6 +345,19 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   app.post("/api/refresh", async (c) => {
     await store.refreshAll();
     return c.body(null, 204);
+  });
+
+  /** the whole chat, every tab, as one append-only text file (for recovery and audit) */
+  app.get("/api/chat/transcript", (c) => {
+    const path = deps.transcript;
+    if (!path || !existsSync(path)) return c.json({ error: "no transcript yet" }, 404);
+    const body = Readable.toWeb(createReadStream(path)) as ReadableStream;
+    return c.body(body, 200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Length": String(statSync(path).size),
+      "Content-Disposition": 'attachment; filename="hive-chat-transcript.txt"',
+      "Cache-Control": "no-store",
+    });
   });
 
   app.post("/api/chat", async (c) => {

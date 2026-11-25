@@ -119,7 +119,7 @@ describe("voice: auth", () => {
     expect(await refusal({ Authorization: "Bearer " })).toBe(401);
     expect(await refusal({ Authorization: "Bearer anything" })).toBe(401);
     voice.submit("sam", "hello?", "studio");
-    expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 1 });
+    expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 1, speakers: {} });
   });
 
   it("signs a runner in with its own GitHub token: a roster login, and only as itself", async () => {
@@ -172,7 +172,7 @@ describe("voice: picking the host", () => {
     const bo = await host("bo");
     for (const h of [amy, cy, bo]) expect(await h.next("role")).toEqual({ type: "role", active: false });
     await waitFor(() => voice.status().standby.length === 3, "standbys");
-    expect(voice.status()).toEqual({ state: "awake", host: "Zed", standby: ["amy", "bo", "cy"], queued: 0 });
+    expect(voice.status()).toEqual({ state: "awake", host: "Zed", standby: ["amy", "bo", "cy"], queued: 0, speakers: { studio: "Zed" } });
 
     zed.ws.close();
     expect(await bo.next("role")).toEqual({ type: "role", active: true }); // 20%, ties with cy, bo < cy
@@ -183,7 +183,7 @@ describe("voice: picking the host", () => {
     expect(await amy.next("role")).toEqual({ type: "role", active: true });
     amy.ws.close();
     await waitFor(() => voice.status().state === "asleep", "asleep");
-    expect(events.filter((e) => e.type === "voice").at(-1)!.data).toEqual({ state: "asleep", host: null, standby: [], queued: 0 });
+    expect(events.filter((e) => e.type === "voice").at(-1)!.data).toEqual({ state: "asleep", host: null, standby: [], queued: 0, speakers: {} });
   });
 
   it("drops a host that stops answering pings and fails over", async () => {
@@ -210,9 +210,9 @@ describe("voice: picking the host", () => {
     voice.rerank();
     expect(voice.status().host).toBe("amy"); // only 5 points worse
 
-    weekly.set("bo", 40);
-    const { reply: r } = voice.submit("sam", "status?", "pf");
+    const { reply: r } = voice.submit("sam", "status?", "studio");
     await amy.next("ask");
+    weekly.set("bo", 40);
     voice.rerank();
     expect(voice.status().host).toBe("amy"); // 10 worse, but streaming
 
@@ -244,7 +244,7 @@ describe("voice: picking the host", () => {
     const spent = new Set(["sam"]);
     await start({ spent: () => spent });
     const sam = await host("sam");
-    await waitFor(() => voice.status().standby.length === 1, "standby");
+    expect(await sam.next("role")).toEqual({ type: "role", active: false }); // out of usage: told it stands by
     voice.submit("tk", "status?", "pf");
     spent.clear();
     voice.rerank();
@@ -332,8 +332,7 @@ describe("voice: picking the host", () => {
     const amy = await host("amy");
     expect(await amy.next("role")).toEqual({ type: "role", active: true });
     const tm = await host("tm");
-    expect(await tm.next("role")).toEqual({ type: "role", active: false });
-    expect(await tm.next("role")).toEqual({ type: "role", active: true });
+    expect(await tm.next("role")).toEqual({ type: "role", active: true }); // on connect
     expect(await amy.next("role")).toEqual({ type: "role", active: false });
     voice.rerank(); // amy is 75 points better, but tm is the triagemaster
     expect(voice.status()).toMatchObject({ host: "tm", standby: ["amy"] });
@@ -344,12 +343,31 @@ describe("voice: picking the host", () => {
     const spent = new Set(["tm"]);
     await start({ preferred: () => ["tm"], spent: () => spent });
     const tm = await host("tm");
+    expect(await tm.next("role")).toEqual({ type: "role", active: false });
     const amy = await host("amy");
     expect(await amy.next("role")).toEqual({ type: "role", active: true });
     expect(voice.status()).toMatchObject({ host: "amy", standby: ["tm"] });
     spent.clear();
     voice.rerank();
     expect(await tm.next("role")).toEqual({ type: "role", active: true });
+  });
+
+  it("each game's triagemaster answers its own tab, and two tabs are answered at the same time", async () => {
+    weekly = new Map([["tom", 10], ["austin", 60]]);
+    const tms: Record<string, string> = { derelict: "tom", match3: "austin" };
+    await start({ tabs: () => ["studio", "derelict", "match3"], preferred: (tab) => (tms[tab] ? [tms[tab]] : ["austin", "tom"]) });
+    const tom = await host("tom");
+    await tom.next("role");
+    const austin = await host("austin");
+    expect(await austin.next("role")).toEqual({ type: "role", active: true });
+    await waitFor(() => voice.status().speakers.match3 === "austin", "speakers");
+    expect(voice.status().speakers).toEqual({ derelict: "tom", match3: "austin", studio: "austin" });
+    const d = voice.submit("tom", "derelict status?", "derelict");
+    const m = voice.submit("austin", "match3 status?", "match3");
+    expect((await tom.next("ask")).id).toBe(d.reply.id);
+    expect((await austin.next("ask")).id).toBe(m.reply.id);
+    expect(reply(d.reply.id).status).toBe("answering");
+    expect(reply(m.reply.id).status).toBe("answering");
   });
 
   it("the role follows the triagemaster when the role moves", async () => {
@@ -371,10 +389,8 @@ describe("voice: picking the host", () => {
     const amy = await host("amy");
     await amy.next("role");
     const bo = await host("bo");
-    await bo.next("role");
-    await waitFor(() => voice.status().standby.length === 1, "standby");
-    voice.rerank();
-    expect(await bo.next("role")).toEqual({ type: "role", active: true });
+    expect(await bo.next("role")).toEqual({ type: "role", active: true }); // on connect, no wait for the re-rank
+    expect(await amy.next("role")).toEqual({ type: "role", active: false });
   });
 
   it("a reconnect from the same handle replaces the old connection", async () => {
@@ -390,28 +406,34 @@ describe("voice: picking the host", () => {
 });
 
 describe("voice: asking", () => {
-  it("queues while asleep, then drains oldest first, one at a time, when a host connects", async () => {
+  it("queues while asleep, then drains each tab oldest first, one at a time per tab, tabs in parallel", async () => {
     await start();
     const first = voice.submit("sam", "first?", "studio");
     const second = voice.submit("tk", "second?", "pf");
+    const later = voice.submit("sam", "later?", "studio");
     expect(first.reply.status).toBe("queued");
-    expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 2 });
+    expect(voice.status()).toEqual({ state: "asleep", host: null, standby: [], queued: 3, speakers: {} });
 
     const h = await host("amy");
     expect(await h.next("role")).toEqual({ type: "role", active: true });
     const ask1 = await h.next("ask");
     expect(ask1).toMatchObject({ id: first.reply.id, from: "sam", tab: "studio", text: "first?" });
     expect(ask1.context).toMatchObject({ hiveName: "the hive", studioName: "SQL Monkey Studios", tab: "studio", project: null, studio });
-    expect(ask1.context.history.map((m) => m.text)).toEqual(["first?", "second?", ""]);
+    // each tab is its own conversation: the studio's history has none of pf's messages
+    expect(ask1.context.history.map((m) => m.text)).toEqual(["first?", "later?", ""]);
     expect(ask1.context.history.some((m) => m.id === first.reply.id)).toBe(false);
-    expect(reply(first.reply.id)).toMatchObject({ status: "answering", host: "amy" });
-    expect(voice.status()).toMatchObject({ state: "awake", host: "amy", queued: 1 });
-    await h.none("ask");
-
-    h.send({ type: "done", id: first.reply.id, text: "one" });
+    // pf doesn't wait for the studio
     const ask2 = await h.next("ask");
     expect(ask2).toMatchObject({ id: second.reply.id, from: "tk", tab: "pf", text: "second?" });
+    expect(ask2.context.history.map((m) => m.text)).toEqual(["second?"]);
+    expect(reply(first.reply.id)).toMatchObject({ status: "answering", host: "amy" });
+    expect(voice.status()).toMatchObject({ state: "awake", host: "amy", queued: 1, speakers: { studio: "amy", pf: "amy" } });
+    await h.none("ask"); // "later?" waits behind "first?" on the studio tab
+
+    h.send({ type: "done", id: first.reply.id, text: "one" });
+    expect((await h.next("ask")).id).toBe(later.reply.id);
     expect(reply(first.reply.id)).toMatchObject({ status: "done", text: "one", host: "amy" });
+    h.send({ type: "done", id: later.reply.id, text: "two" });
     h.send({ type: "error", id: second.reply.id, error: "claude exited 1" });
     await waitFor(() => reply(second.reply.id).status === "error", "error");
     expect(reply(second.reply.id).text).toBe("claude exited 1");

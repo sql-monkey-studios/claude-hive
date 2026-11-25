@@ -21,7 +21,7 @@ function loadDock(): { h: number; collapsed: boolean } {
 
 const clampDock = (h: number) => Math.round(Math.max(DOCK_MIN, Math.min(h, window.innerHeight * 0.85)));
 
-/** the one shared hive conversation, docked along the bottom of every tab */
+/** the hive chat, docked along the bottom: each tab (every game, and the studio) is its own conversation */
 export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projects: ProjectSummary[] }) {
   const { state, connected, dispatch } = useChat();
   const [open, setOpen] = useState(false);
@@ -62,14 +62,21 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
   };
 
   const tabName = (t: string) => (t === STUDIO_TAB ? "Studio" : (projects.find((p) => p.id === t)?.name ?? t));
-  const messages = state?.messages ?? [];
+  const here = tab ?? STUDIO_TAB;
+  const messages = (state?.messages ?? []).filter((m) => m.tab === here);
+  const queuedHere = messages.filter((m) => m.status === "queued").length;
   const last = messages[messages.length - 1];
 
   // keep the newest content in view unless the reader scrolled up
   useLayoutEffect(() => {
     const el = list.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages.length, last?.text, last?.status, open]);
+  }, [messages.length, last?.text, last?.status, open, here]);
+
+  // switching tabs opens that tab's conversation at its newest message
+  useEffect(() => {
+    stick.current = true;
+  }, [here]);
 
   // a "Discuss" button elsewhere prefills the box
   useEffect(() => {
@@ -156,9 +163,14 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
         <header className="chat-head">
           <Hex size={24} />
           <div className="chat-title">
-            <h2 id="hive-chat-title">Talk to {me.hiveName}</h2>
-            <VoiceLine voice={state?.voice ?? null} />
+            <h2 id="hive-chat-title">
+              Talk to {me.hiveName} <span className="muted">· {tabName(here)}</span>
+            </h2>
+            <VoiceLine voice={state?.voice ?? null} tab={here} queued={queuedHere} />
           </div>
+          <a className="chat-transcript muted" href="/api/chat/transcript" download title="Every message on every tab, as one text file">
+            Transcript
+          </a>
           <button
             className="icon chat-min"
             onClick={() => setDock((d) => ({ ...d, collapsed: !d.collapsed }))}
@@ -188,10 +200,14 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
         >
           {!state && <li className="chat-empty muted">Connecting…</li>}
           {state && messages.length === 0 && (
-            <li className="chat-empty muted">No messages yet. Ask about tickets, accounts or the studio.</li>
+            <li className="chat-empty muted">
+              {here === STUDIO_TAB
+                ? "No messages yet. Ask about the hive, the studio or any game."
+                : `No messages yet. Ask about ${tabName(here)}: its tickets, PRs and accounts.`}
+            </li>
           )}
           {messages.map((m) => (
-            <Bubble key={m.id} m={m} me={me} tabName={tabName(m.tab)} />
+            <Bubble key={m.id} m={m} me={me} />
           ))}
         </ol>
         <form
@@ -212,8 +228,8 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
               rows={1}
               value={text}
               disabled={sending}
-              placeholder={`Ask ${me.hiveName}…`}
-              aria-label={`Message ${me.hiveName}`}
+              placeholder={`Ask ${me.hiveName} about ${here === STUDIO_TAB ? "the studio" : tabName(here)}…`}
+              aria-label={`Message ${me.hiveName} on the ${tabName(here)} tab`}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -232,34 +248,35 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
   );
 }
 
-function VoiceLine({ voice }: { voice: VoiceStatus | null }) {
+function VoiceLine({ voice, tab, queued }: { voice: VoiceStatus | null; tab: string; queued: number }) {
   if (!voice) return <div className="chat-voice muted">…</div>;
-  if (voice.state === "awake")
+  // a hub from before per-tab speakers sends no map: its one host answers every tab
+  const host = voice.speakers ? (voice.speakers[tab] ?? null) : voice.host;
+  if (host)
     return (
       <div className="chat-voice">
-        <span className="dot on" aria-hidden="true" /> Awake on {voice.host ?? "a member"}'s machine
-        {voice.standby.length > 0 && <span className="muted"> · {voice.standby.length} standby</span>}
+        <span className="dot on" aria-hidden="true" /> Answered by {host}'s machine
       </div>
     );
+  const connected = voice.standby.length + Object.keys(voice.speakers ?? {}).length > 0;
   return (
     <div className="chat-voice">
       <span className="dot" aria-hidden="true" />{" "}
-      {voice.standby.length > 0
-        ? "Asleep: no connected machine has usage left; messages wait until one does"
+      {connected
+        ? "Asleep: no connected machine with usage left can answer here; messages wait until one can"
         : "Asleep: messages wait until a member's machine is online"}
-      {voice.queued > 0 && <span className="muted"> · {voice.queued} queued</span>}
+      {queued > 0 && <span className="muted"> · {queued} queued</span>}
     </div>
   );
 }
 
-function Bubble({ m, me, tabName }: { m: ChatMessage; me: Me; tabName: string }) {
+function Bubble({ m, me }: { m: ChatMessage; me: Me }) {
   const hive = m.author === "hive";
   const mine = !hive && m.author === me.login;
   const meta = (
     <div className="msg-meta">
       {!mine && <b>{hive ? me.hiveName : m.author}</b>}
       <time dateTime={new Date(m.time * 1000).toISOString()}>{clock(m.time)}</time>
-      <span className="msg-tab">{tabName}</span>
       {hive && m.host && m.status !== "queued" && <span className="muted">via {m.host}</span>}
     </div>
   );

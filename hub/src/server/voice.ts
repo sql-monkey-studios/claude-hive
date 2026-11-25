@@ -1,9 +1,10 @@
-// The voice: members' machines connect out to /voice/ws and answer the shared chat (docs/hub/voice-protocol.md).
-// At most one connected host is active: the triagemaster when its runner is connected and can answer, else the lowest
-// weekly %, and never one out of usage; the rest are standbys. With no
-// host that can answer the voice is asleep and asks wait in the queue. Asks go one at a time to the active host. An ask
-// that errors is retried once on the next host, and the host that failed sits out for SICK_MS (LIMIT_MS when its Claude
-// said it is out of usage; that ask always waits for a host with usage instead of failing).
+// The voice: members' machines connect out to /voice/ws and answer the chat (docs/hub/voice-protocol.md).
+// Every tab (each game, and the studio) has its own chat and its own speaker: that game's triagemaster when its runner is
+// connected and can answer (the studio's is the triagemaster holding the most games), else the connected host with the
+// lowest weekly %, and never one out of usage. Tabs are answered in parallel, one ask at a time per tab, so two members
+// talking about two games never wait on each other. A tab with no host that can answer is asleep and its asks wait in
+// the queue. An ask that errors is retried once on the next host, and the host that failed is the last choice for
+// SICK_MS. One whose Claude said it is out of usage never speaks for LIMIT_MS; that ask waits for a host with usage.
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
@@ -16,14 +17,16 @@ import { scrub } from "./scrub.js";
 export const VOICE_PATH = "/voice/ws";
 /** close code for a connection replaced by a newer one from the same member */
 export const REPLACED = 4000;
-/** default chat switch margin: the role moves on a re-rank only when the active host is this many weekly points worse than the best standby */
+/** default chat switch margin: a tab's speaker moves on a re-rank only when it is this many weekly points worse than the best other host */
 export const HYSTERESIS = 10;
-/** a host whose ask errored (e.g. its Claude is out of usage) is passed over this long */
+/** a host whose ask errored is the last choice this long (it still answers when no other host can) */
 export const SICK_MS = 30 * 60_000;
 /** a host whose ask failed on a usage or spend limit is passed over this long (then tried again) */
 export const LIMIT_MS = 5 * 60 * 60_000;
 /** an ask error that means the host's Claude is out of usage (5-hour, weekly or spend limit), not a bug */
 export const LIMIT_ERROR = /\b(?:usage|spend|spending|weekly|session|5-hour) limit\b|limit reached|credit balance is too low|out of (?:extra )?usage/i;
+/** the tab for talking about the hive and the studio as a whole */
+export const STUDIO_TAB = "studio";
 
 export interface VoiceOptions {
   chat: ChatLog;
@@ -31,11 +34,13 @@ export interface VoiceOptions {
   token: string | null;
   /** weekly % per handle (lowercased) from the latest USAGE beacons */
   weekly: () => Map<string, number | null>;
+  /** the chat tabs that always have a speaker: "studio" and every game's id (default: just "studio") */
+  tabs?: () => string[];
   /**
-   * lowercased handles that should speak, best first: the triagemasters, the one holding the most projects first. The
-   * first of them that is connected and can answer is the voice; the weekly % only orders hosts outside this list.
+   * lowercased handles that should speak for a tab, best first: a game's triagemaster for its tab; for the studio, the
+   * triagemasters, the one holding the most games first. The weekly % only orders hosts outside this list.
    */
-  preferred?: () => string[];
+  preferred?: (tab: string) => string[];
   /** the studio's chat_switch_margin (default HYSTERESIS) */
   margin?: () => number;
   /** lowercased handles whose latest USAGE shows the 5-hour or weekly window used up, reset still ahead */
@@ -67,20 +72,28 @@ export interface VoiceOptions {
   onControlResult?: (handle: string, msg: Extract<HostToHub, { type: "control-result" }>) => void;
 }
 
+interface Ask {
+  tab: string;
+  /** unscrubbed text streamed so far, and the scrubbed prefix already relayed */
+  raw: string;
+  sent: string;
+}
+
 interface Host {
   ws: WebSocket;
   handle: string | null;
   /** the GitHub login the connection signed in as; its hello must name it. null for the shared token */
   verified: string | null;
   alive: boolean;
-  /** reply id in flight */
-  current: string | null;
-  /** unscrubbed text streamed so far, and the scrubbed prefix already relayed */
-  raw: string;
-  sent: string;
+  /** reply id -> the ask in flight on this host (at most one per tab) */
+  asks: Map<string, Ask>;
+  /** the last role sent: true while it speaks for at least one tab */
+  speaking: boolean | null;
   helloTimer: NodeJS.Timeout | null;
-  /** epoch ms until which this host is passed over: its last ask errored */
+  /** epoch ms until which this host is the last choice: its last ask errored */
   sickUntil: number;
+  /** epoch ms until which this host never speaks: its Claude said it is out of usage */
+  limitUntil: number;
 }
 
 export interface VoiceEvents {
@@ -99,7 +112,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   private hosts = new Set<Host>();
   /** sha256 of a GitHub token -> its login, for 10 minutes (reconnects don't each call GitHub) */
   private ghCache = new Map<string, { login: string; until: number }>();
-  private active: Host | null = null;
+  /** tab -> the host that speaks for it */
+  private speakers = new Map<string, Host>();
   private wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   private timers: NodeJS.Timeout[] = [];
   private lastStatus = "";
@@ -123,22 +137,28 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   // ---- browser side ----
 
   status(): VoiceStatus {
+    const speakers: Record<string, string> = {};
+    for (const [tab, h] of [...this.speakers].sort(([a], [b]) => a.localeCompare(b))) speakers[tab] = h.handle!;
+    const speaking = new Set(this.speakers.values());
+    const first = this.speakers.get(STUDIO_TAB) ?? [...this.speakers.values()][0] ?? null;
     return {
-      state: this.active ? "awake" : "asleep",
-      host: this.active?.handle ?? null,
+      state: this.speakers.size ? "awake" : "asleep",
+      host: first?.handle ?? null,
       standby: [...this.hosts]
-        .filter((h) => h.handle && h !== this.active)
+        .filter((h) => h.handle && !speaking.has(h))
         .map((h) => h.handle!)
         .sort(),
       queued: this.opts.chat.queued().length,
+      speakers,
     };
   }
 
+  /** the last `n` messages of every tab, and the voice status */
   chatState(n = 200): ChatState {
-    return { messages: this.opts.chat.recent(n), voice: this.status() };
+    return { messages: this.opts.chat.recentPerTab(n), voice: this.status() };
   }
 
-  /** store a member's message (scrubbed) and its hive reply, queued or sent to the active host */
+  /** store a member's message (scrubbed) and its hive reply, queued or sent to that tab's speaker */
   submit(author: string, text: string, tab: string): { message: ChatMessage; reply: ChatMessage } {
     const time = Math.floor(this.now() / 1000);
     const s = scrub(text.trim());
@@ -148,8 +168,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.opts.chat.add(queued);
     this.emit("message", message);
     this.emit("message", queued);
-    this.pump();
-    this.emitStatus();
+    this.refresh();
     return { message, reply: this.opts.chat.get(queued.id) ?? queued };
   }
 
@@ -169,7 +188,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   // ---- host side ----
 
-  /** send to the connected runner with this handle, active or standby; false when none is connected */
+  /** send to the connected runner with this handle, speaking or standby; false when none is connected */
   sendTo(handle: string, msg: HubToHost): boolean {
     for (const h of this.hosts)
       if (h.handle?.toLowerCase() === handle.toLowerCase() && h.ws.readyState === WebSocket.OPEN) {
@@ -232,7 +251,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /** a host socket that already passed auth (exposed for tests) */
   connect(ws: WebSocket, verified: string | null = null): void {
-    const host: Host = { ws, handle: null, verified, alive: true, current: null, raw: "", sent: "", helloTimer: null, sickUntil: 0 };
+    const host: Host = { ws, handle: null, verified, alive: true, asks: new Map(), speaking: null, helloTimer: null, sickUntil: 0, limitUntil: 0 };
     this.hosts.add(host);
     host.helloTimer = setTimeout(() => {
       if (!host.handle) ws.close(1008, "hello first");
@@ -266,10 +285,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       if (host.handle) this.opts.onControlResult?.(host.handle, msg);
       return;
     }
-    if (!host.handle || typeof msg.id !== "string" || msg.id !== host.current) return;
-    if (msg.type === "delta" && typeof msg.text === "string") this.delta(host, msg.text);
-    else if (msg.type === "done" && typeof msg.text === "string") this.finish(host, "done", msg.text || host.raw);
-    else if (msg.type === "error") this.finish(host, "error", String(msg.error ?? "error"));
+    if (!host.handle || typeof msg.id !== "string" || !host.asks.has(msg.id)) return;
+    if (msg.type === "delta" && typeof msg.text === "string") this.delta(host, msg.id, msg.text);
+    else if (msg.type === "done" && typeof msg.text === "string") this.finish(host, msg.id, "done", msg.text || host.asks.get(msg.id)!.raw);
+    else if (msg.type === "error") this.finish(host, msg.id, "error", String(msg.error ?? "error"));
   }
 
   private hello(host: Host, handle: unknown) {
@@ -289,12 +308,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (host.helloTimer) clearTimeout(host.helloTimer);
     host.handle = handle;
     this.opts.log?.(`voice: ${handle} connected`);
-    if (this.active) {
-      this.send(host, { type: "role", active: false });
-      // a member coming back after a network blip takes the role back now, not at the next re-rank
-      this.rerank();
-    } else this.elect();
-    this.emitStatus();
+    // a member coming back after a network blip takes its tabs back now, not at the next re-rank
+    this.refresh();
     this.opts.onHello?.(handle);
   }
 
@@ -302,84 +317,103 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return this.opts.weekly().get(h.handle!.toLowerCase()) ?? null;
   }
 
-  /** can this host answer: its usage isn't used up and its last ask didn't error within SICK_MS */
-  private usable(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): boolean {
-    return h.sickUntil <= this.now() && !spent.has(h.handle!.toLowerCase());
+  /** out of usage: its beacon shows a window used up, or its Claude said so within LIMIT_MS. Never speaks. */
+  private spentNow(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): boolean {
+    return h.limitUntil > this.now() || spent.has(h.handle!.toLowerCase());
   }
 
-  /** where this host stands in the preferred (triagemaster) order; Infinity when it isn't in it */
-  private prefOf(h: Host, pref = this.opts.preferred?.() ?? []): number {
+  /** 0: can answer. 1: its last ask errored within SICK_MS (last choice). 2: out of usage (never) */
+  private level(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): number {
+    return this.spentNow(h, spent) ? 2 : h.sickUntil > this.now() ? 1 : 0;
+  }
+
+  /** can answer with nothing against it */
+  private usable(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): boolean {
+    return this.level(h, spent) === 0;
+  }
+
+  /** where this host stands in the tab's preferred (triagemaster) order; Infinity when it isn't in it */
+  private prefOf(h: Host, pref: string[]): number {
     const i = pref.indexOf(h.handle!.toLowerCase());
     return i < 0 ? Infinity : i;
   }
 
-  /** best first: usable hosts, then the triagemaster order, then lowest weekly %, unknown last, then handle */
-  private ranked(hosts: Host[]): Host[] {
+  /** best first for a tab: usable hosts, then its triagemaster order, then lowest weekly %, unknown last, then handle */
+  private ranked(tab: string): Host[] {
     const w = this.opts.weekly();
     const spent = this.opts.spent?.() ?? new Set<string>();
-    const pref = this.opts.preferred?.() ?? [];
+    const pref = this.opts.preferred?.(tab) ?? [];
     const pct = (h: Host) => w.get(h.handle!.toLowerCase()) ?? Infinity;
-    const bad = (h: Host) => (this.usable(h, spent) ? 0 : 1);
+    const bad = (h: Host) => this.level(h, spent);
     const order = (a: Host, b: Host) => {
       const pa = this.prefOf(a, pref), pb = this.prefOf(b, pref);
       return pa === pb ? 0 : pa < pb ? -1 : 1;
     };
-    return hosts.filter((h) => h.handle).sort((a, b) => bad(a) - bad(b) || order(a, b) || pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
+    return [...this.hosts].filter((h) => h.handle).sort((a, b) => bad(a) - bad(b) || order(a, b) || pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
   }
 
-  /** make the best usable host active; with none the voice stays asleep and asks wait */
-  private elect() {
-    if (this.active) return;
-    const best = this.ranked([...this.hosts])[0];
-    if (!best || !this.usable(best)) return;
-    this.active = best;
-    this.opts.log?.(`voice: ${best.handle} is active`);
-    this.send(best, { type: "role", active: true });
-    this.pump();
+  private busyOn(h: Host, tab: string): boolean {
+    for (const a of h.asks.values()) if (a.tab === tab) return true;
+    return false;
   }
 
   /**
-   * every few minutes, when a host connects and after a failed ask: move the role to the best standby, never mid-answer.
-   * It moves when the active host can't answer and the standby can, or when the standby's weekly % is the chat switch margin better.
-   * An active host that can't answer with no standby that can steps down: the voice sleeps until one can (an asleep hub
-   * wakes here once a host's usage resets or its sit-out ends).
+   * pick a tab's speaker, never mid-answer. The triagemaster takes its tab at once, and nobody takes it from one ranked
+   * higher; otherwise the speaker moves when it can't answer and another host can, or when another host's weekly % is
+   * the chat switch margin better. A speaker that can't answer with nobody else who can steps down: the tab sleeps.
    */
-  rerank(): void {
-    const cur = this.active;
-    if (!cur) {
-      this.elect();
-      this.emitStatus();
-      return;
-    }
-    if (cur.current) return;
-    const best = this.ranked([...this.hosts].filter((h) => h !== cur))[0];
-    if (!best || !this.usable(best)) {
-      if (this.usable(cur)) return;
-      this.send(cur, { type: "role", active: false });
-      this.active = null;
-      this.opts.log?.(`voice: ${cur.handle} can't answer and no host can; asleep`);
-      this.emitStatus();
-      return;
-    }
-    if (this.usable(cur)) {
-      // the triagemaster speaks: it takes the role at once, and nobody takes it from a triagemaster ranked higher
-      const pc = this.prefOf(cur), pb = this.prefOf(best);
-      if (pc < pb) return;
-      if (pb < pc) return this.handOver(cur, best);
-      const wa = this.weeklyOf(cur);
-      const wb = this.weeklyOf(best);
-      if (wb === null || (wa !== null && wa - wb < (this.opts.margin?.() ?? HYSTERESIS))) return;
-    }
-    this.handOver(cur, best);
+  private choose(tab: string) {
+    const cur = this.speakers.get(tab);
+    if (cur && this.busyOn(cur, tab)) return;
+    const best = this.ranked(tab)[0];
+    const set = (h: Host | null) => {
+      if (h) this.speakers.set(tab, h);
+      else this.speakers.delete(tab);
+      if (h !== (cur ?? null)) this.opts.log?.(h ? `voice: ${h.handle} speaks for ${tab}` : `voice: nobody can answer ${tab}; asleep`);
+    };
+    if (!best || this.spentNow(best)) return set(cur && !this.spentNow(cur) ? cur : null);
+    if (!cur || cur === best || this.spentNow(cur)) return set(best);
+    const lc = this.level(cur), lb = this.level(best);
+    if (lc !== lb) return lb < lc ? set(best) : undefined;
+    const pref = this.opts.preferred?.(tab) ?? [];
+    const pc = this.prefOf(cur, pref), pb = this.prefOf(best, pref);
+    if (pc < pb) return;
+    if (pb < pc) return set(best);
+    const wa = this.weeklyOf(cur);
+    const wb = this.weeklyOf(best);
+    if (wb === null || (wa !== null && wa - wb < (this.opts.margin?.() ?? HYSTERESIS))) return;
+    set(best);
   }
 
-  private handOver(cur: Host, best: Host) {
-    this.send(cur, { type: "role", active: false });
-    this.active = best;
-    this.opts.log?.(`voice: ${best.handle} is active (re-rank)`);
-    this.send(best, { type: "role", active: true });
+  /** the tabs that need a speaker: the configured ones, and any with a reply waiting or in flight */
+  private liveTabs(): Set<string> {
+    const tabs = new Set(this.opts.tabs?.() ?? [STUDIO_TAB]);
+    for (const m of this.opts.chat.queued()) tabs.add(m.tab);
+    for (const h of this.hosts) for (const a of h.asks.values()) tabs.add(a.tab);
+    return tabs;
+  }
+
+  /** re-pick every tab's speaker, tell each runner whether it is answering, then send whatever is waiting */
+  private refresh() {
+    const tabs = this.liveTabs();
+    for (const tab of [...this.speakers.keys()]) if (!tabs.has(tab) || !this.hosts.has(this.speakers.get(tab)!)) this.speakers.delete(tab);
+    for (const tab of tabs) this.choose(tab);
+    const speaking = new Set(this.speakers.values());
+    for (const h of this.hosts) {
+      if (!h.handle) continue;
+      const on = speaking.has(h);
+      if (h.speaking !== on) {
+        h.speaking = on;
+        this.send(h, { type: "role", active: on });
+      }
+    }
     this.pump();
     this.emitStatus();
+  }
+
+  /** every few minutes, when a host connects and after a failed ask: re-pick the speakers (exposed for tests) */
+  rerank(): void {
+    this.refresh();
   }
 
   /** liveness: drop any host that sent nothing and answered no ping since the last check */
@@ -399,25 +433,21 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (!this.hosts.delete(host)) return;
     if (host.helloTimer) clearTimeout(host.helloTimer);
     if (host.handle) this.opts.log?.(`voice: ${host.handle} disconnected`);
-    if (host.current) {
-      // back to the queue with the partial text cleared; the next active host is asked again
-      const m = this.opts.chat.update(host.current, { status: "queued", text: "", host: null, redacted: false });
-      host.current = null;
+    // replies it was answering go back to the queue with their partial text cleared; the tab's next speaker is asked again
+    for (const id of host.asks.keys()) {
+      const m = this.opts.chat.update(id, { status: "queued", text: "", host: null, redacted: false });
       if (m) this.emit("message", m);
     }
-    if (this.active === host) {
-      this.active = null;
-      this.elect();
-    }
-    this.emitStatus();
+    host.asks.clear();
+    for (const [tab, h] of [...this.speakers]) if (h === host) this.speakers.delete(tab);
+    this.refresh();
   }
 
-  /** send the oldest queued ask to the active host, if it is free */
+  /** send each tab's oldest queued ask to that tab's speaker, if the tab has nothing in flight */
   private pump() {
-    const host = this.active;
-    while (host && !host.current) {
-      const next = this.opts.chat.queued()[0];
-      if (!next) return;
+    for (const next of this.opts.chat.queued()) {
+      const host = this.speakers.get(next.tab);
+      if (!host || this.busyOn(host, next.tab)) continue;
       const question = next.replyTo ? this.opts.chat.get(next.replyTo) : null;
       let context: AskContext;
       try {
@@ -429,55 +459,41 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
         continue;
       }
       const m = this.opts.chat.update(next.id, { status: "answering", text: "", host: host.handle, redacted: false })!;
-      host.current = next.id;
-      host.raw = "";
-      host.sent = "";
+      host.asks.set(next.id, { tab: next.tab, raw: "", sent: "" });
       this.emit("message", m);
       this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context });
-      this.emitStatus();
     }
   }
 
-  private delta(host: Host, text: string) {
-    host.raw += text;
+  private delta(host: Host, id: string, text: string) {
+    const a = host.asks.get(id)!;
+    a.raw += text;
     // relay only what the scrubber can judge: hold back a trailing run that may still grow into a number
-    const settled = scrub(host.raw.replace(UNSETTLED_TAIL, "")).text;
-    if (!settled.startsWith(host.sent) || settled.length === host.sent.length) return;
-    const piece = settled.slice(host.sent.length);
-    host.sent = settled;
-    this.opts.chat.update(host.current!, { text: settled });
-    this.emit("delta", { id: host.current!, text: piece });
+    const settled = scrub(a.raw.replace(UNSETTLED_TAIL, "")).text;
+    if (!settled.startsWith(a.sent) || settled.length === a.sent.length) return;
+    const piece = settled.slice(a.sent.length);
+    a.sent = settled;
+    this.opts.chat.update(id, { text: settled });
+    this.emit("delta", { id, text: piece });
   }
 
-  private finish(host: Host, status: "done" | "error", text: string) {
-    const id = host.current!;
+  private finish(host: Host, id: string, status: "done" | "error", text: string) {
     const s = scrub(text);
-    host.current = null;
-    host.raw = "";
-    host.sent = "";
+    host.asks.delete(id);
     if (status === "error") {
       const limit = LIMIT_ERROR.test(text);
       const out = limit ? LIMIT_MS : SICK_MS;
-      host.sickUntil = this.now() + out;
+      if (limit) host.limitUntil = this.now() + out;
+      else host.sickUntil = this.now() + out;
       this.opts.log?.(`voice: ${host.handle}'s ask failed${limit ? " (out of usage)" : ""}; passed over for ${out / 60_000} min`);
-      if (limit) {
-        // never answer with the limit: the ask goes back to the queue for a host with usage (asleep until there is one)
-        const m = this.opts.chat.update(id, { status: "queued", text: "", host: null, redacted: false });
-        if (m) this.emit("message", m);
-        this.rerank();
-        this.pump();
-        this.emitStatus();
-        return;
-      }
       const other = [...this.hosts].some((h) => h !== host && h.handle && this.usable(h));
-      if (other && !this.retried.has(id)) {
-        // ask again on the next host: back to the front of the queue, then hand the role over
-        this.retried.add(id);
+      if (limit || (other && !this.retried.has(id))) {
+        // a limit is never the answer: the ask waits for a host with usage (the tab sleeps until there is one). Any
+        // other error is asked again once on the next host. Either way it goes back to the front of the queue.
+        if (!limit) this.retried.add(id);
         const m = this.opts.chat.update(id, { status: "queued", text: "", host: null, redacted: false });
         if (m) this.emit("message", m);
-        this.rerank();
-        this.pump();
-        this.emitStatus();
+        this.refresh();
         return;
       }
     }
@@ -494,8 +510,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       if (text !== m.text) m = this.opts.chat.update(id, { text }) ?? m;
     }
     if (m) this.emit("message", m);
-    this.pump();
-    this.emitStatus();
+    this.refresh();
   }
 
   private send(host: Host, msg: HubToHost) {

@@ -10,7 +10,7 @@ export type ChatEvent =
   | { type: "delta"; id: string; text: string }
   | { type: "voice"; voice: VoiceStatus };
 
-export const ASLEEP: VoiceStatus = { state: "asleep", host: null, standby: [], queued: 0 };
+export const ASLEEP: VoiceStatus = { state: "asleep", host: null, standby: [], queued: 0, speakers: {} };
 
 export function chatReducer(state: ChatState | null, ev: ChatEvent): ChatState | null {
   switch (ev.type) {
