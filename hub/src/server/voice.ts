@@ -1,7 +1,8 @@
 // The voice: members' machines connect out to /voice/ws and answer the shared chat (docs/hub/voice-protocol.md).
-// Exactly one connected host is active (lowest weekly %, never one out of usage while another has some); the rest are
-// standbys. Asks go one at a time to the active host. An ask that errors is retried once on the next host, and the host
-// that failed sits out for SICK_MS.
+// At most one connected host is active (lowest weekly %, and never one out of usage); the rest are standbys. With no
+// host that can answer the voice is asleep and asks wait in the queue. Asks go one at a time to the active host. An ask
+// that errors is retried once on the next host, and the host that failed sits out for SICK_MS (LIMIT_MS when its Claude
+// said it is out of usage; that ask always waits for a host with usage instead of failing).
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
@@ -18,6 +19,10 @@ export const REPLACED = 4000;
 export const HYSTERESIS = 10;
 /** a host whose ask errored (e.g. its Claude is out of usage) is passed over this long */
 export const SICK_MS = 30 * 60_000;
+/** a host whose ask failed on a usage or spend limit is passed over this long (then tried again) */
+export const LIMIT_MS = 5 * 60 * 60_000;
+/** an ask error that means the host's Claude is out of usage (5-hour, weekly or spend limit), not a bug */
+export const LIMIT_ERROR = /\b(?:usage|spend|spending|weekly|session|5-hour) limit\b|limit reached|credit balance is too low|out of (?:extra )?usage/i;
 
 export interface VoiceOptions {
   chat: ChatLog;
@@ -305,10 +310,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return hosts.filter((h) => h.handle).sort((a, b) => bad(a) - bad(b) || pct(a) - pct(b) || a.handle!.localeCompare(b.handle!));
   }
 
+  /** make the best usable host active; with none the voice stays asleep and asks wait */
   private elect() {
     if (this.active) return;
     const best = this.ranked([...this.hosts])[0];
-    if (!best) return;
+    if (!best || !this.usable(best)) return;
     this.active = best;
     this.opts.log?.(`voice: ${best.handle} is active`);
     this.send(best, { type: "role", active: true });
@@ -318,12 +324,26 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   /**
    * every few minutes, when a host connects and after a failed ask: move the role to the best standby, never mid-answer.
    * It moves when the active host can't answer and the standby can, or when the standby's weekly % is the chat switch margin better.
+   * An active host that can't answer with no standby that can steps down: the voice sleeps until one can (an asleep hub
+   * wakes here once a host's usage resets or its sit-out ends).
    */
   rerank(): void {
     const cur = this.active;
-    if (!cur || cur.current) return;
+    if (!cur) {
+      this.elect();
+      this.emitStatus();
+      return;
+    }
+    if (cur.current) return;
     const best = this.ranked([...this.hosts].filter((h) => h !== cur))[0];
-    if (!best || !this.usable(best)) return;
+    if (!best || !this.usable(best)) {
+      if (this.usable(cur)) return;
+      this.send(cur, { type: "role", active: false });
+      this.active = null;
+      this.opts.log?.(`voice: ${cur.handle} can't answer and no host can; asleep`);
+      this.emitStatus();
+      return;
+    }
     if (this.usable(cur)) {
       const wa = this.weeklyOf(cur);
       const wb = this.weeklyOf(best);
@@ -411,8 +431,19 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     host.raw = "";
     host.sent = "";
     if (status === "error") {
-      host.sickUntil = this.now() + SICK_MS;
-      this.opts.log?.(`voice: ${host.handle}'s ask failed; passed over for ${SICK_MS / 60_000} min`);
+      const limit = LIMIT_ERROR.test(text);
+      const out = limit ? LIMIT_MS : SICK_MS;
+      host.sickUntil = this.now() + out;
+      this.opts.log?.(`voice: ${host.handle}'s ask failed${limit ? " (out of usage)" : ""}; passed over for ${out / 60_000} min`);
+      if (limit) {
+        // never answer with the limit: the ask goes back to the queue for a host with usage (asleep until there is one)
+        const m = this.opts.chat.update(id, { status: "queued", text: "", host: null, redacted: false });
+        if (m) this.emit("message", m);
+        this.rerank();
+        this.pump();
+        this.emitStatus();
+        return;
+      }
       const other = [...this.hosts].some((h) => h !== host && h.handle && this.usable(h));
       if (other && !this.retried.has(id)) {
         // ask again on the next host: back to the front of the queue, then hand the role over

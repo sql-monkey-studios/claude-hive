@@ -39,7 +39,9 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
   - Inactive hosts stay connected as standbys.
   - When the active host disconnects or stops answering pings (30s), the next best becomes active and gets `role {active: true}`.
   - The hub re-ranks every 5 minutes, whenever a host connects, and after a failed ask. It moves the role when the active host can't answer and the best standby can, or when the active host's weekly % is 10 points worse than the best standby's. It never moves while a reply is streaming.
-  - An ask that errors is retried once on the next host that can answer, which takes the role. With no such host the reply shows the error.
+  - A host out of usage (its last USAGE shows the 5-hour or weekly window at 100%, or its last ask failed on a usage or spend limit, which benches it for 5 hours) never holds the role, even as the only host. With no host that can answer, the active host steps down and the voice is `asleep`; asks wait in the queue and the re-rank wakes it once a host can answer.
+  - An ask that errors on a usage or spend limit goes back to the queue (never shown) for the next host that can answer. Any other error is retried once on the next host that can answer, which takes the role; with no such host the reply shows the error.
+  - The runner sends `done` whenever claude produced a result, even if claude then exits non-zero (a SessionEnd hook failing after the answer).
 - **Asking:** `ask {id, from, tab, text, context}` goes only to the active host.
   - `id` is the hive reply message's id.
   - `context` is `{hiveName, studioName, tab, project: ProjectState | null, studio: StudioState, history: ChatMessage[]}`, where `history` is the last 30 messages, oldest first.

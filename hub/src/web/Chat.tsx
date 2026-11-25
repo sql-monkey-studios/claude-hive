@@ -243,7 +243,10 @@ function VoiceLine({ voice }: { voice: VoiceStatus | null }) {
     );
   return (
     <div className="chat-voice">
-      <span className="dot" aria-hidden="true" /> Asleep: messages wait until a member's machine is online
+      <span className="dot" aria-hidden="true" />{" "}
+      {voice.standby.length > 0
+        ? "Asleep: no connected machine has usage left; messages wait until one does"
+        : "Asleep: messages wait until a member's machine is online"}
       {voice.queued > 0 && <span className="muted"> · {voice.queued} queued</span>}
     </div>
   );
