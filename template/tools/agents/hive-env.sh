@@ -98,7 +98,7 @@ if [ -z "${HIVE_TZ_LABEL:-}" ]; then   # same zone as TZ, whose label was just r
 fi; export HIVE_TZ HIVE_TZ_LABEL
 hive_tzfmt() { TZ=${HIVE_TZ:-${TZ:-}} hive_fmt "$@"; }   # hive_tzfmt <epoch> <+format>: a time in HIVE_TZ
 # PROJECT_NAME: the hive's voice (Discord posts, notifications); default the repo name
-[ -n "$PROJECT_NAME" ] || { PROJECT_NAME=${REPO#*/}; PROJECT_NAME=${PROJECT_NAME:-${HIVE_ROOT##*/}}; }
+[ -n "$PROJECT_NAME" ] || { PROJECT_NAME=${REPO:-}; PROJECT_NAME=${PROJECT_NAME#*/}; PROJECT_NAME=${PROJECT_NAME:-${HIVE_ROOT##*/}}; }
 ROOT=${REPO_PATH:-$HIVE_ROOT}
 # REPO_PATHS: every checkout AT ships to (private installs can drive several client repos); default the one ROOT
 REPO_PATHS=${REPO_PATHS:-$ROOT}

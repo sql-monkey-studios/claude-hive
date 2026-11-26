@@ -31,3 +31,11 @@ jobs:
           node-version: 20
       - run: sudo apt-get install -y jq screen >/dev/null
       - run: bash template/tools/agents/tests/all.sh
+      - name: Root tests (tests/*.sh)
+        run: |
+          rc=0
+          for t in tests/*.sh; do
+            echo "== $t"
+            bash "$t" || { echo "FAILED: $t"; rc=1; }
+          done
+          exit $rc
