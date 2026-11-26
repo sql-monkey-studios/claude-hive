@@ -43,7 +43,6 @@ const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and 
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
-# chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.

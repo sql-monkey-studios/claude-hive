@@ -17,8 +17,6 @@ import { scrub } from "./scrub.js";
 export const VOICE_PATH = "/voice/ws";
 /** close code for a connection replaced by a newer one from the same member */
 export const REPLACED = 4000;
-/** default chat switch margin: a tab's speaker moves on a re-rank only when it is this many weekly points worse than the best other host */
-export const HYSTERESIS = 10;
 /** a host whose ask errored is the last choice this long (it still answers when no other host can) */
 export const SICK_MS = 30 * 60_000;
 /** a host whose ask failed on a usage or spend limit is passed over this long (then tried again) */
@@ -41,8 +39,6 @@ export interface VoiceOptions {
    * triagemasters, the one holding the most games first. The weekly % only orders hosts outside this list.
    */
   preferred?: (tab: string) => string[];
-  /** the studio's chat_switch_margin (default HYSTERESIS) */
-  margin?: () => number;
   /** lowercased handles whose latest USAGE shows the 5-hour or weekly window used up, reset still ahead */
   spent?: () => Set<string>;
   /** the context sent with an ask, built when the ask goes out */
@@ -313,10 +309,6 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.opts.onHello?.(handle);
   }
 
-  private weeklyOf(h: Host): number | null {
-    return this.opts.weekly().get(h.handle!.toLowerCase()) ?? null;
-  }
-
   /** out of usage: its beacon shows a window used up, or its Claude said so within LIMIT_MS. Never speaks. */
   private spentNow(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): boolean {
     return h.limitUntil > this.now() || spent.has(h.handle!.toLowerCase());
@@ -359,8 +351,9 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /**
    * pick a tab's speaker, never mid-answer. The triagemaster takes its tab at once, and nobody takes it from one ranked
-   * higher; otherwise the speaker moves when it can't answer and another host can, or when another host's weekly % is
-   * the chat switch margin better. A speaker that can't answer with nobody else who can steps down: the tab sleeps.
+   * higher; otherwise the speaker moves only when it can't answer and another host can (the weekly % picks a speaker
+   * for a tab with none, but never moves one that can still answer). A speaker that can't answer with nobody else who
+   * can steps down: the tab sleeps.
    */
   private choose(tab: string) {
     const cur = this.speakers.get(tab);
@@ -379,10 +372,6 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     const pc = this.prefOf(cur, pref), pb = this.prefOf(best, pref);
     if (pc < pb) return;
     if (pb < pc) return set(best);
-    const wa = this.weeklyOf(cur);
-    const wb = this.weeklyOf(best);
-    if (wb === null || (wa !== null && wa - wb < (this.opts.margin?.() ?? HYSTERESIS))) return;
-    set(best);
   }
 
   /** the tabs that need a speaker: the configured ones, and any with a reply waiting or in flight */

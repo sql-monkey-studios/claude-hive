@@ -140,10 +140,8 @@ export interface StudioSettings {
   offlineHours: number;
   /** ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this */
   readyTicketMin: number;
-  /** chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower */
-  chatSwitchMargin: number;
 }
-export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5, chatSwitchMargin: 10 };
+export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5 };
 
 /**
  * a game's ticket-maker (studio hive/ticket-maker.conf, owner-only). full: the triagemaster also files its own ideas and bug
@@ -158,7 +156,6 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
   resetSpendHours: { key: "reset_spend_hours", min: 0, max: 72 },
   offlineHours: { key: "offline_hours", min: 1, max: 48 },
   readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
-  chatSwitchMargin: { key: "chat_switch_margin", min: 0, max: 50 },
 };
 
 /** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */
