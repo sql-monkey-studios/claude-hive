@@ -493,12 +493,21 @@ hive_pace_now() {
   case $p_state in AHEAD|ON_PACE|BEHIND) ;; *) p_state=ON_PACE;; esac
   case $p_max in ''|*[!0-9]*) p_max=$MAX_WORKERS;; esac
 }
+# hive_usage_stale: 0 when this account's usage-snapshot.json exists but is older than USAGE_STALE_HOURS (hive.conf, default 6),
+# so budget gates would decide on stale numbers. A missing snapshot is not stale (fresh installs, no usage source yet).
+# hive-keepalive.sh refreshes it every USAGE_REFRESH_MINUTES (default 15) via hive-usage.sh.
+: "${USAGE_STALE_HOURS:=6}" "${USAGE_REFRESH_MINUTES:=15}"
+hive_usage_stale() {
+  local m; m=$(hive_mtime "$HIVE_STATE/usage-snapshot.json") || return 1
+  [ $(( $(date +%s) - m )) -gt $(( USAGE_STALE_HOURS * 3600 )) ]
+}
 # hive_worker_target: how many workers this account may run now. 0 while it is switched out in the hub (hive_is_out), at its
 # weekly stop (hive_budget_ok), at its 5h stop (FIVE_H_STOP_USED) with the window open (an unknown reset counts as open), or
 # while the pace governor says AHEAD; otherwise the effective max workers (hive-pace.sh max). Start workers only while
 # running < target; never above it.
 hive_worker_target() {
   hive_is_out && { echo 0; return; }   # out: start nothing; running work finishes or is handed back
+  hive_usage_stale && { echo "hive: usage snapshot is over ${USAGE_STALE_HOURS}h old; not starting new workers until it refreshes (hive-usage.sh)" >&2; echo 0; return; }
   hive_budget_ok || { echo 0; return; }
   local f r; f=$(hive_five_h_used); r=$(hive_five_h_reset)
   if [ "$f" -ge "$FIVE_H_STOP_USED" ] && { [ "$r" -le 0 ] || [ "$r" -gt "$(date +%s)" ]; }; then echo 0; return; fi
