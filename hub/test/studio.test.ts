@@ -237,6 +237,21 @@ describe("studio hive state", () => {
     expect(commits).toHaveLength(n);
   });
 
+  it("drops a stale chat_switch_margin line and its header comment on save; a retired key from an old page is ignored", async () => {
+    const old = "# Studio-wide hive settings.\n# chat_switch_margin: hub chat moves only when this many points lower.\noffline_hours=8\nchat_switch_margin=10\n";
+    const { store, files } = await makeStore({ "hive/settings.conf": old }, [acct("tkneeland", 1)]);
+    await store.setSettings("tkneeland", { resetSpendHours: 12 });
+    expect(files["hive/settings.conf"]).not.toContain("chat_switch_margin");
+    expect(files["hive/settings.conf"]).toContain("offline_hours=8\n");
+    expect(files["hive/settings.conf"]).toContain("reset_spend_hours=12\n");
+    const retired = { chatSwitchMargin: 5 } as never;
+    await store.setSettings("tkneeland", retired); // alone: nothing to do, no error
+    await store.setSettings("tkneeland", { ...(retired as object), resetSpendHours: 6 } as never);
+    expect(store.settings().resetSpendHours).toBe(6);
+    expect(Object.keys(store.settings())).not.toContain("chatSwitchMargin");
+    await expect(store.setSettings("tkneeland", { constructor: 1 } as never)).rejects.toMatchObject({ status: 400, message: "unknown setting constructor" });
+  });
+
   it("parses ticket-maker modes per game, ignoring bad lines", () => {
     expect([...parseTicketMaker("# o/a=off\nO/Derelict = suggestions\r\no/pf=maybe\nnot a repo=off\no/m3=off # note\n")]).toEqual([
       ["o/derelict", "suggestions"],

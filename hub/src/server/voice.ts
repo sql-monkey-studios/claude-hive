@@ -30,7 +30,7 @@ export interface VoiceOptions {
   chat: ChatLog;
   /** HUB_VOICE_TOKEN, or null. With neither it nor verifyGitHub the voice is off (every host refused, status asleep) */
   token: string | null;
-  /** weekly % per handle (lowercased) from the latest USAGE beacons */
+  /** weekly % per handle (lowercased) from the latest USAGE beacons; only breaks ties when a tab has no speaker yet */
   weekly: () => Map<string, number | null>;
   /** the chat tabs that always have a speaker: "studio" and every game's id (default: just "studio") */
   tabs?: () => string[];
@@ -370,8 +370,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (lc !== lb) return lb < lc ? set(best) : undefined;
     const pref = this.opts.preferred?.(tab) ?? [];
     const pc = this.prefOf(cur, pref), pb = this.prefOf(best, pref);
-    if (pc < pb) return;
-    if (pb < pc) return set(best);
+    if (pb < pc) set(best);
   }
 
   /** the tabs that need a speaker: the configured ones, and any with a reply waiting or in flight */

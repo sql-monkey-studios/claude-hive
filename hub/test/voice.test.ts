@@ -165,7 +165,7 @@ describe("voice: picking the host", () => {
   it("fails over to the lowest weekly %, handle breaking ties", async () => {
     weekly = new Map([["Zed", 25], ["amy", 50], ["bo", 20], ["cy", 20]].map(([h, w]) => [String(h).toLowerCase(), Number(w)]));
     await start();
-    const zed = await host("Zed"); // first in, within the hysteresis of the best: active until it drops
+    const zed = await host("Zed"); // first in: keeps the tab until it drops
     expect(await zed.next("role")).toEqual({ type: "role", active: true });
     const amy = await host("amy");
     const cy = await host("cy");
@@ -184,6 +184,17 @@ describe("voice: picking the host", () => {
     amy.ws.close();
     await waitFor(() => voice.status().state === "asleep", "asleep");
     expect(events.filter((e) => e.type === "voice").at(-1)!.data).toEqual({ state: "asleep", host: null, standby: [], queued: 0, speakers: {} });
+  });
+
+  it("an answering speaker with unknown weekly % keeps the tab when another host's % is known", async () => {
+    weekly = new Map([["bo", 5]]);
+    await start();
+    const amy = await host("amy");
+    expect(await amy.next("role")).toEqual({ type: "role", active: true });
+    const bo = await host("bo");
+    expect(await bo.next("role")).toEqual({ type: "role", active: false });
+    voice.rerank();
+    expect(voice.status()).toMatchObject({ host: "amy", standby: ["bo"] });
   });
 
   it("drops a host that stops answering pings and fails over", async () => {
