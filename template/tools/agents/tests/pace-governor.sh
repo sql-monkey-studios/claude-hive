@@ -31,9 +31,14 @@ pass=0; fail=0
 fmt_e() { ( . "$AG/hive-env.sh" && hive_fmt "$1" "$2" ); }
 # set_mtime <file> <epoch>: exact mtime. hive-env.sh re-exports TZ from the account conf, so formatting through fmt_e and handing
 # the stamp to `touch -t` (which reads it in THIS shell's TZ) shifts the age by the zone difference on a runner whose TZ differs.
-# GNU touch takes an epoch (-d @N); BSD touch has no epoch form, so format with this shell's own TZ (plain date -r).
+# GNU touch takes an epoch (-d @N); BSD touch has no epoch form, so format with this shell's own TZ via hive_fmt (portable
+# date), restoring the TZ that hive-env.sh overwrote.
 if date --version >/dev/null 2>&1; then set_mtime() { touch -d "@${2%.*}" "$1"; }
-else set_mtime() { touch -t "$(date -r "${2%.*}" +%Y%m%d%H%M.%S)" "$1"; }; fi
+else set_mtime() {
+  local tz=${TZ-} had=${TZ+1} stamp
+  stamp=$( . "$AG/hive-env.sh"; if [ -n "$had" ]; then TZ=$tz; else unset TZ; fi; hive_fmt "${2%.*}" +%Y%m%d%H%M.%S )
+  touch -t "$stamp" "$1"
+}; fi
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
 # snap <used5> <secs left in the 5h window | 0 = none> <used7|?> <secs left in the week | 0 = none>; fresh unless a 5th arg (age s)
 snap() {
