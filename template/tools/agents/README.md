@@ -18,7 +18,7 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 
 ## Watchers and merging
 - `hive-triage-watch.sh`: zero-token poller; exits with one line when Claude must act: UNTRIAGED, MYTICKET, FEATURES? PR, PEER_BEACON, DEV_IDLE, IDLE_SLOTS, PEER_QUEUE_LOW, MSG, DISCORD_BUG, DISCORD_DEV, DISCORD_APPROVED, HIVE_TAKEOVER, TM_CHECK_FAIL, MODE_MT, or a `WATCH_HOOKS` line. `--functions` sources its helpers for tests.
-- `hive-watch-peers.sh`: triagemaster watcher for peer activity, stale peers and unowned tickets. Never reports a ticket another account claimed in the last 24h (channel CLAIM or `[CLAIM]` comment).
+- `hive-watch-peers.sh`: triagemaster watcher for peer activity, stale peers (judged per peer: an idle peer with ready tickets is reported even while others are active) and unowned tickets. Never reports a ticket another account claimed in the last 24h (channel CLAIM or `[CLAIM]` comment).
 - `hive-automerge.sh`: merges green, mergeable, `review-passed` PRs, comments on conflicting ones once per head; leaves `conflict-risk` PRs to the triagemaster and `review-blocked` PRs alone. Fast-forwards the main checkout only when it is on `MAIN_BRANCH`.
 - `hive-ship.sh <issue> "<title>" "<body>" [repo-name] [--refs]`: merges main into the ticket branch, runs `TEST_CMD` and the fresh-clone boot check, runs the leak check, pushes, opens (or reuses) the PR with a Resource Usage section, waits for CI and merges once reviewed. `--refs` ships a partial fix (`Refs #N.`, the ticket stays open).
 - `hive-wake.sh [--ack]`: the triage wake line in plain bash for a headless session (the twin of `windows/hive-status.ps1`): supervisor states, then `WAKE <line>` with exit 10 while unhandled; `--ack` marks it handled.
