@@ -955,7 +955,7 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Ticket-maker</h2>
         <p className="muted small">
-          What each game's hive may turn into tickets.{!mayEditAutoFile(login) && " Only the studio owner can change these."}
+          What each game's hive may turn into tickets.
         </p>
         <ul className="list tmaker">
           {(state.ticketMaker ?? []).map((g) => (
@@ -969,7 +969,7 @@ function Studio({ login }: { login: string }) {
                     role="radio"
                     aria-checked={g.mode === o.mode}
                     className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
-                    disabled={locked || !state.repo || !mayEditAutoFile(login) || busy === `tmaker:${g.repo}`}
+                    disabled={locked || !state.repo || busy === `tmaker:${g.repo}`}
                     onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
                   >
                     {o.label}

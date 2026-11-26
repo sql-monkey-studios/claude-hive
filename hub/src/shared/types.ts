@@ -146,7 +146,7 @@ export interface StudioSettings {
 export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5, chatSwitchMargin: 10 };
 
 /**
- * a game's ticket-maker (studio hive/ticket-maker.conf, owner-only). full: the triagemaster also files its own ideas and bug
+ * a game's ticket-maker (studio hive/ticket-maker.conf, any studio member can set it). full: the triagemaster also files its own ideas and bug
  * hunts. suggestions: only what people report (public reports still need an approval) and owner/dev asks; reviewer-found bugs
  * go to the decisions tab and become tickets only once approved. off: the hive files nothing and works the existing tickets.
  */

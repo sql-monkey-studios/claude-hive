@@ -33,7 +33,7 @@ const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited f
 `;
 const SETTINGS_PATH = "hive/settings.conf";
 const TICKET_MAKER_PATH = "hive/ticket-maker.conf";
-const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (studio owner only). A game not listed is full.
+const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (any studio member). A game not listed is full.
 # full: the triagemaster also files its own ideas and bug hunts. suggestions: only what people report (public reports
 # still need an approval) and owner/dev asks; reviewer-found bugs go to the decisions tab first and are filed once approved.
 # off: the hive files nothing and works the existing tickets.
@@ -600,9 +600,8 @@ export class HubStore {
     return this.studio.ticketMaker.get(repo.toLowerCase()) ?? "full";
   }
 
-  /** set a game's ticket-maker mode (studio owner only) */
+  /** set a game's ticket-maker mode (any studio member, as for the triagemaster order) */
   async setTicketMaker(login: string, repo: string, mode: unknown): Promise<void> {
-    if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the ticket-maker`);
     const r = this.stackRepos().find((x) => x.toLowerCase() === String(repo).toLowerCase());
     if (!r) throw new StudioError(400, `${repo} is not a studio game`);
     if (!isTicketMakerMode(mode)) throw new StudioError(400, "mode must be full, suggestions or off");

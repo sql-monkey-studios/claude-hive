@@ -244,11 +244,13 @@ describe("studio hive state", () => {
     ]);
   });
 
-  it("lets only the owner set a game's ticket-maker; a game not listed is full", async () => {
+  it("lets any studio member set a game's ticket-maker, and only a valid one; a game not listed is full", async () => {
     const { store, files, commits } = await makeStore({ "hive/projects.conf": "o/derelict\no/pickfight\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
     const modes = () => store.studioState().ticketMaker.map((g) => `${g.name}:${g.mode}`);
     expect(modes()).toEqual(["Derelict:full", "Pickfight:full"]);
-    await expect(store.setTicketMaker("sam", "o/derelict", "off")).rejects.toMatchObject({ status: 403 });
+    await store.setTicketMaker("sam", "o/derelict", "off"); // not the owner: still allowed
+    expect(files["hive/ticket-maker.conf"]).toMatch(/^# Each game's ticket-maker.*\n(#.*\n)*o\/derelict=off\n$/);
+    expect(commits.at(-1)).toBe("hub: sam set Derelict ticket-maker off");
     await expect(store.setTicketMaker("tkneeland", "o/derelict", "on")).rejects.toMatchObject({ status: 400 });
     await expect(store.setTicketMaker("tkneeland", "o/nope", "off")).rejects.toMatchObject({ status: 400 });
     await store.setTicketMaker("tkneeland", "O/Derelict", "suggestions");

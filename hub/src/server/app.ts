@@ -238,7 +238,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** a game's ticket-maker: {repo, mode: full|suggestions|off}; studio owner only */
+  /** a game's ticket-maker: {repo, mode: full|suggestions|off}; any signed-in studio member */
   app.put("/api/studio/ticket-maker", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { repo?: unknown; mode?: unknown } | null;
     if (typeof body?.repo !== "string") return c.json({ error: "body must be {repo, mode}" }, 400);
