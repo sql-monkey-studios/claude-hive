@@ -35,7 +35,7 @@ export interface StoreView {
   setStack(login: string, repos: string[]): Promise<void>;
   /** an account's ticket limits; 403 unless the login owns it (or is the studio owner and it is a reserve), or if a non-owner changes autoFile */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
-  /** studio-wide settings; 403 unless the studio owner, 400 for an unknown key or out-of-range value */
+  /** studio-wide settings; any studio member, 400 for an unknown key or out-of-range value */
   setSettings(login: string, update: Partial<StudioSettings>): Promise<void>;
   setTicketMaker(login: string, repo: string, mode: unknown): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
@@ -226,7 +226,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** studio-wide hive settings: any subset of StudioSettings, each a whole number in its range. Studio owner only. */
+  /** studio-wide hive settings: any subset of StudioSettings, each a whole number in its range. Any signed-in studio member. */
   app.put("/api/studio/settings", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be an object of settings" }, 400);

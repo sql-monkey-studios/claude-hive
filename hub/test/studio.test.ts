@@ -215,22 +215,21 @@ describe("studio hive state", () => {
 
   it("parses studio settings, keeping only known keys in range", () => {
     expect(parseSettings("# reset_spend_hours=1\nreset_spend_hours = 12 # note\noffline_hours=0\nready_ticket_min=x\nchat_switch_margin=50\nbogus=3\n")).toEqual({
-      resetSpendHours: 12,
-      chatSwitchMargin: 50,
+      resetSpendHours: 12, // a chat_switch_margin line left in an old file is ignored
     });
   });
 
-  it("lets only the owner change studio settings, writing every key", async () => {
+  it("lets any studio member change studio settings, writing every key (and nothing for a dropped key)", async () => {
     const { store, files, commits } = await makeStore({ "hive/settings.conf": "offline_hours=8\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
-    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5, chatSwitchMargin: 10 });
-    await expect(store.setSettings("sam", { resetSpendHours: 12 })).rejects.toMatchObject({ status: 403 });
+    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5 });
+    await expect(store.setSettings("sam", { bogus: 5 } as never)).rejects.toMatchObject({ status: 400 });
     await expect(store.setSettings("tkneeland", { resetSpendHours: 99 })).rejects.toMatchObject({ status: 400 });
     await expect(store.setSettings("tkneeland", {})).rejects.toMatchObject({ status: 400 });
-    await store.setSettings("tkneeland", { resetSpendHours: 12 });
+    await store.setSettings("sam", { resetSpendHours: 12 }); // not the owner: still allowed
     expect(files["hive/settings.conf"]).toContain("reset_spend_hours=12\n");
     expect(files["hive/settings.conf"]).toContain("offline_hours=8\n");
-    expect(files["hive/settings.conf"]).toContain("chat_switch_margin=10\n");
-    expect(commits.at(-1)).toBe("hub: tkneeland set studio settings reset_spend_hours=12");
+    expect(files["hive/settings.conf"]).not.toContain("chat_switch_margin");
+    expect(commits.at(-1)).toBe("hub: sam set studio settings reset_spend_hours=12");
     expect(store.settings().resetSpendHours).toBe(12);
     const n = commits.length;
     await store.setSettings("tkneeland", { resetSpendHours: 12 });
@@ -248,18 +247,15 @@ describe("studio hive state", () => {
     const { store, files, commits } = await makeStore({ "hive/projects.conf": "o/derelict\no/pickfight\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
     const modes = () => store.studioState().ticketMaker.map((g) => `${g.name}:${g.mode}`);
     expect(modes()).toEqual(["Derelict:full", "Pickfight:full"]);
-    await store.setTicketMaker("sam", "o/derelict", "off"); // not the owner: still allowed
-    expect(files["hive/ticket-maker.conf"]).toMatch(/^# Each game's ticket-maker.*\n(#.*\n)*o\/derelict=off\n$/);
-    expect(commits.at(-1)).toBe("hub: sam set Derelict ticket-maker off");
     await expect(store.setTicketMaker("tkneeland", "o/derelict", "on")).rejects.toMatchObject({ status: 400 });
     await expect(store.setTicketMaker("tkneeland", "o/nope", "off")).rejects.toMatchObject({ status: 400 });
-    await store.setTicketMaker("tkneeland", "O/Derelict", "suggestions");
+    await store.setTicketMaker("sam", "O/Derelict", "suggestions"); // not the owner: still allowed
     expect(files["hive/ticket-maker.conf"]).toMatch(/^# Each game's ticket-maker.*\n(#.*\n)*o\/derelict=suggestions\n$/);
-    expect(commits.at(-1)).toBe("hub: tkneeland set Derelict ticket-maker suggestions");
+    expect(commits.at(-1)).toBe("hub: sam set Derelict ticket-maker suggestions");
     expect(store.studioState().activity.at(-1)!.text).toBe("set the Derelict ticket-maker to suggestions only");
     expect(modes()).toEqual(["Derelict:suggestions", "Pickfight:full"]);
     const n = commits.length;
-    await store.setTicketMaker("tkneeland", "o/derelict", "suggestions");
+    await store.setTicketMaker("sam", "o/derelict", "suggestions");
     expect(commits).toHaveLength(n);
   });
 

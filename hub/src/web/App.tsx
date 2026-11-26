@@ -737,10 +737,9 @@ const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; h
   { name: "resetSpendHours", label: "Reset-day spend", unit: "hours", hint: "This close to someone's weekly reset, their weekly stop is ignored so leftover credits get used. 100% still stops." },
   { name: "offlineHours", label: "Offline after", unit: "hours", hint: "A machine silent this long counts as offline: no triagemaster role, no work handed back to it." },
   { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },
-  { name: "chatSwitchMargin", label: "Chat switch margin", unit: "weekly points", hint: "Hive chat moves to another member's Claude only when that one's weekly use is this much lower." },
 ];
 
-/** studio-wide hive settings: inputs and Save for the studio owner, read-only for everyone else */
+/** studio-wide hive settings: inputs and Save for any studio member (read-only while the studio repo is unavailable) */
 const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
   { mode: "full", label: "Full", hint: "Files its own ideas and bug hunts, plus everything people report." },
   {
@@ -942,11 +941,11 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Hive settings</h2>
         <p className="muted small">
-          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!mayEditAutoFile(login) && " Only the studio owner can change these."}
+          For the whole studio. Each person's 5-hour and weekly stops are on their row above.
         </p>
         <Settings
           settings={state.settings ?? STUDIO_SETTINGS_DEFAULTS}
-          editable={!!state.repo && mayEditAutoFile(login)}
+          editable={!!state.repo}
           busy={busy === "settings"}
           disabled={locked}
           onSave={(update) => void run("settings", () => putJson<StudioState>("/api/studio/settings", update))}

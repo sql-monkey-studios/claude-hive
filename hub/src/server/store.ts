@@ -39,11 +39,10 @@ const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (any
 # off: the hive files nothing and works the existing tickets.
 `;
 const TICKET_MAKER_LABEL: Record<TicketMakerMode, string> = { full: "full", suggestions: "suggestions only", off: "off" };
-const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (studio owner only).
+const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (any studio member).
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
-# chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
@@ -618,9 +617,8 @@ export class HubStore {
     return { ...STUDIO_SETTINGS_DEFAULTS, ...this.studio.settings };
   }
 
-  /** change studio settings (studio owner only); every key given must be in range. The file is written in full. */
+  /** change studio settings (any studio member); every key given must be in range. The file is written in full. */
   async setSettings(login: string, update: Partial<StudioSettings>): Promise<void> {
-    if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the studio settings`);
     const names = Object.keys(update) as (keyof StudioSettings)[];
     if (!names.length) throw new StudioError(400, "no settings given");
     for (const n of names) {

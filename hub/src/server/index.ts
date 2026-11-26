@@ -30,7 +30,6 @@ const voice = new VoiceHub({
       if (store.offerTopic(repo, topic, handle)) console.log(`hub: ${repo} channel connected (topic from ${handle}'s machine)`);
   },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
-  margin: () => store.settings().chatSwitchMargin,
   tabs: () => ["studio", ...config.projects.map((p) => p.id)],
   preferred: (tab) => {
     // a game's tab: its triagemaster. The studio: the triagemasters, the one holding the most games first (ties: the first game's)
