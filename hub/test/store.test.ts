@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
-import type { Account, GhIssue, GitHub } from "../src/server/github.js";
+import { GitHubError, type Account, type GhIssue, type GitHub } from "../src/server/github.js";
 import { HubStore } from "../src/server/store.js";
 
 const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }];
@@ -79,7 +79,8 @@ describe("HubStore", () => {
     stores.push(store);
     await store.start();
     expect(store.state("pf")!.sources.channel).toMatchObject({ ok: false, at: null });
-    expect(store.state("pf")!.sources.channel.error).toMatch(/hub connector/);
+    expect(store.state("pf")!.sources.channel.error).toMatch(/set HIVE_TOPIC_PF on the hub, or it connects when a member's voice runner reports it/);
+    expect(store.noChannel("pf")).toMatch(/^P has no channel yet: the hub needs the HIVE_TOPIC_PF secret/);
   });
 
   it("takes a channel topic a member's runner reports, keeps it across restarts, and never replaces one", async () => {
@@ -105,6 +106,55 @@ describe("HubStore", () => {
     await again.start();
     await new Promise((r) => setTimeout(r, 50));
     expect(again.state("pf")!.sources.channel.ok).toBe(true);
+  });
+
+  it("gives the hive its own tab: no roster of its own needed, the studio's triagemaster, its own channel or a clear why-not", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const db = new HubDb(":memory:");
+    const roster: Account[] = [
+      { handle: "tk", displayName: "TK", rank: 1, reserve: false },
+      { handle: "sam", displayName: "Sam", rank: 2, reserve: false },
+    ];
+    const gh = {
+      ...fakeGitHub,
+      roster: async (repo: string, dir?: string) => {
+        if (repo === "o/claude-hive" && dir === undefined) throw new GitHubError(404, "no accounts dir");
+        return roster;
+      },
+      file: async () => null,
+      markdownDocs: async () => [],
+    } as unknown as GitHub;
+    const store = new HubStore({
+      config: {
+        hiveName: "h",
+        studioName: "s",
+        studio: { repo: "o/studio" },
+        projects: [
+          { id: "derelict", name: "Derelict", repo: "o/derelict", topicEnv: "TD" },
+          { id: "hive", name: "The hive", repo: "o/claude-hive", topicEnv: "HIVE_TOPIC_HIVE" },
+        ],
+      },
+      db,
+      github: gh,
+      topics: { derelict: "derelict-topic" },
+      fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []),
+    });
+    stores.push(store);
+    await store.start();
+    const hive = store.state("hive")!;
+    expect(hive.sources.github.ok).toBe(true);
+    expect(hive.tickets.map((t) => t.number)).toEqual([7]);
+    // sam claims the studio-wide role on Derelict's channel; the hive's tab shows the same triagemaster
+    db.addMessage("derelict", { id: "h1", time: now - 60, from: "sam", type: "HELLO", text: "up" });
+    db.addMessage("derelict", { id: "t1", time: now - 30, from: "sam", type: "TM", text: `sam until failover ${now + 600}` });
+    expect(store.triagemaster("derelict")).toBe("sam");
+    expect(store.triagemaster("hive")).toBe("sam");
+    expect(store.studioState().stack.find((x) => x.repo === "o/claude-hive")).toMatchObject({ projectId: "hive", name: "The hive" });
+    // no HIVE_TOPIC_HIVE: the hive's channel says why, and a runner's report connects it
+    expect(store.noChannel("derelict")).toBeNull();
+    expect(store.noChannel("hive")).toMatch(/^The hive has no channel yet: the hub needs the HIVE_TOPIC_HIVE secret/);
+    expect(store.offerTopic("o/claude-hive", "hive-topic-123", "tk")).toBe(true);
+    expect(store.noChannel("hive")).toBeNull();
   });
 
   it("returns each handle's newest USAGE across projects", () => {

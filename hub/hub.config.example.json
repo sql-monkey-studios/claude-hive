@@ -23,6 +23,12 @@
       "name": "Match3",
       "repo": "tkneeland/match3",
       "topicEnv": "HIVE_TOPIC_MATCH3"
+    },
+    {
+      "id": "hive",
+      "name": "The hive",
+      "repo": "tkneeland/claude-hive",
+      "topicEnv": "HIVE_TOPIC_HIVE"
     }
   ]
 }

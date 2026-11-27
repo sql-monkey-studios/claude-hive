@@ -202,7 +202,7 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
           {state && messages.length === 0 && (
             <li className="chat-empty muted">
               {here === STUDIO_TAB
-                ? "No messages yet. Ask about the hive, the studio or any game."
+                ? "No messages yet. Ask about the studio: the company, its roster and its settings."
                 : `No messages yet. Ask about ${tabName(here)}: its tickets, PRs and accounts.`}
             </li>
           )}

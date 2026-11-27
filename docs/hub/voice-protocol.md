@@ -43,7 +43,7 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
   - The runner sends `done` whenever claude produced a result, even if claude then exits non-zero (a SessionEnd hook failing after the answer).
 - **Asking:** `ask {id, from, tab, text, context}` goes to that tab's speaker, one at a time per tab. A host may have asks for several tabs in flight at once.
   - `id` is the hive reply message's id.
-  - `context` is `{hiveName, studioName, tab, project: ProjectState | null, projects?: ProjectState[], studio: StudioState, history: ChatMessage[]}`. `history` is that tab's last 30 messages, oldest first. On the studio tab `project` is null and `projects` holds every game's state, each with its 20 newest channel messages.
+  - `context` is `{hiveName, studioName, tab, project: ProjectState | null, projects?: ProjectState[], studio: StudioState, history: ChatMessage[]}`. `history` is that tab's last 30 messages, oldest first. On the studio tab (the company only) `project` is null and `projects` holds every project's state (the hive's own tab, `tkneeland/claude-hive`, is a project like a game), each with its 20 newest channel messages.
 - **Answering:**
   - the host streams `delta {id, text}` chunks;
   - then sends `done {id, text}`, where `text` is the full answer;
@@ -79,10 +79,10 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
 
 The voice can pass a message to the dev sessions.
 
-- **The directive:** it ends its reply with one line per message: `@relay <project id> <handle|tm> <message>`, where `tm` means that project's current triagemaster.
+- **The directive:** it ends its reply with one line per message: `@relay <project id> <handle|tm> <message>`, where `tm` means the triagemaster (one studio-wide role; the hive's tab shows the same one).
 - **When the reply is done, the hub (`hub/src/server/relay.ts`):**
   1. strips those lines from the stored text;
-  2. checks the project and that the handle is in the roster;
+  2. checks the project, that it has a channel (a project with no topic yet gets a "Couldn't relay: ... has no channel yet" note naming its `topicEnv`, never another project's channel), and that the handle is in the roster;
   3. scrubs the message and caps it at 180 characters;
   4. posts `hub ASK @<handle> [q<id>] <message> (from <member> via the hub)` on the project's channel.
 - **Sender:** the sender is `hub`, never a member's handle, because each machine's listener drops messages sent under its own handle.

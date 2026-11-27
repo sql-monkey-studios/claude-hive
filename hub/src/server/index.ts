@@ -81,6 +81,7 @@ relay = new Relay({
   projects: () => config.projects.map((p) => ({ id: p.id, name: p.name })),
   triagemaster: (id) => store.triagemaster(id),
   handles: () => new Set(store.roster().accounts.map((a) => a.handle)),
+  noChannel: (id) => store.noChannel(id),
   publish: (id, text) => store.publish(id, text),
   post: (m) => void voice.post(m),
 });
