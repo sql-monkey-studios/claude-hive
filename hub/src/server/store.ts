@@ -31,6 +31,8 @@ const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited f
 # max_workers: the most workers this account's machine runs at once.
 # The "*" line is the studio default for everyone; an account's own line wins key by key.
 `;
+/** the retired chat_switch_margin line, and any header comment naming it, are dropped when settings are saved */
+const dropRetiredSettings = (t: string) => t.split(/\r?\n/).filter((l) => !/\bchat_switch_margin\b/.test(l)).join("\n");
 const SETTINGS_PATH = "hive/settings.conf";
 const TICKET_MAKER_PATH = "hive/ticket-maker.conf";
 const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (studio owner only). A game not listed is full.
@@ -43,7 +45,6 @@ const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and 
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
-# chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
@@ -622,19 +623,21 @@ export class HubStore {
   /** change studio settings (studio owner only); every key given must be in range. The file is written in full. */
   async setSettings(login: string, update: Partial<StudioSettings>): Promise<void> {
     if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the studio settings`);
-    const names = Object.keys(update) as (keyof StudioSettings)[];
-    if (!names.length) throw new StudioError(400, "no settings given");
+    if (!Object.keys(update).length) throw new StudioError(400, "no settings given");
+    // a page loaded before chatSwitchMargin was retired may still send it: ignore it
+    const names = Object.keys(update).filter((n) => n !== "chatSwitchMargin") as (keyof StudioSettings)[];
+    if (!names.length) return;
     for (const n of names) {
-      if (!(n in STUDIO_SETTINGS_SPEC)) throw new StudioError(400, `unknown setting ${n}`);
+      if (!Object.hasOwn(STUDIO_SETTINGS_SPEC, n)) throw new StudioError(400, `unknown setting ${n}`);
       const { min, max } = STUDIO_SETTINGS_SPEC[n];
       if (!isSetting(n, update[n])) throw new StudioError(400, `${n} must be a whole number from ${min} to ${max}`);
     }
-    const next = { ...this.settings(), ...update };
+    const next = { ...this.settings(), ...Object.fromEntries(names.map((n) => [n, update[n]])) };
     const changed = names.filter((n) => next[n] !== this.settings()[n]);
     if (!changed.length) return;
     const all = (Object.keys(STUDIO_SETTINGS_SPEC) as (keyof StudioSettings)[]).map((n) => [STUDIO_SETTINGS_SPEC[n].key, String(next[n])] as [string, string]);
     const summary = changed.map((n) => `${STUDIO_SETTINGS_SPEC[n].key}=${next[n]}`).join(" ");
-    await this.commitStudio(SETTINGS_PATH, SETTINGS_HEADER, (t) => setConfLines(t, all), `hub: ${login} set studio settings ${summary}`);
+    await this.commitStudio(SETTINGS_PATH, SETTINGS_HEADER, (t) => setConfLines(dropRetiredSettings(t), all), `hub: ${login} set studio settings ${summary}`);
     this.studio.settings = next;
     this.announce(login, `set studio settings: ${summary}`);
     this.changedAll();
@@ -691,6 +694,14 @@ export class HubStore {
       d.github = { ...d.github, ok: false, error: e instanceof Error ? e.message : String(e) };
     }
     this.changed(id);
+    for (const fn of this.refreshListeners) fn();
+  }
+
+  private refreshListeners: (() => void)[] = [];
+
+  /** called after every project's GitHub read (follow-ups check their targets then) */
+  onRefresh(fn: () => void): void {
+    this.refreshListeners.push(fn);
   }
 
   private refreshing: Promise<void> | null = null;

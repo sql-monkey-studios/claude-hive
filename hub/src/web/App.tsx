@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
-import { NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
+import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -224,7 +224,7 @@ function Bar({ label, pct, reset }: { label: string; pct: number | null; reset: 
 
 function AccountCard({ a, now, project, projectName, controls }: { a: AccountState; now: number; project: string; projectName: string; controls: Control[] }) {
   const u = a.usage;
-  const stale = u?.at ? now - u.at >= 3600 : false;
+  const stale = u?.at ? now - u.at >= BEACON_STALE_SEC : false;
   return (
     <article className={a.online && a.active !== false ? "card" : "card off"}>
       <div className="card-head">
@@ -323,8 +323,8 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
   );
 }
 
-const paceClass = { AHEAD: "chip warn", ON_PACE: "chip good", BEHIND: "chip honey" } as const;
-const paceLabel = { AHEAD: "ahead of pace", ON_PACE: "on pace", BEHIND: "behind pace" } as const;
+const paceClass = { AHEAD: "chip warn", ON_PACE: "chip good", BEHIND: "chip honey", BURN: "chip honey" } as const;
+const paceLabel = { AHEAD: "ahead of pace", ON_PACE: "on pace", BEHIND: "behind pace", BURN: "burning (spend before reset)" } as const;
 
 const stateClass: Record<Ticket["state"], string> = {
   queued: "chip",
@@ -737,7 +737,6 @@ const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; h
   { name: "resetSpendHours", label: "Reset-day spend", unit: "hours", hint: "This close to someone's weekly reset, their weekly stop is ignored so leftover credits get used. 100% still stops." },
   { name: "offlineHours", label: "Offline after", unit: "hours", hint: "A machine silent this long counts as offline: no triagemaster role, no work handed back to it." },
   { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },
-  { name: "chatSwitchMargin", label: "Chat switch margin", unit: "weekly points", hint: "Hive chat moves to another member's Claude only when that one's weekly use is this much lower." },
 ];
 
 /** studio-wide hive settings: inputs and Save for the studio owner, read-only for everyone else */

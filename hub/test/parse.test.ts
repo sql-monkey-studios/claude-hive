@@ -7,6 +7,10 @@ describe("parseNtfyEvent", () => {
       id: "a", time: 10, from: "bob", type: "CLAIM", text: "42",
     });
   });
+  it("strips the trailing send count (#34)", () => {
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob CLAIM 42 [s71/100]" })?.text).toBe("42");
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob HELLO [s3/100]" })?.text).toBe("");
+  });
   it("keeps a type with no text", () => {
     expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob HELLO" })?.text).toBe("");
   });
@@ -23,6 +27,10 @@ describe("parseUsage", () => {
       fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
       agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off",
     });
+  });
+  it("reads pace=BURN and drops unknown pace states", () => {
+    const pace = (v: string) => parseUsage(`${base} pace=${v}`).pace;
+    expect(["BURN", "BEHIND", "NOPE"].map(pace)).toEqual(["BURN", "BEHIND", null]);
   });
   it("reads the ticket-maker mode, mapping the old on/off", () => {
     const tm = (v: string) => parseUsage(`${base} tmaker=${v}`).ticketMaker;

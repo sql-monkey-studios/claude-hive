@@ -22,7 +22,7 @@ export interface Usage {
   at: number | null;
   mode: "AT" | "MT" | null;
   /** hive-pace.sh state */
-  pace: "AHEAD" | "ON_PACE" | "BEHIND" | null;
+  pace: "AHEAD" | "ON_PACE" | "BEHIND" | "BURN" | null;
   /** last closed 5h window: final 5h % and idle minutes with ready work */
   lastWindow: { used: number; idleMinutes: number } | null;
   /** the ticket-maker mode the machine runs (its beacon's tmaker=; an old "on" reads as full) */
@@ -119,6 +119,8 @@ export interface AccountLimits {
 export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { autoFile?: boolean | null; maxWorkers?: number | null };
 
 /** an account with no line in the limits file */
+/** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */
+export const BEACON_STALE_SEC = 3600 + 900;
 export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
 
 /** the limits file's line for everyone (an account's own line wins key by key) */
@@ -140,10 +142,8 @@ export interface StudioSettings {
   offlineHours: number;
   /** ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this */
   readyTicketMin: number;
-  /** chat_switch_margin: hub chat moves to another member's Claude only when it is this many weekly points lower */
-  chatSwitchMargin: number;
 }
-export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5, chatSwitchMargin: 10 };
+export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5 };
 
 /**
  * a game's ticket-maker (studio hive/ticket-maker.conf, owner-only). full: the triagemaster also files its own ideas and bug
@@ -158,7 +158,6 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
   resetSpendHours: { key: "reset_spend_hours", min: 0, max: 72 },
   offlineHours: { key: "offline_hours", min: 1, max: 48 },
   readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
-  chatSwitchMargin: { key: "chat_switch_margin", min: 0, max: 50 },
 };
 
 /** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */

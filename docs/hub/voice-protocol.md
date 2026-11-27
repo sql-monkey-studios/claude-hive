@@ -35,7 +35,7 @@ Shared types are in `hub/src/shared/types.ts` (`ChatMessage`, `VoiceStatus`, `Ch
 - The host sends `hello {handle, version}` first. The hub replies `role {active}`.
 - **Tabs and speakers:** every chat tab is its own conversation: one per game (its project id) and `studio`, for the hive itself and the studio as a whole. Each tab has its own speaker, and tabs are answered in parallel, so two members talking about two games never wait on each other. The status's `speakers` maps each tab to the handle answering it; a tab missing there is asleep. `host` is the studio's speaker (for older pages).
   - A game's speaker is its triagemaster when that runner is connected and can answer. The studio's is the triagemaster holding the most games. Otherwise it is the connected host with the lowest weekly % in its latest USAGE beacon; unknown % sorts last, handle breaks ties. A triagemaster takes its tab as soon as it connects or the role moves to it, with no weekly margin.
-  - The hub re-picks every tab's speaker every 5 minutes, whenever a host connects or drops, and after each ask. A speaker moves when it can't answer and another host can, or when another host's weekly % is 10 points (the studio's chat switch margin) better. It never moves while that tab's reply is streaming.
+  - The hub re-picks every tab's speaker every 5 minutes, whenever a host connects or drops, and after each ask. A speaker moves only when it can't answer and another host can (a lower weekly % alone never moves it, and there is no switch-margin setting); the triagemaster always takes its tab. It never moves while that tab's reply is streaming.
   - A host out of usage (its last USAGE shows the 5-hour or weekly window at 100% with the reset ahead, or its last ask failed on a usage or spend limit, which benches it for 5 hours) never speaks, even as the only host. With no host that can answer, the tab is `asleep`: its asks wait in the queue and the re-pick wakes it once a host can answer.
   - A host whose last ask failed for another reason is the last choice for 30 minutes: it answers only when no other host can.
   - Each host gets `role {active}`: true while it speaks for at least one tab. Hosts speaking for none stay connected as standbys.
@@ -90,6 +90,10 @@ The voice can pass a message to the dev sessions.
 - **Waking the session:** the ASK wakes the addressed session the usual way (rule 17). It answers `ANSWER [q<id>] ...`.
 - **The answer:** when the hub reads that ANSWER from the addressed handle, the answer joins the chat as a hive message. It is threaded to the reply, and `host` is set to the session's handle.
 - **Storage:** open relays live in the `relays` table. Each one is answered once.
+
+## Follow-ups
+
+A member's `/follow`, `/followups` and `/unfollow` chat lines never reach the voice: `POST /api/chat` hands them to `hub/src/server/followups.ts`, which posts the member's line and a hive reply in the same tab. When a followed PR merges, issue closes or relay q-id gets its ANSWER, the hub posts a hive ping in the requester's tab. Targets the hub cannot see are turned into a relay ASK to the triagemaster (see above). Usage and design: `hub/README.md`.
 
 ## Controls (slice 4: the hub's buttons)
 
