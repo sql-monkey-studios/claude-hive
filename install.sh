@@ -25,6 +25,7 @@
 # drives the listed client checkouts from there: local markdown tracker, single account, nothing about AT on GitHub.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=$HERE/template
+. "$T/tools/agents/hive-label.sh"
 PRIV=0; [ "${1:-}" = --private ] && { PRIV=1; shift; }
 if [ $PRIV = 1 ]; then [ $# -ge 2 ] || { sed -n '3,3p' "$0"; exit 2; }; else [ $# -eq 1 ] || { sed -n '2,3p' "$0"; exit 2; }; fi
 [ -d "$1" ] || { echo "install: $1 is not a directory" >&2; exit 1; }
@@ -318,7 +319,7 @@ Done. Remaining manual steps:
      gh label create conflict-risk  -R <owner/name> -c D93F0B -d "Edits a hot shared file; triagemaster only"
      gh label create review-blocked -R <owner/name> -c B60205 -d "Reviewer found a confirmed bug; do not merge"
      gh label create review-passed  -R <owner/name> -c 0E8A16 -d "Reviewer pass done; mergeable"
-     gh label create hive-install   -R <owner/name> -c 5319E7 -d "Installs a claude-hive release; the automerger lets hive-file changes through"
+     gh label create $HIVE_INSTALL_LABEL   -R <owner/name> -c $HIVE_INSTALL_LABEL_COLOR -d "$HIVE_INSTALL_LABEL_DESC"
      gh issue create -R <owner/name> -t "Owner decisions" -b "Decisions that need a human; the daily digest reads this."
    Put the issue number into hive.conf. (Also create the Atlas triage labels if you do not have them:
    needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement p1 p2 p3.)
@@ -359,6 +360,6 @@ Done. Remaining manual steps:
           bash tools/agents/hive.sh status                           (the whole hive)
           bash tools/agents/tests/all.sh                             (offline tests)
 
-   Installing or upgrading in a game goes in a PR that carries the hive-install label (hive-ship.sh adds it when MANIFEST
-   changes; by hand: gh pr create --label hive-install, or gh pr edit <n> --add-label hive-install), else the automerger holds it.
+   Installing or upgrading in a game goes in a PR that carries the $HIVE_INSTALL_LABEL label (hive-ship.sh adds it when MANIFEST
+   changes and the hive files match it; by hand: gh pr create --label $HIVE_INSTALL_LABEL, or gh pr edit <n> --add-label $HIVE_INSTALL_LABEL), else the automerger holds it.
 MSG
