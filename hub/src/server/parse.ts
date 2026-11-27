@@ -16,7 +16,8 @@ export function parseNtfyEvent(e: NtfyEvent): ChannelMessage | null {
   if (e.event !== "message" || typeof e.message !== "string" || !e.id || typeof e.time !== "number") return null;
   const m = /^(\S+) (\S+) ?([\s\S]*)$/.exec(e.message.trim());
   if (!m || !MESSAGE_TYPES.has(m[2])) return null;
-  return { id: e.id, time: e.time, from: m[1], type: m[2], text: m[3] };
+  // hive-msg.sh send ends every line with its daily send count, " [s<n>/<max>]": not part of the text
+  return { id: e.id, time: e.time, from: m[1], type: m[2], text: m[3].replace(/ ?\[s\d+\/\d+\]$/, "") };
 }
 
 export const isoToEpoch = (s: string | undefined): number | null => {

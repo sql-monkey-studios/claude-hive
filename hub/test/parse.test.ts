@@ -7,6 +7,10 @@ describe("parseNtfyEvent", () => {
       id: "a", time: 10, from: "bob", type: "CLAIM", text: "42",
     });
   });
+  it("strips the trailing send count (#34)", () => {
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob CLAIM 42 [s71/100]" })?.text).toBe("42");
+    expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob HELLO [s3/100]" })?.text).toBe("");
+  });
   it("keeps a type with no text", () => {
     expect(parseNtfyEvent({ id: "a", time: 1, event: "message", message: "bob HELLO" })?.text).toBe("");
   });
