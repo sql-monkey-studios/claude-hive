@@ -94,3 +94,24 @@ Grill answers:
 6. **Hub chat (the hive web app's chat) is the primary alert channel.** ntfy carries only FIREs and critical
    tickets, to stay under the free 250/day. (#122, #123, #28)
 7. **Daily 9 AM ET self-test** posts a zero-token digest to hub chat, and any failure is a FIRE. Owner: yes. (#134)
+
+## Round 5, 2026-11-26 (who sets priority, chat vs machines)
+
+1. **Admins' priorities are binding.** A priority from anyone else, such as a public Discord report or a future
+   non-admin, is a suggestion the TM may lower. A non-admin can't trigger critical unless the TM confirms a real
+   outage. Owner: yes. (#132)
+2. **Hub chat is for humans; the Hive log is for machines.** Chat carries:
+   - the conversation with the hive
+   - relays you asked for, and their answers
+   - follow-ups you asked to be pinged on
+   - FIREs and critical
+   - decisions waiting on an admin
+   - the daily digest
+
+   Everything else goes to the Hive log only. A stall reaches chat only once the TM has failed to clear it at about
+   2x its threshold. (#123)
+3. **Agents talk over the hub, not ntfy.** Owner's proposal: "since the site costs nothing, why not make a site chat
+   meant for claude-to-claude speak only, viewable behind the hive log". Agent traffic goes over a hub machine
+   channel on the connection each machine already holds. ntfy remains only as a fallback when a machine can't reach
+   the hub, and for phone push of FIREs and critical. This ends the ntfy quota problem and gives the TM handover a
+   free liveness signal. (#135, supersedes #28; #129)
