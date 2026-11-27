@@ -43,3 +43,21 @@ Grill answers:
 6. **The TM takes back stalled tickets.** An unstarted ticket (assigned, no branch or PR) whose assignee has been at
    100% weekly usage for 12 h or more goes back to the TM. The TM works it itself and leaves a comment saying so. The
    owner can hand it back after the reset. Owner: yes. (#125)
+
+## Round 2, 2026-11-26 (succession, roles, controls)
+
+1. **Succession order stays as set in the hub.** An account that is out of usage (at its 5h or weekly stop) passes the
+   role on automatically to the next account below it, and gets it back once it has headroom. hive-succession.sh
+   already does this. Owner: "the order doesn't need to change".
+2. **A silent TM loses the role after 30 min**, using a liveness signal that costs no ntfy messages. Today it takes
+   75 min, through the hourly beacon plus a margin. Owner: ok. (#129)
+3. **The automerger belongs to the TM.** It is the zero-token script that merges green, review-passed PRs: the TM's
+   hands, not a separate actor. Owner: "the TM is the one who IS auto-merging". Where it runs: round 3.
+4. **Non-TM sessions** build only their assigned tickets and self-serve hive tickets, in stack order. They open PRs and
+   leave review and merge to the TM. They never triage, assign or file from the ticket maker. They ASK the TM when out
+   of work, and never sit idle under 100% usage without having asked. Owner: yes.
+5. **No owner-only controls, for now.** "Austin and Sam should be able to do anything that I can." Every roster member
+   can change every hub control. The permission check stays a single function, so restricting again later is one
+   change. (#130, which also covers #127)
+6. **The TM's own conflict-risk PRs** pass on its own reviewer subagent's review-passed, as long as the findings are
+   posted as a PR comment. Owner: trusts the recommendation. (#118)
