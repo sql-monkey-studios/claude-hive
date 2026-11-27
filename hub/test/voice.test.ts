@@ -583,3 +583,16 @@ describe("voice: controls", () => {
     expect(results[0]).toEqual(["bob", { type: "control-result", id: "c1", ok: true, state: { ticketmaker: "off" } }]);
   });
 });
+
+describe("voice: the triagemaster's state record", () => {
+  it("hands a runner's tm-state frame to the hub with the sender's handle", async () => {
+    const got: unknown[] = [];
+    await start({ onTmState: (h, m) => got.push([h, m]) });
+    const bob = await host("bob");
+    await bob.next("role");
+    bob.send({ type: "tm-state", repo: "o/pf", state: { holder: "bob", tickAt: 5 } });
+    bob.send({ type: "tm-state", state: {} }); // no repo: dropped
+    await waitFor(() => got.length === 1, "tm-state");
+    expect(got[0]).toEqual(["bob", { type: "tm-state", repo: "o/pf", state: { holder: "bob", tickAt: 5 } }]);
+  });
+});

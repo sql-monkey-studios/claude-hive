@@ -13,6 +13,9 @@ export const RELAY_MAX = 180;
 export const HUB_SENDER = "hub";
 
 const DIRECTIVE = /^[ \t]*@relay[ \t]+(\S+)[ \t]+(\S+)[ \t]+(.+?)[ \t]*$/gm;
+/** an order for the triagemaster (hub chat "assign X", "merge Y", "release Z"): the relay text starts with ORDER and a verb */
+const ORDER = /^ORDER\s+(\S+)/i;
+export const ORDER_VERBS = new Set(["assign", "merge", "release"]);
 const ANSWER_TAG = /^\[(q[0-9a-z]+)\]\s*/;
 
 export interface RelayDeps {
@@ -25,6 +28,8 @@ export interface RelayDeps {
   handles: () => Set<string>;
   /** why a project's channel can't take a message now (no topic yet), or null; checked before anything is sent */
   noChannel?: (project: string) => string | null;
+  /** is this chat author a studio member (the isStudioOwner seam)? Orders to the triagemaster need it; unset = nobody may order */
+  isMember?: (login: string) => boolean;
   /** post on a project's channel; rejects when the project has no channel or ntfy refuses */
   publish: (project: string, text: string) => Promise<void>;
   /** add a chat message and tell the browsers */
@@ -87,6 +92,13 @@ export class Relay {
     if (!handle) return { note: `_Couldn't relay: ${project.name} has no triagemaster right now._`, qid: null };
     const known = [...roster].find((h) => h.toLowerCase() === handle.toLowerCase());
     if (!known) return { note: `_Couldn't relay: ${handle} is not in the studio roster._`, qid: null };
+    const order = ORDER.exec(r.text.trim());
+    if (order) {
+      // an order is an instruction, not a question: only a studio member may give one, only the triagemaster takes it, and the verb is one it knows
+      if (!this.deps.isMember?.(asker)) return { note: `_Couldn't relay the order: ${asker} is not a studio member._`, qid: null };
+      if (r.to.toLowerCase() !== "tm") return { note: "_Couldn't relay the order: orders go to the triagemaster (`tm`)._", qid: null };
+      if (!ORDER_VERBS.has(order[1].toLowerCase())) return { note: `_Couldn't relay the order: I only pass on assign, merge and release (not "${order[1].slice(0, 20)}")._`, qid: null };
+    }
     const clean = scrub(r.text.replace(/\s+/g, " ").trim()).text;
     const body = clean.length > RELAY_MAX ? `${clean.slice(0, RELAY_MAX - 1)}…` : clean;
     const qid = `q${this.now()}${randomBytes(2).readUInt16BE(0)}`;
@@ -102,7 +114,9 @@ export class Relay {
           tab: reply.tab, status: "error", replyTo: reply.id, host: null, redacted: false,
         });
       });
-    return { note: `→ **Sent to ${known}'s session** on ${project.name}: “${body}” Their answer will show up here.`, qid };
+    const what = order ? "**Order sent to" : "**Sent to";
+    const tail = order ? " The triagemaster will report the result here (it never merges a PR that failed the review gate)." : " Their answer will show up here.";
+    return { note: `→ ${what} ${known}'s session** on ${project.name}: “${body}”${tail}`, qid };
   }
 
   /** a channel message: an ANSWER carrying an open relay's tag joins the chat */

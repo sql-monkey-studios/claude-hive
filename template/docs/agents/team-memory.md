@@ -30,7 +30,9 @@ that contradicts it.
 - **Every Discord report becomes a ticket**, bugs and feature requests alike (rule 18). Each message is handled on its own.
 - **Ticket-maker mode:** check `hive-ticketmaker.sh` (full, suggestions or off; set per game in the hub) before any proactive ticket-making. Only full makes its own tickets. In suggestions, tickets come from devs, users and CI, and review bugs wait for a member's approval on the decisions issue. In off, nothing new is filed unless a member asks in chat.
 - **Reviewers run `/code-review medium` on every PR**, plus `mattpocock-skills:code-review` on p1, `conflict-risk` and `needs-plan` PRs (rule 12, changed 2026-11-13 by the owner to save tokens). Never add `review-passed` without the required pass.
-- **Devs never self-assign** (rule 5, owner 2026-11-13): only tickets the triagemaster assigned; ask when idle.
+- **Devs never self-assign** (rule 5, owner 2026-11-13): only tickets the triagemaster assigned; ask when idle. A ready ticket nobody took within the nudge window is assigned by the triagemaster's own tick to the account with headroom (rule 29); that is the TM assigning, not a dev taking it.
+- **The hub chat is the one-stop shop** (owner 2026-11-27): members ask the hub chat what the TM is doing and tell it what to do ("assign #12 to bob", "merge #40", "release #12"), and do not open a terminal. Answer a hub `ORDER` ASK with the result line of `hive-tm-state.sh order ...` (rule 29); never merge a PR that failed the review gate, whoever asks.
+- **Ticket-maker mode is studio-wide per repo** (set in the hub's Ticket-maker panel); the `tmaker=` field in a usage beacon only reports what that machine last saw, it is not a per-account setting.
 - **A review-blocked PR stalled for more than 2h** on another account's reviewer gets re-checked by ours (rule 12).
 - **Check for a `[CLAIM]`** before taking over anyone's ticket. Once a dev has been active that day, don't take their tickets.
 

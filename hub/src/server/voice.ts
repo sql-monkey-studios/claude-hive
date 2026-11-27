@@ -66,6 +66,8 @@ export interface VoiceOptions {
   onTopics?: (handle: string, topics: Record<string, string>) => void;
   /** a runner's answer to a control */
   onControlResult?: (handle: string, msg: Extract<HostToHub, { type: "control-result" }>) => void;
+  /** a runner's triagemaster state record (the caller checks the sender holds the role) */
+  onTmState?: (handle: string, msg: Extract<HostToHub, { type: "tm-state" }>) => void;
 }
 
 interface Ask {
@@ -298,6 +300,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (msg.type === "hello") return this.hello(host, msg.handle);
     if (msg.type === "topics") {
       if (host.handle && msg.topics && typeof msg.topics === "object") this.opts.onTopics?.(host.handle, msg.topics);
+      return;
+    }
+    if (msg.type === "tm-state") {
+      if (host.handle && typeof msg.repo === "string") this.opts.onTmState?.(host.handle, msg);
       return;
     }
     if (msg.type === "control-result") {

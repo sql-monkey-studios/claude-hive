@@ -240,6 +240,54 @@ export interface ChatState {
   voice: VoiceStatus;
 }
 
+/** what the triagemaster reports each tick (hive-tm-state.sh), as the chat voice sees it: context.tm (a game's tab) or context.tms (the studio tab) */
+export interface TmContext {
+  /** the account holding the triagemaster role that reported */
+  holder: string;
+  /** epoch seconds of the TM's last tick; the age is how old the whole record is */
+  tickAt: number;
+  tickAgeSec: number;
+  /** the record is older than TM_STATE_STALE_SEC: the TM may be down or paused */
+  stale: boolean;
+  ticketMaker: TicketMakerMode | null;
+  nudgeMinutes: number | null;
+  lastAction: { text: string; at: number | null; ageSec: number | null } | null;
+  activity: { text: string; at: number | null; ageSec: number | null } | null;
+  /** ready tickets nobody took: why, who they were offered to and when */
+  unassigned: { number: number; title: string; reason: string; offeredTo: string | null; offeredAt: number | null; firstSeenAt: number | null }[];
+  /** open PRs: who must act next and how long they have waited */
+  reviewQueue: { pr: number; title: string; state: string; holder: string | null; ageSec: number }[];
+  /** open ASKs to the TM */
+  asks: { from: string; text: string; ageSec: number }[];
+  /** the TM's recent assignment decisions with their reasons, oldest first */
+  decisions: { at: number; ticket: number; to: string; reason: string }[];
+  /** every account: the hub's own reading of its beacon (beaconAgeSec, beaconStale) plus what the TM knows (assigned, ready, reason) */
+  workers: TmWorker[];
+}
+
+export interface TmWorker {
+  handle: string;
+  role: "triagemaster" | "dev" | "reserve";
+  /** switched into the studio hive */
+  active: boolean | null;
+  weeklyUsed: number | null;
+  fiveHourUsed: number | null;
+  agents: number | null;
+  /** seconds since the account's usage beacon was taken; null when none was ever heard */
+  beaconAgeSec: number | null;
+  /** no beacon, or older than BEACON_STALE_SEC: its numbers may be out of date */
+  beaconStale: boolean;
+  /** at its own 5-hour or weekly stop (from the TM) */
+  atStop: boolean | null;
+  assigned: number | null;
+  ready: number | null;
+  /** why it idles, in the TM's words */
+  reason: string | null;
+}
+
+/** a TM record older than this is flagged stale (the beacon tick runs it about every 5 minutes) */
+export const TM_STATE_STALE_SEC = 20 * 60;
+
 export interface AskContext {
   hiveName: string;
   studioName: string;
@@ -248,6 +296,10 @@ export interface AskContext {
   /** the studio tab only: every game's state (each with its newest channel messages), for questions about the whole hive */
   projects?: ProjectState[];
   studio: StudioState;
+  /** a game's tab: the triagemaster's last report for it; null when it has not reported yet */
+  tm?: TmContext | null;
+  /** the studio tab: the triagemaster's last report per project id */
+  tms?: Record<string, TmContext>;
   /** the open tab's conversation, oldest first */
   history: ChatMessage[];
 }
@@ -297,6 +349,8 @@ export interface Control {
 export type HostToHub =
   | { type: "hello"; handle: string; version: string }
   | { type: "topics"; topics: Record<string, string> }
+  /** the triagemaster's state record (hive-tm-state.sh), sent by the runner of the account holding the role; the hub checks the sender holds it */
+  | { type: "tm-state"; repo: string; state: unknown }
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
