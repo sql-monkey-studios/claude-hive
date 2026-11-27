@@ -20,7 +20,8 @@ HIVE_TZ=""                      # timezone for hive-wide times (hive.sh, hive-as
 
 # --- Optional ---------------------------------------------------------------------------------------------
 REPO_PATH=""                    # main checkout (not a worktree); empty = the checkout these scripts live in
-HIVE_CHECKOUT_DIR=""            # folder for self-serve repo clones (hive-stack.sh checkout), outside ~/.claude; empty = beside this checkoutMAIN_BRANCH=main
+HIVE_CHECKOUT_DIR=""            # folder for self-serve repo clones (hive-stack.sh checkout), outside ~/.claude; empty = beside this checkout
+MAIN_BRANCH=main
 MERGE_METHOD=merge              # merge | squash | rebase
 HOT_FILES=""                    # space-separated hot shared files; editing one (not appending) makes a ticket conflict-risk
 TEST_CMD=""                     # full test suite; run by hive-ship.sh before it pushes. Empty = skip
