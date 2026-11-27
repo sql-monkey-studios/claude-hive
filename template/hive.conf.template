@@ -66,4 +66,6 @@ STATUS_HOOK=""                  # local tracker: command whose first stdout line
 WATCH_INTERVAL=600              # watcher poll, seconds
 REQUIRE_CI=1                    # 0 = a PR with no CI checks counts as green
 CLOSEOUT_STATUS=ready-for-human # status hive-atlas.sh closeout moves a ticket to
+PASS_MAX_SECONDS=7200           # longest one headless claude -p pass may run (default 2 h); also ended early when hive.md or the session prompt changes (issue #124; hive-at-headless.sh only, the Windows keepalive uses -MaxPassSec)
+PASS_CHECK_SECONDS=60           # (Windows keepalive: -CheckSec) how often a running pass is re-checked (git pull + hash of hive.md and the session prompt; zero tokens)
 # TOOL_REPO=tkneeland/claude-hive   # where hive-tool-issue.sh files hive tooling gaps (default shown; hive.md rule 28)
