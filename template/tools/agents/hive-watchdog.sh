@@ -13,6 +13,8 @@
 #                       A repo with a hive install of its own checked out beside this one (hive.conf, tools/agents and this
 #                       account's conf) runs that hive's hive-automerge.sh; any other stacked repo (the hive's own, the
 #                       studio's) runs hive-automerge-stack.sh, the same gate with gh alone.
+#   legacy              the hand-written stopgap screen hive-automerge-extra-<account> is quit on sight (its job is now the above);
+#                       also remove ~/.claude/hive/hive-automerge-extra.sh. Windows: windows/hive-watchdog.ps1, same rules.
 #   caffeinate (macOS)  hive-caffeinate-<account>  keeps the machine awake while the hive runs (the display may sleep)
 # --once: one tick, then exit (tests; also a manual "start whatever is missing"). Log: ~/.claude/hive/watchdog.log
 # Generated wrapper: install.sh runs hive-install-watchdog.sh, which writes ~/.claude/hive/hive-watchdog-<repo>-<account>.sh
@@ -40,6 +42,9 @@ own_hive() {  # <owner/repo> -> prints its checkout dir
 tick() {
   local tm=0 repo d n
   hive_is_triagemaster && tm=1
+  # the hand-written stopgap merger of claude-hive #121 (hive-automerge-extra.sh): replaced by the per-repo ones below
+  up "hive-automerge-extra-$HIVE_ACCOUNT" && stop "hive-automerge-extra-$HIVE_ACCOUNT" "the legacy stopgap automerger"
+  local stacked=" " recorded=$HIVE_STATE/watchdog-automergers
   if [ "$HIVE_OS" = Darwin ] && command -v caffeinate >/dev/null 2>&1; then
     up "hive-caffeinate-$HIVE_ACCOUNT" || start "hive-caffeinate-$HIVE_ACCOUNT" caffeinate caffeinate -is
   fi
@@ -50,15 +55,27 @@ tick() {
   done
   while read -r repo; do
     [ -n "$repo" ] || continue
+    stacked+="${repo#*/} "
     n=hive-automerge-${repo#*/}-$HIVE_ACCOUNT
     if [ $tm = 0 ]; then up "$n" && stop "$n" "automerger of $repo (not the triagemaster)"; continue; fi
     up "$n" && continue
+    grep -qxF "${repo#*/}" "$recorded" 2>/dev/null || echo "${repo#*/}" >> "$recorded"
     if d=$(own_hive "$repo"); then
       start "$n" "automerger of $repo" bash -c "cd $(printf %q "$d") && exec bash tools/agents/windows/hive-supervise.sh automerge"
     else
       start "$n" "gh-only automerger of $repo" bash "$HIVE_DIR/hive-automerge-stack.sh" "$repo"
     fi
   done < <(bash "$HIVE_DIR/hive-stack.sh" list 2>/dev/null)
+  # a repo that left the stack: stop the automerger this watchdog started for it (only when the stack was read at all)
+  if [ "$stacked" != " " ] && [ -f "$recorded" ]; then
+    local keep=""
+    while read -r n; do
+      [ -n "$n" ] || continue
+      case "$stacked" in *" $n "*) keep+="$n"$'\n'; continue;; esac
+      stop "hive-automerge-$n-$HIVE_ACCOUNT" "automerger of $n (no longer in the stack)"
+    done < "$recorded"
+    printf '%s' "$keep" > "$recorded"
+  fi
 }
 
 [ "${1:-}" = --once ] && { tick; exit 0; }

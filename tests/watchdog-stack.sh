@@ -55,6 +55,24 @@ if has hive-automerge-studio-zoe || has hive-automerge-game-zoe; then bad "autom
 has hive-msg-game-zoe && has hive-at-game-zoe && ok "msg and the session stay on a non-triagemaster" || bad "non-triagemaster lost msg or the session"
 echo zoe > "$X/state/triagemaster"; tick
 has hive-automerge-newgame-zoe && has hive-automerge-hivetool-zoe && ok "automergers return when the role does" || bad "automergers not restarted on taking the role"
+# a repo removed from projects.conf: its automerger stops, the others stay; the legacy stopgap screen is quit
+echo hive-automerge-extra-zoe >> "$X/screens"
+grep -v '^acme/newgame$' "$HOME/.claude/hive/studio/projects.conf" > "$X/pc" && cp "$X/pc" "$HOME/.claude/hive/studio/projects.conf"
+tick
+if has hive-automerge-newgame-zoe; then bad "automerger of a removed repo kept"; else ok "automerger of a repo removed from the stack stops"; fi
+has hive-automerge-hivetool-zoe && has hive-automerge-studio-zoe && ok "the other automergers stay" || bad "removal stopped the wrong automergers"
+has hive-automerge-extra-zoe && bad "legacy hive-automerge-extra screen kept" || ok "legacy hive-automerge-extra screen is quit"
+# Windows: Git Bash generation registers the scheduled tasks; the PowerShell files carry no game or handle
+printf '#!/bin/bash\necho "$*" >> "%s/ps.log"\n' "$X" > "$X/bin/powershell.exe"; chmod +x "$X/bin/powershell.exe"
+( cd "$G" && HIVE_WATCHDOG_OS=MINGW64_NT bash tools/agents/hive-install-watchdog.sh zoe >/dev/null )
+grep -q 'hive-install-task.ps1.* -Account zoe' "$X/ps.log" 2>/dev/null && ok "Windows: generation runs hive-install-task.ps1 for the account" || bad "Windows generation did not register tasks"
+grep -q 'hive-watchdog.ps1' "$G/tools/agents/windows/hive-install-task.ps1" && grep -q 'hive-stack.sh' "$G/tools/agents/windows/hive-watchdog.ps1" \
+  && grep -qi 'SYSTEM' "$G/tools/agents/windows/hive-install-task.ps1" && ok "Windows: task runs the stack watchdog, with keep-awake" || bad "Windows watchdog files incomplete"
+if grep -il 'derelict\|tkneeland' "$G"/tools/agents/windows/hive-watchdog.ps1 "$G"/tools/agents/windows/hive-install-task.ps1 >/dev/null; then bad "hard-coded game or handle in the Windows files"; else ok "no hard-coded game or handle in the Windows files"; fi
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$null,[ref]$e); if($e){$e|Out-String|Write-Host; exit 1}' "$G/tools/agents/windows/hive-watchdog.ps1" \
+    && ok "hive-watchdog.ps1 parses" || bad "hive-watchdog.ps1 has parse errors"
+else echo "  skip hive-watchdog.ps1 parse check (no pwsh)"; fi
 # zero tokens, nothing hard-coded
 [ ! -s "$X/claude.calls" ] && ok "the watchdog never calls claude" || bad "claude was called"
 if grep -il 'derelict\|tkneeland' "$G"/tools/agents/hive-watchdog.sh "$G"/tools/agents/hive-automerge-stack.sh "$G"/tools/agents/hive-at-headless.sh \

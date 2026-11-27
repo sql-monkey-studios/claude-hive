@@ -7,12 +7,20 @@
 #   hive-start-<repo>-<account>.command    login starter: starts that wrapper in the screen hive-watchdog-<repo>-<account>
 #                                          unless it already runs. macOS: the Terminal-from-launchd approach (background jobs
 #                                          cannot read ~/Desktop); elsewhere run it from your login script / systemd unit.
+# On Windows (Git Bash) it registers the scheduled tasks instead (windows/hive-install-task.ps1).
 # Account: the argument, else HIVE_ACCOUNT, else `gh api user`. Prints the one command that starts the watchdog now.
 # What the watchdog starts, and for which repos, is decided on every tick from the studio stack: see hive-watchdog.sh.
 HIVE_DIR=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HIVE_DIR/../.." && pwd)
 acct=${1:-${HIVE_ACCOUNT:-}}; [ -n "$acct" ] || acct=$(gh api user -q .login 2>/dev/null)
 [ -n "$acct" ] || { echo "watchdog: no account (pass one, or set HIVE_ACCOUNT, or log in with gh); not generated" >&2; exit 1; }
 name=$(sed -n 's/^REPO=//p' "$ROOT/hive.conf" 2>/dev/null | head -n 1 | tr -d '"'"'"'\r'); name=${name#*/}; name=${name:-${ROOT##*/}}
+# Windows (Git Bash): the watchdog is a Task Scheduler task running windows/hive-watchdog.ps1 every minute, registered by
+# windows/hive-install-task.ps1 (also the always-on session and msg/voice watchers, keep-awake). Nothing is started here.
+case ${HIVE_WATCHDOG_OS:-$(uname -s)} in MINGW*|MSYS*|CYGWIN*)
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$HIVE_DIR/windows/hive-install-task.ps1" 2>/dev/null || echo "$HIVE_DIR/windows/hive-install-task.ps1")" -Account "$acct" \
+    && echo "  registered the Windows watchdog tasks for $acct (hive AT watchdog / watchers / session)" || { echo "watchdog: hive-install-task.ps1 failed; run it by hand" >&2; exit 1; }
+  exit 0;;
+esac
 D=${HIVE_WATCHDOG_DIR:-$HOME/.claude/hive}; mkdir -p "$D" || exit 1
 W=$D/hive-watchdog-$name-$acct.sh; S=$D/hive-start-$name-$acct.command
 q() { printf %q "$1"; }
