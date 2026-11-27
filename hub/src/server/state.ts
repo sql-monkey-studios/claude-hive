@@ -61,8 +61,8 @@ export function triagemaster(
     .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
     .sort((a, b) => b.m.time - a.m.time);
   const known = new Set(accounts.filter((a) => isIn(a.handle)).map((a) => a.handle));
-  const live = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now, limits, settings, live));
-  if (live) return live.tm!.holder;
+  const held = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now, limits, settings, live));
+  if (held) return held.tm!.holder;
   // the queue: the highest account that is in and viable; with nobody viable, the highest that is in
   const queue = accounts.filter((a) => isIn(a.handle));
   return (queue.find((a) => viable(a.handle, latest, now, limits, settings, live)) ?? queue[0])?.handle ?? null;
