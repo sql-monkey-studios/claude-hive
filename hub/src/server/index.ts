@@ -96,11 +96,17 @@ store.onDecision((d) => {
 });
 store.onOwnerAnswer((a) => {
   const projectName = config.projects.find((p) => p.id === a.project)?.name ?? a.project;
-  const chat = `🧭 **${a.login} decided** on ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}`;
+  const verb = a.overrides ? `overrode ${a.overrides.by} on` : "decided";
+  const chat = `🧭 **${a.login} ${verb}** ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}${a.overrides ? ` (was: ${a.overrides.answer}; any member may override within 24h of the first answer)` : ""}`;
   const msg = voice.post({ author: a.login, text: chat, tab: a.project, status: "done", replyTo: null, host: null, redacted: false });
-  const ask = `Decision on #${a.issue} answered in the hub by ${a.login}. ${a.label}: ${a.answer}. Any studio member may decide these. Apply it and move the item from Open to Decided on #${a.issue}.`;
+  const ask = `Decision on #${a.issue} answered in the hub by ${a.login}. ${a.label}: ${a.answer}. Any studio member may decide these; another may override within 24h of the first answer${a.overrides ? ` (this replaces ${a.overrides.by}'s: ${a.overrides.answer})` : ""}. Apply it and move the item from Open to Decided on #${a.issue}.`;
   const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
+});
+store.onDecisionOverdue((o) => {
+  const projectName = config.projects.find((p) => p.id === o.project)?.name ?? o.project;
+  const text = `⏰ ${o.members.map((m) => `@${m}`).join(" ")}: a decision on ${projectName} has waited 24 hours: **${o.label}** ([decisions #${o.issue}](${o.url})). Any studio member can answer it from the Decisions tab.`;
+  voice.post({ author: "hive", text, tab: o.project, status: "done", replyTo: null, host: null, redacted: false });
 });
 const followups = new Followups({
   db: db.raw,

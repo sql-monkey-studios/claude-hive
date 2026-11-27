@@ -255,14 +255,15 @@ describe("HubStore", () => {
 describe("owner decisions", () => {
   const conf = 'REPO="o/a"\nDECISIONS_ISSUE=1   # decisions\nOWNER="tk"\n';
   const body = "## Open\n- [ ] **#154 H1** Server default port 24600?\n- [ ] **Hold Q** pick one\n## Decided\n";
-  function make(issueBody: { v: string }, writes: string[]) {
+  function make(issueBody: { v: string }, writes: string[], clock = { t: 1_000_000 }) {
     const gh = {
       ...fakeGitHub,
+      roster: async () => [...accounts, { handle: "sam", displayName: "Sam", rank: 2, reserve: false }, { handle: "Pat", displayName: "Pat", rank: 3, reserve: false }],
       file: async (_r: string, path: string) => (path === "hive.conf" ? { text: conf, sha: "c" } : { text: "# Roadmap", sha: "1" }),
       issue: async (_r: string, n: number) => (n === 1 ? { number: 1, title: "Owner decisions", html_url: "u1", body: issueBody.v, labels: [], assignees: [], user: null, state: "open" } : null),
       comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
     } as unknown as GitHub;
-    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db: new HubDb(":memory:"), github: gh, topics: {} });
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db: new HubDb(":memory:"), github: gh, topics: {}, now: () => clock.t });
     stores.push(store);
     return store;
   }
@@ -279,6 +280,8 @@ describe("owner decisions", () => {
     expect(dec.items.map((i) => [i.label, i.answered])).toEqual([["#154 H1", null], ["Hold Q", null]]);
 
     await expect(store.answerDecision("tk", "a", "gone", "yes")).rejects.toMatchObject({ status: 404 });
+    await expect(store.answerDecision("mallory", "a", "#154 H1", "no")).rejects.toMatchObject({ status: 403 });
+    expect(writes).toHaveLength(0);
     await store.answerDecision("sam", "a", "#154 H1", "Yes, 24600. SSN 123-45-6789");
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatch(/^comment o\/a#1 \*\*#154 H1\*\*: Yes, 24600\./);
@@ -291,5 +294,45 @@ describe("owner decisions", () => {
     b.v = "## Open\n- [ ] **Hold Q** pick one\n## Decided\n- [x] **#154 H1** 24600\n";
     await store.refreshGitHub("a", true);
     expect(store.state("a")!.decisions!.items.map((i) => [i.label, i.answered])).toEqual([["Hold Q", null]]);
+  });
+
+  it("another member overrides within 24h (announced); after 24h the first answer is final", async () => {
+    const clock = { t: 1_000_000 };
+    const writes: string[] = [];
+    const store = make({ v: body }, writes, clock);
+    const seen: string[] = [];
+    store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.answer} ${a.overrides ? `over ${a.overrides.by}` : "first"}`));
+    await store.refreshGitHub("a", true);
+    await store.answerDecision("sam", "a", "Hold Q", "yes");
+    clock.t += 23 * 3600;
+    await store.answerDecision("pat", "a", "Hold Q", "no");
+    expect(seen).toEqual(["sam yes first", "pat no over sam"]);
+    expect(writes[1]).toContain("overrides @sam");
+    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ by: "pat", answer: "no", firstAt: 1_000_000 });
+    // the window runs from the first answer, not the override
+    clock.t += 2 * 3600;
+    await expect(store.answerDecision("sam", "a", "Hold Q", "yes again")).rejects.toMatchObject({ status: 409 });
+    expect(seen).toHaveLength(2);
+    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ by: "pat", answer: "no" });
+  });
+
+  it("pings every member once when a decision has waited 24h unanswered", async () => {
+    const clock = { t: 1_000_000 };
+    const b = { v: body };
+    const store = make(b, [], clock);
+    const pings: string[] = [];
+    store.onDecisionOverdue((o) => pings.push(`${o.label} ${[...o.members].sort().join(",")}`));
+    await store.refreshGitHub("a", true);
+    clock.t += 24 * 3600 - 1;
+    await store.refreshGitHub("a", true);
+    expect(pings).toEqual([]);
+    await store.answerDecision("sam", "a", "Hold Q", "yes"); // answered: never pinged
+    clock.t += 1;
+    await store.refreshGitHub("a", true);
+    expect(pings).toEqual(["#154 H1 pat,sam,tk"]);
+    clock.t += 5 * 3600;
+    await store.refreshGitHub("a", true);
+    store.checkDecisionPings("a");
+    expect(pings).toHaveLength(1);
   });
 });

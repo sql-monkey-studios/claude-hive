@@ -16,7 +16,7 @@ together (preferences, authority, per-dev notes) is in [team-memory.md](team-mem
 - **Triagemaster.** The one account whose agent auto-files tickets, orders conflict-risk tickets and merges them. With a studio file: the first account in `hive/accounts-active.conf`'s order that is in and viable (rule 7). Without one: the account with `SUCCESSION_RANK=1`, unless succession (rule 7) or failover (rule 21) has passed it on.
 - **Conflict-risk ticket.** A ticket labelled `conflict-risk`; see rule 6.
 - **Fire.** An event that interrupts the owner immediately (outbox, and the dev channel when Discord is on). Everything else waits for the digest.
-- **Daily digest.** The `DIGEST_HOUR` message of owner decisions (read from issue `DECISIONS_ISSUE`) and blockers, sent to the outbox, and to the dev channel when Discord is on.
+- **Daily digest.** The `DIGEST_HOUR` message of open decisions (read from issue `DECISIONS_ISSUE`) and blockers, sent to the outbox, and to the dev channel when Discord is on.
 - **Outbox.** `$HIVE_STATE/outbox.log`. The AT session appends one tagged line per event (`FIRE`, `DIGEST`, `DONE`, `FILED`) with `hive-notify.sh`; the main terminal runs `hive-outbox-wait.sh` and relays new lines to the owner.
 - **Ticket-maker / merger / reviewer.** Helper agents run by the AT session that do not count toward the worker target. The ticket-maker files tickets, the merger ships green PRs, and the reviewer reviews every PR before merge.
 - **Dry.** The ticket-maker found nothing that clears the filing bar this run.
@@ -64,7 +64,8 @@ together (preferences, authority, per-dev notes) is in [team-memory.md](team-mem
 - **Assign by weekly headroom, not by ticket count.** Headroom is the account's weekly stop minus its 7-day %; an account at a stop gets nothing (rule 3). Split new tickets in proportion to headroom across every agent with a fresh beacon. For example, at 85% and 51% headroom, about 60/40 to the first. Recompute on every triage. Reserve accounts are left out of the split while every regular dev can work normally (rule 5).
 - **The 5-hour window only decides timing, not ownership.** At or above that dev's 5h stop, its agent still gets the ticket, but starts it after the 5-hour reset. Don't hand it to another dev just for that.
 - **When a beacon is missing or older than `offline_hours`** (`BEACON_FRESH_HOURS`), leave that agent out of the split (if none is fresh, split evenly by open-ticket count), and mention the stale beacon in the triage report.
-- **Tickets that need a human,** such as owner decisions, secrets or store submissions, go to the dev the owner names, whatever the headroom.
+- **Tickets that need a human,** such as decisions for an admin, secrets or store submissions, go to the dev the owner names, whatever the headroom.
+- **Decisions: any admin answers.** The questions on `DECISIONS_ISSUE` (and the hub's Decisions tab) are answered by any admin, meaning any studio member (the hub's roster or allowed logins), not only `OWNER`. The first answer stands, but another admin may override it within 24 hours of that first answer; the hub announces an override in chat and on the issue, and after 24 hours the answer is final. The triagemaster applies the answer as given and moves the item from Open to Decided. When an unanswered decision has waited 24 hours, the hub pings every admin in hub chat, once per decision.
 
 ## Merge procedure
 

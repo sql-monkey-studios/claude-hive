@@ -259,8 +259,8 @@ export interface OwnerDecision {
   label: string;
   /** the rest of the line (markdown) */
   text: string;
-  /** answered in the hub, waiting for the triagemaster to apply it and move it out of Open */
-  answered: { by: string; at: number; answer: string } | null;
+  /** answered in the hub (any member may override until firstAt + 24h, then it is final), waiting for the triagemaster to apply it and move it out of Open */
+  answered: { by: string; at: number; firstAt: number; answer: string } | null;
 }
 export interface OwnerDecisions {
   issue: number;
