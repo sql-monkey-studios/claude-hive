@@ -61,3 +61,19 @@ Grill answers:
    change. (#130, which also covers #127)
 6. **The TM's own conflict-risk PRs** pass on its own reviewer subagent's review-passed, as long as the findings are
    posted as a PR comment. Owner: trusts the recommendation. (#118)
+
+## Round 3, 2026-11-26 (merger, ordering, uptime, admins)
+
+1. **The automerger moves with the TM role.** It runs only on the machine holding the role and starts or stops within
+   a minute when the role moves. Non-TM machines run msg, voice and their workers. Owner: yes. (#121)
+2. **Reviews before new work.** Every pass, the TM clears its review and merge queue, its own PRs included, before it
+   starts any new worker. Owner: yes.
+3. **Ticket order: priority first, stack rank second.** Owner: "a p2 for one project trumps p2s for projects below it,
+   but a p1 from a project below it is prioritized first." So a hive p1 always comes first. Running workers are never
+   killed for a higher ticket; it takes the next free slot. (#131)
+4. **Every machine stays awake** while its hive runs: caffeinate on macOS, SetThreadExecutionState/powercfg on Windows.
+   Owner: "all machines should be caffeinated". The owner's two machines are Macs; Austin's and Sam's are Windows, so
+   every daemon and watchdog decision applies to both. (#121)
+5. **Everyone is an admin.** The three people (tkneeland/tommykneeland, agage-JG, schans2) can do everything, including
+   switching any account in or out, which is always announced in chat by name. Owner: "maybe later down the line, if
+   we work with more people, they could have less rights, but for now it's moot." (#130)
