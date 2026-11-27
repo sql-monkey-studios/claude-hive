@@ -14,6 +14,8 @@
 # Game hooks (conf), each run in the worktree with bash -c; whatever they leave changed is committed by this script:
 #   PRE_PUSH_CMD  after the merge of main, before the tests (e.g. regenerate assets). Non-zero exit aborts the ship.
 #   POST_PR_CMD   once the PR exists, with its number in $HIVE_PR (e.g. stamp the version). Non-zero exit aborts.
+# An install PR (the branch changes tools/agents/MANIFEST, as install.sh does) always carries the hive-install label, which
+# hive-automerge.sh needs to merge hive-file changes: the label is created if missing and added on create and on re-run.
 # PRIVATE=1: the PR body is just the summary (no "Closes #", no Resource Usage), and no labels are read or written.
 . "$(dirname "$0")/hive-env.sh" || exit 1
 . "$(dirname "$0")/hive-rate.sh" 2>/dev/null
@@ -73,10 +75,17 @@ $b
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 fi
+# install PR: the branch changes tools/agents/MANIFEST (install.sh rewrites it); it must carry hive-install (claude-hive #136)
+lab=()
+if [ "$PRIVATE" != 1 ] && [ -n "$(git diff --name-only "origin/$MAIN_BRANCH...HEAD" -- tools/agents/MANIFEST 2>/dev/null)" ]; then
+  gh label create hive-install -R "$slug" -c 5319E7 -d "Installs a claude-hive release; the automerger lets hive-file changes through" >/dev/null 2>&1 || true
+  lab=(--label hive-install)
+fi
 # Re-run after a CI fix: reuse the branch's open PR (refreshing its body) instead of failing on create. A closed PR does not count.
 n=$(gh pr list -R "$slug" --head "$(git branch --show-current)" --state open --json number -q '.[0].number' 2>/dev/null); case $n in ''|*[!0-9]*) n=;; esac
 if [ -n "$n" ]; then
   echo "reusing PR $n"
+  [ ${#lab[@]} -gt 0 ] && { gh pr edit "$n" -R "$slug" --add-label hive-install >/dev/null 2>&1 || echo "WARN $i: could not add the hive-install label to PR $n; add it by hand"; }
   if ! e=$(gh pr edit "$n" -R "$slug" --body "$body" 2>&1); then
     # --refs must never merge a stale body: a PR first opened without --refs still says "Closes #N."
     if [ "$kw" = Refs ] && [ "$PRIVATE" != 1 ] && [ "$(gh pr view "$n" -R "$slug" --json body -q .body 2>/dev/null | head -1)" != "Refs #$i." ]; then
@@ -90,7 +99,7 @@ if [ -n "$n" ]; then
   fi
   pr=$(gh pr view "$n" -R "$slug" --json url -q .url 2>/dev/null); pr=${pr:-$n}
 else
-  pr=$(set -o pipefail; gh pr create -R "$slug" --base "$MAIN_BRANCH" --title "$t" --body "$body" | tail -1) || { echo "ABORT $i: gh pr create failed: $pr"; exit 1; }
+  pr=$(set -o pipefail; gh pr create -R "$slug" --base "$MAIN_BRANCH" --title "$t" --body "$body" ${lab[@]+"${lab[@]}"} | tail -1) || { echo "ABORT $i: gh pr create failed: $pr"; exit 1; }
   n=${pr##*/}; case $n in ''|*[!0-9]*) echo "ABORT $i: no PR number in '$pr'"; exit 1;; esac
 fi
 echo "PR $pr"

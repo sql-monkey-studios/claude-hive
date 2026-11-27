@@ -318,6 +318,7 @@ Done. Remaining manual steps:
      gh label create conflict-risk  -R <owner/name> -c D93F0B -d "Edits a hot shared file; triagemaster only"
      gh label create review-blocked -R <owner/name> -c B60205 -d "Reviewer found a confirmed bug; do not merge"
      gh label create review-passed  -R <owner/name> -c 0E8A16 -d "Reviewer pass done; mergeable"
+     gh label create hive-install   -R <owner/name> -c 5319E7 -d "Installs a claude-hive release; the automerger lets hive-file changes through"
      gh issue create -R <owner/name> -t "Owner decisions" -b "Decisions that need a human; the daily digest reads this."
    Put the issue number into hive.conf. (Also create the Atlas triage labels if you do not have them:
    needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement p1 p2 p3.)
@@ -357,4 +358,7 @@ Done. Remaining manual steps:
 9. Check: HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh   (prints AT·on pace or AT·ahead)
           bash tools/agents/hive.sh status                           (the whole hive)
           bash tools/agents/tests/all.sh                             (offline tests)
+
+   Installing or upgrading in a game goes in a PR that carries the hive-install label (hive-ship.sh adds it when MANIFEST
+   changes; by hand: gh pr create --label hive-install, or gh pr edit <n> --add-label hive-install), else the automerger holds it.
 MSG
