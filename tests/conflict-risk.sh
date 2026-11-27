@@ -7,13 +7,15 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-crisk.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
 # the helpers under test, lifted from hive-env.sh
-eval "$(sed -n '/^hive_branch_issue() {/,/^hive_merge_gated() {.*}$/p' "$HERE/template/tools/agents/hive-env.sh")"
-type hive_merge_gated >/dev/null 2>&1 || { echo "conflict-risk: helpers not found in hive-env.sh"; exit 1; }
+eval "$(sed -n '/^hive_branch_issue() {/,/^hive_merge_gated() {.*}$/p; /^hive_review_pass_ok() {/,/^}$/p' "$HERE/template/tools/agents/hive-env.sh")"
+type hive_review_pass_ok >/dev/null 2>&1 && type hive_merge_gated >/dev/null 2>&1 || { echo "conflict-risk: helpers not found in hive-env.sh"; exit 1; }
 # stub gh: GQL_OUT is the GraphQL --jq result ("" = the call fails); ISSUE_<n> the labels of issue n (unset = fails)
 mkdir -p "$X/bin"; cat > "$X/bin/gh" <<'GH'
 #!/bin/bash
 case "$1 $2" in
   "api graphql") [ -n "${GQL_OUT:-}" ] || exit 1; echo "$GQL_OUT";;
+  "pr view") echo "${PR_AUTHOR:-alice}";;
+  "api repos/acme/app/issues/7/events") echo x >> "$EV_LOG"; printf '%s' "${EVENTS_OUT:-}";;   # stands in for the --jq result: label adders, oldest first
   "issue view") v="ISSUE_$3"; [ -n "${!v+x}" ] || exit 1; printf '%s\n' "${!v}";;
 esac
 GH
@@ -42,4 +44,24 @@ expect "not gated: clean"              "$(gate 'false main' 0)" 1
 expect "not gated: private mode"       "$(gate 'true main' 1)" 1
 hive_is_triagemaster() { return 0; }
 expect "not gated: triagemaster"       "$(gate 'true main' 0)" 1
+# closing issue carries the label (the GraphQL closingIssuesReferences read): a non-TM skips the PR, the TM goes on
+hive_is_triagemaster() { return 1; }
+expect "unlabelled PR closing a conflict-risk issue: non-TM skips" "$(gate 'true issue-3-x' 0)" 0
+hive_is_triagemaster() { return 0; }
+expect "unlabelled PR closing a conflict-risk issue: TM considers" "$(gate 'true issue-3-x' 0)" 1
+# review-passed provenance (TM path): the label's latest adder must differ from the PR author
+prov() { ( export GQL_OUT="$1" EVENTS_OUT="$2" PR_AUTHOR=alice PRIVATE="${3:-0}" REQUIRE_REVIEW_PASS=1 EV_LOG="$X/ev"; hive_review_pass_ok acme/app 7 ); echo $?; }
+: > "$X/ev"
+expect "conflict-risk: pass added by the author is ignored" "$(prov 'true main' $'alice\n')" 1
+expect "conflict-risk: pass added by another account counts" "$(prov 'true main' $'bob\n')" 0
+expect "conflict-risk: author re-added after another's pass is ignored" "$(prov 'true main' $'bob\nalice\n')" 1
+expect "conflict-risk: no adder found is ignored" "$(prov 'true main' '')" 1
+expect "non-conflict-risk: author's own pass still counts" "$(prov 'false main' $'alice\n')" 0
+expect "private mode: no events lookup, counts" "$(prov 'true main' $'alice\n' 1)" 0
+: > "$X/ev"; prov 'false main' $'alice\n' >/dev/null; expect "non-conflict-risk makes no events call" "$(wc -l < "$X/ev" | tr -d ' ')" 0
+hive_is_triagemaster() { return 1; }
+: > "$X/ev"; expect "non-TM returns at once (gate already excluded conflict-risk)" "$(prov 'true main' $'alice\n')" 0
+expect "non-TM makes no events call" "$(wc -l < "$X/ev" | tr -d ' ')" 0
+grep -q 'hive_review_pass_ok' "$HERE/template/tools/agents/hive-automerge.sh" && ok "automerge calls the provenance check" || bad "automerge does not call hive_review_pass_ok"
+grep -q 'hive_review_pass_ok' "$HERE/template/tools/agents/hive-ship.sh" && ok "ship calls the provenance check" || bad "ship does not call hive_review_pass_ok"
 [ $fail = 0 ] && echo "conflict-risk: all passed" || { echo "conflict-risk: FAILED"; exit 1; }
