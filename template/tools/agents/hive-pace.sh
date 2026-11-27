@@ -182,7 +182,7 @@ cmd_report() {
     p5=${rest%%%*}; ps=$(echo "$rest" | sed -n 's/.* pace=\([A-Z_]*\).*/\1/p')
     fw=$(echo "$rest" | sed -n 's/.* win5=\([0-9]*\).*/\1/p'); im=$(echo "$rest" | sed -n 's/.* idle=\([0-9]*\).*/\1/p')
     ag=$(( now - ${e%.*} ))
-    printf '%-18s %6s %-8s %10s %9s %s\n' "$a" "${p5:-?}%" "${ps:--}" "${fw:--}" "${im:--}" "$([ "$ag" -ge 3600 ] && echo "$((ag / 3600))h old" || echo "$((ag / 60))m old")"
+    printf '%-18s %6s %-8s %10s %9s %s\n' "$a" "${p5:-?}%" "${ps:--}" "${fw:--}" "${im:--}" "$([ "$ag" -ge 3600 ] && echo "$((ag / 3600))h old" || echo "$((ag / 60))m old")$([ "$ag" -ge "$BEACON_STALE_SECS" ] && echo " STALE")"
   done
 }
 cmd_statewin() {   # state, then lastwin (one line each)

@@ -108,7 +108,7 @@ row() {
     use="5h ${b_p5:-?}%${b_pace:+ $b_pace}"; [ -n "$b_r5" ] && use+=" (r $(iso_et "$b_r5" +%-I:%M%p))"
     use+=" · 7d ${b_used:-?}%"; [ -n "$b_reset" ] && use+=" (r $(iso_et "$b_reset" '+%a %-I:%M%p'))"
     suse="5h${b_p5:-?}% 7d${b_used:-?}%"
-    [ "$b_age" -ge 3600 ] && { use+=" ($(ago "$b_age") old)"; suse+="($(ago "$b_age") old)"; }
+    [ "$b_age" -ge "$BEACON_STALE_SECS" ] && { use+=" ($(ago "$b_age") old)"; suse+="($(ago "$b_age") old)"; }
   fi
   if [ "$h" = "$HIVE_ACCOUNT" ]; then
     while [ ! -f "$D/live.done" ]; do sleep 0.2; done

@@ -9,7 +9,7 @@
 # DEV_IDLE when it is old while work waits.
 # Change-only gate (issue #111, the ntfy daily quota): due when the 5h % or the 7d % moved 5 points or more, the 5h reset
 # moved (by over 5 min; the status line and the usage endpoint disagree by seconds), or agents= changed since the last USAGE
-# sent; else hourly as a keepalive; never within 10 min of the last one. The last sent values are in .usage-last-sent
+# sent; else hourly as a keepalive (BEACON_RESEND_SECS; stale past BEACON_STALE_SECS = resend + 15 min); never within 10 min of the last one. The last sent values are in .usage-last-sent
 # ("<epoch> <5h> <7d> <5h reset> <agents>"). Not due: exit 0, sends nothing. HIVE_NOW overrides now (tests).
 # Errors go to $HIVE_STATE/beacon.log; exit 1 when a due beacon was not sent. A no-op in SINGLE_ACCOUNT (and PRIVATE) mode.
 # Run by statusline.sh, hive-usage.sh, and `windows/hive-supervise.sh beacon`, which outlives the status line: all go
@@ -50,7 +50,7 @@ absdiff() { D=$(( $1 - $2 )); [ $D -lt 0 ] && D=$(( -D )); return 0; }
 age=$(( t - lt ))
 [ "$age" -ge 600 ] || exit 0
 due=0
-[ "$age" -ge 3600 ] && due=1
+[ "$age" -ge "$BEACON_RESEND_SECS" ] && due=1
 [ "$agents" != "$la" ] && due=1
 if [ $due = 0 ]; then
   absdiff "$p5" "$l5"; [ "$D" -ge 5 ] && due=1
