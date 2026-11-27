@@ -134,16 +134,15 @@ export const STUDIO_DEFAULT_LIMITS: { fiveHour: number; weekly: number; autoFile
 export const isMaxWorkers = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 6;
 
 /**
- * The studio owner's logins: one person may own several GitHub accounts, and every one of them is the owner. The owner may
- * also edit reserve accounts' limits, and sets every account's auto-file, the studio settings and the ticket-maker. This is
- * the default; hub.config.json "owners" overrides it, and the hub sends the list in force to the page (StudioState.owners).
+ * THE seam for "may this login change a studio control" (ticket-maker modes, studio settings, account limits and auto-file,
+ * the triagemaster order, the project stack, the roster's active switches). For now there are no owner-only controls: every
+ * studio member may change everything, a member being anyone on the hub's roster or allowed logins (case-insensitive), not
+ * any GitHub user. To restrict a control to some members again, change this one function.
  */
-export const STUDIO_OWNERS: readonly string[] = ["tkneeland", "tommykneeland"];
-
-/** is this login one of the studio owner's accounts (case-insensitive) */
-export const isStudioOwner = (login: string, owners: readonly string[] = STUDIO_OWNERS): boolean => {
+export const isStudioOwner = (login: string, members: Iterable<string>): boolean => {
   const l = login.toLowerCase();
-  return owners.some((o) => o.toLowerCase() === l);
+  for (const m of members) if (m.toLowerCase() === l) return true;
+  return false;
 };
 
 /** studio-wide hive settings: studio/hive/settings.conf, edited from the hub; the scripts and the hub both read it */
@@ -158,7 +157,7 @@ export interface StudioSettings {
 export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5 };
 
 /**
- * a game's ticket-maker (studio hive/ticket-maker.conf, owner-only). full: the triagemaster also files its own ideas and bug
+ * a game's ticket-maker (studio hive/ticket-maker.conf, any studio member can change it). full: the triagemaster also files its own ideas and bug
  * hunts. suggestions: only what people report (public reports still need an approval) and owner/dev asks; reviewer-found bugs
  * go to the decisions tab and become tickets only once approved. off: the hive files nothing and works the existing tickets.
  */
@@ -172,20 +171,12 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
   readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
 };
 
-/** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */
-export function mayEditLimits(login: string, account: { handle: string; reserve: boolean }, owners: readonly string[] = STUDIO_OWNERS): boolean {
-  return login.toLowerCase() === account.handle.toLowerCase() || (account.reserve && isStudioOwner(login, owners));
-}
-
-/** who may set any account's auto-file: only the studio owner (the account confs set it "only if the owner agrees") */
-export const mayEditAutoFile = (login: string, owners: readonly string[] = STUDIO_OWNERS): boolean => isStudioOwner(login, owners);
-
 /** the studio hive's shared config, from the studio repo */
 export interface StudioState {
   /** owner/name of the studio repo, null when the hub config names none */
   repo: string | null;
-  /** the studio owner's logins (hub.config.json "owners", else STUDIO_OWNERS); absent from an older hub */
-  owners?: string[];
+  /** the logins that may change studio controls (today: every studio member); absent from an older hub */
+  members?: string[];
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
   accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];

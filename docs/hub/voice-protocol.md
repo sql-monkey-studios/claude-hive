@@ -98,7 +98,7 @@ A member's `/follow`, `/followups` and `/unfollow` chat lines never reach the vo
 
 ## Controls (slice 4: the hub's buttons)
 
-**No action is allowlisted today.** The ticket-maker used to be a button here; it is now a per-game mode in the studio's `hive/ticket-maker.conf` (`full`, `suggestions` or `off`), set from the hub's Ticket-maker panel (`PUT /api/studio/ticket-maker`, studio owner only) and read by every machine from the studio cache. Hosts refuse every control frame. The plumbing below stays for future buttons.
+**No action is allowlisted today.** The ticket-maker used to be a button here; it is now a per-game mode in the studio's `hive/ticket-maker.conf` (`full`, `suggestions` or `off`), set from the hub's Ticket-maker panel (`PUT /api/studio/ticket-maker`, any studio member) and read by every machine from the studio cache. Hosts refuse every control frame. The plumbing below stays for future buttons.
 
 Buttons run on members' machines over the same authenticated socket. There is no second secret and no signing scheme: the bearer token already proves the hub, and only the hub can send on the socket.
 

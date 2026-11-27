@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
-import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
+import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -635,7 +635,7 @@ function Stream({ messages }: { messages: ChannelMessage[] }) {
   );
 }
 
-/** an account's ticket limits: inputs and Save on the viewer's own row (or a reserve, for the owner), read-only elsewhere */
+/** an account's ticket limits: inputs and Save on every row for any studio member, read-only for anyone else */
 function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   handle: string;
   limits: AccountLimits;
@@ -695,7 +695,7 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   );
 }
 
-/** an account's auto-file setting: on / off for the studio owner, read-only for everyone else */
+/** an account's auto-file setting: on / off for any studio member */
 function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
   handle: string;
   value: boolean | null;
@@ -739,7 +739,6 @@ const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; h
   { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },
 ];
 
-/** studio-wide hive settings: inputs and Save for the studio owner, read-only for everyone else */
 const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
   { mode: "full", label: "Full", hint: "Files its own ideas and bug hunts, plus everything people report." },
   {
@@ -750,6 +749,7 @@ const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string
   { mode: "off", label: "Off", hint: "Files nothing; the hive works the tickets already there." },
 ];
 
+/** studio-wide hive settings: inputs and Save for any studio member */
 function Settings({ settings, editable, busy, disabled, onSave }: {
   settings: StudioSettings;
   editable: boolean;
@@ -820,6 +820,8 @@ function Studio({ login }: { login: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!state) return <div className="center muted">Loading…</div>;
+  // an older hub sends no members: read-only
+  const canEdit = isStudioOwner(login, state.members ?? []);
 
   const run = async (key: string, f: () => Promise<StudioState>) => {
     setBusy(key);
@@ -917,7 +919,7 @@ function Studio({ login }: { login: string }) {
               <Limits
                 handle={a.handle}
                 limits={a.limits ?? NO_LIMITS}
-                editable={!!state.repo && mayEditLimits(login, a, state.owners)}
+                editable={!!state.repo && canEdit}
                 busy={busy === `l:${a.handle}`}
                 disabled={locked}
                 onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
@@ -925,7 +927,7 @@ function Studio({ login }: { login: string }) {
               <AutoFile
                 handle={a.handle}
                 value={a.limits?.autoFile ?? null}
-                editable={!!state.repo && mayEditAutoFile(login, state.owners)}
+                editable={!!state.repo && canEdit}
                 busy={busy === `f:${a.handle}`}
                 disabled={locked}
                 onSave={(autoFile) => {
@@ -941,11 +943,11 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Hive settings</h2>
         <p className="muted small">
-          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!mayEditAutoFile(login, state.owners) && " Only the studio owner can change these."}
+          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!canEdit && " Only studio members can change these."}
         </p>
         <Settings
           settings={state.settings ?? STUDIO_SETTINGS_DEFAULTS}
-          editable={!!state.repo && mayEditAutoFile(login, state.owners)}
+          editable={!!state.repo && canEdit}
           busy={busy === "settings"}
           disabled={locked}
           onSave={(update) => void run("settings", () => putJson<StudioState>("/api/studio/settings", update))}
@@ -954,7 +956,7 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Ticket-maker</h2>
         <p className="muted small">
-          What each game's hive may turn into tickets.{!mayEditAutoFile(login, state.owners) && " Only the studio owner can change these."}
+          What each game's hive may turn into tickets.{!canEdit && " Only studio members can change these."}
         </p>
         <ul className="list tmaker">
           {(state.ticketMaker ?? []).map((g) => (
@@ -968,7 +970,7 @@ function Studio({ login }: { login: string }) {
                     role="radio"
                     aria-checked={g.mode === o.mode}
                     className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
-                    disabled={locked || !state.repo || !mayEditAutoFile(login, state.owners) || busy === `tmaker:${g.repo}`}
+                    disabled={locked || !state.repo || !canEdit || busy === `tmaker:${g.repo}`}
                     onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
                   >
                     {o.label}

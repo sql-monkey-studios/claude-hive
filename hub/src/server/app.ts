@@ -35,9 +35,9 @@ export interface StoreView {
   studioState(): StudioState;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
-  /** an account's ticket limits; 403 unless the login owns it (or is the studio owner and it is a reserve), or if a non-owner changes autoFile */
+  /** an account's ticket limits; 403 unless the login is a studio member */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
-  /** studio-wide settings; 403 unless the studio owner, 400 for an unknown key or out-of-range value */
+  /** studio-wide settings; 403 unless a studio member, 400 for an unknown key or out-of-range value */
   setSettings(login: string, update: Partial<StudioSettings>): Promise<void>;
   setTicketMaker(login: string, repo: string, mode: unknown): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
@@ -212,7 +212,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
 
   /**
    * an account's ticket limits: {fiveHour, weekly, autoFile?}. fiveHour/weekly: an integer 1-100 or null for the game's default.
-   * autoFile: boolean or null for the game's default; left out keeps the current value. Only the studio owner may change it.
+   * autoFile: boolean or null for the game's default; left out keeps the current value.
    */
   app.put("/api/studio/accounts/:handle/limits", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; autoFile?: unknown; maxWorkers?: unknown } | null;
@@ -232,7 +232,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** studio-wide hive settings: any subset of StudioSettings, each a whole number in its range. Studio owner only. */
+  /** studio-wide hive settings: any subset of StudioSettings, each a whole number in its range. Any studio member. */
   app.put("/api/studio/settings", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be an object of settings" }, 400);
@@ -244,7 +244,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** a game's ticket-maker: {repo, mode: full|suggestions|off}; studio owner only */
+  /** a game's ticket-maker: {repo, mode: full|suggestions|off}; any studio member */
   app.put("/api/studio/ticket-maker", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { repo?: unknown; mode?: unknown } | null;
     if (typeof body?.repo !== "string") return c.json({ error: "body must be {repo, mode}" }, 400);

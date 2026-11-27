@@ -1,33 +1,32 @@
 {
   "hiveName": "the hive",
-  "studioName": "SQL Monkey Studios",
+  "studioName": "Example Studio",
   "studio": {
-    "repo": "tkneeland/studio"
+    "repo": "acme/studio"
   },
-  "owners": ["tkneeland", "tommykneeland"],
   "projects": [
     {
       "id": "derelict",
       "name": "Derelict",
-      "repo": "tkneeland/derelict",
+      "repo": "acme/derelict",
       "topicEnv": "HIVE_TOPIC_DERELICT"
     },
     {
       "id": "pickfight",
       "name": "Pickfight",
-      "repo": "tkneeland/pickfight",
+      "repo": "acme/pickfight",
       "topicEnv": "HIVE_TOPIC_PICKFIGHT"
     },
     {
       "id": "match3",
       "name": "Match3",
-      "repo": "tkneeland/match3",
+      "repo": "acme/match3",
       "topicEnv": "HIVE_TOPIC_MATCH3"
     },
     {
       "id": "hive",
       "name": "The hive",
-      "repo": "tkneeland/claude-hive",
+      "repo": "acme/claude-hive",
       "topicEnv": "HIVE_TOPIC_HIVE"
     }
   ]

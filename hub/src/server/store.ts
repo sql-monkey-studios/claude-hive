@@ -6,7 +6,7 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNERS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
+import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
 import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
@@ -29,7 +29,7 @@ const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited f
 # five_h: start no work at this % of the 5-hour window used. weekly: at this % of the weekly budget used, take no tickets,
 # start no work and pass on the triagemaster role (ignored in the last reset_spend_hours before the account's weekly
 # reset, settings.conf; 100% always stops). auto_file=1/0: this account's Claude may (or may not)
-# file tickets on its own, always after a dupe check; set by the studio owner only.
+# file tickets on its own, always after a dupe check; set by any studio member.
 # max_workers: the most workers this account's machine runs at once.
 # The "*" line is the studio default for everyone; an account's own line wins key by key.
 `;
@@ -37,13 +37,13 @@ const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited f
 const dropRetiredSettings = (t: string) => t.split(/\r?\n/).filter((l) => !/\bchat_switch_margin\b/.test(l)).join("\n");
 const SETTINGS_PATH = "hive/settings.conf";
 const TICKET_MAKER_PATH = "hive/ticket-maker.conf";
-const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (studio owner only). A game not listed is full.
+const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (any studio member). A game not listed is full.
 # full: the triagemaster also files its own ideas and bug hunts. suggestions: only what people report (public reports
 # still need an approval) and owner/dev asks; reviewer-found bugs go to the decisions tab first and are filed once approved.
 # off: the hive files nothing and works the existing tickets.
 `;
 const TICKET_MAKER_LABEL: Record<TicketMakerMode, string> = { full: "full", suggestions: "suggestions only", off: "off" };
-const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (studio owner only).
+const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (any studio member).
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
@@ -196,9 +196,14 @@ export class HubStore {
     return this.deps.config.studio ? (this.studio.active.get(handle) ?? true) : null;
   }
 
-  /** the studio owner's logins: hub.config.json "owners", else STUDIO_OWNERS */
-  owners(): readonly string[] {
-    return this.deps.config.owners?.length ? this.deps.config.owners : STUDIO_OWNERS;
+  /** the logins that may change studio controls: today every studio member (roster or allowed login) */
+  members(): string[] {
+    return [...this.allowedHandles()];
+  }
+
+  /** 403 unless the login may change studio controls (the one gate every studio control goes through) */
+  private requireMember(login: string, what: string): void {
+    if (!isStudioOwner(login, this.members())) throw new StudioError(403, `${login} is not a studio member and may not ${what}`);
   }
 
   studioState(): StudioState {
@@ -206,7 +211,7 @@ export class HubStore {
     const now = nowS();
     return {
       repo: this.deps.config.studio?.repo ?? null,
-      owners: [...this.owners()],
+      members: this.members(),
       rosterFrom: from,
       accounts: accounts.map((a) => ({
         handle: a.handle,
@@ -585,6 +590,7 @@ export class HubStore {
 
   /** switch an account into or out of the studio hive (any member may switch any account) */
   async setActive(login: string, handle: string, on: boolean): Promise<void> {
+    this.requireMember(login, "switch accounts in or out");
     const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
     if (!a) throw new StudioError(400, `${handle} is not in the roster`);
     const verb = on ? "switched in" : "switched out";
@@ -594,10 +600,6 @@ export class HubStore {
     this.changedAll();
   }
 
-  /**
-   * set an account's ticket limits (null = the game's account conf). 5h/weekly: only its own login, or the owner for a
-   * reserve account. autoFile (left out = keep): only the owner, on any account, who may send the row's current 5h/weekly back.
-   */
   /** the limits in force for an account: its own line, then the "*" line, then STUDIO_DEFAULT_LIMITS, key by key */
   limitsOf(handle: string): AccountLimits {
     const own = this.studio.limits.get(handle.toLowerCase()) ?? NO_LIMITS;
@@ -610,6 +612,10 @@ export class HubStore {
     };
   }
 
+  /**
+   * set an account's ticket limits (null = the game's account conf). 5h/weekly: any studio member, on any account.
+   * autoFile (left out = keep): likewise.
+   */
   async setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void> {
     const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
     if (!a) throw new StudioError(400, `${handle} is not in the roster`);
@@ -621,10 +627,8 @@ export class HubStore {
       autoFile: update.autoFile === undefined ? current.autoFile : (update.autoFile ?? all.autoFile),
       maxWorkers: update.maxWorkers === undefined ? current.maxWorkers : (update.maxWorkers ?? all.maxWorkers),
     };
-    const pctChanged = limits.fiveHour !== current.fiveHour || limits.weekly !== current.weekly || limits.maxWorkers !== current.maxWorkers;
     const autoChanged = limits.autoFile !== current.autoFile;
-    if (autoChanged && !mayEditAutoFile(login, this.owners())) throw new StudioError(403, `only the studio owner may set ${a.handle}'s auto-file`);
-    if (!mayEditLimits(login, a, this.owners()) && (pctChanged || !mayEditAutoFile(login, this.owners()))) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
+    this.requireMember(login, `set ${a.handle}'s ticket limits`);
     const v = (n: number | null) => (n === null ? "default" : String(n));
     const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)} max_workers=${v(limits.maxWorkers ?? null)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
     // the "*" line goes in first if the file has none, so machines and the hub agree on the default
@@ -640,9 +644,9 @@ export class HubStore {
     return this.studio.ticketMaker.get(repo.toLowerCase()) ?? "full";
   }
 
-  /** set a game's ticket-maker mode (studio owner only) */
+  /** set a game's ticket-maker mode (any studio member) */
   async setTicketMaker(login: string, repo: string, mode: unknown): Promise<void> {
-    if (!mayEditAutoFile(login, this.owners())) throw new StudioError(403, `only the studio owner may change the ticket-maker`);
+    this.requireMember(login, "change the ticket-maker");
     const r = this.stackRepos().find((x) => x.toLowerCase() === String(repo).toLowerCase());
     if (!r) throw new StudioError(400, `${repo} is not a studio game`);
     if (!isTicketMakerMode(mode)) throw new StudioError(400, "mode must be full, suggestions or off");
@@ -659,9 +663,9 @@ export class HubStore {
     return { ...STUDIO_SETTINGS_DEFAULTS, ...this.studio.settings };
   }
 
-  /** change studio settings (studio owner only); every key given must be in range. The file is written in full. */
+  /** change studio settings (any studio member); every key given must be in range. The file is written in full. */
   async setSettings(login: string, update: Partial<StudioSettings>): Promise<void> {
-    if (!mayEditAutoFile(login, this.owners())) throw new StudioError(403, `only the studio owner may change the studio settings`);
+    this.requireMember(login, "change the studio settings");
     if (!Object.keys(update).length) throw new StudioError(400, "no settings given");
     // a page loaded before chatSwitchMargin was retired may still send it: ignore it
     const names = Object.keys(update).filter((n) => n !== "chatSwitchMargin") as (keyof StudioSettings)[];
@@ -684,6 +688,7 @@ export class HubStore {
 
   /** set the triagemaster queue; `handles` must be the current roster in a new order */
   async setOrder(login: string, handles: string[]): Promise<void> {
+    this.requireMember(login, "change the triagemaster order");
     const current = this.roster().accounts;
     const norm = (r: string[]) => r.map((x) => x.toLowerCase()).sort().join(" ");
     if (handles.length !== current.length || norm(handles) !== norm(current.map((a) => a.handle)))
@@ -698,6 +703,7 @@ export class HubStore {
 
   /** set the project priority stack; `repos` must be the current stack in a new order */
   async setStack(login: string, repos: string[]): Promise<void> {
+    this.requireMember(login, "change the project stack");
     const current = this.stackRepos();
     const norm = (r: string[]) => r.map((x) => x.toLowerCase()).sort().join(" ");
     if (repos.length !== current.length || norm(repos) !== norm(current))
