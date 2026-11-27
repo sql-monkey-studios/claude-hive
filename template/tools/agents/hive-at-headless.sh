@@ -16,6 +16,7 @@ pull_main() { if command -v timeout >/dev/null 2>&1; then timeout 60 git pull -q
 run_pass() {
   local fp0 start pid why="" tick=0 kl
   fp0=$(hive_pass_fingerprint); start=$(date +%s)
+  echo "$start" > "$HIVE_STATE/.tm-pass-start"   # hive-selftest.sh: the TM pass is under 2h old
   claude -p "$(bash tools/agents/hive-keepalive.sh --print-prompt)" --dangerously-skip-permissions </dev/null >> "$L" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do

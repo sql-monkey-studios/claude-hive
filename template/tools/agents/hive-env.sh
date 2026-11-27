@@ -922,3 +922,53 @@ hive_session_idle() {
   hive_limit_stalled && return 1
   [ "$(hive_worker_target 2>/dev/null || echo 0)" -gt 0 ]
 }
+
+# ---- shared by hive-tm-check.sh and hive-selftest.sh (issue #134): one definition of each duty check ----------------------------
+# hive_file_age <path>: seconds since the file was last written; 999999 when it is missing
+hive_file_age() { local m; m=$(hive_mtime "$1" 2>/dev/null); [ -n "$m" ] && echo $(( $(date +%s) - m )) || echo 999999; }
+# hive_stack_repos: the studio's stacked repos (hive-stack.sh list), one per line
+hive_stack_repos() { bash "$HIVE_DIR/hive-stack.sh" list 2>/dev/null | tr -d '\r'; }
+# hive_automerger_screen <owner/repo>: the screen name hive-watchdog.sh gives that repo's automerger on this account
+hive_automerger_screen() { printf 'hive-automerge-%s-%s' "${1#*/}" "$HIVE_ACCOUNT"; }
+# hive_automerger_up <owner/repo>: 0 its automerger screen is running, 1 it is not, 2 cannot tell (Windows, or no `screen`).
+# HIVE_SCREEN_CMD overrides `screen -ls` (tests).
+hive_automerger_up() {
+  local cmd=${HIVE_SCREEN_CMD:-screen -ls} n l; n=$(hive_automerger_screen "$1")
+  case ${HIVE_OS:-$(uname -s)} in MINGW*|MSYS*|CYGWIN*) return 2;; esac
+  command -v "${cmd%% *}" >/dev/null 2>&1 || return 2
+  while IFS= read -r l; do case $l in *".$n"[[:space:]]*|*".$n") return 0;; esac; done <<EOT
+$($cmd 2>/dev/null </dev/null | tr -d '\r')
+EOT
+  return 1
+}
+# The review gate's wait (rule 12): an open PR this old with no review label is a stall.
+HIVE_REVIEW_LIMIT_SECS=7200
+# hive_late_prs <owner/repo>: the numbers of open PRs there that waited HIVE_REVIEW_LIMIT_SECS or more for a review. Exempt: drafts,
+# review-passed / review-blocked, hold-labelled (hold, on-hold, do-not-merge) and bot-authored PRs (dependabot, [bot] logins).
+# Exit 1 when the PR list could not be read. HIVE_GH overrides gh (tests).
+hive_late_prs() {
+  local prs c n created now; now=$(date +%s)
+  prs=$(${HIVE_GH:-gh} pr list --repo "$1" --state open -L 100 --json number,createdAt,isDraft,labels,author </dev/null 2>/dev/null) || return 1
+  printf '%s\n' "$prs" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+  while IFS='|' read -r n created; do
+    [ -n "$n" ] || continue; c=$(hive_iso_to_epoch "$created")
+    [ -n "$c" ] && [ $((now - c)) -ge "$HIVE_REVIEW_LIMIT_SECS" ] && echo "$n"
+  done <<EOT
+$(printf '%s\n' "$prs" | jq -r '.[] | select((.isDraft | not)
+    and ([.labels[].name] | any(. == "review-passed" or . == "review-blocked" or . == "hold" or . == "on-hold" or . == "do-not-merge") | not)
+    and ((.author.is_bot // false) | not) and ((.author.login // "") | test("\\[bot\\]$|^dependabot") | not)) | "\(.number)|\(.createdAt)"' 2>/dev/null)
+EOT
+  return 0
+}
+# hive_peer_beacon_state <peer>: sets pb_ag (its agents=), pb_reason (why it idles or its beacon is stale, hive_idle_reason; "no
+# ready tickets" needs GitHub), and hive_beacon's b_* (b_age 999999: no beacon on record).
+hive_peer_beacon_state() {
+  local rn; pb_ag=$(hive_peer_agents "$1"); pb_reason=$(hive_idle_reason "$1" "$pb_ag" "?")
+  if [ -z "$pb_reason" ] && [ "$pb_ag" = 0 ] && [ "$TRACKER" = github ] && [ "$PRIVATE" != 1 ]; then
+    rn=$(${HIVE_GH:-gh} issue list --repo "$REPO" --label ready-for-agent --assignee "$1" --state open -L 100 --json number -q length 2>/dev/null)
+    [ "$rn" = 0 ] && pb_reason="no ready tickets"
+  fi
+  hive_beacon "$1"   # (hive_idle_reason ran in a subshell)
+}
+# hive_tm_paused: the headless TM session is deliberately held (hive-at-headless.sh's at-headless.pause)
+hive_tm_paused() { [ -f "${HIVE_PAUSE_FILE:-$HOME/.claude/hive/at-headless.pause}" ]; }

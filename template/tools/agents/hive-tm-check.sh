@@ -13,7 +13,7 @@ QUIET=0; [ "${1:-}" = --quiet ] && QUIET=1
 fails=0
 say() { local lvl=$1; shift; [ "$lvl" = FAIL ] && fails=$((fails+1))
   [ "$QUIET" = 1 ] && [ "$lvl" != FAIL ] && [ "$lvl" != WARN ] && return 0; echo "$lvl $*"; }
-age() { local m; m=$(hive_mtime "$1" 2>/dev/null); [ -n "$m" ] && echo $(( $(date +%s) - m )) || echo 999999; }
+age() { hive_file_age "$1"; }
 case $(uname -s) in MINGW*|MSYS*|CYGWIN*) HIVE_WIN=1;; *) HIVE_WIN=0;; esac
 start_cmd() {  # how to (re)start one supervised watcher on this platform
   if [ "$HIVE_WIN" = 1 ]; then echo "run tools/agents/windows/hive-start.ps1"
@@ -47,7 +47,7 @@ if [ "${HIVE_TM_CHECK_SKIP_PROCS:-0}" != 1 ]; then
   if [ "$SINGLE_ACCOUNT" = 1 ]; then :
   elif [ "$a" -lt 300 ]; then say PASS "private channel listener alive (supervisor ${a}s ago)"
   else say FAIL "private channel listener not supervised (msg-status.json stale): $(start_cmd msg) (rule 17: never stays down)"; fi
-  if LC_ALL=C pgrep -f "HIVE_ACCOUNT=$HIVE_ACCOUNT.*hive-automerge" >/dev/null 2>&1 || [ "$(age "$HIVE_STATE/automerge-status.json")" -lt 86400 ]; then say PASS "automerge supervised"
+  if hive_automerger_up "$REPO" || LC_ALL=C pgrep -f "HIVE_ACCOUNT=$HIVE_ACCOUNT.*hive-automerge" >/dev/null 2>&1 || [ "$(age "$HIVE_STATE/automerge-status.json")" -lt 86400 ]; then say PASS "automerge supervised"
   else say WARN "automerge not seen: green review-passed PRs wait ($(start_cmd automerge))"; fi
 fi
 if [ "$SINGLE_ACCOUNT" = 1 ]; then say INFO "single-account mode: no private channel or peers"
@@ -60,13 +60,7 @@ else say WARN "no peer USAGE beacon under ${BEACON_FRESH_HOURS}h old: peers may 
 if [ "$SINGLE_ACCOUNT" != 1 ]; then
   for p in $(hive_peers); do
     hive_is_reserve "$p" && continue
-    ag=$(hive_peer_agents "$p"); rsn=$(hive_idle_reason "$p" "$ag" "?")
-    if [ -z "$rsn" ] && [ "$ag" = 0 ] && [ "$TRACKER" = github ] && [ "$PRIVATE" != 1 ]; then
-      # the one reason that needs GitHub: no ready ticket assigned to it
-      rn=$(gh issue list --repo "$REPO" --label ready-for-agent --assignee "$p" --state open -L 100 --json number -q length 2>/dev/null)
-      [ "$rn" = 0 ] && rsn="no ready tickets"
-    fi
-    hive_beacon "$p"   # (hive_idle_reason ran in a subshell)
+    hive_peer_beacon_state "$p"; ag=$pb_ag; rsn=$pb_reason
     if [ -n "$rsn" ]; then say INFO "peer $p: $rsn"
     elif [ "$ag" = 0 ] || [ "$b_age" -ge "$BEACON_STALE_SECS" ]; then
       say WARN "peer $p: agents $ag, beacon $(( b_age / 60 )) min old, and no reason on its line: hive-ask.sh $p \"why?\" (rule 27)"
@@ -103,9 +97,9 @@ if prs=$(gh pr list --repo "$REPO" --state open -L 200 --json number,updatedAt,c
   while IFS='|' read -r n created updated labels draft; do
     [ -z "$n" ] && continue; c=$(hive_iso_to_epoch "$created"); up=$(hive_iso_to_epoch "$updated")
     case ",$labels," in
-      *,review-blocked,*) [ -n "$up" ] && [ $((now - up)) -ge 7200 ] && stale="$stale #$n";;
+      *,review-blocked,*) [ -n "$up" ] && [ $((now - up)) -ge $HIVE_REVIEW_LIMIT_SECS ] && stale="$stale #$n";;
       *,review-passed,*) ;;
-      *) [ "$draft" = false ] && [ -n "$c" ] && [ $((now - c)) -ge 7200 ] && unrev="$unrev #$n";;
+      *) [ "$draft" = false ] && [ -n "$c" ] && [ $((now - c)) -ge $HIVE_REVIEW_LIMIT_SECS ] && unrev="$unrev #$n";;
     esac
   done <<EOT
 $(echo "$prs" | jq -r '.[] | "\(.number)|\(.createdAt)|\(.updatedAt)|\([.labels[].name] | join(","))|\(.isDraft)"')
@@ -118,19 +112,13 @@ else say WARN "could not list open PRs"; fi
 # 7b. Studio-wide review gate (rules 7, 12, 28): one triagemaster for every stacked repo, so an open non-draft PR in another
 #     stacked repo with no review label 2h+ after it opened is a stall (its own PRs included: it never waits on itself).
 if hive_is_triagemaster && [ -n "$STUDIO_REPO" ]; then
-  now=$(date +%s); late=""
+  late=""
   while read -r r; do
     [ -z "$r" ] && continue
     [ "$(printf '%s' "$r" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "${REPO:-}" | tr '[:upper:]' '[:lower:]')" ] && continue
-    while IFS='|' read -r n created; do
-      [ -z "$n" ] && continue; c=$(hive_iso_to_epoch "$created")
-      [ -n "$c" ] && [ $((now - c)) -ge 7200 ] && late="$late $r#$n"
-    done <<EOT
-$(gh pr list --repo "$r" --state open -L 100 --json number,createdAt,isDraft,labels </dev/null 2>/dev/null |
-  jq -r '.[] | select((.isDraft | not) and ([.labels[].name] | any(. == "review-passed" or . == "review-blocked") | not)) | "\(.number)|\(.createdAt)"' 2>/dev/null)
-EOT
+    for n in $(hive_late_prs "$r"); do late="$late $r#$n"; done
   done <<EOT
-$(bash "$HIVE_DIR/hive-stack.sh" list 2>/dev/null)
+$(hive_stack_repos)
 EOT
   if [ -n "$late" ]; then say WARN "stacked-repo PR(s) open 2h+ with no review label:$late: review them now with your reviewer subagent (hive-stack.sh review; rules 12, 28)"
   else say PASS "no stacked-repo PR waits 2h+ for review"; fi

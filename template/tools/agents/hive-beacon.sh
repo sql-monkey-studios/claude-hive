@@ -22,6 +22,8 @@ hive_studio_sync   # the hub's studio settings (ticket limits, in/out and the tr
 # Coverage-gap FIRE (issue #122, zero tokens): on the triagemaster, any hive-tm-check FAIL posts a deduped FIRE to hub chat
 # and ntfy (hive-tm-fire.sh). Runs every tick, before the send gate and the SINGLE_ACCOUNT exit; never stops the beacon.
 bash "$HIVE_DIR/hive-tm-fire.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
+# Daily self-test (issue #134): once per ET day at 09:00+, on the triagemaster only: FIRE on any failed check, digest to hub chat.
+bash "$HIVE_DIR/hive-selftest.sh" --daily >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$HIVE_STATE/beacon.log"; }
 snap=$HIVE_STATE/usage-snapshot.json

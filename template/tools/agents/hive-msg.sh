@@ -8,6 +8,7 @@
 #                                   an ANSWER to a hive-ask.sh question that timed out (its [q<id>] in ask-open.txt) too
 #   hive-msg.sh backfill              one pass: append the channel's cached last 12h (ntfy poll) to msg-inbox.log, skipping
 #                                   lines already there; hive_usage_backfill runs it when the inbox is missing or 6h+ stale
+#   hive-msg.sh ping [window]         passive: exit 0 when the channel returns a message in the window (default 12h; hive-selftest.sh); sends nothing
 #   hive-msg.sh claimed <n>           exit 0 when another account CLAIMed <n> in the last 24h and has not RELEASEd it
 #   hive-msg.sh heartbeat             one pass: send HELLO when this account sent nothing for 60 min; wake (MSG FIRE peer-silent)
 #                                   when a peer sent nothing (any type) for 2h+; ASK a peer whose USAGE has no real weekly numbers (7d ? or reset 1970; r5=1970 alone is fine) to
@@ -191,6 +192,11 @@ EOT
       cat "$INBOX" "$INBOX.new" | sort -s -t'|' -k1,1n > "$INBOX.tmp" && mv "$INBOX.tmp" "$INBOX"
     fi
     rm -f "$INBOX.new"
+    exit 0;;
+  ping)   # [window, default 12h] passive: the topic returns at least one message in the window (any account's HELLO/USAGE counts). Sends nothing.
+    load_conf || { echo "hive-msg: no topic configured" >&2; exit 3; }
+    got=$(topic_url_conf "/json?poll=1&since=${1:-12h}" | curl -sf -m 15 -K - 2>/dev/null) || { echo "hive-msg: ping poll failed" >&2; exit 1; }
+    printf '%s\n' "$got" | jq -e 'select(.event=="message")' >/dev/null 2>&1 || { echo "hive-msg: channel returned no message in ${1:-12h}" >&2; exit 1; }
     exit 0;;
   claimed)
     n=${1:?usage: hive-msg.sh claimed <n>}; n=${n#\#}
