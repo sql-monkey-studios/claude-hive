@@ -13,12 +13,15 @@ import { decisionNote, Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
+import { Followups } from "./followups.js";
+import { STUDIO_SETTINGS_SPEC } from "../shared/types.js";
 
 const config = loadConfig();
 const env = loadEnv();
 const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
-const store = new HubStore({ config, db, github: new GitHub(env.githubToken), topics });
+const github = new GitHub(env.githubToken);
+const store = new HubStore({ config, db, github, topics });
 let relay: Relay | null = null;
 const voice = new VoiceHub({
   chat: db.chat,
@@ -98,7 +101,27 @@ store.onOwnerAnswer((a) => {
   const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
-const app = createApp({ config, env, store, voice, controls, transcript: db.chat.transcriptPath });
+const followups = new Followups({
+  db: db.raw,
+  projects: () => config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo })),
+  studioRepo: () => config.studio?.repo ?? null,
+  github,
+  setting: (key) => {
+    const k = key as keyof typeof STUDIO_SETTINGS_SPEC;
+    return k in STUDIO_SETTINGS_SPEC ? String(store.settings()[k]) : null;
+  },
+  relay: relay!,
+  post: (m) => void voice.post(m),
+});
+store.onChannelMessage((id, m) => followups.onChannel(id, m));
+// a project's GitHub refresh runs every minute; check the follow-ups at most every 20 s
+let followedAt = 0;
+store.onRefresh(() => {
+  if (Date.now() - followedAt < 20_000) return;
+  followedAt = Date.now();
+  void followups.check();
+});
+const app = createApp({ config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath });
 
 const web = "dist/web";
 if (existsSync(web)) {

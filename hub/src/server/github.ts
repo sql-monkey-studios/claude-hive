@@ -12,7 +12,8 @@ export interface GhIssue {
   labels: GhLabel[];
   assignees: { login: string }[];
   user: { login: string } | null;
-  pull_request?: unknown;
+  /** set on a pull request; merged_at is null until it merges */
+  pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";
   sub_issues_summary?: { total: number; completed: number; percent_completed: number };
   issue_dependencies_summary?: { blocked_by: number; total_blocked_by?: number };

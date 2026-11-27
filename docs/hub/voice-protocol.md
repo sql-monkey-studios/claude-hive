@@ -91,6 +91,10 @@ The voice can pass a message to the dev sessions.
 - **The answer:** when the hub reads that ANSWER from the addressed handle, the answer joins the chat as a hive message. It is threaded to the reply, and `host` is set to the session's handle.
 - **Storage:** open relays live in the `relays` table. Each one is answered once.
 
+## Follow-ups
+
+A member's `/follow`, `/followups` and `/unfollow` chat lines never reach the voice: `POST /api/chat` hands them to `hub/src/server/followups.ts`, which posts the member's line and a hive reply in the same tab. When a followed PR merges, issue closes or relay q-id gets its ANSWER, the hub posts a hive ping in the requester's tab. Targets the hub cannot see are turned into a relay ASK to the triagemaster (see above). Usage and design: `hub/README.md`.
+
 ## Controls (slice 4: the hub's buttons)
 
 **No action is allowlisted today.** The ticket-maker used to be a button here; it is now a per-game mode in the studio's `hive/ticket-maker.conf` (`full`, `suggestions` or `off`), set from the hub's Ticket-maker panel (`PUT /api/studio/ticket-maker`, studio owner only) and read by every machine from the studio cache. Hosts refuse every control frame. The plumbing below stays for future buttons.

@@ -71,13 +71,18 @@ export class Relay {
   }
 
   send(r: RelayRequest, reply: ChatMessage, asker: string): string {
+    return this.sendQ(r, reply, asker).note;
+  }
+
+  /** like `send`, and also returns the relay's q-id (null when nothing was sent), so a follow-up can wait on its ANSWER */
+  sendQ(r: RelayRequest, reply: ChatMessage, asker: string): { note: string; qid: string | null } {
     const project = this.deps.projects().find((p) => p.id.toLowerCase() === r.project.toLowerCase());
-    if (!project) return `_Couldn't relay: there is no project "${r.project}"._`;
+    if (!project) return { note: `_Couldn't relay: there is no project "${r.project}"._`, qid: null };
     const roster = this.deps.handles();
     const handle = r.to.toLowerCase() === "tm" ? this.deps.triagemaster(project.id) : r.to.replace(/^@/, "");
-    if (!handle) return `_Couldn't relay: ${project.name} has no triagemaster right now._`;
+    if (!handle) return { note: `_Couldn't relay: ${project.name} has no triagemaster right now._`, qid: null };
     const known = [...roster].find((h) => h.toLowerCase() === handle.toLowerCase());
-    if (!known) return `_Couldn't relay: ${handle} is not in the studio roster._`;
+    if (!known) return { note: `_Couldn't relay: ${handle} is not in the studio roster._`, qid: null };
     const clean = scrub(r.text.replace(/\s+/g, " ").trim()).text;
     const body = clean.length > RELAY_MAX ? `${clean.slice(0, RELAY_MAX - 1)}…` : clean;
     const qid = `q${this.now()}${randomBytes(2).readUInt16BE(0)}`;
@@ -93,7 +98,7 @@ export class Relay {
           tab: reply.tab, status: "error", replyTo: reply.id, host: null, redacted: false,
         });
       });
-    return `→ **Sent to ${known}'s session** on ${project.name}: “${body}” Their answer will show up here.`;
+    return { note: `→ **Sent to ${known}'s session** on ${project.name}: “${body}” Their answer will show up here.`, qid };
   }
 
   /** a channel message: an ANSWER carrying an open relay's tag joins the chat */

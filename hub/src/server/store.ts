@@ -691,6 +691,14 @@ export class HubStore {
       d.github = { ...d.github, ok: false, error: e instanceof Error ? e.message : String(e) };
     }
     this.changed(id);
+    for (const fn of this.refreshListeners) fn();
+  }
+
+  private refreshListeners: (() => void)[] = [];
+
+  /** called after every project's GitHub read (follow-ups check their targets then) */
+  onRefresh(fn: () => void): void {
+    this.refreshListeners.push(fn);
   }
 
   private refreshing: Promise<void> | null = null;
