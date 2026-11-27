@@ -87,7 +87,8 @@ grep -q 'hive-watchdog.ps1' "$G/tools/agents/windows/hive-install-task.ps1" && g
   && grep -qi 'SYSTEM' "$G/tools/agents/windows/hive-install-task.ps1" && ok "Windows: task runs the stack watchdog, with keep-awake" || bad "Windows watchdog files incomplete"
 if grep -il 'derelict\|tkneeland' "$G"/tools/agents/windows/hive-watchdog.ps1 "$G"/tools/agents/windows/hive-install-task.ps1 >/dev/null; then bad "hard-coded game or handle in the Windows files"; else ok "no hard-coded game or handle in the Windows files"; fi
 if command -v pwsh >/dev/null 2>&1; then
-  pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$null,[ref]$e); if($e){$e|Out-String|Write-Host; exit 1}' "$G/tools/agents/windows/hive-watchdog.ps1" \
+  # pwsh -Command does not bind trailing args to $args (they are appended to the command text), so pass the path via env
+  PS1_FILE="$G/tools/agents/windows/hive-watchdog.ps1" pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:PS1_FILE,[ref]$null,[ref]$e); if($e){$e|Out-String|Write-Host; exit 1}' \
     && ok "hive-watchdog.ps1 parses" || bad "hive-watchdog.ps1 has parse errors"
 else echo "  skip hive-watchdog.ps1 parse check (no pwsh)"; fi
 # zero tokens, nothing hard-coded
