@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-crisk.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
 # the helpers under test, lifted from hive-env.sh
-eval "$(sed -n '/^hive_branch_issue() {/,/^hive_merge_gated() {.*}$/p; /^hive_review_pass_ok() {/,/^}$/p' "$HERE/template/tools/agents/hive-env.sh")"
+eval "$(sed -n '/^hive_branch_issue() {/,/^hive_merge_gated() {.*}$/p; /^hive_review_pass_ok() {/,/^}$/p; /^hive_review_findings_posted() {/,/^}$/p' "$HERE/template/tools/agents/hive-env.sh")"
 type hive_review_pass_ok >/dev/null 2>&1 && type hive_merge_gated >/dev/null 2>&1 || { echo "conflict-risk: helpers not found in hive-env.sh"; exit 1; }
 # stub gh: GQL_OUT is the GraphQL --jq result ("" = the call fails); ISSUE_<n> the labels of issue n (unset = fails)
 mkdir -p "$X/bin"; cat > "$X/bin/gh" <<'GH'
@@ -16,6 +16,7 @@ case "$1 $2" in
   "api graphql") [ -n "${GQL_OUT:-}" ] || exit 1; echo "$GQL_OUT";;
   "pr view") echo "${PR_AUTHOR:-alice}";;
   "api repos/acme/app/issues/7/events") echo x >> "$EV_LOG"; printf '%s' "${EVENTS_OUT:-}";;   # stands in for the --jq result: label adders, oldest first
+  "api repos/acme/app/issues/7/comments") echo "${COMMENTS_OUT:-}";;   # stands in for the --jq result: ids of marker comments
   "issue view") v="ISSUE_$3"; [ -n "${!v+x}" ] || exit 1; printf '%s\n' "${!v}";;
 esac
 GH
@@ -57,6 +58,11 @@ expect "conflict-risk: pass added by another account counts" "$(prov 'true main'
 expect "conflict-risk: author re-added after another's pass is ignored" "$(prov 'true main' $'bob\nalice\n')" 1
 expect "conflict-risk: no adder found is ignored" "$(prov 'true main' '')" 1
 expect "non-conflict-risk: author's own pass still counts" "$(prov 'false main' $'alice\n')" 0
+# TM-authored conflict-risk PR (#118): own pass counts only with a [HIVE-REVIEW] findings comment
+tm() { ( export GQL_OUT='true main' EVENTS_OUT="$1"$'\n' PR_AUTHOR="$1" HIVE_ACCOUNT=alice COMMENTS_OUT="$2" PRIVATE=0 REQUIRE_REVIEW_PASS=1 EV_LOG="$X/ev"; hive_review_pass_ok acme/app 7 ); echo $?; }
+expect "TM-authored conflict-risk, own pass + findings comment: counts" "$(tm alice 55)" 0
+expect "TM-authored conflict-risk, own pass, no findings comment: refused" "$(tm alice '')" 1
+expect "non-TM author's self-pass refused even with a findings comment" "$(tm carol 55)" 1
 expect "private mode: no events lookup, counts" "$(prov 'true main' $'alice\n' 1)" 0
 : > "$X/ev"; prov 'false main' $'alice\n' >/dev/null; expect "non-conflict-risk makes no events call" "$(wc -l < "$X/ev" | tr -d ' ')" 0
 hive_is_triagemaster() { return 1; }

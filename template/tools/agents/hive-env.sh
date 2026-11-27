@@ -571,6 +571,9 @@ hive_merge_gated() { [ "$PRIVATE" != 1 ] || return 1; hive_is_triagemaster && re
 # PR's own author does not count; only the label's latest adder differing from the author does. 0 = counts, 1 = does not.
 # Only the triagemaster gets past hive_merge_gated on a conflict-risk PR, so any other account (and private mode, which
 # has no labels) returns 0 at once; the one events call is made only for a triagemaster PR that is conflict-risk.
+# Exception (grill R2 Q6, #118): a PR authored by the current triagemaster's own account (author == HIVE_ACCOUNT) may be
+# passed by the TM's own reviewer subagent, provided a PR comment whose first line is HIVE_REVIEW_MARKER carries the findings.
+HIVE_REVIEW_MARKER='[HIVE-REVIEW]'
 hive_review_pass_ok() {
   [ "$PRIVATE" != 1 ] && [ "${REQUIRE_REVIEW_PASS:-1}" = 1 ] || return 0
   hive_is_triagemaster || return 0
@@ -578,7 +581,14 @@ hive_review_pass_ok() {
   local author by
   author=$(gh pr view "$2" -R "$1" --json author -q .author.login 2>/dev/null)
   by=$(gh api "repos/$1/issues/$2/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "review-passed") | .actor.login' 2>/dev/null | tail -1)
-  [ -n "$author" ] && [ -n "$by" ] && [ "$by" != "$author" ]
+  [ -n "$author" ] && [ -n "$by" ] || return 1
+  [ "$by" != "$author" ] || { [ "$author" = "${HIVE_ACCOUNT:-}" ] && hive_review_findings_posted "$1" "$2"; }
+}
+# hive_review_findings_posted <slug> <pr>: 0 when the PR has a comment whose first line is HIVE_REVIEW_MARKER (the audit trail).
+hive_review_findings_posted() {
+  local n
+  n=$(gh api "repos/$1/issues/$2/comments" --paginate --jq '.[] | select(.body | startswith("[HIVE-REVIEW]")) | .id' 2>/dev/null | grep -c .)
+  [ "${n:-0}" -gt 0 ]
 }
 # hive_screen <kind>: this repo's screen session name for a watcher, hive-<kind>-<repo>-<account>. The repo is in the
 # name so one machine can run several games' hives side by side (a bare hive-<kind>-<account> was one game's only).
