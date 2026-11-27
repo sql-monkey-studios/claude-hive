@@ -121,6 +121,9 @@ printf 'HUB_URL=http://127.0.0.1:%s/\nHUB_VOICE_TOKEN=s3cret-voice-token\n' "$(c
 mkdir -p "$T/hive/example__other/tester" "$T/otherag"
 echo "$T/otherag" > "$T/hive/example__other/tester/checkout"
 printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "%s/control.log"\necho "{\\"ticketmaker\\":\\"$2\\"}"\n' "$T/fake" > "$T/otherag/hive-control.sh"
+# the triagemaster's state record (issue #149): this account's own record is sent; one held by someone else is not
+printf '{"v":1,"repo":"example/game1","holder":"tester","tickAt":1800000000,"unassigned":[]}\n' > "$ST/tm-state.json"
+printf '{"v":1,"repo":"example/other","holder":"alice","tickAt":1800000000}\n' > "$T/hive/example__other/tester/tm-state.json"
 env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
 
@@ -182,6 +185,12 @@ check "control never ran" "$(cat "$T/fake/control.log" 2>/dev/null)" ""
 wait_for 'control-result.*c1' "$HL" 50
 check "presence file" "$(cat "$ST/peer-presence.txt" 2>/dev/null | tr '\n' '|')" "alice 1800000000|tester 1800000200|"
 check "presence frame not 'ignored'" "$(grep -c 'ignored message type presence' "$ST/voice.log")" 0
+# 7d the TM state record goes to the hub as a tm-state frame, only when this account holds the role (issue #149)
+wait_for '"type":"tm-state"' "$HL" 50
+check "tm-state sent for the project this account is TM of" "$([ "$(grep -c '"type":"tm-state","repo":"example/game1","state":{"v":1,"repo":"example/game1","holder":"tester"' "$HL")" -ge 1 ] && echo yes)" yes
+check "tm-state not sent for a record someone else holds" "$(grep -c 'example/other.*tm-state\|tm-state.*example/other' "$HL")" 0
+check "voice prompt explains context.tm and orders" "$(grep -c 'context.tms' "$A")" 1
+check "voice prompt: ticket-maker is studio-wide, beacon field not a setting" "$(grep -c 'studio-wide per repo' "$A")" 1
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
 check "sigterm exit" "$(kill -0 $RP 2>/dev/null && echo running || { wait $RP; echo "exit $?"; })" "exit 0"

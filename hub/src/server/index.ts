@@ -14,7 +14,8 @@ import { VoiceHub } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
 import { Followups } from "./followups.js";
-import { STUDIO_SETTINGS_SPEC } from "../shared/types.js";
+import { STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types.js";
+import { TmStore } from "./tmstate.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -24,6 +25,7 @@ const github = new GitHub(env.githubToken);
 // store and voice reference each other; the explicit types break the inference cycle
 const store: HubStore = new HubStore({ config, db, github, topics, live: (handle) => voice.liveAt(handle) });
 let relay: Relay | null = null;
+const tmStore = new TmStore(db.raw);
 const voice: VoiceHub = new VoiceHub({
   chat: db.chat,
   token: env.voiceToken,
@@ -32,6 +34,12 @@ const voice: VoiceHub = new VoiceHub({
   onTopics: (handle, topics) => {
     for (const [repo, topic] of Object.entries(topics))
       if (store.offerTopic(repo, topic, handle)) console.log(`hub: ${repo} channel connected (topic from ${handle}'s machine)`);
+  },
+  // the triagemaster's state record (issue #149): kept only from the account that holds the role for that game
+  onTmState: (handle, msg) => {
+    const p = config.projects.find((x) => x.repo.toLowerCase() === msg.repo.toLowerCase());
+    if (!p || store.triagemaster(p.id)?.toLowerCase() !== handle.toLowerCase()) return;
+    if (tmStore.put(p.id, msg.state)) store.touch(p.id);
   },
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
   tabs: () => ["studio", ...config.projects.map((p) => p.id)],
@@ -54,7 +62,12 @@ const voice: VoiceHub = new VoiceHub({
   context: (tab, replyId) =>
     askContext(
       config,
-      { state: (id) => store.state(id), studioState: () => store.studioState(), projectIds: () => config.projects.map((p) => p.id) },
+      {
+        state: (id) => store.state(id),
+        studioState: () => store.studioState(),
+        projectIds: () => config.projects.map((p) => p.id),
+        tm: (id) => tmStore.context(id, store.state(id)?.accounts ?? [], store.triagemaster(id)),
+      },
       db.chat,
       tab,
       replyId,
@@ -83,6 +96,11 @@ relay = new Relay({
   triagemaster: (id) => store.triagemaster(id),
   handles: () => new Set(store.roster().accounts.map((a) => a.handle)),
   noChannel: (id) => store.noChannel(id),
+  isMember: (login) => isStudioOwner(login, store.members()),
+  trigger: (id) => {
+    const m = db.chat.get(id);
+    return m ? { author: m.author, text: m.text } : null;
+  },
   publish: (id, text) => store.publish(id, text),
   post: (m) => void voice.post(m),
 });

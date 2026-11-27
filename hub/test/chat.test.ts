@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { askContext, ChatLog, STUDIO_STREAM } from "../src/server/chat.js";
-import type { ChatMessage, ProjectState, StudioState } from "../src/shared/types.js";
+import type { ChatMessage, ProjectState, StudioState, TmContext } from "../src/shared/types.js";
 
 let dir: string | null = null;
 afterEach(() => {
@@ -73,5 +73,23 @@ describe("chat: tabs", () => {
     const one = askContext(names, store, chat, "match3", "x");
     expect(one.project?.id).toBe("match3");
     expect(one.projects).toBeUndefined();
+  });
+
+  it("gives a game's tab its triagemaster report and the studio tab one per game that has reported", () => {
+    const chat = new ChatLog(new Database(":memory:"));
+    const tm = (holder: string) => ({ holder }) as unknown as TmContext;
+    const store = {
+      state: (id: string) => ({ id, name: id, stream: [] }) as unknown as ProjectState,
+      studioState: () => ({}) as StudioState,
+      projectIds: () => ["derelict", "match3"],
+      tm: (id: string) => (id === "derelict" ? tm("tom") : null),
+    };
+    const names = { hiveName: "the hive", studioName: "S" };
+    expect(askContext(names, store, chat, "derelict", "x").tm).toMatchObject({ holder: "tom" });
+    expect(askContext(names, store, chat, "match3", "x").tm).toBeNull();
+    expect(askContext(names, store, chat, "derelict", "x").tms).toBeUndefined();
+    const studio = askContext(names, store, chat, "studio", "x");
+    expect(Object.keys(studio.tms!)).toEqual(["derelict"]);
+    expect(studio.tm).toBeUndefined();
   });
 });

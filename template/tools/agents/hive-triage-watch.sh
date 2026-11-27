@@ -28,18 +28,7 @@
 # TRACKER=local: UNTRIAGED <ids> = in-scope needs-triage tickets, MYTICKET <id> = in-scope ready-for-agent ticket while no
 # work package is active. GitHub is not polled at all (no FEATURES?/DEV_IDLE/PEER_QUEUE_LOW lines).
 
-# Tickets the open PRs are working on, space-separated: Closes|Fixes|Resolves|Refs #N in a title or body (one PR may close
-# several tickets), or a head branch named for the ticket. $1 = gh pr list --json number,body,title,headRefName
-hive_pr_tickets() {
-  echo "$1" | jq -r '[.[] | ((((.title // "") + "\n" + (.body // "")) | scan("(?i)(?<![a-z])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)[:\\s]+#([0-9]+)") | .[0]),
-    ((.headRefName // "") | scan("issue-([0-9]+)-|(?:^|/)([0-9]+)-") | map(select(. != null))[0]))] | unique | join(" ")' 2>/dev/null
-}
-# hive_ticket_in_progress <n> <hive_pr_tickets output>: an open PR is on it, or a local or remote branch for it exists
-# (feat/issue-N-slug from workers, <type>/N-slug from the owner's main terminal). The MYTICKET filter and IDLE_SLOTS count use it.
-hive_ticket_in_progress() {
-  case " $2 " in *" $1 "*) return 0;; esac
-  git -C "$ROOT" branch -a --list "*issue-$1-*" "*/$1-*" | grep -q .
-}
+# hive_pr_tickets and hive_ticket_in_progress live in hive-env.sh (shared with hive-tm-state.sh).
 # hive_dev_throttled (an account at its 5h or weekly stop) lives in hive-env.sh, shared with hive_viable (succession).
 # hive_dev_waiting <handle> <issues> <pr_tickets> <cr_busy>: 0 when work waits on the handle (hive.md rule 21): a ready-for-agent
 # ticket with no open PR, or a review-blocked PR of theirs with no commit pushed since the block. In the handle's quiet hours only p1.

@@ -13,6 +13,29 @@ export const RELAY_MAX = 180;
 export const HUB_SENDER = "hub";
 
 const DIRECTIVE = /^[ \t]*@relay[ \t]+(\S+)[ \t]+(\S+)[ \t]+(.+?)[ \t]*$/gm;
+/** an order for the triagemaster (hub chat "assign X", "merge Y", "release Z"): the relay text starts with ORDER and a verb */
+const ORDER = /^ORDER\b/i;
+/** the only shape an order may have: `ORDER <verb> #<n>` plus `@<handle>` for assign. Anything else is not an order. */
+const ORDER_STRICT = /^ORDER (assign|merge|release) #(\d{1,9})(?: @?([A-Za-z0-9-]{1,39}))?$/;
+const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The strict order in a relay text, or why it is refused. Nothing is taken on the voice's word: the member's own chat message
+ * (the one this reply answers) must contain the verb, the number and, for assign, the handle, so a ticket title or an ASK in the
+ * context the voice read cannot talk it into merging anything.
+ */
+export function checkOrder(text: string, trigger: { author: string; text: string } | null, asker: string): { ok: true; body: string } | { ok: false; why: string } {
+  const m = ORDER_STRICT.exec(text.trim());
+  if (!m) return { ok: false, why: "an order is exactly `ORDER <assign|merge|release> #<number>`, plus `@<account>` for assign" };
+  const [, verb, n, handle] = m;
+  if ((verb === "assign") !== !!handle) return { ok: false, why: verb === "assign" ? "assign needs an account" : `${verb} takes no account` };
+  if (!trigger || trigger.author.toLowerCase() !== asker.toLowerCase()) return { ok: false, why: "I can't find the member's message that asked for it" };
+  const said = trigger.text;
+  const has = (re: string) => new RegExp(re, "i").test(said);
+  if (!has(`(?<![A-Za-z])${verb}(?![A-Za-z])`) || !has(`(?<![0-9])#?${n}(?![0-9])`) || (handle && !has(`(?<![A-Za-z0-9-])@?${esc(handle)}(?![A-Za-z0-9-])`)))
+    return { ok: false, why: `your message doesn't say "${verb}" with ${handle ? `#${n} and ${handle}` : `#${n}`}; say it that way and I'll pass it on` };
+  return { ok: true, body: `ORDER ${verb} #${n}${handle ? ` @${handle}` : ""}` };
+}
 const ANSWER_TAG = /^\[(q[0-9a-z]+)\]\s*/;
 
 export interface RelayDeps {
@@ -25,6 +48,10 @@ export interface RelayDeps {
   handles: () => Set<string>;
   /** why a project's channel can't take a message now (no topic yet), or null; checked before anything is sent */
   noChannel?: (project: string) => string | null;
+  /** is this chat author a studio member (the isStudioOwner seam)? Orders to the triagemaster need it; unset = nobody may order */
+  isMember?: (login: string) => boolean;
+  /** the chat message that triggered a reply (its id is the reply's replyTo): an order is relayed only when that message literally asks for it */
+  trigger?: (id: string) => { author: string; text: string } | null;
   /** post on a project's channel; rejects when the project has no channel or ntfy refuses */
   publish: (project: string, text: string) => Promise<void>;
   /** add a chat message and tell the browsers */
@@ -87,6 +114,15 @@ export class Relay {
     if (!handle) return { note: `_Couldn't relay: ${project.name} has no triagemaster right now._`, qid: null };
     const known = [...roster].find((h) => h.toLowerCase() === handle.toLowerCase());
     if (!known) return { note: `_Couldn't relay: ${handle} is not in the studio roster._`, qid: null };
+    const order = ORDER.exec(r.text.trim());
+    if (order) {
+      // an order is an instruction, not a question: only a studio member may give one, only the triagemaster takes it, and the verb is one it knows
+      if (!this.deps.isMember?.(asker)) return { note: `_Couldn't relay the order: ${asker} is not a studio member._`, qid: null };
+      if (r.to.toLowerCase() !== "tm") return { note: "_Couldn't relay the order: orders go to the triagemaster (`tm`)._", qid: null };
+      const ok = checkOrder(r.text, reply.replyTo ? (this.deps.trigger?.(reply.replyTo) ?? null) : null, asker);
+      if (!ok.ok) return { note: `_Couldn't relay the order: ${ok.why}._`, qid: null };
+      r = { ...r, text: ok.body };
+    }
     const clean = scrub(r.text.replace(/\s+/g, " ").trim()).text;
     const body = clean.length > RELAY_MAX ? `${clean.slice(0, RELAY_MAX - 1)}…` : clean;
     const qid = `q${this.now()}${randomBytes(2).readUInt16BE(0)}`;
@@ -102,7 +138,9 @@ export class Relay {
           tab: reply.tab, status: "error", replyTo: reply.id, host: null, redacted: false,
         });
       });
-    return { note: `→ **Sent to ${known}'s session** on ${project.name}: “${body}” Their answer will show up here.`, qid };
+    const what = order ? "**Order sent to" : "**Sent to";
+    const tail = order ? " The triagemaster will report the result here (it never merges a PR that failed the review gate)." : " Their answer will show up here.";
+    return { note: `→ ${what} ${known}'s session** on ${project.name}: “${body}”${tail}`, qid };
   }
 
   /** a channel message: an ANSWER carrying an open relay's tag joins the chat */

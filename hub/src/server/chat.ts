@@ -2,7 +2,7 @@
 // ask, and the transcript: every finished message appended to one text file next to the database, for recovery and audit.
 import { appendFileSync, existsSync } from "node:fs";
 import type Database from "better-sqlite3";
-import type { AskContext, ChatMessage, ProjectState, StudioState } from "../shared/types.js";
+import type { AskContext, ChatMessage, ProjectState, StudioState, TmContext } from "../shared/types.js";
 
 interface Row {
   id: string;
@@ -148,7 +148,7 @@ export const STUDIO_STREAM = 20;
  */
 export function askContext(
   names: { hiveName: string; studioName: string },
-  store: { state(id: string): ProjectState | null; studioState(): StudioState; projectIds?(): string[] },
+  store: { state(id: string): ProjectState | null; studioState(): StudioState; projectIds?(): string[]; tm?(id: string): TmContext | null },
   chat: ChatLog,
   tab: string,
   replyId: string,
@@ -160,6 +160,10 @@ export function askContext(
         .filter((p): p is ProjectState => !!p)
         .map((p) => ({ ...p, stream: p.stream.slice(-STUDIO_STREAM) }))
     : undefined;
+  // the triagemaster's last report (issue #149): a game's tab gets its own, the studio tab one per game that has reported
+  const tms: Record<string, TmContext> = {};
+  if (studio) for (const id of store.projectIds?.() ?? []) { const t = store.tm?.(id); if (t) tms[id] = t; }
+  const tm = studio ? undefined : (store.tm?.(tab) ?? null);
   return {
     hiveName: names.hiveName,
     studioName: names.studioName,
@@ -167,6 +171,7 @@ export function askContext(
     project: studio ? null : store.state(tab),
     ...(projects ? { projects } : {}),
     studio: store.studioState(),
+    ...(studio ? { tms } : { tm }),
     history: chat
       .recentIn(tab, HISTORY + 1)
       .filter((m) => m.id !== replyId)
