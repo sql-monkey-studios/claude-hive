@@ -66,6 +66,13 @@ function Get-PassFingerprint([string]$root, [string]$agents) {
   }
   return ($h -join ":")
 }
+# git pull -q --ff-only in the repo root: errors tolerated, a hung pull is killed after 60 s
+function Update-Repo([string]$root) {
+  try {
+    $g = Start-Process -FilePath git -ArgumentList @("pull", "-q", "--ff-only") -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    if (-not $g.WaitForExit(60000)) { & taskkill.exe /PID $g.Id /T /F | Out-Null }
+  } catch { }
+}
 function Find-Claude {
   $c = Get-Command claude.exe -ErrorAction SilentlyContinue
   if ($c) { return $c.Source }
@@ -119,12 +126,17 @@ while ($true) {
     Set-Content -Path (Join-Path $stateDir "keepalive-claude.pid") -Value $p.Id
     # Pass cap (issue #124): end the session after MaxPassSec, or when hive.md / the session prompt changed (checked every
     # CheckSec; a zero-token file hash, no model turn), so a long pass never keeps running on stale rules. The next session
-    # then starts as usual. Other supervisors pull the repo; this only re-hashes the two files.
+    # then starts as usual. Before each re-hash the repo is pulled (git pull -q --ff-only, errors tolerated, 60 s bound),
+    # as hive-at-headless.sh does, so a change merged to main is seen.
+    Update-Repo $repoRoot
     $fp0 = Get-PassFingerprint $repoRoot $here
     $why = ""
     while (-not $p.WaitForExit($CheckSec * 1000)) {
       if (((Get-Date) - $started).TotalSeconds -ge $MaxPassSec) { $why = "pass reached the ${MaxPassSec}s cap" }
-      elseif ((Get-PassFingerprint $repoRoot $here) -ne $fp0) { $why = "hive.md or the session prompt changed on main" }
+      else {
+        Update-Repo $repoRoot
+        if ((Get-PassFingerprint $repoRoot $here) -ne $fp0) { $why = "hive.md or the session prompt changed on main" }
+      }
       if ($why) {
         Write-Log "ending pass: $why; starting a fresh one"
         & taskkill.exe /PID $p.Id /T /F | Out-Null
@@ -134,7 +146,8 @@ while ($true) {
     }
     $ran = [int]((Get-Date) - $started).TotalSeconds
     Write-Log "session ended after ${ran}s (exit $($p.ExitCode))"
-    $wait = if ($ran -lt $ShortRunSec) { $BackoffSec } else { $PauseSec }
+    # a pass we ended on purpose (cap, changed rules) is not a crash or limit loop: no short-run backoff
+    $wait = if ($ran -lt $ShortRunSec -and -not $why) { $BackoffSec } else { $PauseSec }
   } catch {
     Write-Log "error: $($_.Exception.Message)"
     $wait = $BackoffSec

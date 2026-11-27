@@ -13,7 +13,7 @@ echo "rules v1" > "$ROOT_FIX/docs/agents/hive.md"
 # stub claude: records its child's pid, then sleeps for $T/claude.secs (a child process, so the tree kill is exercised)
 cat > "$T/home/.local/bin/claude" <<EOF
 #!/bin/bash
-sleep \$(cat "$T/claude.secs") &
+bash -c "trap '' TERM; sleep \\\$(cat '$T/claude.secs')" &   # ignores TERM: only the KILL on the same list ends it
 echo \$! > "$T/claude.child"
 wait
 EOF

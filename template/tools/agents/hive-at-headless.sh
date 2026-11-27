@@ -11,8 +11,10 @@ L=$HOME/.claude/hive/at-headless.log; mkdir -p "${L%/*}"
 # the session prompt changes after a pull, so a long pass never keeps running on stale rules. Every PASS_CHECK_SECONDS
 # (default 60) this wrapper pulls and re-checks (a shell check, no model turn); on a hit it logs one line saying why and
 # ends the claude process tree, and the loop below starts a fresh pass. HIVE_HEADLESS_ONCE=1 runs one pass (tests).
+# pull_main: git pull bounded to 60 s (when `timeout` exists) so a hung pull cannot delay the cap
+pull_main() { if command -v timeout >/dev/null 2>&1; then timeout 60 git pull -q --ff-only 2>/dev/null; else git pull -q --ff-only 2>/dev/null; fi; return 0; }
 run_pass() {
-  local fp0 start pid why="" tick=0
+  local fp0 start pid why="" tick=0 kl
   fp0=$(hive_pass_fingerprint); start=$(date +%s)
   claude -p "$(bash tools/agents/hive-keepalive.sh --print-prompt)" --dangerously-skip-permissions </dev/null >> "$L" 2>&1 &
   pid=$!
@@ -22,12 +24,15 @@ run_pass() {
     tick=0
     if [ $(( $(date +%s) - start )) -ge "$PASS_MAX_SECONDS" ]; then why="pass reached the ${PASS_MAX_SECONDS}s cap"
     else
-      git pull -q --ff-only 2>/dev/null
+      pull_main
       [ "$(hive_pass_fingerprint)" != "$fp0" ] && why="hive.md or the session prompt changed on main"
     fi
     if [ -n "$why" ]; then
       echo "$(date '+%m-%d %I:%M %p') ending pass: $why; starting a fresh one" >> "$L"
-      hive_kill_tree "$pid"; sleep 2; hive_kill_tree "$pid" KILL
+      # collect the descendants once: TERM then KILL the same list, so a child that ignores TERM (or was reparented when its
+      # parent died) is still killed
+      hive_tree_pids "$pid"; kl=$_kt_list
+      kill -TERM $kl 2>/dev/null; sleep 2; kill -KILL $kl 2>/dev/null
       break
     fi
   done
@@ -35,7 +40,7 @@ run_pass() {
 }
 while true; do
   [ -f "$HOME/.claude/hive/at-headless.pause" ] && { sleep 60; continue; }
-  git pull -q --ff-only 2>/dev/null
+  pull_main
   echo "$(date '+%m-%d %I:%M %p') start" >> "$L"
   run_pass; rc=$?
   echo "$(date '+%m-%d %I:%M %p') exit $rc" >> "$L"
