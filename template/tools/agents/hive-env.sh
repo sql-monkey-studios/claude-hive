@@ -247,7 +247,7 @@ hive_studio_sync() {
 }
 # hive_studio_settings: the studio-wide settings from the hub (hive/settings.conf: "key=value" lines, "#" comments) replace
 # the conf values: reset_spend_hours (0-72) -> RESET_GRACE_HOURS, offline_hours (1-48) ->
-# BEACON_FRESH_HOURS, ready_ticket_min (0-50) -> PEER_QUEUE_MIN. Other keys (chat_switch_margin is the hub's own), and values
+# BEACON_FRESH_HOURS, ready_ticket_min (0-50) -> PEER_QUEUE_MIN. Other keys, and values
 # that are not whole numbers in range, are ignored. Runs at load, so no forks.
 hive_studio_settings() {
   local l k v f=$HIVE_STUDIO_CACHE/settings.conf

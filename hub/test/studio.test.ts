@@ -215,26 +215,41 @@ describe("studio hive state", () => {
 
   it("parses studio settings, keeping only known keys in range", () => {
     expect(parseSettings("# reset_spend_hours=1\nreset_spend_hours = 12 # note\noffline_hours=0\nready_ticket_min=x\nchat_switch_margin=50\nbogus=3\n")).toEqual({
-      resetSpendHours: 12,
-      chatSwitchMargin: 50,
+      resetSpendHours: 12, // a chat_switch_margin line left in an old file is ignored
     });
   });
 
   it("lets only the owner change studio settings, writing every key", async () => {
     const { store, files, commits } = await makeStore({ "hive/settings.conf": "offline_hours=8\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
-    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5, chatSwitchMargin: 10 });
+    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5 });
     await expect(store.setSettings("sam", { resetSpendHours: 12 })).rejects.toMatchObject({ status: 403 });
     await expect(store.setSettings("tkneeland", { resetSpendHours: 99 })).rejects.toMatchObject({ status: 400 });
+    await expect(store.setSettings("tkneeland", { bogus: 5 } as never)).rejects.toMatchObject({ status: 400 });
     await expect(store.setSettings("tkneeland", {})).rejects.toMatchObject({ status: 400 });
     await store.setSettings("tkneeland", { resetSpendHours: 12 });
     expect(files["hive/settings.conf"]).toContain("reset_spend_hours=12\n");
     expect(files["hive/settings.conf"]).toContain("offline_hours=8\n");
-    expect(files["hive/settings.conf"]).toContain("chat_switch_margin=10\n");
+    expect(files["hive/settings.conf"]).not.toContain("chat_switch_margin");
     expect(commits.at(-1)).toBe("hub: tkneeland set studio settings reset_spend_hours=12");
     expect(store.settings().resetSpendHours).toBe(12);
     const n = commits.length;
     await store.setSettings("tkneeland", { resetSpendHours: 12 });
     expect(commits).toHaveLength(n);
+  });
+
+  it("drops a stale chat_switch_margin line and its header comment on save; a retired key from an old page is ignored", async () => {
+    const old = "# Studio-wide hive settings.\n# chat_switch_margin: hub chat moves only when this many points lower.\noffline_hours=8\nchat_switch_margin=10\n";
+    const { store, files } = await makeStore({ "hive/settings.conf": old }, [acct("tkneeland", 1)]);
+    await store.setSettings("tkneeland", { resetSpendHours: 12 });
+    expect(files["hive/settings.conf"]).not.toContain("chat_switch_margin");
+    expect(files["hive/settings.conf"]).toContain("offline_hours=8\n");
+    expect(files["hive/settings.conf"]).toContain("reset_spend_hours=12\n");
+    const retired = { chatSwitchMargin: 5 } as never;
+    await store.setSettings("tkneeland", retired); // alone: nothing to do, no error
+    await store.setSettings("tkneeland", { ...(retired as object), resetSpendHours: 6 } as never);
+    expect(store.settings().resetSpendHours).toBe(6);
+    expect(Object.keys(store.settings())).not.toContain("chatSwitchMargin");
+    await expect(store.setSettings("tkneeland", { constructor: 1 } as never)).rejects.toMatchObject({ status: 400, message: "unknown setting constructor" });
   });
 
   it("parses ticket-maker modes per game, ignoring bad lines", () => {

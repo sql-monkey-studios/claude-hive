@@ -165,7 +165,7 @@ describe("voice: picking the host", () => {
   it("fails over to the lowest weekly %, handle breaking ties", async () => {
     weekly = new Map([["Zed", 25], ["amy", 50], ["bo", 20], ["cy", 20]].map(([h, w]) => [String(h).toLowerCase(), Number(w)]));
     await start();
-    const zed = await host("Zed"); // first in, within the hysteresis of the best: active until it drops
+    const zed = await host("Zed"); // first in: keeps the tab until it drops
     expect(await zed.next("role")).toEqual({ type: "role", active: true });
     const amy = await host("amy");
     const cy = await host("cy");
@@ -186,6 +186,17 @@ describe("voice: picking the host", () => {
     expect(events.filter((e) => e.type === "voice").at(-1)!.data).toEqual({ state: "asleep", host: null, standby: [], queued: 0, speakers: {} });
   });
 
+  it("an answering speaker with unknown weekly % keeps the tab when another host's % is known", async () => {
+    weekly = new Map([["bo", 5]]);
+    await start();
+    const amy = await host("amy");
+    expect(await amy.next("role")).toEqual({ type: "role", active: true });
+    const bo = await host("bo");
+    expect(await bo.next("role")).toEqual({ type: "role", active: false });
+    voice.rerank();
+    expect(voice.status()).toMatchObject({ host: "amy", standby: ["bo"] });
+  });
+
   it("drops a host that stops answering pings and fails over", async () => {
     await start({ pingMs: 40 });
     const deaf = await host("deaf", { autoPong: false });
@@ -198,7 +209,7 @@ describe("voice: picking the host", () => {
     expect(voice.status().host).toBe("ok");
   });
 
-  it("re-ranks with a 10-point hysteresis, and never mid-answer", async () => {
+  it("never moves a speaker that can still answer, however the weekly % shifts", async () => {
     weekly = new Map([["amy", 50], ["bo", 45]]);
     await start();
     const amy = await host("amy");
@@ -208,20 +219,19 @@ describe("voice: picking the host", () => {
     await waitFor(() => voice.status().standby.length === 1, "standby");
 
     voice.rerank();
-    expect(voice.status().host).toBe("amy"); // only 5 points worse
+    expect(voice.status().host).toBe("amy"); // no triagemaster: the first host to speak keeps the tab
 
     const { reply: r } = voice.submit("sam", "status?", "studio");
     await amy.next("ask");
     weekly.set("bo", 40);
     voice.rerank();
-    expect(voice.status().host).toBe("amy"); // 10 worse, but streaming
+    expect(voice.status().host).toBe("amy"); // bo is far better, but amy is streaming
 
     amy.send({ type: "done", id: r.id, text: "all good" });
     await waitFor(() => reply(r.id).status === "done", "done");
     voice.rerank();
-    expect(await amy.next("role")).toEqual({ type: "role", active: false });
-    expect(await bo.next("role")).toEqual({ type: "role", active: true });
-    expect(voice.status()).toMatchObject({ host: "bo", standby: ["amy"] });
+    expect(voice.status()).toMatchObject({ host: "amy", standby: ["bo"] }); // no margin setting: a lower weekly % alone never moves the speaker
+    await amy.none("role");
   });
 
   it("a host out of usage never speaks, even alone: the voice sleeps until a host with usage connects", async () => {
@@ -381,16 +391,6 @@ describe("voice: picking the host", () => {
     pref = ["bo"];
     voice.rerank();
     expect(await bo.next("role")).toEqual({ type: "role", active: true });
-  });
-
-  it("moves off an active host with unknown % when a standby's % is known", async () => {
-    weekly = new Map([["bo", 90]]);
-    await start();
-    const amy = await host("amy");
-    await amy.next("role");
-    const bo = await host("bo");
-    expect(await bo.next("role")).toEqual({ type: "role", active: true }); // on connect, no wait for the re-rank
-    expect(await amy.next("role")).toEqual({ type: "role", active: false });
   });
 
   it("a reconnect from the same handle replaces the old connection", async () => {
