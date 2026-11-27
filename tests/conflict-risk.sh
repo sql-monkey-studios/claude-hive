@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-crisk.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
 # the helpers under test, lifted from hive-env.sh
-eval "$(sed -n '/^hive_branch_issue() {/,/^hive_merge_gated() {.*}$/p; /^hive_review_pass_ok() {/,/^}$/p; /^hive_review_findings_posted() {/,/^}$/p' "$HERE/template/tools/agents/hive-env.sh")"
+eval "$(sed -n '/^hive_branch_issue() {/,/^hive_merge_gated() {.*}$/p; /^hive_review_pass_ok() {/,/^}$/p; /^hive_review_findings_posted() {/,/^}$/p; /^hive_review_findings_missing() {/,/^}$/p; /^hive_mark_review() {/,/^}$/p; /^HIVE_REVIEW_MARKER=/p' "$HERE/template/tools/agents/hive-env.sh")"
 type hive_review_pass_ok >/dev/null 2>&1 && type hive_merge_gated >/dev/null 2>&1 || { echo "conflict-risk: helpers not found in hive-env.sh"; exit 1; }
 # stub gh: GQL_OUT is the GraphQL --jq result ("" = the call fails); ISSUE_<n> the labels of issue n (unset = fails)
 mkdir -p "$X/bin"; cat > "$X/bin/gh" <<'GH'
@@ -16,7 +16,10 @@ case "$1 $2" in
   "api graphql") [ -n "${GQL_OUT:-}" ] || exit 1; echo "$GQL_OUT";;
   "pr view") echo "${PR_AUTHOR:-alice}";;
   "api repos/acme/app/issues/7/events") echo x >> "$EV_LOG"; printf '%s' "${EVENTS_OUT:-}";;   # stands in for the --jq result: label adders, oldest first
-  "api repos/acme/app/issues/7/comments") echo "${COMMENTS_OUT:-}";;   # stands in for the --jq result: ids of marker comments
+  "api repos/acme/app/issues/7/comments")   # COMMENTS_JSON: raw comments run through the caller's --arg m / --jq; else COMMENTS_OUT stands in for the result
+    if [ -n "${COMMENTS_JSON:-}" ]; then m=; q=; while [ $# -gt 0 ]; do case $1 in --arg) m=$3; shift 2;; --jq) q=$2;; esac; shift; done; printf '%s' "$COMMENTS_JSON" | jq -r --arg m "$m" "$q"; else echo "${COMMENTS_OUT:-}"; fi;;
+  "pr comment") shift 2; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" > "$X_COMMENT"; shift; done; echo comment >> "$X_CALLS";;
+  "pr edit") echo "edit $*" >> "$X_CALLS";;
   "issue view") v="ISSUE_$3"; [ -n "${!v+x}" ] || exit 1; printf '%s\n' "${!v}";;
 esac
 GH
@@ -58,6 +61,24 @@ expect "conflict-risk: pass added by another account counts" "$(prov 'true main'
 expect "conflict-risk: author re-added after another's pass is ignored" "$(prov 'true main' $'bob\nalice\n')" 1
 expect "conflict-risk: no adder found is ignored" "$(prov 'true main' '')" 1
 expect "non-conflict-risk: author's own pass still counts" "$(prov 'false main' $'alice\n')" 0
+# findings comment: first line must equal the marker exactly
+cj() { ( export GQL_OUT='true main' EVENTS_OUT=$'alice\n' PR_AUTHOR=alice HIVE_ACCOUNT=alice COMMENTS_JSON="$1" PRIVATE=0 REQUIRE_REVIEW_PASS=1 EV_LOG="$X/ev"; hive_review_pass_ok acme/app 7 ); echo $?; }
+expect "marker comment (exact first line) counts" "$(cj '[{"id":1,"body":"[HIVE-REVIEW]\nfindings"}]')" 0
+expect "[HIVE-REVIEW]foo is not the marker" "$(cj '[{"id":1,"body":"[HIVE-REVIEW]foo\nx"}]')" 1
+expect "marker on a later line is not the marker" "$(cj '[{"id":1,"body":"hi\n[HIVE-REVIEW]"}]')" 1
+# hive_mark_review passed: posts the findings, or refuses without them on the TM's own conflict-risk PR
+export X_COMMENT="$X/comment" X_CALLS="$X/calls"
+hive_guard() { return 0; }; hive_grill_pr() { return 1; }
+mk() { : > "$X/calls"; : > "$X/comment"; ( export GQL_OUT="${GQL:-true main}" PR_AUTHOR=alice HIVE_ACCOUNT=alice COMMENTS_OUT="${CO:-}" PRIVATE=0; hive_mark_review acme/app 7 passed "$@" 2>/dev/null ); echo $?; }
+printf 'all good\n' > "$X/f1"; printf '[HIVE-REVIEW]\nall good\n' > "$X/f2"
+expect "mark passed with file: ok" "$(mk "$X/f1")" 0
+expect "  comment first line is the marker" "$(head -1 "$X/comment")" "[HIVE-REVIEW]"; expect "  body kept" "$(sed -n 2p "$X/comment")" "all good"
+expect "  comment posted before label" "$(tr '\n' ' ' < "$X/calls" | cut -c1-12 | sed 's/ *$//')" "comment edit"
+mk "$X/f2" >/dev/null; expect "  marker not doubled" "$(grep -c HIVE-REVIEW "$X/comment")" 1
+expect "mark passed, no file, no comment, TM's conflict-risk PR: refused" "$(mk)" 1
+expect "  no label added on refusal" "$(grep -c edit "$X/calls")" 0
+expect "mark passed, no file, comment exists: ok" "$(CO=55 mk)" 0
+expect "mark passed, no file, not conflict-risk: ok" "$(GQL='false main' mk)" 0
 # TM-authored conflict-risk PR (#118): own pass counts only with a [HIVE-REVIEW] findings comment
 tm() { ( export GQL_OUT='true main' EVENTS_OUT="$1"$'\n' PR_AUTHOR="$1" HIVE_ACCOUNT=alice COMMENTS_OUT="$2" PRIVATE=0 REQUIRE_REVIEW_PASS=1 EV_LOG="$X/ev"; hive_review_pass_ok acme/app 7 ); echo $?; }
 expect "TM-authored conflict-risk, own pass + findings comment: counts" "$(tm alice 55)" 0
