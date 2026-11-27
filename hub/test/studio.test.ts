@@ -5,7 +5,7 @@ import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
 import { parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
 import { HubStore } from "../src/server/store.js";
-import { isStudioOwner, mayEditAutoFile, mayEditLimits } from "../src/shared/types.js";
+import { isStudioOwner } from "../src/shared/types.js";
 
 describe("studio file parsers", () => {
   it("reads the stack top first, skipping comments, junk and duplicates", () => {
@@ -295,10 +295,6 @@ describe("studio hive state", () => {
     const members = ["Sam", "austin"];
     expect(isStudioOwner("SAM", members)).toBe(true);
     expect(isStudioOwner("outsider", members)).toBe(false);
-    expect(mayEditAutoFile("austin", members)).toBe(true);
-    expect(mayEditAutoFile("outsider", members)).toBe(false);
-    expect(mayEditLimits("austin", { handle: "sam", reserve: false }, members)).toBe(true);
-    expect(mayEditLimits("outsider", { handle: "outsider", reserve: false }, members)).toBe(false);
 
     const { store, commits } = await makeStore({ "hive/projects.conf": "o/derelict\no/pickfight\n" }, [acct("tk", 1), acct("sam", 2), acct("austin", 3)]);
     expect(store.studioState().members).toEqual(expect.arrayContaining(["tk", "sam", "austin"]));

@@ -40,6 +40,7 @@ export interface HubEnv {
 
 export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
   const c = JSON.parse(readFileSync(path, "utf8")) as HubConfig;
+  if ("owners" in c) console.warn(`${path}: "owners" is ignored; every roster member may change studio controls (#130)`);
   if (!c.hiveName || !Array.isArray(c.projects) || c.projects.length === 0) throw new Error(`${path}: needs hiveName and projects`);
   const ids = new Set<string>();
   for (const p of c.projects) {

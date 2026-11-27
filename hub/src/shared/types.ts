@@ -171,12 +171,6 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
   readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
 };
 
-/** who may set an account's ticket limits: any studio member, on any account (see isStudioOwner) */
-export const mayEditLimits = (login: string, _account: { handle: string; reserve: boolean }, members: Iterable<string>): boolean => isStudioOwner(login, members);
-
-/** who may set any account's auto-file: any studio member (see isStudioOwner) */
-export const mayEditAutoFile = (login: string, members: Iterable<string>): boolean => isStudioOwner(login, members);
-
 /** the studio hive's shared config, from the studio repo */
 export interface StudioState {
   /** owner/name of the studio repo, null when the hub config names none */

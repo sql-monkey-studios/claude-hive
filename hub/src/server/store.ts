@@ -6,7 +6,7 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
+import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
 import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
@@ -600,10 +600,6 @@ export class HubStore {
     this.changedAll();
   }
 
-  /**
-   * set an account's ticket limits (null = the game's account conf). 5h/weekly: any studio member, on any account.
-   * autoFile (left out = keep): likewise.
-   */
   /** the limits in force for an account: its own line, then the "*" line, then STUDIO_DEFAULT_LIMITS, key by key */
   limitsOf(handle: string): AccountLimits {
     const own = this.studio.limits.get(handle.toLowerCase()) ?? NO_LIMITS;
@@ -616,6 +612,10 @@ export class HubStore {
     };
   }
 
+  /**
+   * set an account's ticket limits (null = the game's account conf). 5h/weekly: any studio member, on any account.
+   * autoFile (left out = keep): likewise.
+   */
   async setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void> {
     const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
     if (!a) throw new StudioError(400, `${handle} is not in the roster`);
@@ -628,8 +628,7 @@ export class HubStore {
       maxWorkers: update.maxWorkers === undefined ? current.maxWorkers : (update.maxWorkers ?? all.maxWorkers),
     };
     const autoChanged = limits.autoFile !== current.autoFile;
-    if (autoChanged && !mayEditAutoFile(login, this.members())) throw new StudioError(403, `${login} may not set ${a.handle}'s auto-file`);
-    if (!mayEditLimits(login, a, this.members())) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
+    this.requireMember(login, `set ${a.handle}'s ticket limits`);
     const v = (n: number | null) => (n === null ? "default" : String(n));
     const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)} max_workers=${v(limits.maxWorkers ?? null)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
     // the "*" line goes in first if the file has none, so machines and the hub agree on the default
