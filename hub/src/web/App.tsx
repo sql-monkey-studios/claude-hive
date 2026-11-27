@@ -477,6 +477,7 @@ function DecisionCard({ project, projectName, item }: { project: string; project
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const canOverride = !!item.answered && !item.answered.final;
   const send = async () => {
     setBusy(true);
     setError(null);
@@ -496,11 +497,15 @@ function DecisionCard({ project, projectName, item }: { project: string; project
       <div className="dec-q">
         <b>{item.label}</b> <Markdown text={item.text} />
       </div>
-      {item.answered ? (
+      {item.answered && (
         <p className="small dec-done">
-          ✓ {item.answered.by} answered: <i>{item.answered.answer}</i>. <span className="muted">The triagemaster applies it and files it under Decided.</span>
+          ✓ {item.answered.by} answered: <i>{item.answered.answer}</i>.{" "}
+          <span className="muted">
+            {canOverride ? "Any member can override it for 24 hours after the first answer. " : "Final. "}The triagemaster applies it and files it under Decided.
+          </span>
         </p>
-      ) : (
+      )}
+      {(!item.answered || canOverride) && (
         <form
           className="dec-form"
           onSubmit={(e) => {
@@ -510,7 +515,7 @@ function DecisionCard({ project, projectName, item }: { project: string; project
         >
           {!open && (
             <button type="button" className="btn approve" onClick={() => setOpen(true)}>
-              Decide
+              {item.answered ? "Override" : "Decide"}
             </button>
           )}
           {open && (

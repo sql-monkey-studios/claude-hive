@@ -154,3 +154,12 @@ export function decisionNote(d: {
       : `#${s.number} declined in the hub and closed. Reply kindly to the Discord poster: not planned for now.`,
   };
 }
+
+/** the ask to the triagemaster for a decision answered in the hub: apply it at once; an override or revision means re-apply */
+export function answerAsk(a: { issue: number; login: string; label: string; answer: string; overrides: { by: string; answer: string } | null; revises: { answer: string } | null }): string {
+  if (a.overrides)
+    return `Decision on #${a.issue} replaces ${a.overrides.answer} by ${a.overrides.by}; update the decision. ${a.label}: ${a.answer}, answered in the hub by ${a.login}. It may already be under Decided: re-apply it there.`;
+  if (a.revises)
+    return `Decision on #${a.issue}: ${a.login} revises their earlier answer ${a.revises.answer}; update the decision. ${a.label}: ${a.answer}. It may already be under Decided: re-apply it there.`;
+  return `Decision on #${a.issue} answered in the hub by ${a.login}. ${a.label}: ${a.answer}. Any studio member may decide these; another may override within 24h of the first answer. Apply it and move the item from Open to Decided on #${a.issue}.`;
+}

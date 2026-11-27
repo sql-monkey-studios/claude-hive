@@ -252,6 +252,9 @@ export interface AskContext {
   history: ChatMessage[];
 }
 
+/** how long another member can override a decision's first answer, and how long a decision waits before the admin ping */
+export const DECISION_WINDOW_S = 24 * 3600;
+
 /** one open item on a project's owner-decisions issue (the "## Open" checklist) */
 export interface OwnerDecision {
   /** the item's bold label, or its first words: how an answer finds it again */
@@ -259,8 +262,8 @@ export interface OwnerDecision {
   label: string;
   /** the rest of the line (markdown) */
   text: string;
-  /** answered in the hub, waiting for the triagemaster to apply it and move it out of Open */
-  answered: { by: string; at: number; answer: string } | null;
+  /** answered in the hub (any member may override until firstAt + 24h, then it is final), waiting for the triagemaster to apply it and move it out of Open */
+  answered: { by: string; at: number; firstAt: number; windowEndsAt: number; final: boolean; answer: string } | null;
 }
 export interface OwnerDecisions {
   issue: number;

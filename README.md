@@ -23,7 +23,7 @@ lives in one `hive.conf`, and every secret stays in each machine's state dir.
 - **Usage beacon.** Each account's `USAGE` message on the private channel with its 5-hour and 7-day usage, sent by the status line.
 - **Conflict-risk ticket.** A ticket that edits a hot shared file. One in flight at a time, merged only by the triagemaster.
 - **Fire.** An event that interrupts the human now (main red, all agents blocked, secret leaked, weekly budget gone, AT crashed).
-- **Digest.** The daily message of owner decisions. Everything that is not a fire waits for it.
+- **Digest.** The daily message of open decisions. Everything that is not a fire waits for it.
 - **Outbox.** A log file the background session appends tagged lines to; the main terminal relays them.
 - **Reviewer gate.** Every PR gets an automated review; confirmed bugs add `review-blocked` and stop the merge, a clean pass adds `review-passed`, which merging needs.
 - **Ticket-maker switch.** `hive-ticketmaker.sh off` stops proactive ticket-making; reported bugs and review findings still become tickets.
@@ -148,7 +148,7 @@ guarantees against a stubbed `gh` and `curl`. Details: "Private client mode" in 
   +----------------------------------+                                              | hive-outbox-wait.sh
         ^                                                                           v
         | statusline.sh: usage snapshot + USAGE beacon         Main terminal: control panel (status line, hive.sh
-        +----------------------------------------------------  status, owner decisions, MT/AT switch); every session
+        +----------------------------------------------------  status, decisions, MT/AT switch); every session
                                                                joins the hive through the SessionStart hook
 ```
 
