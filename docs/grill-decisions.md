@@ -25,8 +25,9 @@ Grill answers:
      shareable, so anyone could run their own hive instance. The studio repo holds the studio (SQL Monkey Studios) and
      its members' preferences. A new user's install creates a studio repo for them or points at an existing one. Making
      the hive shareable is not an immediate goal, so fixes come first, but new work keeps the split: nothing
-     studio-specific goes into claude-hive. Known leak: the default `STUDIO_OWNERS` in `hub/src/shared/types.ts`
-     belongs in the studio repo. (#127)
+     studio-specific goes into claude-hive. The old leak, a hardcoded `STUDIO_OWNERS` login list in
+     `hub/src/shared/types.ts`, is gone: the hub has no owner list at all, and a studio member is whoever is on the
+     roster or allowed logins. (#127, #130)
 3. **Coverage gaps raise a FIRE.** `hive-tm-check.sh` runs on every beacon tick, with zero tokens. Any FAIL (a stacked
    repo with no automerger, the TM session down, main red) posts a FIRE to hub chat and ntfy within 5 min. Owner: yes. (#122)
 4. **Pushed to the owner unprompted** (hub chat, plus ntfy for fires):

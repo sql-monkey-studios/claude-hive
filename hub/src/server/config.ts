@@ -19,8 +19,6 @@ export interface HubConfig {
   studioName: string;
   /** the studio repo: the one roster (accounts/*.conf) plus hive/projects.conf and hive/accounts-active.conf */
   studio?: { repo: string };
-  /** the studio owner's GitHub logins (one person, several accounts); default STUDIO_OWNERS in shared/types.ts */
-  owners?: string[];
   projects: ProjectConfig[];
 }
 
@@ -51,8 +49,6 @@ export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): 
     if (!p.topicEnv) throw new Error(`${path}: project "${p.id}" needs topicEnv`);
     ids.add(p.id);
   }
-  if (c.owners !== undefined && (!Array.isArray(c.owners) || c.owners.length === 0 || !c.owners.every((o) => typeof o === "string" && /^[A-Za-z0-9-]+$/.test(o))))
-    throw new Error(`${path}: owners must be a non-empty list of GitHub logins`);
   if (c.studio && !/^[\w.-]+\/[\w.-]+$/.test(c.studio.repo)) throw new Error(`${path}: studio.repo must be owner/name`);
   return c;
 }

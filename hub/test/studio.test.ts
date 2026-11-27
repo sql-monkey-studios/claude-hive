@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
@@ -91,10 +93,10 @@ afterEach(() => {
   stores = [];
 });
 
-async function makeStore(files: Record<string, string>, studioAccounts = [acct("tk", 1), acct("sam", 2)], projectAccounts = [acct("tk", 1)], owners?: string[]) {
+async function makeStore(files: Record<string, string>, studioAccounts = [acct("tk", 1), acct("sam", 2)], projectAccounts = [acct("tk", 1)]) {
   const f = fakeStudio(files, studioAccounts, projectAccounts);
   const store = new HubStore({
-    config: { hiveName: "h", studioName: "s", studio: { repo: "o/studio" }, projects, ...(owners ? { owners } : {}) },
+    config: { hiveName: "h", studioName: "s", studio: { repo: "o/studio" }, projects },
     db: new HubDb(":memory:"),
     github: f.gh,
     topics: {},
@@ -152,7 +154,7 @@ describe("studio hive state", () => {
     await expect(store.setOrder("sam", ["tk", "sam"])).rejects.toMatchObject({ status: 409 });
   });
 
-  it("shows each account's limits in force (own line, then \"*\", then 95/90/on) and lets each member set only their own", async () => {
+  it("shows each account's limits in force (own line, then \"*\", then 95/90/on) and lets any member set any account's", async () => {
     const reserve = { ...acct("res", 3), reserve: true };
     const { store, files, commits } = await makeStore(
       { "hive/account-limits.conf": "# keep me\nsam five_h=90 weekly=70\n" },
@@ -173,11 +175,13 @@ describe("studio hive state", () => {
     await store.setLimits("tkneeland", "res", { fiveHour: 80, weekly: null });
     expect(files["hive/account-limits.conf"]).toBe("# keep me\nsam five_h=90 weekly=60 auto_file=1 max_workers=3\n* five_h=95 weekly=90 auto_file=1 max_workers=3\nres five_h=80 weekly=90 auto_file=1 max_workers=3\n");
 
-    await expect(store.setLimits("sam", "tkneeland", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
-    await expect(store.setLimits("sam", "res", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
-    await expect(store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
+    // any member may set any account's limits, a reserve's or another member's
+    await store.setLimits("sam", "tkneeland", { fiveHour: 50, weekly: 50 });
+    await store.setLimits("sam", "res", { fiveHour: 50, weekly: 50 });
+    await store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 50 });
     await expect(store.setLimits("sam", "nobody", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 400 });
-    expect(commits).toHaveLength(2);
+    await expect(store.setLimits("stranger", "sam", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject({ status: 403 });
+    expect(commits).toHaveLength(5);
   });
 
   it("a \"*\" line in the file is the default for everyone without their own value", async () => {
@@ -186,7 +190,7 @@ describe("studio hive state", () => {
     expect(limits()).toEqual({ tkneeland: { fiveHour: 97, weekly: 90, autoFile: false, maxWorkers: 3 }, sam: { fiveHour: 97, weekly: 80, autoFile: false, maxWorkers: 3 } });
   });
 
-  it("lets only the owner set auto-file, on any account; a body without autoFile keeps it", async () => {
+  it("lets any member set auto-file, on any account; a body without autoFile keeps it", async () => {
     const { store, files, commits } = await makeStore(
       { "hive/account-limits.conf": "* five_h=95 weekly=90 auto_file=1\nsam five_h=90 weekly=70 auto_file=1\n" },
       [acct("tkneeland", 1), acct("sam", 2)],
@@ -198,14 +202,15 @@ describe("studio hive state", () => {
     expect(files["hive/account-limits.conf"]).toBe("* five_h=95 weekly=90 auto_file=1\nsam five_h=80 weekly=70 auto_file=1 max_workers=3\n");
     await store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: true, maxWorkers: 3 });
 
-    await expect(store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: false, maxWorkers: 3 })).rejects.toMatchObject({ status: 403 });
+    await store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: false, maxWorkers: 3 });
+    await store.setLimits("sam", "sam", { fiveHour: 75, weekly: 70, autoFile: true, maxWorkers: 3 });
 
     await store.setLimits("tkneeland", "sam", { fiveHour: 75, weekly: 70, autoFile: false, maxWorkers: 3 });
     expect(files["hive/account-limits.conf"]).toBe("* five_h=95 weekly=90 auto_file=1\nsam five_h=75 weekly=70 auto_file=0 max_workers=3\n");
     expect(commits.at(-1)).toBe("hub: tkneeland set sam ticket limits 5h=75 weekly=70 max_workers=3 auto_file=0");
     expect(auto().sam).toBe(false);
-    await expect(store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 70, autoFile: true, maxWorkers: 3 })).rejects.toMatchObject({ status: 403 });
-    expect(commits).toHaveLength(3);
+    await store.setLimits("tkneeland", "sam", { fiveHour: 50, weekly: 70, autoFile: true, maxWorkers: 3 });
+    expect(commits).toHaveLength(6);
   });
 
   it("creates the limits file with its header and the studio default line", async () => {
@@ -220,10 +225,10 @@ describe("studio hive state", () => {
     });
   });
 
-  it("lets only the owner change studio settings, writing every key", async () => {
+  it("lets any member change studio settings, writing every key", async () => {
     const { store, files, commits } = await makeStore({ "hive/settings.conf": "offline_hours=8\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
     expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5 });
-    await expect(store.setSettings("sam", { resetSpendHours: 12 })).rejects.toMatchObject({ status: 403 });
+    await expect(store.setSettings("outsider", { resetSpendHours: 12 })).rejects.toMatchObject({ status: 403 });
     await expect(store.setSettings("tkneeland", { resetSpendHours: 99 })).rejects.toMatchObject({ status: 400 });
     await expect(store.setSettings("tkneeland", { bogus: 5 } as never)).rejects.toMatchObject({ status: 400 });
     await expect(store.setSettings("tkneeland", {})).rejects.toMatchObject({ status: 400 });
@@ -260,11 +265,11 @@ describe("studio hive state", () => {
     ]);
   });
 
-  it("lets only the owner set a game's ticket-maker; a game not listed is full", async () => {
+  it("lets any member set a game's ticket-maker; a game not listed is full", async () => {
     const { store, files, commits } = await makeStore({ "hive/projects.conf": "o/derelict\no/pickfight\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
     const modes = () => store.studioState().ticketMaker.map((g) => `${g.name}:${g.mode}`);
     expect(modes()).toEqual(["Derelict:full", "Pickfight:full"]);
-    await expect(store.setTicketMaker("sam", "o/derelict", "off")).rejects.toMatchObject({ status: 403 });
+    await expect(store.setTicketMaker("outsider", "o/derelict", "off")).rejects.toMatchObject({ status: 403 });
     await expect(store.setTicketMaker("tkneeland", "o/derelict", "on")).rejects.toMatchObject({ status: 400 });
     await expect(store.setTicketMaker("tkneeland", "o/nope", "off")).rejects.toMatchObject({ status: 400 });
     await store.setTicketMaker("tkneeland", "O/Derelict", "suggestions");
@@ -286,26 +291,45 @@ describe("studio hive state", () => {
     await expect(store.setStack("sam", ["o/pickfight"])).rejects.toMatchObject({ status: 409 });
   });
 
-  it("the studio owner is every one of the owner's logins, case-insensitive; hub.config.json owners overrides the default", async () => {
-    expect(isStudioOwner("TommyKneeland")).toBe(true);
-    expect(isStudioOwner("tkneeland")).toBe(true);
-    expect(isStudioOwner("sam")).toBe(false);
-    expect(mayEditAutoFile("TKNEELAND")).toBe(true);
-    expect(mayEditLimits("tommykneeland", { handle: "res", reserve: true })).toBe(true);
-    expect(mayEditLimits("tommykneeland", { handle: "sam", reserve: false })).toBe(false);
-    expect(mayEditAutoFile("tkneeland", ["boss"])).toBe(false);
+  it("every studio member may change every control, case-insensitive; a non-member may change none", async () => {
+    const members = ["Sam", "austin"];
+    expect(isStudioOwner("SAM", members)).toBe(true);
+    expect(isStudioOwner("outsider", members)).toBe(false);
+    expect(mayEditAutoFile("austin", members)).toBe(true);
+    expect(mayEditAutoFile("outsider", members)).toBe(false);
+    expect(mayEditLimits("austin", { handle: "sam", reserve: false }, members)).toBe(true);
+    expect(mayEditLimits("outsider", { handle: "outsider", reserve: false }, members)).toBe(false);
 
-    const { store, commits } = await makeStore({ "hive/projects.conf": "o/derelict\n" }, [acct("tkneeland", 1), acct("tommykneeland", 2), acct("sam", 3)]);
-    expect(store.studioState().owners).toEqual(["tkneeland", "tommykneeland"]);
-    await store.setTicketMaker("TommyKneeland", "o/derelict", "off");
-    await store.setSettings("tommykneeland", { offlineHours: 9 });
-    await store.setLimits("tommykneeland", "sam", { fiveHour: 95, weekly: 90, autoFile: false });
-    expect(commits).toHaveLength(3);
+    const { store, commits } = await makeStore({ "hive/projects.conf": "o/derelict\no/pickfight\n" }, [acct("tk", 1), acct("sam", 2), acct("austin", 3)]);
+    expect(store.studioState().members).toEqual(expect.arrayContaining(["tk", "sam", "austin"]));
+    // sam is not the old hardcoded owner and can still change everything
+    await store.setTicketMaker("SAM", "o/derelict", "off");
+    await store.setSettings("sam", { offlineHours: 9 });
+    await store.setLimits("sam", "austin", { fiveHour: 80, weekly: 70, autoFile: false });
+    await store.setOrder("sam", ["austin", "sam", "tk"]);
+    await store.setStack("sam", ["o/pickfight", "o/derelict"]);
+    await store.setActive("sam", "austin", false);
+    expect(commits).toHaveLength(6);
+    expect(store.studioState().activity.map((m) => m.from.toLowerCase())).toEqual(Array(6).fill("sam"));
 
-    const other = await makeStore({}, [acct("boss", 1), acct("tkneeland", 2)], [acct("boss", 1)], ["Boss"]);
-    expect(other.store.studioState().owners).toEqual(["Boss"]);
-    await expect(other.store.setSettings("tkneeland", { offlineHours: 9 })).rejects.toMatchObject({ status: 403, message: "only the studio owner may change the studio settings" });
-    await other.store.setSettings("boss", { offlineHours: 9 });
+    // a GitHub user who is not on the roster or allowed logins is refused on every control
+    const before = commits.length;
+    const refused = { status: 403 };
+    await expect(store.setTicketMaker("outsider", "o/derelict", "full")).rejects.toMatchObject(refused);
+    await expect(store.setSettings("outsider", { offlineHours: 10 })).rejects.toMatchObject(refused);
+    await expect(store.setLimits("outsider", "sam", { fiveHour: 50, weekly: 50, autoFile: false })).rejects.toMatchObject(refused);
+    await expect(store.setLimits("outsider", "sam", { fiveHour: 50, weekly: 50 })).rejects.toMatchObject(refused);
+    await expect(store.setOrder("outsider", ["tk", "sam", "austin"])).rejects.toMatchObject(refused);
+    await expect(store.setStack("outsider", ["o/derelict", "o/pickfight"])).rejects.toMatchObject(refused);
+    await expect(store.setActive("outsider", "sam", false)).rejects.toMatchObject(refused);
+    expect(commits).toHaveLength(before);
+  });
+
+  it("has no studio-specific owner names in the hub's source", () => {
+    const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
+    const src = walk(join(__dirname, "../src")).filter((f) => /\.(ts|tsx)$/.test(f));
+    expect(src.length).toBeGreaterThan(5);
+    for (const f of src) expect(readFileSync(f, "utf8"), f).not.toMatch(/tkneeland|tommykneeland|STUDIO_OWNERS/i);
   });
 
   it("keeps what the hub wrote for a while instead of a stale GitHub read right after the commit", async () => {
