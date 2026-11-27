@@ -27,6 +27,27 @@ Secrets come from the environment only. Never commit them, and never log the top
 
 Only GitHub logins in the roster can sign in.
 
+## Follow-ups ("tell me when that is done")
+
+Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.
+
+| Command | What |
+| --- | --- |
+| `/follow #92` | Watch issue or PR 92 in this tab's repo (on the Studio tab: the studio repo) |
+| `/follow owner/repo#92` or a GitHub PR/issue URL | Watch that one |
+| `/follow q1763600000000123` | Wait for the ANSWER to that relay q-id |
+| `/follow setting offlineHours` | Wait for a studio setting to change |
+| `/follow <target> 3d` | Watch for 3 days instead of the default 7 (most 30) |
+| `/followups` | List your pending follow-ups |
+| `/unfollow <id>` | Cancel one of yours |
+
+How it works (`src/server/followups.ts`):
+- Follow-ups live in the `followups` table: requester, tab, target, expiry and status (pending, done, expired, cancelled). Up to 20 pending per member.
+- The hub checks them after each project's GitHub refresh (every minute, at most every 20 s): a PR merged, a PR closed without merging, or an issue closed. A setting is compared with its value when you asked. A relay q-id resolves from the channel stream when the asked session posts `ANSWER [q<id>]`.
+- The ping is a hive message in your tab with a link. The status flips to done in the same statement, so you get it once. A follow-up that outlives its time gets one "stopped following" note.
+- If the hub cannot read the target (a repo its token cannot see, or GitHub erroring), it relays an ASK to the project's triagemaster asking for an ANSWER when the item is done, and follows that q-id instead.
+- A GitHub error while checking leaves the follow-up pending for the next refresh.
+
 ## Run locally
 
 ```sh

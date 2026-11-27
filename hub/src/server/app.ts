@@ -15,7 +15,9 @@ import {
   signSession,
   verifySession,
 } from "./auth.js";
+import { Followups } from "./followups.js";
 import { isLimitPct } from "./parse.js";
+import { scrub } from "./scrub.js";
 import { isMaxWorkers } from "../shared/types.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
@@ -51,6 +53,8 @@ export interface StoreView {
 export interface VoiceView {
   chatState(n?: number): ChatState;
   submit(author: string, text: string, tab: string): { message: ChatMessage; reply: ChatMessage };
+  /** add a chat message outside an ask (a hive reply, or a member's command line) and tell the browsers */
+  post(fields: Omit<ChatMessage, "id" | "time">): ChatMessage;
   on(event: "message", fn: (m: ChatMessage) => void): unknown;
   on(event: "delta", fn: (d: { id: string; text: string }) => void): unknown;
   on(event: "voice", fn: (v: VoiceStatus) => void): unknown;
@@ -73,6 +77,8 @@ export interface AppDeps {
   store: StoreView;
   voice: VoiceView;
   controls?: ControlView;
+  /** the `/follow`, `/followups` and `/unfollow` chat commands (followups.ts) */
+  followups?: { command(login: string, msg: ChatMessage): Promise<string> };
   loginForCode?: typeof loginForCode;
   /** the chat transcript file (chat.ts), served to members at /api/chat/transcript; null or missing: 404 */
   transcript?: string | null;
@@ -367,6 +373,14 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const tab = body?.tab;
     if (typeof tab !== "string" || (tab !== "studio" && !store.projects().some((p) => p.id === tab)))
       return c.json({ error: 'tab must be "studio" or a project id' }, 400);
+    // a follow-up command is answered by the hub itself, not the voice
+    if (deps.followups && Followups.isCommand(text)) {
+      const login = c.get("login");
+      const message = voice.post({ author: login, text: scrub(text).text, tab, status: "done", replyTo: null, host: null, redacted: false });
+      const note = await deps.followups.command(login, message);
+      const reply = voice.post({ author: "hive", text: note, tab, status: "done", replyTo: message.id, host: null, redacted: false });
+      return c.json({ message, reply });
+    }
     return c.json(voice.submit(c.get("login"), text, tab));
   });
 
