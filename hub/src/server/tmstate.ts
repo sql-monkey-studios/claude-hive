@@ -19,7 +19,7 @@ export interface TmRecord {
   reviewQueue: { pr: number; title: string; state: string; holder: string | null; since: number }[];
   asks: { from: string; text: string; since: number }[];
   decisions: TmContext["decisions"];
-  workers: { handle: string; atStop: boolean | null; assigned: number | null; ready: number | null; reason: string | null }[];
+  workers: { handle: string; atStop: boolean | null; assigned: number | null; ready: number | null; idleWithWork: boolean; reason: string | null }[];
 }
 
 const MAX_ROWS = 20;
@@ -63,7 +63,7 @@ export function sanitizeTm(raw: unknown, now: number): TmRecord | null {
     workers: arr(r.workers)
       .map((w) => ({
         handle: handleOrNull(w.handle) ?? "", atStop: typeof w.atStop === "boolean" ? w.atStop : null, assigned: num(w.assigned),
-        ready: num(w.ready), reason: w.reason ? str(w.reason, 120) : null,
+        ready: num(w.ready), idleWithWork: w.idleWithWork === true, reason: w.reason ? str(w.reason, 120) : null,
       }))
       .filter((w) => w.handle),
   };
@@ -96,11 +96,15 @@ export class TmStore {
     return true;
   }
 
-  /** the chat's view of one project's report, with ages as of now and the worker rows merged with the hub's own beacon reading */
-  context(project: string, accounts: AccountState[]): TmContext | null {
+  /**
+   * The chat's view of one project's report, with ages as of now and the worker rows merged with the hub's own beacon reading.
+   * `current` is the project's triagemaster right now: a report from anyone else (the role moved since) is not served.
+   */
+  context(project: string, accounts: AccountState[], current: string | null): TmContext | null {
     const held = this.cache.get(project);
-    if (!held) return null;
+    if (!held || !current) return null;
     const { rec } = held;
+    if (rec.holder.toLowerCase() !== current.toLowerCase()) return null;
     const now = this.now();
     const age = (at: number | null) => (at === null ? null : Math.max(0, now - at));
     const extra = new Map(rec.workers.map((w) => [w.handle.toLowerCase(), w]));
@@ -111,10 +115,12 @@ export class TmStore {
         handle: a.handle, role: a.role, active: a.active,
         weeklyUsed: a.usage?.weekly ?? null, fiveHourUsed: a.usage?.fiveHour ?? null, agents: a.usage?.agents ?? null,
         beaconAgeSec, beaconStale: beaconAgeSec === null || beaconAgeSec > BEACON_STALE_SEC,
-        atStop: x?.atStop ?? null, assigned: x?.assigned ?? null, ready: x?.ready ?? null, reason: x?.reason ?? null,
+        atStop: x?.atStop ?? null, assigned: x?.assigned ?? null, ready: x?.ready ?? null, idleWithWork: x?.idleWithWork ?? false, reason: x?.reason ?? null,
       };
     });
     const tickAgeSec = Math.max(0, now - rec.tickAt);
+    // the triagemaster ticks before it sends its beacon, which is hourly: a fresh tick proves it is alive, so its own beacon is not called stale
+    for (const w of workers) if (w.handle.toLowerCase() === rec.holder.toLowerCase() && tickAgeSec <= TM_STATE_STALE_SEC) w.beaconStale = false;
     return {
       holder: rec.holder, tickAt: rec.tickAt, tickAgeSec, stale: tickAgeSec > TM_STATE_STALE_SEC,
       ticketMaker: rec.ticketMaker, nudgeMinutes: rec.nudgeMinutes,

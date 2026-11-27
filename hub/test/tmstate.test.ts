@@ -58,7 +58,7 @@ describe("TmStore", () => {
   };
 
   it("has no context before the TM reports", () => {
-    expect(make().store.context("pf", [])).toBeNull();
+    expect(make().store.context("pf", [], "tom")).toBeNull();
   });
 
   it("builds context.tm: ages move with the clock and workers carry the hub's own beacon reading", () => {
@@ -66,7 +66,7 @@ describe("TmStore", () => {
     expect(store.put("pf", record())).toBe(true);
     now.t = NOW + 60;
     const accounts = [acct("tom", NOW - 60, { role: "triagemaster" }), acct("bob", NOW - 600), acct("carol", NOW - BEACON_STALE_SEC - 5), acct("dave", null)];
-    const c = store.context("pf", accounts)!;
+    const c = store.context("pf", accounts, "tom")!;
     expect(c).toMatchObject({ holder: "tom", tickAgeSec: 180, stale: false, ticketMaker: "full", nudgeMinutes: 30 });
     expect(c.lastAction).toEqual({ text: "assigned #1 to bob: no taker", at: NOW - 300, ageSec: 360 });
     expect(c.activity!.text).toBe("reviewing PR 8");
@@ -85,16 +85,38 @@ describe("TmStore", () => {
     const { store, now } = make();
     store.put("pf", record());
     now.t = NOW + TM_STATE_STALE_SEC + 200;
-    expect(store.context("pf", [])!.stale).toBe(true);
+    expect(store.context("pf", [], "tom")!.stale).toBe(true);
+  });
+
+  it("serves a report only while its holder is still the game's triagemaster", () => {
+    const { store } = make();
+    store.put("pf", record());
+    expect(store.context("pf", [], "tom")).not.toBeNull();
+    expect(store.context("pf", [], "TOM")).not.toBeNull();
+    expect(store.context("pf", [], "bob")).toBeNull(); // the role moved: the old record is stale data
+    expect(store.context("pf", [], null)).toBeNull();
+  });
+
+  it("passes the idle-with-work flag through, and does not call the ticking TM's own hourly beacon stale", () => {
+    const { store, now } = make();
+    store.put("pf", record({ workers: [{ handle: "bob", idleWithWork: true, assigned: 3, ready: 3 }] }));
+    const c = store.context("pf", [acct("tom", NOW - 3000), acct("bob", NOW - 100)], "tom")!;
+    expect(c.workers.find((w) => w.handle === "bob")!.idleWithWork).toBe(true);
+    expect(c.workers.find((w) => w.handle === "tom")!.idleWithWork).toBe(false);
+    now.t = NOW + 10;
+    const old = store.context("pf", [acct("tom", NOW - BEACON_STALE_SEC - 100)], "tom")!;
+    expect(old.workers[0].beaconStale).toBe(false); // fresh tick: it is alive
+    now.t = NOW + TM_STATE_STALE_SEC + 500;
+    expect(store.context("pf", [acct("tom", NOW - BEACON_STALE_SEC - 100)], "tom")!.workers[0].beaconStale).toBe(true);
   });
 
   it("keeps the newest tick from a holder and replaces on a new holder", () => {
     const { store } = make();
     expect(store.put("pf", record({ tickAt: NOW - 10 }))).toBe(true);
     expect(store.put("pf", record({ tickAt: NOW - 500 }))).toBe(false);
-    expect(store.context("pf", [])!.tickAt).toBe(NOW - 10);
+    expect(store.context("pf", [], "tom")!.tickAt).toBe(NOW - 10);
     expect(store.put("pf", record({ holder: "bob", tickAt: NOW - 500 }))).toBe(true);
-    expect(store.context("pf", [])!.holder).toBe("bob");
+    expect(store.context("pf", [], "bob")!.holder).toBe("bob");
     expect(store.put("pf", { nonsense: true })).toBe(false);
   });
 
@@ -102,6 +124,6 @@ describe("TmStore", () => {
     const { db, store } = make();
     store.put("pf", record());
     const again = new TmStore(db, () => NOW);
-    expect(again.context("pf", [])!.holder).toBe("tom");
+    expect(again.context("pf", [], "tom")!.holder).toBe("tom");
   });
 });

@@ -281,6 +281,8 @@ export interface TmWorker {
   atStop: boolean | null;
   assigned: number | null;
   ready: number | null;
+  /** no agents running while it has ready tickets queued, and nothing explains it (in, fresh beacon, not at a stop): say so */
+  idleWithWork: boolean;
   /** why it idles, in the TM's words */
   reason: string | null;
 }

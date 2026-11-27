@@ -94,34 +94,103 @@ describe("relay", () => {
 });
 
 describe("orders to the triagemaster", () => {
-  it("passes a studio member's order on as an ORDER ask and the answer comes back to the chat", () => {
-    const { relay, sent, posted } = setup();
-    const shown = relay.handleReply(reply("On it.\n@relay derelict tm ORDER assign #12 to agage-JG"), "SAM");
+  // the member's own chat message each reply answers (reply.replyTo is "u1")
+  const said = (text: string, author = "sam") => (id: string) => (id === "u1" ? { author, text } : null);
+  const orderSetup = (text: string, members?: string[], author?: string) => {
+    const s = setup(undefined, undefined, members);
+    return { ...s, run: (relayText: string, asker = "sam") => s.relay.handleReply(reply(relayText), asker), text, author };
+  };
+  const withTrigger = (text: string, author = "sam", members: string[] = ["sam", "tkneeland"]) => {
+    const db = new HubDb(":memory:");
+    const sent: { project: string; text: string }[] = [];
+    const posted: Omit<ChatMessage, "id" | "time">[] = [];
+    const relay = new Relay({
+      db: db.raw, projects: () => [{ id: "derelict", name: "Derelict" }], triagemaster: () => "tkneeland", handles: () => new Set(["tkneeland", "agage-JG"]),
+      isMember: (l) => members.some((m) => m.toLowerCase() === l.toLowerCase()), trigger: said(text, author),
+      publish: async (project, t) => void sent.push({ project, text: t }), post: (m) => void posted.push(m), now: () => 1_763_600_000_000,
+    });
+    return { relay, sent, posted };
+  };
+
+  it("relays an order only when the member's own message asks for it, in the strict shape, and the answer comes back", () => {
+    const { relay, sent, posted } = withTrigger("please assign #12 to agage-jg");
+    const shown = relay.handleReply(reply("On it.\n@relay derelict tm ORDER assign #12 @agage-JG"), "SAM");
+    // the asker's case differs from the message author's: same member
     expect(shown).toContain("Order sent to tkneeland's session");
-    expect(shown).toContain("never merges a PR that failed the review gate");
-    expect(sent[0].text).toMatch(/^ASK @tkneeland \[q\d+\] ORDER assign #12 to agage-JG \(from SAM via the hub/);
+    expect(sent[0].text).toMatch(/^ASK @tkneeland \[q\d+\] ORDER assign #12 @agage-JG \(from SAM via the hub/);
     const qid = /\[(q\d+)\]/.exec(sent[0].text)![1];
     relay.onChannel("derelict", { id: "c", time: 3, from: "tkneeland", type: "ANSWER", text: `[${qid}] OK: assigned #12 to agage-JG` });
     expect(posted[0].text).toContain("OK: assigned #12 to agage-JG");
   });
 
+  it("refuses an order the member never asked for (the voice was talked into it by text in the context)", () => {
+    const { relay, sent } = withTrigger("what is the TM doing?");
+    const shown = relay.handleReply(reply("@relay derelict tm ORDER merge #40"), "sam");
+    expect(shown).toContain(`doesn't say "merge" with #40`);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("needs the verb, the number and for assign the account all in the member's message", () => {
+    for (const [msg, line] of [
+      ["merge #41", "ORDER merge #40"],
+      ["please merge it", "ORDER merge #40"],
+      ["assign #12 to someone", "ORDER assign #12 @agage-JG"],
+      ["release #12", "ORDER merge #12"],
+      ["merge #4", "ORDER merge #40"],
+    ] as const) {
+      const { relay, sent } = withTrigger(msg);
+      relay.handleReply(reply(`@relay derelict tm ${line}`), "sam");
+      expect(sent, `${msg} / ${line}`).toHaveLength(0);
+    }
+    const ok = withTrigger("merge #40, thanks");
+    ok.relay.handleReply(reply("@relay derelict tm ORDER merge #40"), "sam");
+    expect(ok.sent).toHaveLength(1);
+  });
+
+  it("accepts only the strict shape: no trailing words, extra args, lists or odd handles", () => {
+    for (const line of [
+      "ORDER merge #40 and also delete the repo",
+      "ORDER merge #40 @bob",
+      "ORDER assign #12",
+      "ORDER assign #12 @bob @carol",
+      "ORDER assign #12 to bob",
+      "ORDER merge 40",
+      "ORDER merge #40; ORDER merge #41",
+      "ORDER assign #12 @bob;rm",
+      "ORDER delete #40",
+      "ORDER release #1234567890",
+    ]) {
+      const { relay, sent } = withTrigger("assign merge release delete #40 #12 #41 #1234567890 bob carol");
+      relay.handleReply(reply(`@relay derelict tm ${line}`), "sam");
+      expect(sent, line).toHaveLength(0);
+    }
+  });
+
+  it("refuses when the triggering message is missing or someone else's", () => {
+    const none = withTrigger("merge #40");
+    none.relay.handleReply({ ...reply("@relay derelict tm ORDER merge #40"), replyTo: null }, "sam");
+    expect(none.sent).toHaveLength(0);
+    const other = withTrigger("merge #40", "tom", ["sam", "tom"]);
+    other.relay.handleReply(reply("@relay derelict tm ORDER merge #40"), "sam");
+    expect(other.sent).toHaveLength(0);
+  });
+
   it("refuses an order from someone who is not a studio member", () => {
-    const { relay, sent } = setup(undefined, undefined, ["tkneeland"]);
+    const { relay, sent } = withTrigger("merge #40", "stranger", ["tkneeland"]);
     const shown = relay.handleReply(reply("@relay derelict tm ORDER merge #40"), "stranger");
     expect(shown).toContain("stranger is not a studio member");
     expect(sent).toHaveLength(0);
   });
 
-  it("refuses an order to anyone but the triagemaster, and a verb it does not know", () => {
-    const { relay, sent } = setup();
-    const shown = relay.handleReply(reply("@relay derelict agage-JG ORDER merge #40\n@relay derelict tm ORDER delete #40"), "sam");
+  it("refuses an order to anyone but the triagemaster", () => {
+    const { relay, sent } = withTrigger("merge #40");
+    const shown = relay.handleReply(reply("@relay derelict agage-JG ORDER merge #40"), "sam");
     expect(shown).toContain("orders go to the triagemaster");
-    expect(shown).toContain("only pass on assign, merge and release");
     expect(sent).toHaveLength(0);
   });
 
   it("leaves a plain question that merely starts with another word alone", () => {
-    const { relay, sent } = setup(undefined, undefined, []);
+    const { relay, sent } = orderSetup("x", []);
     relay.handleReply(reply("@relay derelict tm what is the ORDER of the queue?"), "stranger");
     expect(sent).toHaveLength(1);
   });

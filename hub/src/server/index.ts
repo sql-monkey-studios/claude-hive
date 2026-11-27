@@ -66,7 +66,7 @@ const voice: VoiceHub = new VoiceHub({
         state: (id) => store.state(id),
         studioState: () => store.studioState(),
         projectIds: () => config.projects.map((p) => p.id),
-        tm: (id) => tmStore.context(id, store.state(id)?.accounts ?? []),
+        tm: (id) => tmStore.context(id, store.state(id)?.accounts ?? [], store.triagemaster(id)),
       },
       db.chat,
       tab,
@@ -97,6 +97,10 @@ relay = new Relay({
   handles: () => new Set(store.roster().accounts.map((a) => a.handle)),
   noChannel: (id) => store.noChannel(id),
   isMember: (login) => isStudioOwner(login, store.members()),
+  trigger: (id) => {
+    const m = db.chat.get(id);
+    return m ? { author: m.author, text: m.text } : null;
+  },
   publish: (id, text) => store.publish(id, text),
   post: (m) => void voice.post(m),
 });

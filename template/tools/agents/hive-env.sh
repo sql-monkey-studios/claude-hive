@@ -970,5 +970,17 @@ hive_peer_beacon_state() {
   fi
   hive_beacon "$1"   # (hive_idle_reason ran in a subshell)
 }
+# Tickets the open PRs are working on, space-separated: Closes|Fixes|Resolves|Refs #N in a title or body (one PR may close
+# several tickets), or a head branch named for the ticket. $1 = gh pr list --json number,body,title,headRefName
+hive_pr_tickets() {
+  echo "$1" | jq -r '[.[] | ((((.title // "") + "\n" + (.body // "")) | scan("(?i)(?<![a-z])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)[:\\s]+#([0-9]+)") | .[0]),
+    ((.headRefName // "") | scan("issue-([0-9]+)-|(?:^|/)([0-9]+)-") | map(select(. != null))[0]))] | unique | join(" ")' 2>/dev/null
+}
+# hive_ticket_in_progress <n> <hive_pr_tickets output>: an open PR is on it, or a local or remote branch for it exists
+# (feat/issue-N-slug from workers, <type>/N-slug from the owner's main terminal). The MYTICKET filter and IDLE_SLOTS count use it.
+hive_ticket_in_progress() {
+  case " $2 " in *" $1 "*) return 0;; esac
+  git -C "$ROOT" branch -a --list "*issue-$1-*" "*/$1-*" | grep -q .
+}
 # hive_tm_paused: the headless TM session is deliberately held (hive-at-headless.sh's at-headless.pause)
 hive_tm_paused() { [ -f "${HIVE_PAUSE_FILE:-$HOME/.claude/hive/at-headless.pause}" ]; }
