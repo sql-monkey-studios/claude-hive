@@ -485,12 +485,12 @@ hive_live_agents() {   # optional $1: the open issue numbers (space separated) w
 }
 hive_five_h_used() { jq -r '.rate_limits.five_hour.used_percentage // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
 hive_five_h_reset() { jq -r '.rate_limits.five_hour.resets_at // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
-# hive_pace_now: sets p_state (AHEAD | ON_PACE | BEHIND, hive-pace.sh state) and p_max (the effective max workers, hive-pace.sh
+# hive_pace_now: sets p_state (AHEAD | ON_PACE | BEHIND | BURN, hive-pace.sh state) and p_max (the effective max workers, hive-pace.sh
 # max) from the pace governor, loaded as a library in a subshell (no second bash). Anything unreadable: ON_PACE.
 hive_pace_now() {
-  local o; o=$( HIVE_PACE_LIB=1; . "$HIVE_DIR/hive-pace.sh" >/dev/null 2>&1 && compute >/dev/null 2>&1 && echo "$state $MAX_WORKERS" )
+  local o; o=$( HIVE_PACE_LIB=1; . "$HIVE_DIR/hive-pace.sh" >/dev/null 2>&1 && compute >/dev/null 2>&1 && echo "$state $eff_max" )
   p_state=${o%% *}; p_max=${o#* }
-  case $p_state in AHEAD|ON_PACE|BEHIND) ;; *) p_state=ON_PACE;; esac
+  case $p_state in AHEAD|ON_PACE|BEHIND|BURN) ;; *) p_state=ON_PACE;; esac
   case $p_max in ''|*[!0-9]*) p_max=$MAX_WORKERS;; esac
 }
 # hive_worker_target: how many workers this account may run now. 0 while it is switched out in the hub (hive_is_out), at its
@@ -648,7 +648,7 @@ hive_pidlock() {
   return 1
 }
 hive_pidunlock() { [ "$(tr -d '\r ' 2>/dev/null < "$1")" = "$$" ] && rm -f "$1"; return 0; }
-# hive_beacon <handle>: sets b_pace (AHEAD/ON_PACE/BEHIND from pace=, empty if absent) b_age (s, 999999 if none) b_p5 b_r5 b_used b_reset (7d) b_at (ISO stamp) from the handle's newest
+# hive_beacon <handle>: sets b_pace (AHEAD/ON_PACE/BEHIND/BURN from pace=, empty if absent) b_age (s, 999999 if none) b_p5 b_r5 b_used b_reset (7d) b_at (ISO stamp) from the handle's newest
 # USAGE line, or from this account's own usage-snapshot.json. Percent values are floored and empty when unknown ("?", or a
 # 1970 reset). The age is from at= (when the snapshot was taken) when present. Run hive_usage_backfill first so a machine
 # that was off does not decide on an empty or stale inbox.

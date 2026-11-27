@@ -24,6 +24,10 @@ describe("parseUsage", () => {
       agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off",
     });
   });
+  it("reads pace=BURN and drops unknown pace states", () => {
+    const pace = (v: string) => parseUsage(`${base} pace=${v}`).pace;
+    expect(["BURN", "BEHIND", "NOPE"].map(pace)).toEqual(["BURN", "BEHIND", null]);
+  });
   it("reads the ticket-maker mode, mapping the old on/off", () => {
     const tm = (v: string) => parseUsage(`${base} tmaker=${v}`).ticketMaker;
     expect(["full", "suggestions", "on", "off", "maybe"].map(tm)).toEqual(["full", "suggestions", "full", "off", null]);

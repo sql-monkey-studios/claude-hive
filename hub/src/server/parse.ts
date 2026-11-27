@@ -25,7 +25,7 @@ export const isoToEpoch = (s: string | undefined): number | null => {
   return Number.isNaN(t) ? null : Math.floor(t / 1000);
 };
 
-/** USAGE text: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<ISO> [claude_at=<ISO>] [pace=AHEAD|ON_PACE|BEHIND
+/** USAGE text: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<ISO> [claude_at=<ISO>] [pace=AHEAD|ON_PACE|BEHIND|BURN
  * [win5=<n> idle=<n>]] [mode=AT|MT] [tmaker=full|suggestions|off]" (pace from hive-pace.sh; mode and tmaker once the beacon carries them) */
 export function parseUsage(text: string): Usage {
   const [p5, p7, r7] = text.trim().split(/\s+/);
@@ -46,7 +46,7 @@ export function parseUsage(text: string): Usage {
     agents,
     at: isoToEpoch(kv.at),
     mode: kv.mode === "AT" || kv.mode === "MT" ? kv.mode : null,
-    pace: kv.pace === "AHEAD" || kv.pace === "ON_PACE" || kv.pace === "BEHIND" ? kv.pace : null,
+    pace: kv.pace === "AHEAD" || kv.pace === "ON_PACE" || kv.pace === "BEHIND" || kv.pace === "BURN" ? kv.pace : null,
     lastWindow: /^\d+$/.test(kv.win5 ?? "") && /^\d+$/.test(kv.idle ?? "") ? { used: Number(kv.win5), idleMinutes: Number(kv.idle) } : null,
     ticketMaker: isTicketMakerMode(kv.tmaker) ? kv.tmaker : kv.tmaker === "on" ? "full" : null,
   };

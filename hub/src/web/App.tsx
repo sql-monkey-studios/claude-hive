@@ -323,8 +323,8 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
   );
 }
 
-const paceClass = { AHEAD: "chip warn", ON_PACE: "chip good", BEHIND: "chip honey" } as const;
-const paceLabel = { AHEAD: "ahead of pace", ON_PACE: "on pace", BEHIND: "behind pace" } as const;
+const paceClass = { AHEAD: "chip warn", ON_PACE: "chip good", BEHIND: "chip honey", BURN: "chip honey" } as const;
+const paceLabel = { AHEAD: "ahead of pace", ON_PACE: "on pace", BEHIND: "behind pace", BURN: "burning (spend before reset)" } as const;
 
 const stateClass: Record<Ticket["state"], string> = {
   queued: "chip",
