@@ -21,9 +21,10 @@ const env = loadEnv();
 const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
 const github = new GitHub(env.githubToken);
-const store = new HubStore({ config, db, github, topics, live: (handle) => voice.liveAt(handle) });
+// store and voice reference each other; the explicit types break the inference cycle
+const store: HubStore = new HubStore({ config, db, github, topics, live: (handle) => voice.liveAt(handle) });
 let relay: Relay | null = null;
-const voice = new VoiceHub({
+const voice: VoiceHub = new VoiceHub({
   chat: db.chat,
   token: env.voiceToken,
   verifyGitHub: (t) => GitHub.loginOf(t),
