@@ -11,7 +11,7 @@
 // (seconds per ask, default 180). Logs to $HIVE_STATE/voice.log (and stderr on a TTY). The token is never logged.
 // No npm dependencies.
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -256,6 +256,25 @@ function abortAll() {
   }
 }
 
+// ---- presence: who the hub sees connected (free liveness for hive_viable, no ntfy) -------------------------------
+// The hub sends every runner `presence` (handle -> epoch seconds last connected; now for a connected one) at hello and every
+// ~30 s. Written as "<handle> <epoch>" lines to peer-presence.txt in this runner's state dir and in every other
+// project state dir of this handle (~/.claude/hive/<owner__game>/<handle>), where hive-env.sh's hive_viable reads it; the
+// file's own age says how fresh the hub's word is (a silent hub or runner means the scripts fall back to the beacon rule).
+function writePresence(msg) {
+  if (!msg.seen || typeof msg.seen !== "object") return;
+  const lines = Object.entries(msg.seen)
+    .filter(([h, t]) => /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(h) && Number.isFinite(t))
+    .map(([h, t]) => `${h} ${Math.floor(t)}`);
+  const text = lines.join("\n") + "\n";
+  const dirs = new Set([state]);
+  const root = join(homedir(), ".claude", "hive");
+  try { for (const slug of readdirSync(root)) if (/^[\w.-]+__[\w.-]+$/.test(slug) && existsSync(join(root, slug, handle))) dirs.add(join(root, slug, handle)); } catch {}
+  for (const d of dirs) {
+    try { writeFileSync(join(d, "peer-presence.txt.tmp"), text); renameSync(join(d, "peer-presence.txt.tmp"), join(d, "peer-presence.txt")); } catch {}
+  }
+}
+
 // ---- controls (the hub's buttons) ---------------------------------------------------------------------------
 // Only these verbs and values run, through hive-control.sh in the checkout of the project the button was pressed for:
 // this runner's own, or the one hive-join.sh recorded in that project's state folder (<hive dir>/<owner__repo>/<handle>/checkout).
@@ -345,6 +364,8 @@ function connect() {
     catch { return log("ignored a non-JSON frame"); }
     if (msg.type === "role") {
       log(msg.active ? "role: active (answering)" : "role: standby");
+    } else if (msg.type === "presence") {
+      writePresence(msg);
     } else if (msg.type === "control" && msg.id) {
       runControl(msg, send);
     } else if (msg.type === "ask" && msg.id) {

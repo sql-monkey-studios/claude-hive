@@ -121,4 +121,30 @@ check "B2 merged" "$(wc -l < "$INBOX" | tr -d ' ')" 6
 HIVE_ACCOUNT=alice bash "$AG/hive-status-refresh.sh"
 check "status peers" "$(sed -n 2p "$T/state/status-cache.txt")" "peers bob 5h 12% 7d 34% · carol 5h 5% 7d 10% (7h old) · dave ?"
 check "no #432 call" "$(grep -c 432 "$HIVE_TEST_LOG")" 0
+# 13 issue #129: a triagemaster silent for 30 min loses the role though its beacon is fresh (under 75 min). The signal is the
+# hub's view of its voice runner (peer-presence.txt, written by hive-voice.mjs; no ntfy). Order is unchanged, the role returns on its own.
+PRES=$T/state/peer-presence.txt
+{ usage $fresh alice 10 50 "$far"; usage $fresh bob 10 20 "$far"; usage $fresh carol 5 10 "$far"; } > "$INBOX"
+rm -f "$PRES"
+check "no presence file: beacon rule alone" "$(tm dave)" alice
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 120)) $((now - 60)) $((now - 60)) > "$PRES"
+check "runner live: keeps the role" "$(tm dave)" alice
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 1900)) $((now - 60)) $((now - 60)) > "$PRES"
+check "alice silent 31 min: role passes down" "$(tm dave)" bob
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 1700)) $((now - 60)) $((now - 60)) > "$PRES"
+check "alice silent 28 min: keeps the role" "$(tm dave)" alice
+printf 'Alice %s\nbob %s\ncarol %s\n' $((now - 1900)) $((now - 1900)) $((now - 60)) > "$PRES"
+check "case-insensitive, down the queue" "$(tm dave)" carol
+printf 'alice %s\nbob %s\n' $((now - 1900)) $((now - 60)) > "$PRES"
+check "no line for carol: beacon rule" "$(tm dave)" bob
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 1900)) $((now - 60)) $((now - 60)) > "$PRES"
+touch -t 202001010000 "$PRES"
+check "presence file stale (hub or runner down): beacon rule" "$(tm dave)" alice
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 1900)) $((now - 60)) $((now - 60)) > "$PRES"
+check "silent holder 31 min" "$(tm dave)" bob
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 5)) $((now - 60)) $((now - 60)) > "$PRES"
+check "alice reconnects: role returns" "$(tm dave)" alice
+{ usage $fresh alice 10 95 "$far"; usage $fresh bob 10 20 "$far"; usage $fresh carol 5 10 "$far"; } > "$INBOX"
+check "alice live but out of usage: still passes down" "$(tm dave)" bob
+rm -f "$PRES"
 echo "beacon-channel: $pass passed, $fail failed"; [ "$fail" = 0 ]

@@ -2,7 +2,7 @@
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = newest unexpired TM from an account that is in, else the first account in the
 // roster's order that is in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
-import { STUDIO_SETTINGS_DEFAULTS, type StudioSettings } from "../shared/types.js";
+import { STUDIO_SETTINGS_DEFAULTS, TM_SILENT_SEC, type StudioSettings } from "../shared/types.js";
 import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
@@ -38,6 +38,8 @@ export interface StateInput {
   limits?: (handle: string) => AccountLimits;
   /** studio settings (reset_spend_hours, offline_hours); defaults without */
   settings?: StudioSettings;
+  /** handle -> epoch seconds its hub voice runner was last connected (now while connected); null = no reading */
+  live?: (handle: string) => number | null;
   sources: { github: SourceStatus; channel: SourceStatus };
 }
 
@@ -50,6 +52,7 @@ export function triagemaster(
   active?: Map<string, boolean>,
   limits?: (handle: string) => AccountLimits,
   settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS,
+  live?: (handle: string) => number | null,
 ): string | null {
   const isIn = (h: string) => active?.get(h) ?? true;
   const tms = latest
@@ -58,11 +61,11 @@ export function triagemaster(
     .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
     .sort((a, b) => b.m.time - a.m.time);
   const known = new Set(accounts.filter((a) => isIn(a.handle)).map((a) => a.handle));
-  const live = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now, limits, settings));
+  const live = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now, limits, settings, live));
   if (live) return live.tm!.holder;
   // the queue: the highest account that is in and viable; with nobody viable, the highest that is in
   const queue = accounts.filter((a) => isIn(a.handle));
-  return (queue.find((a) => viable(a.handle, latest, now, limits, settings)) ?? queue[0])?.handle ?? null;
+  return (queue.find((a) => viable(a.handle, latest, now, limits, settings, live)) ?? queue[0])?.handle ?? null;
 }
 
 /**
@@ -72,6 +75,9 @@ export function triagemaster(
  * - 5-hour at or over its own 5h stop;
  * - weekly at or over its own weekly stop, with the reset more than reset_spend_hours away (that last stretch spends what is left);
  * - weekly at 100%.
+ * It also has to be live: when the hub knows its voice runner's connection (`live`: now while connected, else when it
+ * was last connected), a runner gone TM_SILENT_SEC (30 min) loses the role however fresh its HELLO or USAGE is. The
+ * connection costs no ntfy message. With no reading (no runner, hub just restarted) the checks above decide alone.
  */
 export function viable(
   handle: string,
@@ -79,7 +85,10 @@ export function viable(
   now: number,
   limits?: (handle: string) => AccountLimits,
   settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS,
+  live?: (handle: string) => number | null,
 ): boolean {
+  const seen = live?.(handle) ?? null;
+  if (seen !== null && now - seen > TM_SILENT_SEC) return false;
   const mine = latest.filter((m) => m.from === handle && (m.type === "HELLO" || m.type === "USAGE" || m.type === "TM"));
   if (!mine.some((m) => now - m.time <= settings.offlineHours * HOUR)) return false;
   const report = mine.filter((m) => m.type === "USAGE").sort((a, b) => b.time - a.time)[0];
@@ -279,7 +288,7 @@ export function progressOf(id: string, name: string, epics: Epic[]): ProjectProg
 }
 
 export function deriveState(s: StateInput): ProjectState {
-  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits, s.settings);
+  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits, s.settings, s.live);
   const accounts: AccountState[] = s.accounts.map((a) => {
     const mine = s.latest.filter((m) => m.from === a.handle);
     const seen = mine.filter((m) => m.type === "HELLO" || m.type === "USAGE").map((m) => m.time);

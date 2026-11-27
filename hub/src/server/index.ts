@@ -21,7 +21,7 @@ const env = loadEnv();
 const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
 const github = new GitHub(env.githubToken);
-const store = new HubStore({ config, db, github, topics });
+const store = new HubStore({ config, db, github, topics, live: (handle) => voice.liveAt(handle) });
 let relay: Relay | null = null;
 const voice = new VoiceHub({
   chat: db.chat,

@@ -62,6 +62,7 @@ server.on("upgrade", (req, sock) => {
       send({ type: "ask", id: "a4", from: "bob", tab: "studio", text: "HOOK FAILS", context: context() });
     }
     if (m.type === "hello" && n === 2) {
+      send({ type: "presence", at: 1800000200, seen: { alice: 1800000000, tester: 1800000200, "bad handle": 5 } });
       send({ type: "control", id: "c1", repo: "example/other", action: "ticketmaker", value: "off" });
       send({ type: "control", id: "c2", repo: "example/other", action: "shell", value: "rm -rf /" });
       send({ type: "control", id: "c3", repo: "example/other", action: "toString", value: "x" });
@@ -177,6 +178,10 @@ for c in c1 c2 c3 c4; do
   check "control $c refused" "$(grep -c "\"type\":\"control-result\",\"id\":\"$c\",\"ok\":false,\"error\":\"not an allowed control\"" "$HL")" 1
 done
 check "control never ran" "$(cat "$T/fake/control.log" 2>/dev/null)" ""
+# 7c presence (issue #129): the hub's who-is-live frame lands in peer-presence.txt for hive_viable, junk handles dropped
+wait_for 'control-result.*c1' "$HL" 50
+check "presence file" "$(cat "$ST/peer-presence.txt" 2>/dev/null | tr '\n' '|')" "alice 1800000000|tester 1800000200|"
+check "presence frame not 'ignored'" "$(grep -c 'ignored message type presence' "$ST/voice.log")" 0
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
 check "sigterm exit" "$(kill -0 $RP 2>/dev/null && echo running || { wait $RP; echo "exit $?"; })" "exit 0"

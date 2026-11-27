@@ -76,6 +76,12 @@ export HIVE_ACCOUNT HIVE_DIR
 # beacon is stale only when older than the resend interval plus a margin (default 60 + 15 = 75 min). Every "is this beacon
 # stale" check uses BEACON_STALE_SECS; the hub mirrors it (BEACON_STALE_SEC in hub/src/shared/types.ts). Override in hive.conf.
 : "${BEACON_RESEND_SECS:=3600}" "${BEACON_STALE_MARGIN_SECS:=900}"; : "${BEACON_STALE_SECS:=$(( BEACON_RESEND_SECS + BEACON_STALE_MARGIN_SECS ))}"
+# The triagemaster role needs a faster liveness signal than that beacon (issue #129): the hub's view of the account's voice
+# runner connection (free: no ntfy message), written by hive-voice.mjs to $HIVE_STATE/peer-presence.txt. An account the hub
+# has not seen connected for TM_SILENT_SECS (default 30 min) is not viable for the role (hive_viable). The file counts only
+# while it is itself under PEER_PRESENCE_MAX_AGE_SECS old (default 10 min; the hub sends it every ~30 s); without it, or
+# without a line for the account, the beacon rule above decides alone. hub/src/shared/types.ts mirrors TM_SILENT_SEC.
+: "${TM_SILENT_SECS:=1800}" "${PEER_PRESENCE_MAX_AGE_SECS:=600}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${QUIET_START:=${NIGHT_START:-20}}" "${QUIET_END:=${NIGHT_END:-9}}"   # NIGHT_*: pre-pace confs
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
 : "${STUDIO_REPO:=}" "${HIVE_STUDIO_CACHE:=$HOME/.claude/hive/studio}"
@@ -392,6 +398,18 @@ hive_dev_throttled() {
   fi
   return $t
 }
+# hive_peer_silent <handle>: 0 when the hub reports the account's voice runner last connected TM_SILENT_SECS or more ago
+# (peer-presence.txt, "<handle> <epoch>" lines, case-insensitive; see the TM_SILENT_SECS note up top). 1 when it is live, or
+# nothing reliable says otherwise (no file, file older than PEER_PRESENCE_MAX_AGE_SECS, no line for the account).
+hive_peer_silent() {
+  local f=$HIVE_STATE/peer-presence.txt m now seen; now=$(date +%s)
+  [ -s "$f" ] || return 1
+  m=$(hive_mtime "$f") || return 1
+  [ $(( now - m )) -lt "$PEER_PRESENCE_MAX_AGE_SECS" ] || return 1
+  seen=$(awk -v h="$1" 'tolower($1) == tolower(h) && $2 + 0 > m { m = $2 + 0 } END { print int(m) }' "$f" 2>/dev/null)
+  case $seen in ''|0|*[!0-9]*) return 1;; esac
+  [ $(( now - seen )) -ge "$TM_SILENT_SECS" ]
+}
 # hive_viable <handle>: may the account hold the triagemaster role right now? Its beacon (hive_beacon; this account's own
 # usage snapshot) is under BEACON_FRESH_HOURS old, and the account would take tickets: not at its own 5h stop with the
 # window open, and not at its own weekly ticket limit (hive_weekly_capped with hive_limits' l_wmin; ignored in the last
@@ -401,6 +419,7 @@ hive_viable() {
   local t=1 r now; now=$(date +%s); v_free=0
   hive_beacon "$1"
   [ "$b_age" -lt $(( BEACON_FRESH_HOURS * 3600 )) ] || return 1
+  hive_peer_silent "$1" && return 1
   hive_limits "$1"
   if [ -n "$b_used" ] && [ -n "$b_reset" ] && r=$(hive_iso_to_epoch "$b_reset" 2>/dev/null) && [ "$r" -gt "$now" ]; then
     if [ "$b_used" -ge 100 ]; then t=0; v_free=$r

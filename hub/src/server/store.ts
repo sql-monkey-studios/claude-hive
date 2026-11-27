@@ -126,6 +126,8 @@ export interface StoreDeps {
   topics: Record<string, string | undefined>;
   /** for tests: the fetch the channel stream uses */
   fetchImpl?: typeof fetch;
+  /** handle -> epoch seconds its voice runner was last connected (now while connected), null when unknown (see state.ts viable) */
+  live?: (handle: string) => number | null;
 }
 
 export class HubStore {
@@ -279,6 +281,7 @@ export class HubStore {
       latest: this.latestFor(id),
       limits: (h) => this.limitsOf(h),
       settings: this.settings(),
+      live: this.deps.live,
       sources: { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
       decisions: this.decisionsOf(id, d),
