@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GitHub } from "../src/server/github.js";
 import { parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, renderActive, renderStack, setConfLines, setLimitsLine } from "../src/server/parse.js";
 import { HubStore } from "../src/server/store.js";
+import { isStudioOwner, mayEditAutoFile, mayEditLimits } from "../src/shared/types.js";
 
 describe("studio file parsers", () => {
   it("reads the stack top first, skipping comments, junk and duplicates", () => {
@@ -90,10 +91,10 @@ afterEach(() => {
   stores = [];
 });
 
-async function makeStore(files: Record<string, string>, studioAccounts = [acct("tk", 1), acct("sam", 2)], projectAccounts = [acct("tk", 1)]) {
+async function makeStore(files: Record<string, string>, studioAccounts = [acct("tk", 1), acct("sam", 2)], projectAccounts = [acct("tk", 1)], owners?: string[]) {
   const f = fakeStudio(files, studioAccounts, projectAccounts);
   const store = new HubStore({
-    config: { hiveName: "h", studioName: "s", studio: { repo: "o/studio" }, projects },
+    config: { hiveName: "h", studioName: "s", studio: { repo: "o/studio" }, projects, ...(owners ? { owners } : {}) },
     db: new HubDb(":memory:"),
     github: f.gh,
     topics: {},
@@ -283,5 +284,50 @@ describe("studio hive state", () => {
     expect(files["hive/projects.conf"]).toMatch(/^# Project priority stack/);
     expect(store.studioState().activity.at(-1)!.text).toBe("set the project priority: Pickfight > Derelict");
     await expect(store.setStack("sam", ["o/pickfight"])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("the studio owner is every one of the owner's logins, case-insensitive; hub.config.json owners overrides the default", async () => {
+    expect(isStudioOwner("TommyKneeland")).toBe(true);
+    expect(isStudioOwner("tkneeland")).toBe(true);
+    expect(isStudioOwner("sam")).toBe(false);
+    expect(mayEditAutoFile("TKNEELAND")).toBe(true);
+    expect(mayEditLimits("tommykneeland", { handle: "res", reserve: true })).toBe(true);
+    expect(mayEditLimits("tommykneeland", { handle: "sam", reserve: false })).toBe(false);
+    expect(mayEditAutoFile("tkneeland", ["boss"])).toBe(false);
+
+    const { store, commits } = await makeStore({ "hive/projects.conf": "o/derelict\n" }, [acct("tkneeland", 1), acct("tommykneeland", 2), acct("sam", 3)]);
+    expect(store.studioState().owners).toEqual(["tkneeland", "tommykneeland"]);
+    await store.setTicketMaker("TommyKneeland", "o/derelict", "off");
+    await store.setSettings("tommykneeland", { offlineHours: 9 });
+    await store.setLimits("tommykneeland", "sam", { fiveHour: 95, weekly: 90, autoFile: false });
+    expect(commits).toHaveLength(3);
+
+    const other = await makeStore({}, [acct("boss", 1), acct("tkneeland", 2)], [acct("boss", 1)], ["Boss"]);
+    expect(other.store.studioState().owners).toEqual(["Boss"]);
+    await expect(other.store.setSettings("tkneeland", { offlineHours: 9 })).rejects.toMatchObject({ status: 403, message: "only the studio owner may change the studio settings" });
+    await other.store.setSettings("boss", { offlineHours: 9 });
+  });
+
+  it("keeps what the hub wrote for a while instead of a stale GitHub read right after the commit", async () => {
+    const { store, files } = await makeStore({ "hive/settings.conf": "offline_hours=6\n" }, [acct("tkneeland", 1)]);
+    await store.setSettings("tkneeland", { offlineHours: 9 });
+    const written = files["hive/settings.conf"];
+    files["hive/settings.conf"] = "offline_hours=6\n"; // GitHub serves the old text for a bit
+    await store.refreshStudio(true);
+    expect(store.settings().offlineHours).toBe(9);
+    // a second save in that window builds on the hub's own text
+    files["hive/settings.conf"] = written;
+    await store.setSettings("tkneeland", { readyTicketMin: 7 });
+    expect(store.settings()).toMatchObject({ offlineHours: 9, readyTicketMin: 7 });
+    // once the hold is over, GitHub is the source again
+    files["hive/settings.conf"] = "offline_hours=12\n";
+    const now = Date.now();
+    const spy = vi.spyOn(Date, "now").mockReturnValue(now + 3 * 60_000);
+    try {
+      await store.refreshStudio(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(store.settings().offlineHours).toBe(12);
   });
 });

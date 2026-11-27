@@ -6,13 +6,15 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNER, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
+import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, STUDIO_OWNERS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, mayEditAutoFile, mayEditLimits, type LimitsUpdate } from "../shared/types.js";
 import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
+/** GitHub's contents API may serve a file's old text for up to a minute after a commit: the hub's own write wins this long */
+const WRITE_HOLD_MS = 2 * 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
 /** db project key and change-event id for studio-wide state and hub actions */
 export const STUDIO = "_studio";
@@ -132,6 +134,8 @@ export class HubStore {
   /** project id -> ntfy topic: from the hub's env, else reported by a member's voice runner (offerTopic) */
   private topics: Record<string, string | undefined>;
   private started = false;
+  /** studio files the hub committed: path -> the text and blob sha it wrote, and when (see WRITE_HOLD_MS) */
+  private written = new Map<string, { text: string; sha: string; at: number }>();
   private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
@@ -188,11 +192,17 @@ export class HubStore {
     return this.deps.config.studio ? (this.studio.active.get(handle) ?? true) : null;
   }
 
+  /** the studio owner's logins: hub.config.json "owners", else STUDIO_OWNERS */
+  owners(): readonly string[] {
+    return this.deps.config.owners?.length ? this.deps.config.owners : STUDIO_OWNERS;
+  }
+
   studioState(): StudioState {
     const { accounts, from } = this.roster();
     const now = nowS();
     return {
       repo: this.deps.config.studio?.repo ?? null,
+      owners: [...this.owners()],
       rosterFrom: from,
       accounts: accounts.map((a) => ({
         handle: a.handle,
@@ -504,13 +514,9 @@ export class HubStore {
         this.studio.rosterAt = Date.now();
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
-      const [active, stack, limits, settings, tmaker] = await Promise.all([
-        gh.file(repo, ACTIVE_PATH),
-        gh.file(repo, STACK_PATH),
-        gh.file(repo, LIMITS_PATH),
-        gh.file(repo, SETTINGS_PATH),
-        gh.file(repo, TICKET_MAKER_PATH),
-      ]);
+      const [active, stack, limits, settings, tmaker] = await Promise.all(
+        [ACTIVE_PATH, STACK_PATH, LIMITS_PATH, SETTINGS_PATH, TICKET_MAKER_PATH].map(async (p) => this.heldWrite(p) ?? (await gh.file(repo, p))),
+      );
       this.studio.settings = parseSettings(settings?.text ?? "");
       this.studio.ticketMaker = parseTicketMaker(tmaker?.text ?? "");
       this.studio.active = parseActive(active?.text ?? "");
@@ -523,14 +529,28 @@ export class HubStore {
     this.changedAll();
   }
 
-  /** read-modify-commit a studio file, retrying once if someone committed in between */
+  /**
+   * the text the hub itself committed to a studio file in the last WRITE_HOLD_MS, else null. Read in place of GitHub so a
+   * stale read right after the commit does not flash the old value back.
+   */
+  private heldWrite(path: string): { text: string; sha: string } | null {
+    const w = this.written.get(path);
+    if (!w) return null;
+    if (Date.now() - w.at < WRITE_HOLD_MS) return w;
+    this.written.delete(path);
+    return null;
+  }
+
+  /** read-modify-commit a studio file, retrying once (from a fresh GitHub read) if someone committed in between */
   private async commitStudio(path: string, header: string, edit: (text: string) => string, message: string) {
     const repo = this.deps.config.studio?.repo;
     if (!repo) throw new StudioError(400, "no studio repo in hub.config.json");
     for (let attempt = 0; ; attempt++) {
-      const f = await this.deps.github.file(repo, path);
+      const f = (attempt === 0 ? this.heldWrite(path) : null) ?? (await this.deps.github.file(repo, path));
       try {
-        await this.deps.github.putFile(repo, path, edit(f?.text ?? header), f?.sha ?? null, message);
+        const text = edit(f?.text ?? header);
+        const sha = await this.deps.github.putFile(repo, path, text, f?.sha ?? null, message);
+        this.written.set(path, { text, sha, at: Date.now() });
         return;
       } catch (e) {
         if (e instanceof GitHubError && e.status === 409 && attempt === 0) continue;
@@ -584,8 +604,8 @@ export class HubStore {
     };
     const pctChanged = limits.fiveHour !== current.fiveHour || limits.weekly !== current.weekly || limits.maxWorkers !== current.maxWorkers;
     const autoChanged = limits.autoFile !== current.autoFile;
-    if (autoChanged && !mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may set ${a.handle}'s auto-file`);
-    if (!mayEditLimits(login, a) && (pctChanged || !mayEditAutoFile(login))) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
+    if (autoChanged && !mayEditAutoFile(login, this.owners())) throw new StudioError(403, `only the studio owner may set ${a.handle}'s auto-file`);
+    if (!mayEditLimits(login, a, this.owners()) && (pctChanged || !mayEditAutoFile(login, this.owners()))) throw new StudioError(403, `${login} may not set ${a.handle}'s ticket limits`);
     const v = (n: number | null) => (n === null ? "default" : String(n));
     const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)} max_workers=${v(limits.maxWorkers ?? null)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
     // the "*" line goes in first if the file has none, so machines and the hub agree on the default
@@ -603,7 +623,7 @@ export class HubStore {
 
   /** set a game's ticket-maker mode (studio owner only) */
   async setTicketMaker(login: string, repo: string, mode: unknown): Promise<void> {
-    if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the ticket-maker`);
+    if (!mayEditAutoFile(login, this.owners())) throw new StudioError(403, `only the studio owner may change the ticket-maker`);
     const r = this.stackRepos().find((x) => x.toLowerCase() === String(repo).toLowerCase());
     if (!r) throw new StudioError(400, `${repo} is not a studio game`);
     if (!isTicketMakerMode(mode)) throw new StudioError(400, "mode must be full, suggestions or off");
@@ -622,7 +642,7 @@ export class HubStore {
 
   /** change studio settings (studio owner only); every key given must be in range. The file is written in full. */
   async setSettings(login: string, update: Partial<StudioSettings>): Promise<void> {
-    if (!mayEditAutoFile(login)) throw new StudioError(403, `only ${STUDIO_OWNER} may change the studio settings`);
+    if (!mayEditAutoFile(login, this.owners())) throw new StudioError(403, `only the studio owner may change the studio settings`);
     if (!Object.keys(update).length) throw new StudioError(400, "no settings given");
     // a page loaded before chatSwitchMargin was retired may still send it: ignore it
     const names = Object.keys(update).filter((n) => n !== "chatSwitchMargin") as (keyof StudioSettings)[];
