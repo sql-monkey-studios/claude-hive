@@ -681,6 +681,70 @@ EOT
   case $r7 in 1970-01-01*|'') p7=""; r7="";; esac
   b_used=$p7; b_reset=$r7
 }
+# hive_send_count <handle>: "<n> <max>", the newest daily send count of the account (issue #34). This account: .msg-count (UTC
+# day) and HIVE_MSG_DAILY_MAX; a peer: the suffix its last message carried (hive-msg.sh strip_sends, .msg-sends-<handle>).
+# Empty when unknown or recorded on an earlier UTC day (the count restarts every day).
+hive_send_count() {
+  local t n mx day today; today=$(TZ=UTC hive_fmt "$(date -u +%s)" +%Y-%m-%d)
+  if [ "$1" = "$HIVE_ACCOUNT" ]; then
+    { read -r day n; } 2>/dev/null < "$HIVE_STATE/.msg-count"; mx=${HIVE_MSG_DAILY_MAX:-100}
+    [ "${day//$'\r'/}" = "$today" ] || return 0
+  else
+    { read -r t n mx; } 2>/dev/null < "$HIVE_STATE/.msg-sends-$1"; t=${t//$'\r'/}
+    case $t in ''|*[!0-9]*) return 0;; esac
+    [ "$(TZ=UTC hive_fmt "$t" +%Y-%m-%d)" = "$today" ] || return 0
+  fi
+  case $n$mx in ''|*[!0-9]*) return 0;; esac
+  echo "$n $mx"
+}
+# hive_peer_agents <handle>: agents= of the handle's newest USAGE line; "?" when none
+hive_peer_agents() {
+  local a; a=$(awk -F'|' -v p="$1" '$2 == p && $3 == "USAGE" && $1 + 0 >= m { m = $1 + 0; l = $4 } END { print l }' "$HIVE_INBOX" 2>/dev/null |
+    sed -n 's/.*agents=\([0-9]*\).*/\1/p'); echo "${a:-?}"
+}
+# hive_idle_reason <handle> <agents> <ready: a count or ?>: why the account runs no workers or has a stale beacon, in plain words
+# from data the triagemaster already has (issue #34); empty when it needs no reason (it has agents and a fresh beacon) or when
+# nothing explains it (an unexplained stall: ASK it, rule 27). Leaves hive_beacon's b_* set (and b_pace, this account's from the
+# pace governor). Reasons: "beacon held: send cap n/max ...", "session down? ...", "held: switched out in the hub",
+# "held: weekly floor (u% of s%)", "held: 5h stop (p% of s%)", "held: AHEAD (5h p%, target t%)", "held: weekly guard",
+# "no ready tickets".
+hive_idle_reason() {
+  local h=$1 ag=$2 rd=${3:-?} now stale=0 n mx heard r r5 el tgt stop; now=$(date +%s)
+  hive_beacon "$h"
+  if [ "$h" = "$HIVE_ACCOUNT" ] && [ "$b_age" -lt 999999 ] && [ -z "$b_pace" ]; then hive_pace_now; b_pace=$p_state; fi
+  [ "$b_age" -ge "$BEACON_STALE_SECS" ] && stale=1
+  [ "$ag" = 0 ] || [ "$stale" = 1 ] || return 0
+  if [ "$stale" = 1 ]; then
+    read -r n mx <<EOT
+$(hive_send_count "$h")
+EOT
+    if [ -n "$n" ] && [ $(( n * 100 )) -ge $(( mx * 70 )) ]; then
+      echo "beacon held: send cap $n/$mx (alive; check its CLAIMs/messages)"; return 0; fi
+    if [ "$h" = "$HIVE_ACCOUNT" ]; then heard=$(hive_mtime "$HIVE_STATE/msg-status.json" 2>/dev/null || echo 0); else heard=$(hive_peer_heard "$h"); fi
+    if [ "${heard:-0}" -le 0 ] || [ $(( now - heard )) -gt 1800 ]; then
+      if [ "${heard:-0}" -le 0 ]; then echo "session down? (never heard)"; else echo "session down? (no message in $(( (now - heard) / 60 )) min)"; fi
+      return 0; fi
+    return 0   # alive, not capped, yet no fresh beacon: nothing explains it
+  fi
+  hive_is_out "$h" && { echo "held: switched out in the hub"; return 0; }
+  hive_limits "$h"; stop=$(( 100 - ${l_wmin:-0} ))
+  if [ -n "$b_used" ] && [ -n "$b_reset" ] && r=$(hive_iso_to_epoch "$b_reset") && [ -n "$r" ]; then
+    if { [ "$b_used" -ge 100 ] && [ "$r" -gt "$now" ]; } || hive_weekly_capped "$b_used" "$r" "${l_wmin:-0}"; then
+      echo "held: weekly floor ($b_used% of $stop%)"; return 0; fi
+  fi
+  r5=""; [ -n "$b_r5" ] && r5=$(hive_iso_to_epoch "$b_r5")
+  if [ -n "$b_p5" ] && [ -n "$r5" ] && [ "$r5" -gt "$now" ] && [ "$b_p5" -ge "${l_5h:-90}" ]; then
+    echo "held: 5h stop ($b_p5% of ${l_5h:-90}%)"; return 0; fi
+  if [ "$b_pace" = AHEAD ]; then
+    if [ -n "$b_p5" ] && [ -n "$r5" ] && [ "$r5" -gt "$now" ]; then
+      el=$(( 18000 - (r5 - now) )); [ "$el" -lt 0 ] && el=0; tgt=$(( (el * 100 + 9000) / 18000 ))
+      [ "$b_p5" -gt $(( tgt + ${PACE_MARGIN:-10} )) ] && { echo "held: AHEAD (5h $b_p5%, target $tgt%)"; return 0; }
+    fi
+    echo "held: weekly guard"; return 0
+  fi
+  [ "$rd" = 0 ] && echo "no ready tickets"
+  return 0
+}
 # hive_usage_backfill: when the inbox's newest USAGE line is missing or 30+ min old (listener down, machine was off; a live
 # listener gets one every 15 min per account), fills it from the channel's cache (hive-msg.sh backfill: ntfy poll of the
 # last 12h) before anyone reads beacons. At most one poll per 15 min (stamp file).
