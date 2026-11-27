@@ -131,8 +131,18 @@ export const STUDIO_DEFAULT_LIMITS: { fiveHour: number; weekly: number; autoFile
 /** a max_workers value: an integer 1-6 */
 export const isMaxWorkers = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 6;
 
-/** The studio owner. The hub config has no owner field, so it is fixed here: the owner may also edit reserve accounts' limits, and sets every account's auto-file. */
-export const STUDIO_OWNER = "tkneeland";
+/**
+ * The studio owner's logins: one person may own several GitHub accounts, and every one of them is the owner. The owner may
+ * also edit reserve accounts' limits, and sets every account's auto-file, the studio settings and the ticket-maker. This is
+ * the default; hub.config.json "owners" overrides it, and the hub sends the list in force to the page (StudioState.owners).
+ */
+export const STUDIO_OWNERS: readonly string[] = ["tkneeland", "tommykneeland"];
+
+/** is this login one of the studio owner's accounts (case-insensitive) */
+export const isStudioOwner = (login: string, owners: readonly string[] = STUDIO_OWNERS): boolean => {
+  const l = login.toLowerCase();
+  return owners.some((o) => o.toLowerCase() === l);
+};
 
 /** studio-wide hive settings: studio/hive/settings.conf, edited from the hub; the scripts and the hub both read it */
 export interface StudioSettings {
@@ -161,18 +171,19 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
 };
 
 /** who may set an account's ticket limits: its own login, or the studio owner for a reserve account (case-insensitive) */
-export function mayEditLimits(login: string, account: { handle: string; reserve: boolean }): boolean {
-  const l = login.toLowerCase();
-  return l === account.handle.toLowerCase() || (account.reserve && l === STUDIO_OWNER);
+export function mayEditLimits(login: string, account: { handle: string; reserve: boolean }, owners: readonly string[] = STUDIO_OWNERS): boolean {
+  return login.toLowerCase() === account.handle.toLowerCase() || (account.reserve && isStudioOwner(login, owners));
 }
 
 /** who may set any account's auto-file: only the studio owner (the account confs set it "only if the owner agrees") */
-export const mayEditAutoFile = (login: string): boolean => login.toLowerCase() === STUDIO_OWNER;
+export const mayEditAutoFile = (login: string, owners: readonly string[] = STUDIO_OWNERS): boolean => isStudioOwner(login, owners);
 
 /** the studio hive's shared config, from the studio repo */
 export interface StudioState {
   /** owner/name of the studio repo, null when the hub config names none */
   repo: string | null;
+  /** the studio owner's logins (hub.config.json "owners", else STUDIO_OWNERS); absent from an older hub */
+  owners?: string[];
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
   accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];

@@ -917,7 +917,7 @@ function Studio({ login }: { login: string }) {
               <Limits
                 handle={a.handle}
                 limits={a.limits ?? NO_LIMITS}
-                editable={!!state.repo && mayEditLimits(login, a)}
+                editable={!!state.repo && mayEditLimits(login, a, state.owners)}
                 busy={busy === `l:${a.handle}`}
                 disabled={locked}
                 onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
@@ -925,7 +925,7 @@ function Studio({ login }: { login: string }) {
               <AutoFile
                 handle={a.handle}
                 value={a.limits?.autoFile ?? null}
-                editable={!!state.repo && mayEditAutoFile(login)}
+                editable={!!state.repo && mayEditAutoFile(login, state.owners)}
                 busy={busy === `f:${a.handle}`}
                 disabled={locked}
                 onSave={(autoFile) => {
@@ -941,11 +941,11 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Hive settings</h2>
         <p className="muted small">
-          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!mayEditAutoFile(login) && " Only the studio owner can change these."}
+          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!mayEditAutoFile(login, state.owners) && " Only the studio owner can change these."}
         </p>
         <Settings
           settings={state.settings ?? STUDIO_SETTINGS_DEFAULTS}
-          editable={!!state.repo && mayEditAutoFile(login)}
+          editable={!!state.repo && mayEditAutoFile(login, state.owners)}
           busy={busy === "settings"}
           disabled={locked}
           onSave={(update) => void run("settings", () => putJson<StudioState>("/api/studio/settings", update))}
@@ -954,7 +954,7 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Ticket-maker</h2>
         <p className="muted small">
-          What each game's hive may turn into tickets.{!mayEditAutoFile(login) && " Only the studio owner can change these."}
+          What each game's hive may turn into tickets.{!mayEditAutoFile(login, state.owners) && " Only the studio owner can change these."}
         </p>
         <ul className="list tmaker">
           {(state.ticketMaker ?? []).map((g) => (
@@ -968,7 +968,7 @@ function Studio({ login }: { login: string }) {
                     role="radio"
                     aria-checked={g.mode === o.mode}
                     className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
-                    disabled={locked || !state.repo || !mayEditAutoFile(login) || busy === `tmaker:${g.repo}`}
+                    disabled={locked || !state.repo || !mayEditAutoFile(login, state.owners) || busy === `tmaker:${g.repo}`}
                     onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
                   >
                     {o.label}

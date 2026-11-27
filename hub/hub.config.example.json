@@ -4,6 +4,7 @@
   "studio": {
     "repo": "tkneeland/studio"
   },
+  "owners": ["tkneeland", "tommykneeland"],
   "projects": [
     {
       "id": "derelict",
