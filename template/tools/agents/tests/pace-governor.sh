@@ -274,6 +274,7 @@ echo "HIVE_MSG_TOPIC=hive-testtopic" > "$S/msg.conf"
 snap 0 0 $W7; touch "$SNAP"
 # the beacon also runs hive-tm-fire.sh (issue #122; real tm-check FAILs in this fixture and its FIRE would be a second curl): stub it out
 printf '#!/bin/bash\nexit 0\n' > "$AG/hive-tm-fire.sh"
+printf '#!/bin/bash\nexit 0\n' > "$AG/hive-selftest.sh"   # daily self-test (#134)
 bash "$AG/hive-beacon.sh"
 check "beacon sent" "$(grep -c '^curl ' "$S/curl.log")" 1
 check "beacon text has pace=BEHIND" "$(grep -c 'USAGE .* pace=BEHIND' "$S/curl.log")" 1

@@ -8,6 +8,7 @@
 T=$(mktemp -d "${TMPDIR:-/tmp}/hive-tmfire-test.XXXXXX") || exit 1
 hive_test_guard
 hive_fixture "$T" || exit 1
+printf '#!/bin/bash\nexit 0\n' > "$AG/hive-selftest.sh"   # the beacon runs the daily self-test (#134): not here
 mkdir -p "$T/state" "$T/bin"
 git init -q "$T/root"; git -C "$T/root" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 # stubs inside the fixture copy: tm-check prints $T/tmc.out; hive-msg records its calls and fails when $T/msg.fail exists
