@@ -8,6 +8,10 @@
     role, stopped within a minute when the role moves or the repo leaves the stack. A repo with its own hive beside this
     checkout (hive.conf, tools/agents, this account's conf) runs that hive's hive-supervise.sh automerge; any other stacked
     repo runs hive-automerge-stack.sh <owner/repo> (gh only).
+  - a channel listener per stacked repo that has no hive install of its own (claude-hive itself, the studio repo), only while this
+    account is the triagemaster and ~\.claude\hive\<owner>__<repo>\<Account>\msg.conf has a topic: hive-supervise.sh msg with
+    HIVE_MSG_LISTEN_ONLY=1 on that state dir, its wake lines going to this install's msg-wake.txt, so the TM session wakes on
+    ASKs the hub's hive tab relays. Pid files wd-chan-<repo>.pid. The topic is created by hand and never by this script.
   The always-on session is the separate "hive AT session" task (hive-keepalive.ps1); keep-awake is set by hive-install-task.ps1.
   Pid files wd-automerge-<repo>.pid in the account's state dir record what this started. HIVE_NO_START=1 starts and stops nothing.
 .PARAMETER Account
@@ -68,4 +72,31 @@ foreach ($repo in $repos) {
     -RedirectStandardOutput (Join-Path $stateDir "wd-automerge-$n.out") -RedirectStandardError (Join-Path $stateDir "wd-automerge-$n.err")
   Set-Content -Path $pidFile -Value $p.Id
   Write-Host "automerger of $repo started (pid $($p.Id))"
+}
+
+# channel listeners of stacked repos without a hive of their own (the hub's hive tab relays ASKs there)
+Get-ChildItem -Path $stateDir -Filter "wd-chan-*.pid" -ErrorAction SilentlyContinue | ForEach-Object {
+  $n = $_.BaseName.Substring("wd-chan-".Length)
+  if ($names -notcontains $n -or -not $tm) { Stop-Pid $_.FullName; Write-Host "stopped the channel listener of $n" }
+}
+if ($tm) {
+  foreach ($repo in $repos) {
+    $n = ($repo -split "/")[-1]
+    $own = Join-Path $checkouts $n
+    if ((Test-Path (Join-Path $own "hive.conf")) -and (Test-Path (Join-Path $own "tools\agents\accounts\$Account.conf"))) { continue }
+    $self = (Invoke-Bash "cd '$rootU' && . tools/agents/hive-env.sh >/dev/null 2>&1; echo `$REPO" | Select-Object -Last 1)
+    if ($repo -ieq "$self") { continue }
+    $chanDir = Join-Path $env:USERPROFILE ".claude\hive\$($repo -replace '/', '__')\$Account"
+    $conf = Join-Path $chanDir "msg.conf"
+    if (-not ((Test-Path $conf) -and (Select-String -Path $conf -Pattern '^HIVE_MSG_TOPIC=.' -Quiet))) { continue }
+    $pidFile = Join-Path $stateDir "wd-chan-$n.pid"
+    if (Test-Pid $pidFile) { continue }
+    $env:HIVE_STATE_DIR = $chanDir.Replace("\", "/"); $env:HIVE_MSG_LISTEN_ONLY = "1"
+    $env:HIVE_MSG_WAKE = (Join-Path $stateDir "msg-wake.txt").Replace("\", "/")
+    $p = Start-Process -FilePath $bash -ArgumentList @("--login", "$agents/windows/hive-supervise.sh", "msg") -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput (Join-Path $stateDir "wd-chan-$n.out") -RedirectStandardError (Join-Path $stateDir "wd-chan-$n.err")
+    Remove-Item Env:HIVE_STATE_DIR, Env:HIVE_MSG_LISTEN_ONLY, Env:HIVE_MSG_WAKE -ErrorAction SilentlyContinue
+    Set-Content -Path $pidFile -Value $p.Id
+    Write-Host "channel listener of $repo started (pid $($p.Id))"
+  }
 }

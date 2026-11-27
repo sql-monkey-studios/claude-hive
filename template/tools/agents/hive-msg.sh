@@ -25,12 +25,12 @@
 # (an ntfy access token, sent as Authorization: Bearer through the curl config on stdin, for a paid tier or a self-hosted
 # server). Off in SINGLE_ACCOUNT (and so PRIVATE) mode: nothing is sent or read.
 # Every line sent ends with " [s<n>/<max>]" (this account's daily send count); the receiver strips it and records it.
-# Env: HIVE_NOW (epoch override for tests), HIVE_MSG_NOSEND=1 (heartbeat sends nothing), HIVE_MSG_DAILY_MAX.
+# Env: HIVE_MSG_WAKE (path the listener writes wake lines to; default $HIVE_STATE/msg-wake.txt), HIVE_NOW (epoch override for tests), HIVE_MSG_NOSEND=1 (heartbeat sends nothing), HIVE_MSG_DAILY_MAX.
 _s=$0; case $_s in */*) _s=${_s%/*}; [ -n "$_s" ] || _s=/;; *) _s=.;; esac
 . "$_s/hive-env.sh" || exit 1
 CONF=$HIVE_STATE/msg.conf
 INBOX=$HIVE_STATE/msg-inbox.log
-WAKE=$HIVE_STATE/msg-wake.txt
+WAKE=${HIVE_MSG_WAKE:-$HIVE_STATE/msg-wake.txt}   # HIVE_MSG_WAKE: a stack repo's listener (hive-watchdog.sh) wakes the TM watcher of the install that runs it
 ASK_OPEN=$HIVE_STATE/ask-open.txt
 # ask_for_me <rest-of-ASK>: true for a broadcast (no leading @) or an ASK addressed @<me> followed by end, space, : or ,
 ask_for_me() { case $1 in "@$HIVE_ACCOUNT"|"@$HIVE_ACCOUNT"[\ :,]*) return 0;; @*) return 1;; esac; return 0; }

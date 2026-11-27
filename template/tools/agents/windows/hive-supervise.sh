@@ -9,6 +9,7 @@
 #                              message on the private channel only on a change or hourly. On Windows the status line's own
 #                              refresh can stop, which froze the beacon at 0%.
 #   hive-supervise.sh msg        keeps `hive-msg.sh listen` alive (private ntfy channel) and runs `hive-msg.sh heartbeat` every 60 s.
+#                              HIVE_MSG_LISTEN_ONLY=1 skips the heartbeat (the watchdog's listener for a stack repo's channel).
 #                              Holds msg-run.pid (shared with `hive-msg.sh run`): a second channel supervisor exits at once.
 #                              The other kinds hold supervise-<kind>.pid the same way.
 #                              macOS: screen -dmS hive-msg-<repo>-<account> bash tools/agents/windows/hive-supervise.sh msg
@@ -72,7 +73,8 @@ case $KIND in
         [ -n "$lp" ] && kill -- -"$lp" 2>/dev/null   # sweep a half-dead pipeline before restarting
         set -m; bash "$HIVE_DIR/hive-msg.sh" listen >> "$HIVE_STATE/msg-listen.log" 2>&1 & lp=$!; set +m
       fi
-      bash "$HIVE_DIR/hive-msg.sh" heartbeat >> "$HIVE_STATE/msg-heartbeat.log" 2>&1 || true
+      # HIVE_MSG_LISTEN_ONLY=1 (a stack repo's channel, started by hive-watchdog.sh): the listener alone, no HELLO/peer-silent heartbeat
+      [ -n "${HIVE_MSG_LISTEN_ONLY:-}" ] || bash "$HIVE_DIR/hive-msg.sh" heartbeat >> "$HIVE_STATE/msg-heartbeat.log" 2>&1 || true
       bash "$HIVE_DIR/hive-msg.sh" status "listener pid $lp"   # msg-status.json, with quota (the 429 backoff) when blocked
       sleep 60 & wait $!   # interruptible, so a stop signal is handled at once
     done;;

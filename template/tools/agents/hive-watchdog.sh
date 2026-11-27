@@ -13,6 +13,12 @@
 #                       A repo with a hive install of its own checked out beside this one (hive.conf, tools/agents and this
 #                       account's conf) runs that hive's hive-automerge.sh; any other stacked repo (the hive's own, the
 #                       studio's) runs hive-automerge-stack.sh, the same gate with gh alone.
+#   hive channel        a stacked repo with no hive install of its own (claude-hive itself, the studio repo) still has a channel its
+#                       hub tab relays ASKs into. While this account holds the role, the watchdog runs hive-supervise.sh msg (the
+#                       listener, no heartbeat) on that repo's state dir ~/.claude/hive/<owner>__<repo>/<account>/ (screen
+#                       hive-chan-<repo>-<account>), once its msg.conf has a topic. Its wake lines go to this install's
+#                       msg-wake.txt (HIVE_MSG_WAKE), so the studio TM session wakes. The topic is created by hand (hive-msg.sh init
+#                       there), shared out of band, and sent to the hub by hive-voice.mjs; the watchdog never creates one.
 #   legacy              the hand-written stopgap screen hive-automerge-extra-<account> is quit on sight (its job is now the above);
 #                       also remove ~/.claude/hive/hive-automerge-extra.sh. Windows: windows/hive-watchdog.ps1, same rules.
 #   caffeinate (macOS)  hive-caffeinate-<account>  keeps the machine awake while the hive runs (the display may sleep)
@@ -40,11 +46,11 @@ own_hive() {  # <owner/repo> -> prints its checkout dir
 }
 
 tick() {
-  local tm=0 repo d n
+  local tm=0 repo d n c
   hive_is_triagemaster && tm=1
   # the hand-written stopgap merger of claude-hive #121 (hive-automerge-extra.sh): replaced by the per-repo ones below
   up "hive-automerge-extra-$HIVE_ACCOUNT" && stop "hive-automerge-extra-$HIVE_ACCOUNT" "the legacy stopgap automerger"
-  local stacked=" " recorded=$HIVE_STATE/watchdog-automergers
+  local stacked=" " recorded=$HIVE_STATE/watchdog-automergers chans=$HIVE_STATE/watchdog-channels chan_slug chan_dir
   if [ "$HIVE_OS" = Darwin ] && command -v caffeinate >/dev/null 2>&1; then
     up "hive-caffeinate-$HIVE_ACCOUNT" || start "hive-caffeinate-$HIVE_ACCOUNT" caffeinate caffeinate -is
   fi
@@ -57,6 +63,16 @@ tick() {
     [ -n "$repo" ] || continue
     stacked+="${repo#*/} "
     n=hive-automerge-${repo#*/}-$HIVE_ACCOUNT
+    # the repo's own channel (no hive install of its own): a listener while this account holds the role, else stopped
+    if ! own_hive "$repo" >/dev/null; then
+      chan_slug=${repo//\//__}; chan_dir=$HOME/.claude/hive/$chan_slug/$HIVE_ACCOUNT; c=hive-chan-${repo#*/}-$HIVE_ACCOUNT
+      if [ $tm = 1 ] && grep -qs '^HIVE_MSG_TOPIC=.' "$chan_dir/msg.conf"; then
+        up "$c" || {
+          grep -qxF "${repo#*/}" "$chans" 2>/dev/null || echo "${repo#*/}" >> "$chans"
+          start "$c" "channel listener of $repo" env HIVE_STATE_DIR="$chan_dir" HIVE_MSG_LISTEN_ONLY=1 HIVE_MSG_WAKE="$HIVE_STATE/msg-wake.txt" \
+            bash -c "cd $(printf %q "$ROOT") && exec bash tools/agents/windows/hive-supervise.sh msg"; }
+      else up "$c" && stop "$c" "channel listener of $repo (not the triagemaster)"; fi
+    fi
     if [ $tm = 0 ]; then up "$n" && stop "$n" "automerger of $repo (not the triagemaster)"; continue; fi
     up "$n" && continue
     grep -qxF "${repo#*/}" "$recorded" 2>/dev/null || echo "${repo#*/}" >> "$recorded"
@@ -75,6 +91,15 @@ tick() {
       stop "hive-automerge-$n-$HIVE_ACCOUNT" "automerger of $n (no longer in the stack)"
     done < "$recorded"
     printf '%s' "$keep" > "$recorded"
+  fi
+  if [ "$stacked" != " " ] && [ -f "$chans" ]; then
+    local keepc=""
+    while read -r n; do
+      [ -n "$n" ] || continue
+      case "$stacked" in *" $n "*) keepc+="$n"$'\n'; continue;; esac
+      stop "hive-chan-$n-$HIVE_ACCOUNT" "channel listener of $n (no longer in the stack)"
+    done < "$chans"
+    printf '%s' "$keepc" > "$chans"
   fi
 }
 

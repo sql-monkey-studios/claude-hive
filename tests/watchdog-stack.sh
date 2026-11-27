@@ -55,6 +55,21 @@ if has hive-automerge-studio-zoe || has hive-automerge-game-zoe; then bad "autom
 has hive-msg-game-zoe && has hive-at-game-zoe && ok "msg and the session stay on a non-triagemaster" || bad "non-triagemaster lost msg or the session"
 echo zoe > "$X/state/triagemaster"; tick
 has hive-automerge-newgame-zoe && has hive-automerge-hivetool-zoe && ok "automergers return when the role does" || bad "automergers not restarted on taking the role"
+# the hive channel (#126): a stacked repo with no hive of its own gets a listener, once it has a topic, only while this account is
+# the triagemaster; its wake lines go to this install's msg-wake.txt; the topic never reaches the logs or the screen command line
+CD=$HOME/.claude/hive/acme__hivetool/zoe; mkdir -p "$CD"
+has hive-chan-hivetool-zoe && bad "channel listener started without a topic" || ok "no channel listener while the repo has no topic"
+echo 'HIVE_MSG_TOPIC=hive-secret0topic0value' > "$CD/msg.conf"; tick
+has hive-chan-hivetool-zoe && ok "channel listener started for a stacked repo with a topic" || bad "channel listener not started"
+grep -q 'hive-chan-hivetool-zoe env HIVE_STATE_DIR=.*acme__hivetool/zoe HIVE_MSG_LISTEN_ONLY=1 HIVE_MSG_WAKE=.*/msg-wake.txt' "$X/screen.log" \
+  && ok "listener runs on that repo's state dir, listen-only, waking this install's TM watcher" || bad "channel listener command wrong: $(grep hive-chan "$X/screen.log")"
+has hive-chan-game-zoe && bad "listener started for a repo with its own hive" || ok "a repo with its own hive gets no extra listener"
+if grep -rq 'hive-secret0topic0value' "$X/screen.log" "$HOME/.claude/hive/watchdog.log"; then bad "the topic leaked into a log"; else ok "the topic is in no log or command line"; fi
+n2=$(lines); tick; [ "$(lines)" = "$n2" ] && ok "a second tick restarts nothing" || bad "channel listener restarted"
+echo yan > "$X/state/triagemaster"; tick
+has hive-chan-hivetool-zoe && bad "channel listener kept after the role moved" || ok "channel listener stops when the role moves"
+echo zoe > "$X/state/triagemaster"; tick
+has hive-chan-hivetool-zoe && ok "channel listener returns with the role" || bad "channel listener not restarted"
 # a repo removed from projects.conf: its automerger stops, the others stay; the legacy stopgap screen is quit
 echo hive-automerge-extra-zoe >> "$X/screens"
 grep -v '^acme/newgame$' "$HOME/.claude/hive/studio/projects.conf" > "$X/pc" && cp "$X/pc" "$HOME/.claude/hive/studio/projects.conf"
@@ -62,6 +77,8 @@ tick
 if has hive-automerge-newgame-zoe; then bad "automerger of a removed repo kept"; else ok "automerger of a repo removed from the stack stops"; fi
 has hive-automerge-hivetool-zoe && has hive-automerge-studio-zoe && ok "the other automergers stay" || bad "removal stopped the wrong automergers"
 has hive-automerge-extra-zoe && bad "legacy hive-automerge-extra screen kept" || ok "legacy hive-automerge-extra screen is quit"
+grep -v '^acme/hivetool$' "$HOME/.claude/hive/studio/projects.conf" > "$X/pc" && cp "$X/pc" "$HOME/.claude/hive/studio/projects.conf"; tick
+has hive-chan-hivetool-zoe && bad "channel listener of a removed repo kept" || ok "channel listener of a repo removed from the stack stops"
 # Windows: Git Bash generation registers the scheduled tasks; the PowerShell files carry no game or handle
 printf '#!/bin/bash\necho "$*" >> "%s/ps.log"\n' "$X" > "$X/bin/powershell.exe"; chmod +x "$X/bin/powershell.exe"
 ( cd "$G" && HIVE_WATCHDOG_OS=MINGW64_NT bash tools/agents/hive-install-watchdog.sh zoe >/dev/null )
