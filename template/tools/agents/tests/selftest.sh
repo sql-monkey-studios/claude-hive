@@ -37,10 +37,10 @@ cat "$T/hub.code"
 EOF2
 cat > "$T/ping.sh" <<EOF2
 #!/bin/bash
-[ -e "$T/ping.fail" ] && { echo "no message"; exit 1; }; exit 0
+echo x >> "$T/ping.calls"; [ -e "$T/ping.fail" ] && { echo "no message"; exit 1; }; exit 0
 EOF2
 chmod +x "$T/bin/gh" "$T/bin/curl"
-export HIVE_SELFTEST_SCREEN_CMD="cat $T/screen.out" HIVE_SELFTEST_GH=$T/bin/gh HIVE_SELFTEST_CURL=$T/bin/curl
+export HIVE_PAUSE_FILE=$T/paused HIVE_SCREEN_CMD="cat $T/screen.out" HIVE_GH=$T/bin/gh HIVE_SELFTEST_CURL=$T/bin/curl
 export HIVE_SELFTEST_PING_CMD="bash $T/ping.sh" HUB_URL=https://hub.example
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
@@ -64,35 +64,45 @@ check "all pass: six PASS lines" "$(printf '%s\n' "$OUT" | grep -c '^PASS ')" 6
 printf 'There are screens on:\n\t111.hive-automerge-project-alice\t(Detached)\n\t222.hive-automerge-other-alicex\t(Detached)\n' > "$T/screen.out"
 run; check "automerger missing: FAIL" "$(line FAIL automergers)" FAIL; check "automerger missing: exit 1" "$RC" 1
 check "automerger missing: names the repo" "$(printf '%s\n' "$OUT" | grep -c 'automergers:.*example/other')" 1
-printf '' > "$T/stack.list"; run; check "empty stack: FAIL" "$(line FAIL automergers)" FAIL
+printf '' > "$T/stack.list"; run; check "empty stack: INFO, exit 0" "$(line INFO automergers)$RC" INFO0
 printf 'example/project\nexample/other\n' > "$T/stack.list"
 printf '\t111.hive-automerge-project-alice\t(Detached)\n\t222.hive-automerge-other-alice\t(Detached)\n' > "$T/screen.out"
 # 2 tm-pass
 echo $((RNOW - 7200 - 600)) > "$S/.tm-pass-start"; run
 check "stale pass: FAIL" "$(line FAIL tm-pass)" FAIL
 echo $((RNOW - 3000)) > "$S/.tm-pass-start"; run; check "pass 50 min old: PASS" "$(line PASS tm-pass)" PASS
-rm -f "$S/.tm-pass-start"; run; check "no pass stamp: FAIL" "$(line FAIL tm-pass)" FAIL
+rm -f "$S/.tm-pass-start"; run; check "no stamp, no heartbeat: FAIL" "$(line FAIL tm-pass)" FAIL
+touch "$S/.triage-watch-alive"; run; check "no stamp, fresh heartbeat (interactive TM): PASS" "$(line PASS tm-pass)" PASS
+perl -e 'utime(time-9000,time-9000,$ARGV[0])' "$S/.triage-watch-alive"; run; check "no stamp, heartbeat 2.5h old: FAIL" "$(line FAIL tm-pass)" FAIL
+rm -f "$S/.triage-watch-alive"; touch "$T/paused"; run; check "paused TM: skipped, not FAIL" "$(line INFO tm-pass)" INFO; check "paused TM: exit 0" "$RC" 0; rm -f "$T/paused"
 echo "$RNOW" > "$S/.tm-pass-start"
 # 3 reviews
 old=$(iso $((RNOW - 7300))); new=$(iso $((RNOW - 600)))
 echo "[{\"number\":7,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[]}]" > "$T/prs.example_other"; run
 check "unreviewed 2h+ PR: FAIL" "$(line FAIL reviews)" FAIL
 check "unreviewed PR: names it" "$(printf '%s\n' "$OUT" | grep -c 'example/other#7')" 1
-echo "[{\"number\":7,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[{\"name\":\"review-passed\"}]},{\"number\":8,\"createdAt\":\"$old\",\"isDraft\":true,\"labels\":[]},{\"number\":9,\"createdAt\":\"$new\",\"isDraft\":false,\"labels\":[]}]" > "$T/prs.example_other"; run
-check "labelled, draft and young PRs: PASS" "$(line PASS reviews)" PASS
+echo "[{\"number\":10,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[],\"author\":{\"login\":\"dependabot[bot]\",\"is_bot\":true}},{\"number\":11,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[{\"name\":\"hold\"}]},{\"number\":12,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[],\"author\":{\"login\":\"renovate[bot]\"}},{\"number\":7,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[{\"name\":\"review-passed\"}]},{\"number\":8,\"createdAt\":\"$old\",\"isDraft\":true,\"labels\":[]},{\"number\":9,\"createdAt\":\"$new\",\"isDraft\":false,\"labels\":[]}]" > "$T/prs.example_other"; run
+check "labelled, draft, young, bot and hold PRs: PASS" "$(line PASS reviews)" PASS
 echo 'not json' > "$T/prs.example_project"; run; check "unreadable PR list: FAIL" "$(line FAIL reviews)" FAIL
 rm -f "$T"/prs.*
 # 4 channel
 touch "$T/ping.fail"; run; check "channel silent: FAIL" "$(line FAIL channel)" FAIL; rm -f "$T/ping.fail"
 # 5 hub
 echo 503 > "$T/hub.code"; run; check "hub 503: FAIL" "$(line FAIL hub)" FAIL
-echo 200 > "$T/hub.code"; HUB_URL= run; check "no HUB_URL: FAIL" "$(line FAIL hub)" FAIL
+echo 200 > "$T/hub.code"; HUB_URL= run; check "no HUB_URL: INFO" "$(line INFO hub)" INFO
 echo "HUB_URL=https://hub.example" > "$S/hub.conf"; HUB_URL= run; check "HUB_URL from hub.conf: PASS" "$(line PASS hub)" PASS; rm -f "$S/hub.conf"
 # 6 beacons
 { echo "$RNOW|bob|USAGE|10% 20% 2030-01-01T00:00:00Z r5=2030-01-01T00:00:00Z agents=1"
   echo "$((RNOW - 86400))|carol|USAGE|10% 20% 2030-01-01T00:00:00Z r5=2030-01-01T00:00:00Z agents=1"; } > "$S/msg-inbox.log"; run
 check "stale and missing beacons: FAIL" "$(line FAIL beacons)" FAIL
-check "beacons: names carol and dave" "$(printf '%s\n' "$OUT" | grep -c 'beacons:.*carol.*dave')" 1
+check "beacons: names carol, not reserve dave" "$(printf '%s\n' "$OUT" | grep 'beacons:' | grep -c 'carol(.*dave')" 0
+check "beacons: carol named" "$(printf '%s\n' "$OUT" | grep -c 'beacons:.*carol')" 1
+{ echo "$((RNOW - 86400))|carol|USAGE|10% 20% 2030-01-01T00:00:00Z r5=2030-01-01T00:00:00Z agents=1"; } > "$S/msg-inbox.log"; run
+check "never-seen peer is not a FAIL, stale one is" "$(line FAIL beacons)" FAIL
+check "never-seen peer is named as heard-from-never or skipped" "$(printf '%s\n' "$OUT" | grep -c 'bob')" 0
+{ echo "$RNOW|bob|USAGE|10% 20% 2030-01-01T00:00:00Z r5=2030-01-01T00:00:00Z agents=1"; } > "$S/msg-inbox.log"; run
+check "carol never seen: INFO note, PASS" "$(line PASS beacons)" PASS
+check "never-seen carol listed" "$(printf '%s\n' "$OUT" | grep -c 'never heard from: carol')" 1
 { for p in bob carol dave; do echo "$RNOW|$p|USAGE|10% 20% 2030-01-01T00:00:00Z r5=2030-01-01T00:00:00Z agents=1"; done; } > "$S/msg-inbox.log"
 run; check "healthy again" "$RC" 0
 
@@ -128,9 +138,9 @@ check "next ET day: posts again" "$(sent INFO)" 2
 rm -f "$S/.selftest-day"; echo 500 > "$T/hub.code"; : > "$T/msg.log"; rm -f "$S/outbox.log"
 echo "$ET9" > "$S/.tm-pass-start"; daily $ET9
 check "FAIL: one FIRE" "$(sent FIRE)" 1
-check "FAIL: FIRE text" "$(grep '^send FIRE ' "$T/msg.log" | cut -c1-39)" "send FIRE selftest FAIL 2026-11-27: hub"
+check "FAIL: FIRE text names the failed check first" "$(grep '^send FIRE ' "$T/msg.log" | cut -c1-45)" "send FIRE selftest FAIL 2026-11-27 [hub]: hub"
 check "FAIL: outbox FIRE" "$(grep -c '^\[FIRE\]' "$S/outbox.log")" 1
-check "FAIL: digest carries the FAIL" "$(grep -c '^send INFO .*5/6 PASS, 1 FAIL; hub: ' "$T/msg.log")" 1
+check "FAIL: digest carries the FAIL" "$(grep -c '^send INFO .*5/6 PASS, 1 FAIL; FAIL \[hub\]: hub: ' "$T/msg.log")" 1
 check "FAIL: stamped" "$(cat "$S/.selftest-day")" 2026-11-27
 # a FIRE that cannot be sent retries on the next tick, without a digest or stamp
 rm -f "$S/.selftest-day"; : > "$T/msg.log"; touch "$T/msg.fail"; daily $ET9
@@ -143,6 +153,53 @@ rm -f "$S/.selftest-day"; : > "$T/msg.log"; echo 500 > "$T/hub.code"; ACCT=bob d
 check "non-TM: no post" "$(grep -c . "$T/msg.log")" 0
 check "non-TM: no stamp" "$([ -e "$S/.selftest-day" ] && echo yes || echo no)" no
 echo 200 > "$T/hub.code"
+
+# C: a failed FIRE send persists the result and retries only the send (the checks do not run again); a failed digest too
+echo 500 > "$T/hub.code"; rm -f "$S/.selftest-day" "$S/.selftest-pending"; : > "$T/msg.log"; : > "$T/ping.calls"; touch "$T/msg.fail"; daily $ET9
+check "C: pending result kept" "$(head -n 1 "$S/.selftest-pending")" 2026-11-27
+check "C: checks ran once" "$(grep -c . "$T/ping.calls")" 1
+echo 200 > "$T/hub.code"   # the world heals, but the saved result is what gets posted
+rm -f "$T/msg.fail"; daily $ET9
+check "C: retry sends the saved FIRE" "$(sent FIRE)" 1
+check "C: retry did not re-run the checks" "$(grep -c . "$T/ping.calls")" 1
+check "C: retry posted the digest and stamped" "$(sent INFO)$(cat "$S/.selftest-day")" 12026-11-27
+check "C: pending cleared" "$([ -e "$S/.selftest-pending" ] && echo yes || echo no)" no
+# C2: FIRE out, digest send fails: only the digest is retried (no second FIRE)
+echo 500 > "$T/hub.code"; rm -f "$S/.selftest-day"; : > "$T/msg.log"
+cat > "$AG/hive-msg.sh" <<EOF2
+#!/bin/bash
+[ "\$2" = INFO ] && [ -e "$T/info.fail" ] && exit 1
+echo "\$*" >> "$T/msg.log"
+EOF2
+touch "$T/info.fail"; daily $ET9; rm -f "$T/info.fail"; daily $ET9
+check "C2: FIRE sent once" "$(sent FIRE)" 1
+check "C2: digest retried and posted" "$(sent INFO)" 1
+echo 200 > "$T/hub.code"
+# D: the day is claimed with an atomic lock before the checks run
+rm -f "$S/.selftest-day" "$S/.selftest-pending"; : > "$T/msg.log"; mkdir "$S/.selftest-lock"; daily $ET9
+check "D: a held lock blocks a second tick" "$(sent INFO)" 0
+perl -e 'utime(time-3000,time-3000,$ARGV[0])' "$S/.selftest-lock"; daily $ET9
+check "D: a crashed tick's old lock is reclaimed" "$(sent INFO)" 1
+check "D: lock released after the run" "$([ -d "$S/.selftest-lock" ] && echo yes || echo no)" no
+# F: configuration states are INFO, never FAIL (hub and PR checks would otherwise be red)
+echo 500 > "$T/hub.code"; echo 'not json' > "$T/prs.example_project"; touch "$T/ping.fail"; rm -f "$S/.tm-pass-start"
+for mode in "SINGLE_ACCOUNT=1" "PRIVATE=1" "TRACKER=local"; do
+  OUT=$(env "$mode" HUB_URL= bash "$AG/hive-selftest.sh" 2>&1)
+  check "F $mode: no FAIL on automergers/reviews/channel/beacons/hub" "$(printf '%s\n' "$OUT" | grep -E '^FAIL (automergers|reviews|channel|beacons|hub)' | grep -c .)" 0
+done
+OUT=$(env SINGLE_ACCOUNT=1 HIVE_NOW=$ET9 bash "$AG/hive-selftest.sh" --daily 2>&1); : > "$T/msg.log"; rm -f "$S/.selftest-day"
+SINGLE_ACCOUNT=1 daily $ET9; check "F: single-account --daily posts nothing" "$(grep -c . "$T/msg.log")" 0
+rm -f "$T/ping.fail" "$T"/prs.*; echo 200 > "$T/hub.code"; echo "$RNOW" > "$S/.tm-pass-start"
+HIVE_SCREEN_CMD=no-such-screen-cmd run; check "F: no screen command: automergers INFO" "$(line INFO automergers)" INFO
+check "F: no screen command: exit 0" "$RC" 0
+printf '\t111.hive-automerge-project-alice\t(Detached)\n\t222.hive-automerge-other-alice\t(Detached)\n' > "$T/screen.out"
+# G: exemptions (bot, hold label, draft) are covered above; an unexempt 2h+ PR still FAILs
+echo "[{\"number\":20,\"createdAt\":\"$old\",\"isDraft\":false,\"labels\":[],\"author\":{\"login\":\"alice\"}}]" > "$T/prs.example_other"; run
+check "G: a human 2h+ PR still FAILs" "$(line FAIL reviews)" FAIL; rm -f "$T"/prs.*
+# A: a paused TM never FIREs
+echo "$((RNOW - 99999))" > "$S/.tm-pass-start"; touch "$T/paused"; rm -f "$S/.selftest-day"; : > "$T/msg.log"; daily $ET9
+check "A: paused TM: no FIRE from the daily run" "$(sent FIRE)" 0
+rm -f "$T/paused"; echo "$RNOW" > "$S/.tm-pass-start"
 # the beacon tick runs it
 cp "$HIVE_TEST_SRC/hive-selftest.sh" "$AG/hive-selftest.sh"; : > "$T/msg.log"; rm -f "$S/.selftest-day"
 HIVE_NOW=$ET9 HIVE_ACCOUNT=alice bash "$AG/hive-beacon.sh" >/dev/null 2>&1

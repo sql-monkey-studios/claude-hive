@@ -62,7 +62,7 @@ tick() {
   while read -r repo; do
     [ -n "$repo" ] || continue
     stacked+="${repo#*/} "
-    n=hive-automerge-${repo#*/}-$HIVE_ACCOUNT
+    n=$(hive_automerger_screen "$repo")
     # the repo's own channel (no hive install of its own): a listener while this account holds the role, else stopped
     if ! own_hive "$repo" >/dev/null; then
       chan_slug=${repo//\//__}; chan_dir=$HOME/.claude/hive/$chan_slug/$HIVE_ACCOUNT; c=hive-chan-${repo#*/}-$HIVE_ACCOUNT
