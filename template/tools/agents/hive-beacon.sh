@@ -19,6 +19,9 @@
 _s=$0; case $_s in */*) _s=${_s%/*};; *) _s=.;; esac
 . "$_s/hive-env.sh" || exit 1
 hive_studio_sync   # the hub's studio settings (ticket limits, in/out and the triagemaster queue), at most every 5 min
+# Coverage-gap FIRE (issue #122, zero tokens): on the triagemaster, any hive-tm-check FAIL posts a deduped FIRE to hub chat
+# and ntfy (hive-tm-fire.sh). Runs every tick, before the send gate and the SINGLE_ACCOUNT exit; never stops the beacon.
+bash "$HIVE_DIR/hive-tm-fire.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$HIVE_STATE/beacon.log"; }
 snap=$HIVE_STATE/usage-snapshot.json

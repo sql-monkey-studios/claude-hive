@@ -107,6 +107,8 @@ The guard is advisory, not a security boundary: anyone can export `HIVE_SESSION=
 
 Where it shows: the status line (`5h 34% (r 3p) / 40% pace`, `hive-pace.sh target`), the `USAGE` beacon (`pace=<state>`, plus `win5=` and `idle=` once a window has closed), the peers line of the status cache and `hive.sh`. `bash tools/agents/hive-pace.sh report` prints a per-account table (5h used, pace, last window's final used5 and idle minutes, beacon age) from the channel inbox, so the owner or triagemaster can see who paces well and who is running `AHEAD` or `BEHIND`.
 
+**Coverage-gap FIRE (triagemaster, zero tokens).** The beacon tick also runs `hive-tm-fire.sh`, which runs `hive-tm-check.sh --quiet`; any FAIL (a stacked repo with no automerger, the TM session down, main red) posts a `FIRE` within one tick (about 5 min) to hub chat and ntfy (`hive-msg.sh send FIRE`) and to the outbox. A FIRE reaches both; anything below FIRE level (WARN) stays in hub chat only. Repeats are deduped: the same FAIL set posts once, a changed set posts again, and a failure that clears and recurs posts again.
+
 **Telemetry and self-tuning (every machine, zero tokens).** The beacon tick (`hive-beacon.sh`, run by the status line, `hive-usage.sh` and `windows/hive-supervise.sh beacon`) runs `hive-pace.sh log`:
 
 - `$HIVE_STATE/pace-log.csv`: one row per tick, `epoch,used5,elapsed5,used7,elapsed7,agents,pace_state,ready_tickets` (elapsed as a 0..1 fraction; `ready_tickets` from the status-line cache, never a new GitHub poll; one row per minute at most; rows older than 60 days are pruned on write).
