@@ -522,6 +522,22 @@ hive_pace_now() {
 # so budget gates would decide on stale numbers. A missing snapshot is not stale (fresh installs, no usage source yet).
 # hive-keepalive.sh refreshes it every USAGE_REFRESH_MINUTES (default 15) via hive-usage.sh.
 : "${USAGE_STALE_HOURS:=6}" "${USAGE_REFRESH_MINUTES:=15}"
+: "${PASS_MAX_SECONDS:=7200}" "${PASS_CHECK_SECONDS:=60}"
+# Headless claude -p passes (hive-at-headless.sh) end at PASS_MAX_SECONDS (hive.conf, default 7200 = 2h), or when the
+# fingerprint of hive.md plus the session prompt as installed in this repo changes after a pull, so a pass never runs for
+# hours on stale rules (issue #124: an 11h TM pass missed rule changes). hive_pass_fingerprint is a zero-token cksum.
+hive_pass_fingerprint() { cat "$ROOT/docs/agents/hive.md" "$HIVE_DIR/hive-session-prompt.md" 2>/dev/null | cksum | tr -d '\r'; }
+# hive_kill_tree <pid> [signal]: the pid and everything below it (children are collected before any is killed)
+hive_kill_tree() {   # fork-free on Cygwin/MSYS: one /proc ppid snapshot (forks are slow on Git Bash, #384); pgrep -P elsewhere
+  [ -n "${1:-}" ] || return 0
+  local sig=${2:-TERM} snap=" " c p; _kt_list=""
+  if [ -e /proc/self/ppid ]; then for c in /proc/[0-9]*; do p=; read -r p 2>/dev/null < "$c/ppid"; snap="$snap${c#/proc/}:${p//[$'\r ']/} "; done; fi
+  _kt_collect "$1" "$snap"
+  kill -"$sig" $_kt_list 2>/dev/null; return 0
+}
+_kt_collect() { local e k; _kt_list="$_kt_list $1"
+  if [ -e /proc/self/ppid ]; then for e in $2; do [ "${e#*:}" = "$1" ] && _kt_collect "${e%:*}" "$2"; done
+  else for k in $(pgrep -P "$1" 2>/dev/null); do _kt_collect "$k" "$2"; done; fi; return 0; }
 hive_usage_stale() {
   local m; m=$(hive_mtime "$HIVE_STATE/usage-snapshot.json") || return 1
   [ $(( $(date +%s) - m )) -gt $(( USAGE_STALE_HOURS * 3600 )) ]

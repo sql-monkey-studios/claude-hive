@@ -15,6 +15,10 @@
 .PARAMETER PauseSec
   Seconds to wait after a session ends before starting the next one (default 60). A session that ends in under
   ShortRunSec (a usage limit, a crash loop) waits BackoffSec instead (default 600) so it never spins.
+.PARAMETER MaxPassSec
+  Longest one session may run (default 7200 = 2 h). A session also ends early when docs/agents/hive.md or
+  hive-session-prompt.md changes (re-hashed every CheckSec, default 60); either way one log line says why and the next
+  session starts after PauseSec with the fresh rules.
 .PARAMETER ClaudePath
   Path of the claude executable (default: found on PATH or in ~.localbin); for tests.
 .PARAMETER Once
@@ -35,6 +39,8 @@ param(
   [int]$ShortRunSec = 120,
   [int]$BackoffSec = 600,
   [string]$ClaudePath = "",
+  [int]$MaxPassSec = 7200,
+  [int]$CheckSec = 60,
   [switch]$Once
 )
 $ErrorActionPreference = "Stop"
@@ -52,6 +58,13 @@ $statusFile = Join-Path $stateDir "keepalive-status.json"
 function Write-Log([string]$m) { Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $m) }
 function Set-Status([string]$state, [string]$extra = "") {
   @{ state = $state; line = $extra; at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") } | ConvertTo-Json | Set-Content -Path $statusFile
+}
+# fingerprint of docs/agents/hive.md plus hive-session-prompt.md as installed in the repo (same two files as hive-env.sh)
+function Get-PassFingerprint([string]$root, [string]$agents) {
+  $h = foreach ($f in @((Join-Path $root "docs\agents\hive.md"), (Join-Path $agents "..\hive-session-prompt.md"))) {
+    if (Test-Path $f) { (Get-FileHash -Algorithm SHA256 -Path $f).Hash } else { "-" }
+  }
+  return ($h -join ":")
 }
 function Find-Claude {
   $c = Get-Command claude.exe -ErrorAction SilentlyContinue
@@ -104,7 +117,21 @@ while ($true) {
       -RedirectStandardInput $promptFile `
       -RedirectStandardOutput (Join-Path $stateDir "keepalive-session.out") -RedirectStandardError (Join-Path $stateDir "keepalive-session.err")
     Set-Content -Path (Join-Path $stateDir "keepalive-claude.pid") -Value $p.Id
-    $p.WaitForExit()
+    # Pass cap (issue #124): end the session after MaxPassSec, or when hive.md / the session prompt changed (checked every
+    # CheckSec; a zero-token file hash, no model turn), so a long pass never keeps running on stale rules. The next session
+    # then starts as usual. Other supervisors pull the repo; this only re-hashes the two files.
+    $fp0 = Get-PassFingerprint $repoRoot $here
+    $why = ""
+    while (-not $p.WaitForExit($CheckSec * 1000)) {
+      if (((Get-Date) - $started).TotalSeconds -ge $MaxPassSec) { $why = "pass reached the ${MaxPassSec}s cap" }
+      elseif ((Get-PassFingerprint $repoRoot $here) -ne $fp0) { $why = "hive.md or the session prompt changed on main" }
+      if ($why) {
+        Write-Log "ending pass: $why; starting a fresh one"
+        & taskkill.exe /PID $p.Id /T /F | Out-Null
+        $p.WaitForExit()
+        break
+      }
+    }
     $ran = [int]((Get-Date) - $started).TotalSeconds
     Write-Log "session ended after ${ran}s (exit $($p.ExitCode))"
     $wait = if ($ran -lt $ShortRunSec) { $BackoffSec } else { $PauseSec }
