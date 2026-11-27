@@ -100,6 +100,8 @@ hive_tzfmt() { TZ=${HIVE_TZ:-${TZ:-}} hive_fmt "$@"; }   # hive_tzfmt <epoch> <+
 # PROJECT_NAME: the hive's voice (Discord posts, notifications); default the repo name
 [ -n "$PROJECT_NAME" ] || { PROJECT_NAME=${REPO:-}; PROJECT_NAME=${PROJECT_NAME#*/}; PROJECT_NAME=${PROJECT_NAME:-${HIVE_ROOT##*/}}; }
 ROOT=${REPO_PATH:-$HIVE_ROOT}
+# HIVE_CHECKOUT_DIR: the folder holding self-serve repo clones (hive-stack.sh checkout), outside ~/.claude; default: beside the game checkout
+HIVE_CHECKOUT_DIR=${HIVE_CHECKOUT_DIR:-$(dirname "$ROOT")}; export HIVE_CHECKOUT_DIR
 # REPO_PATHS: every checkout AT ships to (private installs can drive several client repos); default the one ROOT
 REPO_PATHS=${REPO_PATHS:-$ROOT}
 _rp=""; for _p in $REPO_PATHS; do case $_p in /*|[A-Za-z]:/*|[A-Za-z]:\\*) _rp+="$_p ";; *) _rp+="$HIVE_ROOT/$_p ";; esac; done; REPO_PATHS=${_rp% }; export REPO_PATHS

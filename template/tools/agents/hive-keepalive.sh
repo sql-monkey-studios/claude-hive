@@ -71,7 +71,7 @@ nudge() {
 start_session() {
   local cl pf; cl=$(command -v claude) || { hive_outbox FIRE "$SESSION not started: claude not found on PATH"; echo "$(date '+%F %T %Z') claude not found; not launching"; return 0; }
   pf=$HIVE_STATE/session-prompt.txt; build_prompt > "$pf"
-  screen -dmS "$SESSION" bash -c "export HIVE_ACCOUNT=$(printf '%q' "$HIVE_ACCOUNT") HIVE_SESSION=always-on PATH=$(printf '%q' "$PATH"); cd $(printf '%q' "$ROOT") && $(printf '%q' "$cl") \"\$(cat $(printf '%q' "$pf"))\""
+  screen -dmS "$SESSION" bash -c "export HIVE_ACCOUNT=$(printf '%q' "$HIVE_ACCOUNT") HIVE_SESSION=always-on PATH=$(printf '%q' "$PATH"); cd $(printf '%q' "$ROOT") && $(printf '%q' "$cl") \"\$(cat $(printf '%q' "$pf"))\" --add-dir $(printf '%q' "$HIVE_CHECKOUT_DIR")"
   sleep 10   # smoke check: a session that died at launch is reported, not silently relaunched
   session_up || { hive_outbox FIRE "$SESSION failed to start (screen session gone 10s after launch)"; echo "$(date '+%F %T %Z') FIRE session failed to start"; }
 }
