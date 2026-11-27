@@ -72,6 +72,10 @@ export HIVE_ACCOUNT HIVE_DIR
 [ -f "$HIVE_DIR/accounts/_shared.conf" ] && . "$HIVE_DIR/accounts/_shared.conf"
 . "$HIVE_DIR/accounts/$HIVE_ACCOUNT.conf"
 : "${RESET_GRACE_HOURS:=24}" "${MAX_WORKERS:=3}" "${FIVE_H_STOP_USED:=90}"   # the hub wins: settings.conf (hive_studio_settings), max_workers per account (hive_limits)
+# Beacon resend gate and staleness (issue #77): hive-beacon.sh resends USAGE at least this often even when nothing moved, so a
+# beacon is stale only when older than the resend interval plus a margin (default 60 + 15 = 75 min). Every "is this beacon
+# stale" check uses BEACON_STALE_SECS; the hub mirrors it (BEACON_STALE_SEC in hub/src/shared/types.ts). Override in hive.conf.
+: "${BEACON_RESEND_SECS:=3600}" "${BEACON_STALE_MARGIN_SECS:=900}"; : "${BEACON_STALE_SECS:=$(( BEACON_RESEND_SECS + BEACON_STALE_MARGIN_SECS ))}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${QUIET_START:=${NIGHT_START:-20}}" "${QUIET_END:=${NIGHT_END:-9}}"   # NIGHT_*: pre-pace confs
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
 : "${STUDIO_REPO:=}" "${HIVE_STUDIO_CACHE:=$HOME/.claude/hive/studio}"

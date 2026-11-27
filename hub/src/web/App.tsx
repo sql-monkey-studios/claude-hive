@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
-import { NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
+import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, mayEditAutoFile, mayEditLimits } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
@@ -224,7 +224,7 @@ function Bar({ label, pct, reset }: { label: string; pct: number | null; reset: 
 
 function AccountCard({ a, now, project, projectName, controls }: { a: AccountState; now: number; project: string; projectName: string; controls: Control[] }) {
   const u = a.usage;
-  const stale = u?.at ? now - u.at >= 3600 : false;
+  const stale = u?.at ? now - u.at >= BEACON_STALE_SEC : false;
   return (
     <article className={a.online && a.active !== false ? "card" : "card off"}>
       <div className="card-head">

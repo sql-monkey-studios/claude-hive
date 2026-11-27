@@ -204,13 +204,19 @@ far=$(iso $((now + 86400)))
   echo "$((now - 9000))|alice|USAGE|10% 20% $far r5=$far agents=2 at=$(iso $((now - 9000))) pace=AHEAD"
   echo "$((now - 7300))|bob|USAGE|80% 30% $far r5=$far agents=1 at=$(iso $((now - 7300))) pace=AHEAD win5=100 idle=0 claude_at=$(iso $((now - 100)))"
   echo "$((now - 60))|carol|USAGE|5% 10% $far r5=$far agents=0 at=$(iso $((now - 60)))"
+  echo "$((now - 2700))|dave|USAGE|5% 10% $far r5=$far agents=0 at=$(iso $((now - 2700)))"
+  echo "$((now - 4800))|erin|USAGE|5% 10% $far r5=$far agents=0 at=$(iso $((now - 4800)))"
   echo "$((now - 60))|carol|HELLO|carol"; } > "$S/msg-inbox.log"
 rep=$(bash "$PACE" report)
 check "report header" "$(echo "$rep" | head -n 1 | tr -s ' ')" "account 5h pace final5 idle_min beacon"
 check "report alice (newest line wins)" "$(echo "$rep" | grep '^alice' | tr -s ' ')" "alice 34% BEHIND 97 45 5m old"
-check "report bob" "$(echo "$rep" | grep '^bob' | tr -s ' ')" "bob 80% AHEAD 100 0 2h old"
+check "report bob" "$(echo "$rep" | grep '^bob' | tr -s ' ')" "bob 80% AHEAD 100 0 2h old STALE"
 check "report carol (no pace fields yet)" "$(echo "$rep" | grep '^carol' | tr -s ' ')" "carol 5% - - - 1m old"
-check "report has one row per account" "$(echo "$rep" | wc -l | tr -d ' ')" 4
+# issue #77: stale = the hourly resend gate + 15 min (75 min), not 30 min
+check "report: 45-min-old beacon is not stale" "$(echo "$rep" | grep '^dave' | tr -s ' ')" "dave 5% - - - 45m old"
+check "report: 80-min-old beacon (shown 1h) is stale" "$(echo "$rep" | grep '^erin' | tr -s ' ')" "erin 5% - - - 1h old STALE"
+check "stale threshold defaults to resend + 15 min" "$(. "$AG/hive-env.sh" && echo "$BEACON_RESEND_SECS $BEACON_STALE_SECS")" "3600 4500"
+check "report has one row per account" "$(echo "$rep" | wc -l | tr -d ' ')" 6
 
 # 13 the beacon carries pace= and the last window; the log tick runs from it
 rm -f "$S"/pace-*.csv "$S"/.usage-last-sent "$S"/.pace-window "$S/msg-inbox.log" "$S/curl.log"; : > "$S/curl.log"
