@@ -50,7 +50,9 @@ Grill answers:
    role on automatically to the next account below it, and gets it back once it has headroom. hive-succession.sh
    already does this. Owner: "the order doesn't need to change".
 2. **A silent TM loses the role after 30 min**, using a liveness signal that costs no ntfy messages. Today it takes
-   75 min, through the hourly beacon plus a margin. Owner: ok. (#129)
+   75 min, through the hourly beacon plus a margin. Owner: ok. (#129) Built: the hub sees each member's voice runner
+   connection, sends it to the runners as `presence`, and `hive_viable` drops a holder gone 30 min (`TM_SILENT_SECS`),
+   with the beacon rule (75 min) as the fallback when the hub has no reading.
 3. **The automerger belongs to the TM.** It is the zero-token script that merges green, review-passed PRs: the TM's
    hands, not a separate actor. Owner: "the TM is the one who IS auto-merging". Where it runs: round 3.
 4. **Non-TM sessions** build only their assigned tickets and self-serve hive tickets, in stack order. They open PRs and

@@ -113,6 +113,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   private wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   private timers: NodeJS.Timeout[] = [];
   private lastStatus = "";
+  /** lowercased handle -> epoch seconds its runner last dropped (see liveAt) */
+  private lastSeen = new Map<string, number>();
   /** reply ids already retried on another host after an error */
   private retried = new Set<string>();
   private now: () => number;
@@ -192,6 +194,27 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
         return true;
       }
     return false;
+  }
+
+  /**
+   * epoch seconds this member's runner was last connected: now while it is, else when it dropped; null when this hub
+   * process never saw it (a restart forgets, and the triagemaster rules then fall back to the beacon). Free liveness:
+   * no ntfy message is spent on it (state.ts viable, hive-env.sh hive_viable).
+   */
+  liveAt(handle: string): number | null {
+    const key = handle.toLowerCase();
+    for (const h of this.hosts) if (h.handle?.toLowerCase() === key) return Math.floor(this.now() / 1000);
+    const t = this.lastSeen.get(key);
+    return t === undefined ? null : Math.floor(t);
+  }
+
+  /** tell every connected runner who is live, so each machine's scripts can read it (peer-presence.txt); every ping tick and at hello */
+  private presence(only?: Host) {
+    const at = Math.floor(this.now() / 1000);
+    const seen: Record<string, number> = {};
+    for (const [handle, t] of this.lastSeen) seen[handle] = Math.floor(t);
+    for (const h of this.hosts) if (h.handle) seen[h.handle.toLowerCase()] = at;
+    for (const h of only ? [only] : this.hosts) if (h.handle && h.ws.readyState === WebSocket.OPEN) this.send(h, { type: "presence", at, seen });
   }
 
   /** take websocket upgrades on /voice/ws from the hub's http server, and start the ping and re-rank timers */
@@ -306,6 +329,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.opts.log?.(`voice: ${handle} connected`);
     // a member coming back after a network blip takes its tabs back now, not at the next re-rank
     this.refresh();
+    this.presence(host);
     this.opts.onHello?.(handle);
   }
 
@@ -415,12 +439,18 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       h.alive = false;
       if (h.ws.readyState === WebSocket.OPEN) h.ws.ping();
     }
+    this.presence();
   }
 
   private drop(host: Host) {
     if (!this.hosts.delete(host)) return;
     if (host.helloTimer) clearTimeout(host.helloTimer);
-    if (host.handle) this.opts.log?.(`voice: ${host.handle} disconnected`);
+    if (host.handle) {
+      this.opts.log?.(`voice: ${host.handle} disconnected`);
+      // a replacing connection from the same member is already in `hosts`: it is still live
+      const key = host.handle.toLowerCase();
+      if (![...this.hosts].some((o) => o.handle?.toLowerCase() === key)) this.lastSeen.set(key, this.now() / 1000);
+    }
     // replies it was answering go back to the queue with their partial text cleared; the tab's next speaker is asked again
     for (const id of host.asks.keys()) {
       const m = this.opts.chat.update(id, { status: "queued", text: "", host: null, redacted: false });

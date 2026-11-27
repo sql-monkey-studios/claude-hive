@@ -68,6 +68,22 @@ describe("triagemaster", () => {
     expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW)).toBe("tk");
     expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW, undefined, undefined, { ...STUDIO_SETTINGS_DEFAULTS, offlineHours: 2 })).toBe("sam");
   });
+  it("a holder whose voice runner has been gone 30 min loses the role; it returns when the runner does (issue #129)", () => {
+    const ms = [msg("tk", "HELLO", "up"), msg("sam", "HELLO", "up")]; // both beacons are fresh (60 s)
+    const live = (tk: number | null, sam: number | null = NOW) => (h: string) => (h === "tk" ? tk : h === "sam" ? sam : null);
+    const tm = (l?: (h: string) => number | null, extra: ChannelMessage[] = []) =>
+      triagemaster(accounts, [...ms, ...extra], NOW, undefined, undefined, undefined, l);
+    expect(tm(live(NOW - 120))).toBe("tk");
+    expect(tm(live(NOW - 1700))).toBe("tk"); // 28 min: still the holder
+    expect(tm(live(NOW - 1900))).toBe("sam"); // 31 min: the role passes down
+    expect(tm(live(NOW))).toBe("tk"); // reconnected: back at the top
+    expect(tm(live(null))).toBe("tk"); // no reading (hub restart, no runner): the beacon rule alone
+    expect(tm(undefined)).toBe("tk");
+    // a stand-in claim from a silent account does not hold either
+    expect(tm(live(NOW - 1900), [msg("tk", "TM", `tk until failover ${NOW + 600}`)])).toBe("sam");
+    // everybody silent: nobody viable, the top of the queue
+    expect(tm(live(NOW - 1900, NOW - 1900))).toBe("tk");
+  });
   it("ignores a holder not in the roster", () => {
     expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");
   });

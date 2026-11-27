@@ -121,6 +121,8 @@ export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { au
 /** an account with no line in the limits file */
 /** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */
 export const BEACON_STALE_SEC = 3600 + 900;
+/** a triagemaster whose hub voice runner has been disconnected this long loses the role (TM_SILENT_SECS in hive-env.sh) */
+export const TM_SILENT_SEC = 30 * 60;
 export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
 
 /** the limits file's line for everyone (an account's own line wins key by key) */
@@ -308,6 +310,8 @@ export type HostToHub =
 
 export type HubToHost =
   | { type: "role"; active: boolean }
+  /** every known runner's last connection, handle -> epoch seconds (now for a connected one); the runner writes it to peer-presence.txt for the scripts' hive_viable */
+  | { type: "presence"; at: number; seen: Record<string, number> }
   | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext }
   | { type: "control"; id: string; repo: string; action: ControlAction; value: string };
 

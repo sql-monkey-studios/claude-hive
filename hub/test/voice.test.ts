@@ -101,6 +101,54 @@ function refusal(headers: Record<string, string>, path = "/voice/ws"): Promise<n
 
 const reply = (id: string) => db.chat.get(id)!;
 
+describe("voice: presence (issue #129)", () => {
+  it("liveAt: now while connected, the drop time after, null for a member never seen", async () => {
+    let t = 1_800_000_000_000;
+    await start({ now: () => t });
+    expect(voice.liveAt("tk")).toBeNull();
+    const h = await host("TK");
+    await h.next("role");
+    expect(voice.liveAt("tk")).toBe(1_800_000_000);
+    t += 600_000;
+    expect(voice.liveAt("tk")).toBe(1_800_000_600); // still connected: live now
+    h.ws.close();
+    await waitFor(() => voice.liveAt("tk") === 1_800_000_600 && voice.status().state === "asleep", "disconnect");
+    t += 1_200_000;
+    expect(voice.liveAt("TK")).toBe(1_800_000_600); // gone 20 min: its last connection
+    expect(voice.liveAt("sam")).toBeNull();
+  });
+
+  it("sends every runner who is live at hello and on each ping, free of ntfy", async () => {
+    let t = 1_800_000_000_000;
+    await start({ now: () => t });
+    const tk = await host("tk");
+    await tk.next("role");
+    expect(await tk.next("presence")).toEqual({ type: "presence", at: 1_800_000_000, seen: { tk: 1_800_000_000 } });
+    tk.ws.close();
+    await waitFor(() => voice.status().state === "asleep", "tk gone");
+    t += 1_900_000;
+    const sam = await host("sam");
+    expect(await sam.next("presence")).toEqual({ type: "presence", at: 1_800_001_900, seen: { tk: 1_800_000_000, sam: 1_800_001_900 } });
+    t += 30_000;
+    voice.ping();
+    expect(await sam.next("presence")).toMatchObject({ at: 1_800_001_930, seen: { tk: 1_800_000_000, sam: 1_800_001_930 } });
+  });
+
+  it("a replaced connection of the same member stays live", async () => {
+    let t = 1_800_000_000_000;
+    await start({ now: () => t });
+    const a = await host("tk");
+    await a.next("role");
+    t += 60_000;
+    const b = await host("tk");
+    await b.next("role");
+    await waitFor(() => a.ws.readyState === WebSocket.CLOSED || a.ws.readyState === WebSocket.CLOSING, "old closed");
+    expect(voice.liveAt("tk")).toBe(1_800_000_060);
+    t += 600_000;
+    expect(voice.liveAt("tk")).toBe(1_800_000_660);
+  });
+});
+
 describe("voice: auth", () => {
   it("refuses a wrong or missing token with 401, and other paths with 404", async () => {
     await start();
