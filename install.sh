@@ -245,6 +245,12 @@ if [ -n "$LEGACY" ] && ! grep -q '^LEGACY_STATE=' "$TARGET/hive.conf"; then
 fi
 chmod +x "$TARGET"/tools/agents/*.sh "$TARGET"/tools/agents/tests/*.sh "$TARGET"/tools/agents/windows/*.sh 2>/dev/null || true
 
+# This machine's watchdog (claude-hive #121): launchers generated under ~/.claude/hive/, started by you (step 7). The stack
+# decides what it runs, so a repo added to projects.conf later needs no re-install. HIVE_INSTALL_NO_WATCHDOG=1 skips it.
+if [ $PRIV = 0 ] && [ "${HIVE_INSTALL_NO_WATCHDOG:-0}" != 1 ]; then
+  bash "$A/hive-install-watchdog.sh" || note "The watchdog launchers were not generated (no account: set HIVE_ACCOUNT or log in with gh, then run: bash tools/agents/hive-install-watchdog.sh)."
+fi
+
 # SessionStart hook: every session on every machine joins the hive (hive-join.sh)
 HOOK=$(sed -n '3s/^#[[:space:]]*//p' "$T/tools/agents/hive-join.sh")
 S=$TARGET/.claude/settings.json
@@ -333,6 +339,11 @@ Done. Remaining manual steps:
      Linux: fill tools/agents/systemd/hive-keepalive.service.template, save to ~/.config/systemd/user/, systemctl --user enable --now.
      Windows (Git Bash): tools/agents/windows/README.md.
      Or by hand: HIVE_ACCOUNT=<handle> bash tools/agents/hive-keepalive.sh
+   Or the watchdog (macOS, Linux; zero tokens), generated above under ~/.claude/hive/: run the printed hive-start-*.command
+   once (and at login). It starts the always-on session, msg, voice and, on the triagemaster's machine, one automerger per
+   repo in the studio stack; a repo added to hive/projects.conf gets its daemons on the next tick. A later install.sh run
+   refreshes it; a running watchdog picks up the new logic when its screen restarts (screen -S hive-watchdog-<repo>-<handle> -X quit,
+   then the starter again).
    A session parked on a usage limit is nudged to carry on once the limit resets (STALL_MINUTES, default 15).
    Watcher guard, on the machine whose session runs AT (Claude Code Stop hook; blocks going idle while AT is on and the
    triage watcher isn't running; not for a control-panel terminal):

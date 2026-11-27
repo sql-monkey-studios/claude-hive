@@ -1,0 +1,78 @@
+#!/bin/bash
+# install.sh generates the per-machine watchdog, and the watchdog runs the studio stack (claude-hive #121): a 3-repo
+# stack gets the always-on session, msg, voice and one automerger per repo (own-hive repos run hive-automerge.sh, the
+# others the gh-only hive-automerge-stack.sh); a repo added to projects.conf gets its automerger on the next tick and
+# nothing else is restarted; a non-triagemaster runs no automerger; no handle or repo is hard-coded; no claude call.
+# Stubs screen, gh, claude and caffeinate; HOME is a scratch dir. Usage: bash tests/watchdog-stack.sh
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
+X=$(mktemp -d "${TMPDIR:-/tmp}/hive-watchdog.XXXXXX"); trap 'rm -rf "$X"' EXIT
+ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
+export HOME="$X/home" HIVE_ACCOUNT=zoe HIVE_STATE_DIR="$X/state" HIVE_CHECKOUT_DIR="$X/checkouts"
+mkdir -p "$HOME" "$X/bin" "$X/state" "$HOME/.claude/hive/studio" "$HIVE_CHECKOUT_DIR"
+touch "$X/screens" "$X/screen.log" "$X/claude.calls"
+cat > "$X/bin/screen" <<STUB
+#!/bin/bash
+case \$1 in
+  -ls) while read -r n; do printf '\t1234.%s\t(Detached)\n' "\$n"; done < "$X/screens"; exit 0;;
+  -dmS) echo "\$*" >> "$X/screen.log"; echo "\$2" >> "$X/screens"; exit 0;;
+  -S) echo "quit \$2" >> "$X/screen.log"; grep -vx "\$2" "$X/screens" > "$X/screens.n"; mv "$X/screens.n" "$X/screens"; exit 0;;
+esac
+STUB
+printf '#!/bin/bash\necho "$*" >> "%s/claude.calls"\n' "$X" > "$X/bin/claude"
+printf '#!/bin/bash\nexit 1\n' > "$X/bin/gh"; printf '#!/bin/bash\nexit 0\n' > "$X/bin/caffeinate"
+chmod +x "$X/bin/"*
+export PATH="$X/bin:$PATH"
+# the game: a git repo with its own hive.conf and an account conf, then installed
+G=$X/work/game; git init -q -b main "$G"; git -C "$G" remote add origin https://github.com/acme/game.git
+mkdir -p "$G/tools/agents/accounts"; printf 'REPO=acme/game\nSTUDIO_REPO=acme/studio\n' > "$G/hive.conf"
+printf 'ROLE=triagemaster\nSUCCESSION_RANK=1\n' > "$G/tools/agents/accounts/zoe.conf"; printf 'ROLE=dev\nSUCCESSION_RANK=2\n' > "$G/tools/agents/accounts/yan.conf"
+out=$(bash "$HERE/install.sh" "$G" 2>&1) || { echo "$out"; bad "install.sh failed"; }
+W=$HOME/.claude/hive/hive-watchdog-game-zoe.sh; S=$HOME/.claude/hive/hive-start-game-zoe.command
+[ -x "$W" ] && [ -x "$S" ] && ok "install generates the watchdog wrapper and the login starter for the account" || bad "no generated watchdog ($W)"
+echo "$out" | grep -q 'hive-start-game-zoe.command' && ok "install prints how to start it" || bad "start command not printed"
+# the stack: this repo (REPO), the hive's repo and the studio's, as the studio's projects.conf lists them
+printf '# the stack\nacme/hivetool\nacme/studio\nacme/game\n' > "$HOME/.claude/hive/studio/projects.conf"; touch "$HOME/.claude/hive/studio/.synced-at"
+echo zoe > "$X/state/triagemaster"
+tick() { bash "$W" --once; }
+tick
+has() { grep -qx "$1" "$X/screens"; }
+for s in hive-at-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-game-zoe hive-automerge-hivetool-zoe hive-automerge-studio-zoe; do
+  has "$s" && ok "started $s" || bad "$s not started: $(tr '\n' ' ' < "$X/screens")"
+done
+grep -q 'hive-automerge-hivetool-zoe .*hive-automerge-stack.sh acme/hivetool' "$X/screen.log" && ok "repo without a hive runs the gh-only merger" || bad "no gh-only merger for acme/hivetool"
+grep -q 'hive-automerge-game-zoe .*hive-supervise.sh automerge' "$X/screen.log" && ok "repo with its own hive runs its hive-automerge.sh supervisor" || bad "own-hive automerger wrong"
+lines() { echo $(( $(wc -l < "$X/screen.log") )); }; n1=$(lines)
+tick; [ "$(lines)" = "$n1" ] && ok "a second tick with everything up starts nothing" || bad "second tick restarted something"
+# a repo added to the stack: its automerger on the next tick, nothing else restarted
+echo acme/newgame >> "$HOME/.claude/hive/studio/projects.conf"
+tick
+has hive-automerge-newgame-zoe && [ "$(lines)" = $((n1 + 1)) ] && ok "added repo gets its automerger on the next tick, nothing else restarts" || bad "added repo not picked up cleanly"
+# the role moves: automergers stop, the rest stays
+echo yan > "$X/state/triagemaster"
+tick
+if has hive-automerge-studio-zoe || has hive-automerge-game-zoe; then bad "automergers kept after the role moved"; else ok "automergers stop when the role moves"; fi
+has hive-msg-game-zoe && has hive-at-game-zoe && ok "msg and the session stay on a non-triagemaster" || bad "non-triagemaster lost msg or the session"
+echo zoe > "$X/state/triagemaster"; tick
+has hive-automerge-newgame-zoe && has hive-automerge-hivetool-zoe && ok "automergers return when the role does" || bad "automergers not restarted on taking the role"
+# zero tokens, nothing hard-coded
+[ ! -s "$X/claude.calls" ] && ok "the watchdog never calls claude" || bad "claude was called"
+if grep -il 'derelict\|tkneeland' "$G"/tools/agents/hive-watchdog.sh "$G"/tools/agents/hive-automerge-stack.sh "$G"/tools/agents/hive-at-headless.sh \
+     "$G"/tools/agents/hive-install-watchdog.sh "$W" "$S" >/dev/null; then bad "a hard-coded game or handle in the watchdog files"; else ok "no hard-coded derelict or handle in the watchdog files"; fi
+# gh-only merger: merges a green review-passed PR, leaves a conflict-risk one to the triagemaster
+cat > "$X/bin/gh" <<'STUB'
+#!/bin/bash
+case "$1 $2" in
+  "pr list") echo "7 false"; echo "8 true";;
+  "pr merge") echo "merge $3" >> "$GHLOG";;
+esac
+STUB
+export GHLOG=$X/gh.log; : > "$GHLOG"
+echo yan > "$X/state/triagemaster"
+( cd "$G" && HIVE_AUTOMERGE_ONCE=1 HIVE_AUTOMERGE_LOG="$X/am.log" bash tools/agents/hive-automerge-stack.sh acme/hivetool )
+[ "$(cat "$GHLOG")" = "merge 7" ] && ok "non-TM merger skips conflict-risk PRs" || bad "non-TM merged: $(cat "$GHLOG")"
+: > "$GHLOG"; echo zoe > "$X/state/triagemaster"
+( cd "$G" && HIVE_AUTOMERGE_ONCE=1 HIVE_AUTOMERGE_LOG="$X/am.log" bash tools/agents/hive-automerge-stack.sh acme/hivetool )
+[ "$(cat "$GHLOG")" = "merge 7
+merge 8" ] && ok "triagemaster merger takes conflict-risk PRs too" || bad "TM merger: $(cat "$GHLOG")"
+[ $fail = 0 ] && echo "all watchdog tests passed" || { echo "watchdog tests failed"; exit 1; }
