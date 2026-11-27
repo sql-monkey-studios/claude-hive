@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { Relay, parseRelays } from "../src/server/relay.js";
-import { decisionNote, RELAY_MAX as MAX } from "../src/server/relay.js";
+import { answerAsk, decisionNote, RELAY_MAX as MAX } from "../src/server/relay.js";
 import type { ChatMessage } from "../src/shared/types.js";
 
 function setup(publish: (p: string, t: string) => Promise<void> = async () => {}, noChannel?: (p: string) => string | null) {
@@ -115,5 +115,14 @@ describe("relay to a project with no channel", () => {
     expect(sent).toEqual([]);
     relay.handleReply(reply("@relay derelict tm still fine"), "sam");
     expect(sent.map((x) => x.project)).toEqual(["derelict"]);
+  });
+});
+
+describe("answerAsk", () => {
+  const base = { issue: 1, login: "pat", label: "Hold Q", answer: "no" };
+  it("says apply, replaces or revises", () => {
+    expect(answerAsk({ ...base, overrides: null, revises: null })).toContain("Apply it and move the item");
+    expect(answerAsk({ ...base, overrides: { by: "sam", answer: "yes" }, revises: null })).toContain("replaces yes by sam; update the decision");
+    expect(answerAsk({ ...base, overrides: null, revises: { answer: "yes" } })).toContain("revises their earlier answer yes; update the decision");
   });
 });

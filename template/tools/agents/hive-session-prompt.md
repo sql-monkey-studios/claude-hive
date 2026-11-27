@@ -11,7 +11,7 @@ Headless wakes: if you run as `claude -p`, nobody can type MSG/TRIAGE wakes into
 
 Talking to the main terminal: it is a control panel that watches {{OUTBOX}}. Append exactly one line per event with `bash tools/agents/hive-notify.sh <TAG> "<text>"`, using one of these tags:
   FIRE    <what, link>               immediately, for fires (hive.md rule 9){{DISCORD_FIRE_NOTE}}
-  DIGEST  <one line per decision>    daily at {{DIGEST_HOUR}}:00 {{TZ_LABEL}} (owner decisions from {{DECISIONS_SOURCE}}){{DISCORD_DIGEST_NOTE}}
+  DIGEST  <one line per decision>    daily at {{DIGEST_HOUR}}:00 {{TZ_LABEL}} (open decisions from {{DECISIONS_SOURCE}}){{DISCORD_DIGEST_NOTE}}
   DONE    #N <title> (PR #M)         when a ticket merges
   FILED   #N <title> -> <assignee>   when a ticket is filed
 Write nothing else there. If `bash tools/agents/hive-at-mode.sh` prints MT (or the account is switched out in the hub), do no triage: finish or hand back what you hold, start nothing new, and act only when asked.

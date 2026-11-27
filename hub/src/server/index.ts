@@ -9,7 +9,7 @@ import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
 import { HubStore } from "./store.js";
-import { decisionNote, Relay } from "./relay.js";
+import { answerAsk, decisionNote, Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
@@ -96,10 +96,11 @@ store.onDecision((d) => {
 });
 store.onOwnerAnswer((a) => {
   const projectName = config.projects.find((p) => p.id === a.project)?.name ?? a.project;
-  const verb = a.overrides ? `overrode ${a.overrides.by} on` : "decided";
-  const chat = `🧭 **${a.login} ${verb}** ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}${a.overrides ? ` (was: ${a.overrides.answer}; any member may override within 24h of the first answer)` : ""}`;
+  const verb = a.overrides ? `overrode ${a.overrides.by} on` : a.revises ? "revised their answer on" : "decided";
+  const was = a.overrides?.answer ?? a.revises?.answer;
+  const chat = `🧭 **${a.login} ${verb}** ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}${was !== undefined ? ` (was: ${was}; any member may override within 24h of the first answer)` : ""}`;
   const msg = voice.post({ author: a.login, text: chat, tab: a.project, status: "done", replyTo: null, host: null, redacted: false });
-  const ask = `Decision on #${a.issue} answered in the hub by ${a.login}. ${a.label}: ${a.answer}. Any studio member may decide these; another may override within 24h of the first answer${a.overrides ? ` (this replaces ${a.overrides.by}'s: ${a.overrides.answer})` : ""}. Apply it and move the item from Open to Decided on #${a.issue}.`;
+  const ask = answerAsk(a);
   const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });

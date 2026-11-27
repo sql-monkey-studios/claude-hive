@@ -477,7 +477,7 @@ function DecisionCard({ project, projectName, item }: { project: string; project
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canOverride = !!item.answered && Date.now() / 1000 - item.answered.firstAt < 24 * 3600;
+  const canOverride = !!item.answered && !item.answered.final;
   const send = async () => {
     setBusy(true);
     setError(null);

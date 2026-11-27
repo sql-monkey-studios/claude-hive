@@ -6,7 +6,7 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
-import { DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
+import { DECISION_WINDOW_S, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
 import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
@@ -78,8 +78,7 @@ export interface Decision {
   suggestion: Suggestion;
 }
 
-/** how long an answer can be overridden by another member, and how long a decision waits before the admin ping */
-export const DECISION_WINDOW_S = 24 * 3600;
+export { DECISION_WINDOW_S };
 
 /** an open decision nobody has answered for DECISION_WINDOW_S: the hub pings every member in chat once */
 export interface OverdueDecision {
@@ -101,6 +100,8 @@ export interface OwnerAnswer {
   answer: string;
   /** set when this answer replaced another member's within the window */
   overrides: { by: string; answer: string } | null;
+  /** the same member changed their own answer */
+  revises: { answer: string } | null;
 }
 
 export class StudioError extends Error {
@@ -164,15 +165,12 @@ export class HubStore {
       project TEXT NOT NULL, key TEXT NOT NULL, answer TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL,
       PRIMARY KEY (project, key));
     CREATE TABLE IF NOT EXISTS decision_clock (
-      project TEXT NOT NULL, key TEXT NOT NULL, first_seen INTEGER NOT NULL, pinged_at INTEGER,
+      project TEXT NOT NULL, key TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0, pinged_at INTEGER,
       PRIMARY KEY (project, key));
     CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);`);
-    try {
-      // when the first answer was given: the 24h override window runs from it (0 on rows from before: use "at")
-      deps.db.raw.exec("ALTER TABLE owner_answers ADD COLUMN first_at INTEGER NOT NULL DEFAULT 0");
-    } catch {
-      /* already there */
-    }
+    // when the first answer was given: the 24h override window runs from it (0 on rows from before: use "at")
+    const cols = deps.db.raw.prepare("PRAGMA table_info(owner_answers)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "first_at")) deps.db.raw.exec("ALTER TABLE owner_answers ADD COLUMN first_at INTEGER NOT NULL DEFAULT 0");
     this.topics = { ...deps.topics };
     const saved = deps.db.raw.prepare("SELECT project, topic FROM channel_topics").all() as { project: string; topic: string }[];
     for (const r of saved) if (!this.topics[r.project]) this.topics[r.project] = r.topic;
@@ -328,7 +326,7 @@ export class HubStore {
       url: d.decisions.url,
       items: openDecisions(d.decisions.body).map((o) => {
         const a = answers.get(o.key);
-        return { ...o, answered: a ? { by: a.by, at: a.at, firstAt: a.first_at || a.at, answer: a.answer } : null };
+        return { ...o, answered: a ? this.answeredView(a) : null };
       }),
     };
   }
@@ -341,6 +339,12 @@ export class HubStore {
 
   onDecisionOverdue(fn: (o: OverdueDecision) => void): void {
     this.overdueListeners.push(fn);
+  }
+
+  private answeredView(a: { by: string; at: number; first_at: number; answer: string }) {
+    const firstAt = a.first_at || a.at;
+    const windowEndsAt = firstAt + DECISION_WINDOW_S;
+    return { by: a.by, at: a.at, firstAt, windowEndsAt, final: this.now() >= windowEndsAt, answer: a.answer };
   }
 
   private answerListeners: ((a: OwnerAnswer) => void)[] = [];
@@ -361,24 +365,45 @@ export class HubStore {
     if (!d) throw new StudioError(404, `no project ${id}`);
     const dec = d.decisions;
     if (!dec) throw new StudioError(404, `${d.cfg.name} has no decisions issue`);
+    const raw = this.deps.db.raw;
     const item = openDecisions(dec.body).find((o) => o.key === key);
-    if (!item) throw new StudioError(404, "that decision is no longer open");
     const text = scrub(answer.trim()).text.slice(0, 1000);
     if (!text) throw new StudioError(400, "the answer is empty");
     const now = this.now();
-    const prev = this.deps.db.raw.prepare("SELECT answer, by, at, first_at FROM owner_answers WHERE project = ? AND key = ?").get(id, key) as
-      | { answer: string; by: string; at: number; first_at: number }
-      | undefined;
-    const firstAt = prev ? prev.first_at || prev.at : now;
-    if (prev && now - firstAt >= DECISION_WINDOW_S) throw new StudioError(409, `${prev.by}'s answer has stood for over 24 hours and is final`);
-    const overrides = prev && prev.by.toLowerCase() !== login.toLowerCase() ? { by: prev.by, answer: prev.answer } : null;
-    const note = prev ? (overrides ? `\n\n_overrides @${prev.by}'s earlier answer: ${prev.answer}_` : "\n\n_replaces their earlier answer_") : "";
-    await this.deps.github.comment(d.cfg.repo, dec.issue, `**${item.label}**: ${text}\n\n— answered in the hive hub by @${login}${note}`);
-    this.deps.db.raw
-      .prepare("INSERT OR REPLACE INTO owner_answers (project, key, answer, by, at, first_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, key, text, login, now, firstAt);
+    // check and write in one synchronous transaction, before any await, so two answers cannot both think they are first.
+    // The row outlives the item's stay in Open: the triagemaster applies an answer at once, and an override within the
+    // window still lands (the TM re-applies it).
+    type Prev = { answer: string; by: string; at: number; first_at: number };
+    const decide = raw.transaction((): { prev: Prev | undefined; firstAt: number } => {
+      const prev = raw.prepare("SELECT answer, by, at, first_at FROM owner_answers WHERE project = ? AND key = ?").get(id, key) as Prev | undefined;
+      if (!item && !(prev && now - (prev.first_at || prev.at) < DECISION_WINDOW_S)) throw new StudioError(404, "that decision is no longer open");
+      const firstAt = prev ? prev.first_at || prev.at : now;
+      if (prev && now - firstAt >= DECISION_WINDOW_S) throw new StudioError(409, `${prev.by}'s answer has stood for over 24 hours and is final`);
+      raw.prepare("INSERT OR REPLACE INTO owner_answers (project, key, answer, by, at, first_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, key, text, login, now, firstAt);
+      return { prev, firstAt };
+    });
+    const { prev } = decide();
+    const label = item?.label ?? key;
+    const same = !!prev && prev.by.toLowerCase() === login.toLowerCase();
+    const overrides = prev && !same ? { by: prev.by, answer: prev.answer } : null;
+    const revises = prev && same ? { answer: prev.answer } : null;
+    const note = overrides ? `\n\n_overrides @${prev!.by}'s earlier answer: ${prev!.answer}_` : revises ? `\n\n_revises their earlier answer: ${prev!.answer}_` : "";
+    try {
+      await this.deps.github.comment(d.cfg.repo, dec.issue, `**${label}**: ${text}\n\n— answered in the hive hub by @${login}${note}`);
+    } catch (e) {
+      // not recorded on the issue: put the row back as it was
+      if (prev) raw.prepare("INSERT OR REPLACE INTO owner_answers (project, key, answer, by, at, first_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, key, prev.answer, prev.by, prev.at, prev.first_at);
+      else raw.prepare("DELETE FROM owner_answers WHERE project = ? AND key = ?").run(id, key);
+      throw e;
+    }
     this.changed(id);
-    for (const fn of this.answerListeners) fn({ project: id, login, issue: dec.issue, url: dec.url, label: item.label, text: item.text, answer: text, overrides });
+    for (const fn of this.answerListeners) fn({ project: id, login, issue: dec.issue, url: dec.url, label, text: item?.text ?? "", answer: text, overrides, revises });
+  }
+
+  /** the active, non-reserve members: who the 24h ping mentions */
+  private pingMembers(): string[] {
+    const { accounts } = this.roster();
+    return accounts.filter((a) => !a.reserve && (this.isActive(a.handle) ?? true)).map((a) => a.handle);
   }
 
   /**
@@ -391,16 +416,23 @@ export class HubStore {
     const raw = this.deps.db.raw;
     const now = this.now();
     const open = openDecisions(d.decisions.body);
-    const keys = new Set(open.map((o) => o.key));
-    for (const r of raw.prepare("SELECT key FROM decision_clock WHERE project = ?").all(id) as { key: string }[])
-      if (!keys.has(r.key)) raw.prepare("DELETE FROM decision_clock WHERE project = ? AND key = ?").run(id, r.key);
+    const seen = raw.prepare("INSERT INTO decision_clock (project, key, first_seen, last_seen) VALUES (?, ?, ?, ?) ON CONFLICT(project, key) DO UPDATE SET last_seen = excluded.last_seen");
+    const get = raw.prepare("SELECT first_seen, pinged_at FROM decision_clock WHERE project = ? AND key = ?");
+    const answered = raw.prepare("SELECT 1 FROM owner_answers WHERE project = ? AND key = ?");
+    const stamp = raw.prepare("UPDATE decision_clock SET pinged_at = ? WHERE project = ? AND key = ?");
+    // an item that left Open keeps its clock for a window, so one odd refresh does not restart it
+    raw.prepare("DELETE FROM decision_clock WHERE project = ? AND last_seen < ?").run(id, now - DECISION_WINDOW_S);
+    // the decisions issue has no per-item timestamp, so the wait starts when the hub first saw the item
     for (const o of open) {
-      raw.prepare("INSERT OR IGNORE INTO decision_clock (project, key, first_seen) VALUES (?, ?, ?)").run(id, o.key, now);
-      const c = raw.prepare("SELECT first_seen, pinged_at FROM decision_clock WHERE project = ? AND key = ?").get(id, o.key) as { first_seen: number; pinged_at: number | null };
-      if (c.pinged_at !== null || now - c.first_seen < DECISION_WINDOW_S) continue;
-      if (raw.prepare("SELECT 1 FROM owner_answers WHERE project = ? AND key = ?").get(id, o.key)) continue;
-      raw.prepare("UPDATE decision_clock SET pinged_at = ? WHERE project = ? AND key = ?").run(now, id, o.key);
-      for (const fn of this.overdueListeners) fn({ project: id, issue: d.decisions.issue, url: d.decisions.url, label: o.label, members: this.members() });
+      seen.run(id, o.key, now, now);
+      const c = get.get(id, o.key) as { first_seen: number; pinged_at: number | null };
+      if (c.pinged_at !== null || now - c.first_seen < DECISION_WINDOW_S || answered.get(id, o.key)) continue;
+      try {
+        for (const fn of this.overdueListeners) fn({ project: id, issue: d.decisions.issue, url: d.decisions.url, label: o.label, members: this.pingMembers() });
+        stamp.run(now, id, o.key);
+      } catch {
+        /* the post failed: unstamped, so the next refresh retries */
+      }
     }
   }
 
@@ -421,9 +453,11 @@ export class HubStore {
     }
     d.decisions = { issue: decisionsIssue, url: issue.html_url, body: issue.body ?? "" };
     const open = new Set(openDecisions(d.decisions.body).map((o) => o.key));
+    // an answer outlives its item's stay in Open until its override window has passed
     const del = this.deps.db.raw.prepare("DELETE FROM owner_answers WHERE project = ? AND key = ?");
-    for (const r of this.deps.db.raw.prepare("SELECT key FROM owner_answers WHERE project = ?").all(id) as { key: string }[])
-      if (!open.has(r.key)) del.run(id, r.key);
+    const now = this.now();
+    for (const r of this.deps.db.raw.prepare("SELECT key, at, first_at FROM owner_answers WHERE project = ?").all(id) as { key: string; at: number; first_at: number }[])
+      if (!open.has(r.key) && now - (r.first_at || r.at) >= DECISION_WINDOW_S) del.run(id, r.key);
     this.checkDecisionPings(id);
   }
 

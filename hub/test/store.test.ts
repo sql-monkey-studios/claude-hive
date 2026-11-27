@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "../src/server/github.js";
@@ -255,15 +258,15 @@ describe("HubStore", () => {
 describe("owner decisions", () => {
   const conf = 'REPO="o/a"\nDECISIONS_ISSUE=1   # decisions\nOWNER="tk"\n';
   const body = "## Open\n- [ ] **#154 H1** Server default port 24600?\n- [ ] **Hold Q** pick one\n## Decided\n";
-  function make(issueBody: { v: string }, writes: string[], clock = { t: 1_000_000 }) {
+  function make(issueBody: { v: string }, writes: string[], clock = { t: 1_000_000 }, db = new HubDb(":memory:"), extra: Account[] = []) {
     const gh = {
       ...fakeGitHub,
-      roster: async () => [...accounts, { handle: "sam", displayName: "Sam", rank: 2, reserve: false }, { handle: "Pat", displayName: "Pat", rank: 3, reserve: false }],
+      roster: async () => [...accounts, { handle: "sam", displayName: "Sam", rank: 2, reserve: false }, { handle: "Pat", displayName: "Pat", rank: 3, reserve: false }, ...extra],
       file: async (_r: string, path: string) => (path === "hive.conf" ? { text: conf, sha: "c" } : { text: "# Roadmap", sha: "1" }),
       issue: async (_r: string, n: number) => (n === 1 ? { number: 1, title: "Owner decisions", html_url: "u1", body: issueBody.v, labels: [], assignees: [], user: null, state: "open" } : null),
       comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
     } as unknown as GitHub;
-    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db: new HubDb(":memory:"), github: gh, topics: {}, now: () => clock.t });
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {}, now: () => clock.t });
     stores.push(store);
     return store;
   }
@@ -329,10 +332,82 @@ describe("owner decisions", () => {
     await store.answerDecision("sam", "a", "Hold Q", "yes"); // answered: never pinged
     clock.t += 1;
     await store.refreshGitHub("a", true);
-    expect(pings).toEqual(["#154 H1 pat,sam,tk"]);
+    expect(pings).toEqual(["#154 H1 Pat,sam,tk"]);
     clock.t += 5 * 3600;
     await store.refreshGitHub("a", true);
     store.checkDecisionPings("a");
     expect(pings).toHaveLength(1);
+  });
+
+  it("keeps the answer after the TM moves the item to Decided; an override within 24h is accepted and says it replaces", async () => {
+    const clock = { t: 1_000_000 };
+    const b = { v: body };
+    const store = make(b, [], clock);
+    const seen: string[] = [];
+    store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.label} ${a.overrides ? `replaces ${a.overrides.by}:${a.overrides.answer}` : a.revises ? `revises ${a.revises.answer}` : "first"}`));
+    await store.refreshGitHub("a", true);
+    await store.answerDecision("sam", "a", "Hold Q", "yes");
+    b.v = "## Open\n- [ ] **#154 H1** Server default port 24600?\n## Decided\n- [x] **Hold Q** yes\n";
+    clock.t += 3600;
+    await store.refreshGitHub("a", true);
+    await store.answerDecision("pat", "a", "Hold Q", "no");
+    await store.answerDecision("pat", "a", "Hold Q", "no, really");
+    expect(seen).toEqual(["sam Hold Q first", "Pat Hold Q replaces sam:yes".replace("Pat", "pat"), "pat Hold Q revises no"]);
+    // an item never answered and not open is still 404
+    await expect(store.answerDecision("sam", "a", "ghost", "x")).rejects.toMatchObject({ status: 404 });
+    // after the window the row is cleaned up and the item stays gone
+    clock.t += 24 * 3600;
+    await store.refreshGitHub("a", true);
+    await expect(store.answerDecision("sam", "a", "Hold Q", "again")).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("two answers in a row: the second is an override (decided before any await)", async () => {
+    const store = make({ v: body }, []);
+    const seen: string[] = [];
+    store.onOwnerAnswer((a) => seen.push(a.overrides ? "override" : "first"));
+    await store.refreshGitHub("a", true);
+    await Promise.all([store.answerDecision("sam", "a", "Hold Q", "yes"), store.answerDecision("pat", "a", "Hold Q", "no")]);
+    expect(seen.sort()).toEqual(["first", "override"]);
+  });
+
+  it("the window is exactly 24h: the last second overrides, the next refuses; a legacy first_at=0 row counts from 'at'", async () => {
+    const clock = { t: 1_000_000 };
+    const db = new HubDb(":memory:");
+    const store = make({ v: body }, [], clock, db);
+    await store.refreshGitHub("a", true);
+    await store.answerDecision("sam", "a", "Hold Q", "yes");
+    db.raw.prepare("UPDATE owner_answers SET first_at = 0").run(); // as a row written before the column existed
+    clock.t += 24 * 3600 - 1;
+    await store.answerDecision("pat", "a", "Hold Q", "no");
+    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ final: false, firstAt: 1_000_000, windowEndsAt: 1_000_000 + 24 * 3600 });
+    clock.t += 1;
+    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ final: true });
+    await expect(store.answerDecision("sam", "a", "Hold Q", "x")).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("pings: pinged_at survives a reopen, a failed post is retried, reserve accounts are not pinged", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hubdec-"));
+    const file = join(dir, "hub.db");
+    const clock = { t: 1_000_000 };
+    const extra: Account[] = [{ handle: "rsv", displayName: "R", rank: 9, reserve: true }];
+    let store = make({ v: body }, [], clock, new HubDb(file), extra);
+    const pings: string[] = [];
+    let fail = true;
+    store.onDecisionOverdue((o) => {
+      if (fail) throw new Error("post failed");
+      pings.push(o.members.sort().join(","));
+    });
+    await store.refreshGitHub("a", true);
+    clock.t += 24 * 3600;
+    await store.refreshGitHub("a", true);
+    expect(pings).toEqual([]);
+    fail = false;
+    await store.refreshGitHub("a", true); // retried; both open items
+    expect(pings).toEqual(["Pat,sam,tk", "Pat,sam,tk"]);
+    store.stop();
+    store = make({ v: body }, [], clock, new HubDb(file), extra);
+    store.onDecisionOverdue((o) => pings.push("again " + o.label));
+    await store.refreshGitHub("a", true);
+    expect(pings).toHaveLength(2);
   });
 });
