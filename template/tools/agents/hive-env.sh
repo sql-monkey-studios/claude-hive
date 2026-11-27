@@ -552,6 +552,19 @@ hive_pr_conflict_risk() {
 # hive_merge_gated <slug> <pr> [ticket]: 0 when this account must not merge the PR (conflict-risk, or unknown, and not
 # the triagemaster). Private mode has no labels, so never gated.
 hive_merge_gated() { [ "$PRIVATE" != 1 ] || return 1; hive_is_triagemaster && return 1; hive_pr_conflict_risk "$@"; [ $? != 1 ]; }
+# hive_review_pass_ok <slug> <pr> [ticket]: rule 12 provenance. On a conflict-risk PR a review-passed label added by the
+# PR's own author does not count; only the label's latest adder differing from the author does. 0 = counts, 1 = does not.
+# Only the triagemaster gets past hive_merge_gated on a conflict-risk PR, so any other account (and private mode, which
+# has no labels) returns 0 at once; the one events call is made only for a triagemaster PR that is conflict-risk.
+hive_review_pass_ok() {
+  [ "$PRIVATE" != 1 ] && [ "${REQUIRE_REVIEW_PASS:-1}" = 1 ] || return 0
+  hive_is_triagemaster || return 0
+  hive_pr_conflict_risk "$@"; case $? in 1) return 0;; esac
+  local author by
+  author=$(gh pr view "$2" -R "$1" --json author -q .author.login 2>/dev/null)
+  by=$(gh api "repos/$1/issues/$2/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "review-passed") | .actor.login' 2>/dev/null | tail -1)
+  [ -n "$author" ] && [ -n "$by" ] && [ "$by" != "$author" ]
+}
 # hive_screen <kind>: this repo's screen session name for a watcher, hive-<kind>-<repo>-<account>. The repo is in the
 # name so one machine can run several games' hives side by side (a bare hive-<kind>-<account> was one game's only).
 hive_screen() { printf 'hive-%s-%s-%s' "$1" "${HIVE_SLUG#*__}" "$HIVE_ACCOUNT"; }
