@@ -23,6 +23,8 @@ export interface RelayDeps {
   triagemaster: (project: string) => string | null;
   /** handles allowed to receive (the studio roster) */
   handles: () => Set<string>;
+  /** why a project's channel can't take a message now (no topic yet), or null; checked before anything is sent */
+  noChannel?: (project: string) => string | null;
   /** post on a project's channel; rejects when the project has no channel or ntfy refuses */
   publish: (project: string, text: string) => Promise<void>;
   /** add a chat message and tell the browsers */
@@ -78,6 +80,8 @@ export class Relay {
   sendQ(r: RelayRequest, reply: ChatMessage, asker: string): { note: string; qid: string | null } {
     const project = this.deps.projects().find((p) => p.id.toLowerCase() === r.project.toLowerCase());
     if (!project) return { note: `_Couldn't relay: there is no project "${r.project}"._`, qid: null };
+    const why = this.deps.noChannel?.(project.id);
+    if (why) return { note: `_Couldn't relay: ${why}._`, qid: null };
     const roster = this.deps.handles();
     const handle = r.to.toLowerCase() === "tm" ? this.deps.triagemaster(project.id) : r.to.replace(/^@/, "");
     if (!handle) return { note: `_Couldn't relay: ${project.name} has no triagemaster right now._`, qid: null };

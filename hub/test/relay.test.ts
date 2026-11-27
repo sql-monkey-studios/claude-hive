@@ -4,13 +4,14 @@ import { Relay, parseRelays } from "../src/server/relay.js";
 import { decisionNote, RELAY_MAX as MAX } from "../src/server/relay.js";
 import type { ChatMessage } from "../src/shared/types.js";
 
-function setup(publish: (p: string, t: string) => Promise<void> = async () => {}) {
+function setup(publish: (p: string, t: string) => Promise<void> = async () => {}, noChannel?: (p: string) => string | null) {
   const db = new HubDb(":memory:");
   const sent: { project: string; text: string }[] = [];
   const posted: Omit<ChatMessage, "id" | "time">[] = [];
   const relay = new Relay({
     db: db.raw,
-    projects: () => [{ id: "derelict", name: "Derelict" }],
+    projects: () => [{ id: "derelict", name: "Derelict" }, { id: "hive", name: "The hive" }],
+    noChannel,
     triagemaster: () => "tkneeland",
     handles: () => new Set(["tkneeland", "agage-JG"]),
     publish: async (project, text) => {
@@ -106,3 +107,13 @@ describe("decisionNote", () => {
   });
 });
 
+describe("relay to a project with no channel", () => {
+  it("says why instead of sending, and never falls back to another project's channel", () => {
+    const { relay, sent } = setup(async () => {}, (p) => (p === "hive" ? "The hive has no channel yet: the hub needs the HIVE_TOPIC_HIVE secret" : null));
+    const shown = relay.handleReply(reply("On it.\n@relay hive tm please look at #93"), "sam");
+    expect(shown).toBe("On it.\n\n_Couldn't relay: The hive has no channel yet: the hub needs the HIVE_TOPIC_HIVE secret._");
+    expect(sent).toEqual([]);
+    relay.handleReply(reply("@relay derelict tm still fine"), "sam");
+    expect(sent.map((x) => x.project)).toEqual(["derelict"]);
+  });
+});

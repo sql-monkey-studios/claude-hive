@@ -21,7 +21,7 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app for login. Callback URL: `<HUB_BASE_URL>/auth/callback` |
 | `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
-| `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` |
+| `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` (each project's `topicEnv`, e.g. `HIVE_TOPIC_HIVE` for the hive's own tab). Optional: a project without one connects when a member's voice runner reports its topic from `~/.claude/hive/<owner>__<repo>/<handle>/msg.conf`; until then its relays are refused with a note saying so |
 | `HUB_VOICE_TOKEN` | Optional. Voice runners sign in with their member's own GitHub login (roster handles only), so nothing has to be shared. Set this only to also accept a shared secret from `$HIVE_STATE/hub.conf` |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 

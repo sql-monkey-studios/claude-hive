@@ -114,6 +114,8 @@ interface ProjectData {
 }
 
 const nowS = () => Math.floor(Date.now() / 1000);
+/** the hive's own repo (claude-hive): a project tab like a game, but its triagemaster is the studio's (see latestFor) */
+export const isHiveRepo = (repo: string) => /\/claude-hive$/i.test(repo);
 const down = (): SourceStatus => ({ ok: false, at: null, error: "not read yet" });
 
 export interface StoreDeps {
@@ -214,14 +216,14 @@ export class HubStore {
       settings: this.settings(),
       ticketMaker: this.stackRepos().map((repo) => ({
         repo,
-        name: this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? (/\/claude-hive$/i.test(repo) ? "The hive" : repo.split("/")[1]),
+        name: this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]),
         mode: this.ticketMakerOf(repo),
       })),
       triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
         const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
         // the hive's own repo is listed by name so it reads as "The hive", not a repo slug
-        return { repo, projectId: p?.id ?? null, name: p?.name ?? (/\/claude-hive$/i.test(repo) ? "The hive" : repo.split("/")[1]) };
+        return { repo, projectId: p?.id ?? null, name: p?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]) };
       }),
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
       issues: this.studio.issues,
@@ -348,18 +350,32 @@ export class HubStore {
   }
 
   /** this project's newest message per sender and type, except USAGE and HELLO, which come from whichever
-   * project heard the account last: one account works every project, so its pulse is studio-wide */
+   * project heard the account last: one account works every project, so its pulse is studio-wide. The hive's own tab
+   * also takes TM claims from every channel: the triagemaster is one studio-wide role, and the hive has none of its own. */
   private latestFor(id: string): ChannelMessage[] {
-    const own = this.deps.db.latestPerSenderType(id).filter((m) => m.type !== "USAGE" && m.type !== "HELLO");
+    const wide = new Set(["USAGE", "HELLO", ...(this.isHive(id) ? ["TM"] : [])]);
+    const own = this.deps.db.latestPerSenderType(id).filter((m) => !wide.has(m.type));
     const pulse = new Map<string, ChannelMessage>();
     for (const pid of this.data.keys())
       for (const m of this.deps.db.latestPerSenderType(pid)) {
-        if (m.type !== "USAGE" && m.type !== "HELLO") continue;
+        if (!wide.has(m.type)) continue;
         const key = `${m.from.toLowerCase()} ${m.type}`;
         const had = pulse.get(key);
         if (!had || m.time > had.time) pulse.set(key, m);
       }
     return [...own, ...pulse.values()];
+  }
+
+  private isHive(id: string): boolean {
+    const d = this.data.get(id);
+    return !!d && isHiveRepo(d.cfg.repo);
+  }
+
+  /** why a project's channel can't take a message right now (it has no topic yet), or null when it can */
+  noChannel(id: string): string | null {
+    const d = this.data.get(id);
+    if (!d || this.topics[id]) return null;
+    return `${d.cfg.name} has no channel yet: the hub needs the ${d.cfg.topicEnv} secret, or a member's voice runner to report the topic from its msg.conf`;
   }
 
   /** per handle (lowercased), the newest USAGE beacon across all projects */
@@ -695,7 +711,11 @@ export class HubStore {
     const d = this.data.get(id)!;
     try {
       if (force || Date.now() - d.rosterAt >= ROSTER_EVERY_MS) {
-        d.accounts = await this.deps.github.roster(d.cfg.repo);
+        // a repo without its own roster (the hive's) is fine once there is a studio roster
+        d.accounts = await this.deps.github.roster(d.cfg.repo).catch((e) => {
+          if (e instanceof GitHubError && e.status === 404 && this.deps.config.studio) return [];
+          throw e;
+        });
         d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
         await this.readDeps(d.cfg.repo, d, d.issues.map((i) => i.number));
         await this.readDecisions(id, d);
@@ -772,7 +792,7 @@ export class HubStore {
     const d = this.data.get(id)!;
     const topic = this.topics[id];
     if (!topic) {
-      d.channel = { ok: false, at: null, error: "no channel yet: it connects when a member's hub connector reports it" };
+      d.channel = { ok: false, at: null, error: `no channel yet: set ${d.cfg.topicEnv} on the hub, or it connects when a member's voice runner reports it` };
       return;
     }
     void followChannel(
