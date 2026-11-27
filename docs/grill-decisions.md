@@ -77,3 +77,20 @@ Grill answers:
 5. **Everyone is an admin.** The three people (tkneeland/tommykneeland, agage-JG, schans2) can do everything, including
    switching any account in or out, which is always announced in chat by name. Owner: "maybe later down the line, if
    we work with more people, they could have less rights, but for now it's moot." (#130)
+
+## Round 4, 2026-11-26 (priorities, decisions, alerts, self-test)
+
+1. **Priorities are critical, high, medium, low** (shorthand c/h/m/l). Every repo migrates p1→high, p2→medium,
+   p3→low, and the p-labels are retired. (#132)
+2. **critical means drop everything.** It is reserved for a broken hive, main red, a production or player-facing
+   outage, or a security or secret leak. It is the only level that may interrupt a running worker, and it raises an
+   ntfy FIRE at once. high takes the next free slot. Owner: ok. (#132)
+3. **Unlabelled counts as medium; triage always sets a priority.** When a hive member states a priority with the
+   request ("fix xyz in this game, critical priority"), that one is used as given. (#132)
+4. **Any admin answers owner decisions.** The first answer stands unless another admin overrides it within 24h. The TM
+   pings all admins after a decision has waited 24h. Owner: yes. (#133)
+5. **The ticket makers stay on suggestions only** until an admin changes them by hand in the hive UI. Owner: "if I
+   want to change any of them, I'll do it myself using hive UI."
+6. **Hub chat (the hive web app's chat) is the primary alert channel.** ntfy carries only FIREs and critical
+   tickets, to stay under the free 250/day. (#122, #123, #28)
+7. **Daily 9 AM ET self-test** posts a zero-token digest to hub chat, and any failure is a FIRE. Owner: yes. (#134)
