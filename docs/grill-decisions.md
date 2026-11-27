@@ -115,3 +115,13 @@ Grill answers:
    channel on the connection each machine already holds. ntfy remains only as a fallback when a machine can't reach
    the hub, and for phone push of FIREs and critical. This ends the ntfy quota problem and gives the TM handover a
    free liveness signal. (#135, supersedes #28; #129)
+
+## Clarification, 2026-11-27
+
+- **The studio repo is SQL Monkey Studios itself:** the company (LLC, domain, roster), the studio's hive settings
+  (ticket-maker modes, limits, TM order, the project stack), and oversight of all projects. The hive is a project, not
+  a game. Studio sits at the bottom of the project stack, so the TM triages and reviews it like any project.
+- **claude-hive is the generic hive app** and tops the stack. Having the hive as a project on itself is circular but
+  intended: the hive tab is where the hive itself is discussed.
+- **Automergers:** claude-hive and studio have no hive install, so they need their own merger (#121; a stopgap runs on
+  the TM Mac). Install PRs carry the hive-install label (#136).
