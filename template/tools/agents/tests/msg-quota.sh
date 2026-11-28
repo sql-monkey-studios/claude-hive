@@ -66,6 +66,20 @@ unset HIVE_MSG_DAILY_MAX
 reset; for i in 1 2 3 4 5 6 7 8 9 10; do send INFO "n$i"; done
 check "budget: default 100 lets 10 INFO through" "$(sent_type INFO)" 10
 
+# 1b capped liveness (issue #155): refusals are logged once per 30 min per type; a HELLO still goes out every 90 min up to 90%
+reset; export HIVE_MSG_DAILY_MAX=10
+for i in 1 2 3 4 5 6 7; do send INFO "n$i"; done   # 7 of 10 used, last send at base
+for m in 1 2 3 4 5; do HIVE_NOW=$((base + m * 60)) send HELLO alice; HIVE_NOW=$((base + m * 60)) send USAGE "1% 2%"; done
+check "capped: five retries each log one drop per type" "$(grep -c 'dropped' "$LOG")" 2
+HIVE_NOW=$((base + 1900)) send USAGE "1% 2%"; check "capped: drop logged again after 30 min" "$(grep -c 'dropped USAGE' "$LOG")" 2
+check "capped: no HELLO before 90 min" "$(sent_type HELLO)" 0
+HIVE_NOW=$((base + 5401)) send HELLO alice; check "capped: HELLO goes out after 90 min" "$(sent_type HELLO)" 1
+HIVE_NOW=$((base + 5500)) send HELLO alice; check "capped: next HELLO held for 90 min" "$(sent_type HELLO)" 1
+HIVE_NOW=$((base + 11000)) send HELLO alice; HIVE_NOW=$((base + 16500)) send HELLO alice; HIVE_NOW=$((base + 22000)) send HELLO alice
+check "capped: HELLOs stop at 90% of the budget (9 of 10)" "$(sent_type HELLO)" 2
+check "capped: USAGE never exempt" "$(sent_type USAGE)" 0
+unset HIVE_MSG_DAILY_MAX
+
 # 2 HTTP 429: back off until now + retry-after, logged once; nothing is sent until then; header dump cleaned up
 reset
 HIVE_TEST_CODE=429 HIVE_TEST_RA=40000 send CLAIM 5; check "429: send fails" "$?" 3

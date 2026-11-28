@@ -20,7 +20,7 @@
 # one exits 0 at once.
 # Send budget (issue #111; ntfy.sh's free tier allows about 250 messages a day per IP): send counts this account's sends per
 # UTC day in .msg-count. Once 70% of HIVE_MSG_DAILY_MAX (default 100) is used, USAGE, HELLO and INFO are dropped (exit 4,
-# logged to beacon.log); CLAIM, RELEASE, ASK, ANSWER, FIRE and TM always go out. On HTTP 429 sends stop until now +
+# logged to beacon.log once per 30 min per type), except a HELLO (the liveness signal), which still goes out every 90 min until 90% (issue #155); CLAIM, RELEASE, ASK, ANSWER, FIRE and TM always go out. On HTTP 429 sends stop until now +
 # retry-after (.msg-backoff-until, exit 3, logged once); other failures are logged with their HTTP code (exit 1).
 # Conf $HIVE_STATE/msg.conf: HIVE_MSG_TOPIC=..., optional HIVE_MSG_SERVER (default https://ntfy.sh), optional HIVE_MSG_TOKEN
 # (an ntfy access token, sent as Authorization: Bearer through the curl config on stdin, for a paid tier or a self-hosted
@@ -99,7 +99,17 @@ send() {  # send <TYPE> <text...>   exit 0 sent, 1 failed or refused, 2 bad type
   n=$(cat "$HIVE_STATE/.msg-count" 2>/dev/null | tr -d '\r'); case $n in "$day "[0-9]*) n=${n#* };; *) n=0;; esac
   case $n in ''|*[!0-9]*) n=0;; esac
   case $type in USAGE|HELLO|INFO)
-    if [ $((n * 100)) -ge $((max * 70)) ]; then log "dropped $type: $n of $max daily sends used (USAGE/HELLO/INFO stop at 70%)"; return 4; fi;; esac
+    if [ $((n * 100)) -ge $((max * 70)) ]; then
+      # Capped (issue #155). A HELLO is the liveness signal peers read (peer-silent fires at 2 h): one still goes out every 90 min
+      # while under 90% of the budget, so a capped account reads "alive, send cap", not "down". Every other drop, and a HELLO
+      # held back, is logged once per 30 min per type (the callers retry every minute and learn nothing from the repeats).
+      if [ "$type" = HELLO ] && [ $((n * 100)) -lt $((max * 90)) ] && [ $((t - $(last_sent))) -ge 5400 ]; then :
+      else
+        local dl=0 df=$HIVE_STATE/.msg-dropped-$type; { read -r dl; } 2>/dev/null < "$df"; case $dl in ''|*[!0-9]*) dl=0;; esac
+        if [ $((t - dl)) -ge 1800 ]; then log "dropped $type: $n of $max daily sends used (USAGE/HELLO/INFO stop at 70%; HELLO every 90 min to 90%); not logged again for 30 min"; echo "$t" > "$df"; fi
+        return 4
+      fi
+    fi;; esac
   hdr=$HIVE_STATE/.msg-hdr.$$
   code=$(topic_url_conf | curl -s -m 5 -K - -D "$hdr" -o /dev/null -w '%{http_code}' -d "$HIVE_ACCOUNT $type $* [s$((n + 1))/$max]" 2>/dev/null)
   ra=$(tr -d '\r' 2>/dev/null < "$hdr" | sed -n 's/^[Rr][Ee][Tt][Rr][Yy]-[Aa][Ff][Tt][Ee][Rr]:[[:space:]]*//p' | tail -n 1); rm -f "$hdr"
