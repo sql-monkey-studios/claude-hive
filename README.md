@@ -72,6 +72,8 @@ Then, in your repo:
 8. In your main terminal, run `bash tools/agents/hive-outbox-wait.sh` in the background; it prints new outbox lines as they arrive.
 
 Re-running `install.sh` is safe: scripts are refreshed, while your `hive.conf`, account confs, settings and edited docs are kept.
+`./install.sh --check /path/to/your/repo` changes nothing: it lists every hive file the repo lacks (a hand-ported or
+partial copy), flags a missing background session (`hive-keepalive.sh` and friends), and exits 1 if anything is missing.
 
 ### Optional: the Discord bot
 
