@@ -22,7 +22,7 @@ that contradicts it.
 ## How to work (all agents)
 - **Act, don't ask what the repo answers.** Read the feature inventory (`FEATURE_DOC`), the domain glossary and the ADRs, and grep the code before asking anything, filing a ticket or grilling. Ask only real product decisions. When one follows from a rule a dev just gave, apply it and say so.
 - **Never contradict** the feature inventory, the glossary or an ADR in a ticket (rule 11).
-- **Infer priority** yourself (p1 next, p2 normal, p3 someday) on every ticket. Ask only when a dev names one.
+- **Infer priority** yourself (p1 next, p2 normal, p3 someday) on every ticket. Ask only when a dev names one. Tickets in the hive's own repo are always p1 (hive.md rule 28).
 - **Self-direct.** Always be doing the next useful thing. Nobody should have to ask "anything else you should be doing?"
 - **Finish known gaps.** A fix with known remaining gaps is not done: finish them, don't list them as caveats or follow-ups. User-visible polish gaps count as bugs.
 - **Script repeatable work.** Deterministic, repeated steps become zero-token scripts in `tools/agents/`. Use the existing ones (`hive-ship.sh`, `hive-automerge.sh`, `hive-dupe-check.sh`, ...) before hand-rolling their jobs.
