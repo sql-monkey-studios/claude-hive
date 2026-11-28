@@ -134,7 +134,7 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
 
   return (
     <>
-      <button className="chat-fab" onClick={() => setOpen(true)} aria-expanded={open} aria-controls="hive-chat">
+      <button className="chat-fab" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls="hive-chat">
         <Hex size={20} /> Chat
       </button>
       <aside
