@@ -191,6 +191,10 @@ check "tm-state sent for the project this account is TM of" "$([ "$(grep -c '"ty
 check "tm-state not sent for a record someone else holds" "$(grep -c 'example/other.*tm-state\|tm-state.*example/other' "$HL")" 0
 check "voice prompt explains context.tm and orders" "$(grep -c 'context.tms' "$A")" 1
 check "voice prompt: ticket-maker is studio-wide, beacon field not a setting" "$(grep -c 'studio-wide per repo' "$A")" 1
+# 7e follow-ups from a plain-language ask (issue #156): the voice ends its reply with an @follow line the hub acts on
+check "voice prompt: @follow for a hub-watchable target" "$(grep -cF '`@follow <target> [Nd]`' "$A")" 1
+check "voice prompt: @follow ask for a condition the hub can't watch" "$(grep -cF '`@follow ask <project id>' "$A")" 1
+check "voice prompt: @follow only on the member's own ask" "$(grep -cF "latest message asks to be told" "$A")" 1
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
 check "sigterm exit" "$(kill -0 $RP 2>/dev/null && echo running || { wait $RP; echo "exit $?"; })" "exit 0"

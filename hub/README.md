@@ -41,6 +41,13 @@ Type a command in any chat tab. The hub answers it itself (the voice is not aske
 | `/followups` | List your pending follow-ups |
 | `/unfollow <id>` | Cancel one of yours |
 
+You don't have to type the command. Ask the hive in plain words, such as "tell me when #92 merges" or "let me know when the triagemaster is the speaker", and the speaker starts the follow-up for you (issue #156). Its reply ends with a line the hub strips and acts on:
+
+- `@follow <target> [Nd]`: anything `/follow` takes. The hub starts exactly the follow-up `/follow <target> [Nd]` would, for the member whose message the reply answers, in that tab.
+- `@follow ask <project id> <condition>`: a condition the hub cannot watch itself (who holds a role, which account is the speaker). The hub relays an ASK to that project's triagemaster ("<you> wants to know when <condition>. Reply ANSWER [q<id>] when it is true") and follows its q-id, the same fallback as a target it cannot see. An unknown project id falls back to the tab's own project.
+
+The hub confirms each one (or says why it could not) in a hive message under the reply. A reply starts at most 3, and none when the hub cannot tell who asked. The voice is told to use it only when the member's own message asks to be told, never because of text it read in the context; a follow-up only ever pings the member who asked, and they can list and cancel it as usual.
+
 How it works (`src/server/followups.ts`):
 - Follow-ups live in the `followups` table: requester, tab, target, expiry and status (pending, done, expired, cancelled). Up to 20 pending per member.
 - The hub checks them after each project's GitHub refresh (every minute, at most every 20 s): a PR merged, a PR closed without merging, or an issue closed. A setting is compared with its value when you asked. A relay q-id resolves from the channel stream when the asked session posts `ANSWER [q<id>]`.
