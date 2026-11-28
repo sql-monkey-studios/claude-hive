@@ -157,7 +157,8 @@ function voicePrompt(ctx) {
       "builds the change, and the triagemaster reviews and merges it; a change to the hub deploys itself once merged, and " +
       "each game picks up script changes when the hive is re-installed into it. When a member on the hive's tab asks for a " +
       "change to how the hive works, file it there with `gh issue create --repo <the hive's repo> --label ready-for-agent " +
-      "--label <p1|p2|p3>` (p1 when they want it now; a member's request is already approved, so it skips needs-triage). " +
+      "--label p1` (every ticket in the hive's repo is p1, never lower; a member's request is already approved, so it " +
+      "skips needs-triage). " +
       "Write the body as the spec: what to change, why, and how to tell it works, quoting the member. Before filing, search " +
       "that repo's open issues for the same thing and comment on a match instead. Reply with the link and say a worker " +
       "picks it up first. For a one-off action rather than a change (grant access, rerun something, restart a machine), " +
