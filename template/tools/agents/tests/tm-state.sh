@@ -8,6 +8,8 @@
 T=$(mktemp -d "${TMPDIR:-/tmp}/hive-tmstate-test.XXXXXX") || exit 1
 hive_test_guard
 hive_fixture "$T" || exit 1
+# never in quiet hours: the fixture's 20-9 ET window would make auto-assign skip non-p1 tickets at night
+perl -pi -e 's/^QUIET_START=.*/QUIET_START=0/; s/^QUIET_END=.*/QUIET_END=0/' "$T"/repo/tools/agents/accounts/*.conf
 mkdir -p "$T/state" "$T/bin"
 git init -q "$T/root"; git -C "$T/root" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git -C "$T/root" branch feat/issue-5-pushed   # ticket 5 has a branch but no PR and no assignee
