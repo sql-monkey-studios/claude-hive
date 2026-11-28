@@ -122,8 +122,8 @@ printf '%s|tommykneeland|USAGE|1%% 2%% x\n' "$((now - 8 * 3600))" > "$INBOX"
 w=$(HIVE_ACCOUNT=alice HIVE_TM_CHECK_SKIP_PROCS=1 bash "$AG/hive-tm-check.sh" 2>/dev/null | grep 'no peer USAGE')
 printf '%s|TommyKneeland\r|USAGE|1%% 2%% x\n' "$((now - 3600))" > "$INBOX"
 check "newest usage: one normalisation (CR, case) in the helper" "$(env_do alice 'hive_newest_usage')" "$((now - 3600)) TommyKneeland"
-printf '%s|alice|USAGE|1%% 2%% x\n' "$((now - 60))" >> "$INBOX"
-check "newest usage: ignores this account (any case)" "$(env_do ALICE "HIVE_INBOX='$INBOX' hive_newest_usage" 2>/dev/null | cut -d' ' -f2)" "TommyKneeland"
+printf '%s|ALICE|USAGE|1%% 2%% x\n' "$((now - 60))" >> "$INBOX"
+check "newest usage: ignores this account (any case)" "$(env_do alice 'hive_newest_usage' 2>/dev/null | cut -d' ' -f2)" "TommyKneeland"
 printf '%s|tommykneeland|USAGE|1%% 2%% x\n' "$((now - 8 * 3600))" > "$INBOX"
 w=$(HIVE_ACCOUNT=alice HIVE_TM_CHECK_SKIP_PROCS=1 bash "$AG/hive-tm-check.sh" 2>/dev/null | grep 'no peer USAGE')
 case $w in *"newest: tommykneeland, 480 min ago"*) check "tm-check names the newest beacon" ok ok;; *) check "tm-check names the newest beacon" "$w" "newest: tommykneeland";; esac
