@@ -1,7 +1,8 @@
 #!/bin/bash
 # The triagemaster's state record and the hub chat's orders (issue #149, "Hub chat is the TM"). Zero tokens, triagemaster only.
-#   hive-tm-state.sh tick                 one pass (hive-beacon.sh runs it every tick): assigns ready tickets nobody took after the
-#                                         nudge window to the account with headroom, then writes $HIVE_STATE/tm-state.json
+#   hive-tm-state.sh tick                 one pass (hive-beacon.sh runs it every tick): takes back unstarted tickets from accounts at
+#                                         100% weekly usage for TM_TAKEBACK_HOURS (issue #125), assigns ready tickets nobody took after
+#                                         the nudge window to the account with headroom, then writes $HIVE_STATE/tm-state.json
 #   hive-tm-state.sh note <action> [activity]   the session records what it just did (and, optionally, what it is doing now)
 #   hive-tm-state.sh offer <n> <handle> [reason] the session records that it offered ready ticket #n to <handle> (restarts the nudge window)
 #   hive-tm-state.sh order assign <n> <handle>   a studio member's order from the hub chat: assign issue #n to <handle>
@@ -14,9 +15,10 @@
 # The voice runner (hive-voice.mjs) sends tm-state.json to the hub over its authenticated socket whenever it changes; the hub
 # shows it to the chat as context.tm. Nothing here is a setting: the file is a report of what the TM did and why.
 # Env knobs: TM_NUDGE_MINUTES (30: a ready ticket nobody took for this long, since first seen or last offered, is assigned),
-# HIVE_TM_AUTOASSIGN=0 (never assign on its own), HIVE_TM_MAX_UNASSIGNED (20 rows in the record), HIVE_TM_GH_TIMEOUT (30 s per gh call).
+# HIVE_TM_AUTOASSIGN=0 (never assign on its own), HIVE_TM_MAX_UNASSIGNED (20 rows in the record), HIVE_TM_GH_TIMEOUT (30 s per gh call),
+# TM_TAKEBACK_HOURS (12: an account seen at 100% weekly for this long loses its unstarted tickets to the TM), HIVE_TM_TAKEBACK=0 (never).
 . "$(dirname "$0")/hive-env.sh" || exit 0
-: "${TM_NUDGE_MINUTES:=30}" "${HIVE_TM_MAX_UNASSIGNED:=20}" "${HIVE_TM_GH_TIMEOUT:=30}"
+: "${TM_NUDGE_MINUTES:=30}" "${HIVE_TM_MAX_UNASSIGNED:=20}" "${HIVE_TM_GH_TIMEOUT:=30}" "${TM_TAKEBACK_HOURS:=12}"
 # every gh call here has no stdin (a heredoc-fed loop must not have its input eaten) and a time limit when `timeout` exists
 _gh=$(type -P gh 2>/dev/null); _to=$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null)
 gh() { if [ -n "$_to" ]; then "$_to" "$HIVE_TM_GH_TIMEOUT" "$_gh" "$@" </dev/null; else "$_gh" "$@" </dev/null; fi; }
@@ -25,6 +27,8 @@ OFFERS=$HIVE_STATE/tm-offers.log        # epoch|ticket|handle|reason
 SEEN=$HIVE_STATE/tm-seen.txt            # ticket|epoch first seen ready and unassigned
 DECISIONS=$HIVE_STATE/tm-decisions.log  # epoch|ticket|handle|reason
 FAILS=$HIVE_STATE/tm-assign-fail.txt    # ticket|epoch of the last failed assignment (10 minute backoff)
+CAPPED=$HIVE_STATE/tm-capped.txt        # handle|epoch first seen at 100% weekly (cleared when a beacon shows less)
+TAKEN=$HIVE_STATE/tm-takeback.log       # epoch|ticket|from: taken back once; a ticket handed back is never taken again
 OUT=$HIVE_STATE/tm-state.json
 now() { echo "${HIVE_NOW:-$(date -u +%s)}"; }
 clip() { printf '%s' "$1" | tr '\n\r' '  ' | cut -c1-"${2:-200}"; }
@@ -131,6 +135,7 @@ ready=$(printf '%s' "$issues" | jq -r --arg skip " ${META_TICKETS:-} $ptk " '[.[
   | select(. as $i | ($skip | contains(" \($i.number) ")) | not)] | sort_by(.number) | .[] | "\(.number)|\(any(.labels[]; .name == "conflict-risk"))|\(any(.labels[]; .name == "p1"))|\(any(.labels[]; .name | test("blocked"; "i")))|\(.title | gsub("[|\n\r]"; " ") | .[0:80])"')
 # per-account worker state, read once per tick: beacon age, stops, the reason an idle one idles, and whether it has headroom
 workers='[]'; cand=""; skips=""
+touch "$CAPPED" 2>/dev/null; : > "$CAPPED.new"
 for h in $(hive_handles); do
   hive_beacon "$h"; out=0; hive_is_out "$h" && out=1
   res=0; hive_is_reserve "$h" && res=1
@@ -145,11 +150,16 @@ for h in $(hive_handles); do
   [ "$out" = 1 ] && reason="switched out in the hub"
   idlework=false; case $ag in ''|*[!0-9]*) ;; *) [ "$ag" = 0 ] && [ "$ra" -gt 0 ] && [ "$stale" = false ] && [ "$thr" = false ] && [ "$out" = 0 ] && idlework=true;; esac
   quiet=0; hive_quiet "$h" && quiet=1
+  # since when it has been at 100% weekly: a fresh beacon at 100 keeps (or starts) the mark, one below 100 clears it, and an
+  # unknown reading (no or stale beacon) keeps the old mark without starting one
+  cs=$(awk -F'|' -v h="$h" '$1 == h { print $2; exit }' "$CAPPED")
+  case ${b_used:-} in ''|*[!0-9]*) [ "$stale" = true ] || cs="";; *) if [ "$stale" = true ]; then :; elif [ "$b_used" -ge 100 ]; then cs=${cs:-$t}; else cs=""; fi;; esac
+  [ -n "$cs" ] && [ "$h" != "$HIVE_ACCOUNT" ] && echo "$h|$cs" >> "$CAPPED.new"
   role=dev; [ "$h" = "$HIVE_ACCOUNT" ] && role=triagemaster; [ "$res" = 1 ] && role=reserve
   workers=$(printf '%s' "$workers" | jq --arg h "$h" --arg role "$role" --argjson out "$out" --argjson pa "$pa" --argjson stale "$stale" --argjson thr "$thr" \
-    --arg wu "${b_used:-}" --arg fu "${b_p5:-}" --arg ag "$ag" --argjson as "$as" --argjson ra "$ra" --arg reason "$(clip "$reason" 120)" --argjson iw "$idlework" \
+    --arg wu "${b_used:-}" --arg fu "${b_p5:-}" --arg ag "$ag" --argjson as "$as" --argjson ra "$ra" --arg reason "$(clip "$reason" 120)" --argjson iw "$idlework" --arg cs "$cs" \
     '. + [{handle: $h, role: $role, out: ($out == 1), weeklyUsed: ($wu | tonumber? // null), fiveHourUsed: ($fu | tonumber? // null), agents: ($ag | tonumber? // null),
-       beaconAgeSec: (if $pa < 0 then null else $pa end), beaconStale: $stale, atStop: $thr, assigned: $as, ready: $ra, idleWithWork: $iw, reason: (if $reason == "" then null else $reason end)}]')
+       beaconAgeSec: (if $pa < 0 then null else $pa end), beaconStale: $stale, atStop: $thr, assigned: $as, ready: $ra, idleWithWork: $iw, cappedSince: ($cs | tonumber? // null), reason: (if $reason == "" then null else $reason end)}]')
   # headroom: in, not reserve, a fresh beacon, not at a 5h or weekly stop, fewer ready tickets than PEER_QUEUE_MIN
   if   [ "$out" = 1 ]; then skips="$skips $h switched out;"
   elif [ "$res" = 1 ]; then skips="$skips $h reserve;"
@@ -160,6 +170,28 @@ for h in $(hive_handles); do
 "; fi
 done
 cand=$(printf '%s' "$cand" | grep . | sort -t'|' -k1,1n -k2,2n)   # fewest ready tickets, then least weekly used
+mv "$CAPPED.new" "$CAPPED"
+
+# take back (issue #125): an account at 100% weekly for TM_TAKEBACK_HOURS or more cannot start its tickets before the reset, so the
+# TM takes each assigned ready ticket of it that has no branch or PR, works it itself and says why on the ticket. Each ticket is
+# taken back from an account at most once, so the owner can hand it back after the reset without the TM taking it again.
+touch "$TAKEN" 2>/dev/null
+if [ "${HIVE_TM_TAKEBACK:-1}" = 1 ] && [ "$TRACKER" = github ] && [ "$PRIVATE" != 1 ]; then
+  while IFS='|' read -r h cs; do
+    [ -n "$h" ] && [ $(( t - cs )) -ge $(( TM_TAKEBACK_HOURS * 3600 )) ] || continue
+    hrs=$(( (t - cs) / 3600 ))
+    for n in $(printf '%s' "$issues" | jq -r --arg h "$h" --arg skip " ${META_TICKETS:-} $ptk " '.[] | select(any(.labels[]; .name == "ready-for-agent"))
+        | select(any(.assignees[]; .login == $h)) | select(. as $i | ($skip | contains(" \($i.number) ")) | not) | .number'); do
+      hive_ticket_in_progress "$n" "$ptk" && continue
+      awk -F'|' -v n="$n" -v h="$h" '$2 == n && $3 == h { f = 1 } END { exit !f }' "$TAKEN" && continue
+      gh issue edit "$n" --repo "$REPO" --remove-assignee "$h" --add-assignee "$HIVE_ACCOUNT" >/dev/null 2>&1 || continue
+      printf '%s|%s|%s\n' "$t" "$n" "$h" >> "$TAKEN"
+      gh issue comment "$n" --repo "$REPO" --body "Taken back by the triagemaster ($HIVE_ACCOUNT): @$h has been at 100% of its weekly usage for ${hrs}h, so it cannot start this before its reset, and nothing was started (no branch or PR). The triagemaster works it now. The owner can hand it back after the reset; it will not be taken again." >/dev/null 2>&1 || true
+      printf '%s|%s|%s|%s\n' "$t" "$n" "$HIVE_ACCOUNT" "taken back from $h: at 100% weekly for ${hrs}h, nothing started" >> "$DECISIONS"
+      note_set "took back #$n from $h (100% weekly for ${hrs}h, nothing started); working it myself"
+    done
+  done < "$CAPPED"
+fi
 
 touch "$SEEN" "$OFFERS" "$DECISIONS" "$FAILS" 2>/dev/null
 waiting=" $(printf '%s\n' "$ready" | cut -d'|' -f1 | tr '\n' ' ')"

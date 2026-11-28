@@ -2,7 +2,8 @@
 # Offline test for hive-tm-state.sh (issue #149): the TM's state record (tm-state.json), the auto-assign of ready tickets nobody
 # took after the nudge window (headroom; reserve, stale, out accounts, conflict-risk, blocked and in-progress tickets skipped;
 # failed assignments fall through and back off; the assignee is woken), note/offer, open ASKs, the review queue, and the orders
-# from the hub chat (strict args, assign/release refuse PRs and report failure, merge fails closed). gh and hive-msg are stubs.
+# from the hub chat (strict args, assign/release refuse PRs and report failure, merge fails closed), and the take-back of unstarted
+# tickets from accounts at 100% weekly for 12h+ (#125). gh and hive-msg are stubs.
 #   bash tools/agents/tests/tm-state.sh
 . "$(dirname "$0")/lib.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/hive-tmstate-test.XXXXXX") || exit 1
@@ -221,6 +222,46 @@ OK_PR 32; check "merge: REQUIRE_REVIEW_PASS=0 refused" "$(REQUIRE_REVIEW_PASS=0 
 check "none of the refused PRs was merged" "$(grep -c 'pr merge' "$T/gh.log")" 0
 check "unknown order refused" "$(st order explode 1 | cut -c1-8)" "REFUSED:"
 check "non-TM order refused" "$(ACCT=bob st order merge 20 | cut -c1-8)" "REFUSED:"
+
+# --- take back (issue #125): unstarted tickets of an account at 100% weekly for 12h+ go to the TM, once
+export HIVE_NOW=$now; cp "$T/issues.json" "$T/issues.keep"; cp "$T/state/msg-inbox.log" "$T/inbox.keep"
+cat > "$T/issues.json" <<'J'
+[{"number":40,"title":"Dave's unstarted","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"dave"}],"createdAt":"2026-01-01T00:00:00Z"},
+ {"number":41,"title":"Dave's started","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"dave"}],"createdAt":"2026-01-01T00:00:00Z"},
+ {"number":42,"title":"Dave's not ready","labels":[{"name":"needs-info"}],"assignees":[{"login":"dave"}],"createdAt":"2026-01-01T00:00:00Z"},
+ {"number":43,"title":"Bob's unstarted","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"bob"}],"createdAt":"2026-01-01T00:00:00Z"}]
+J
+git -C "$T/root" branch feat/issue-41-started
+{ grep -v '|dave|USAGE|' "$T/inbox.keep"; beacon "$now" dave 100 0; } > "$T/state/msg-inbox.log"
+rm -f "$T/state/tm-capped.txt" "$T/state/tm-takeback.log"; : > "$T/gh.log"
+tb() { HIVE_TM_AUTOASSIGN=0 st tick >/dev/null 2>&1; }
+taken() { grep -c -- "issue edit $1 --repo example/project --remove-assignee $2 --add-assignee alice" "$T/gh.log"; }
+tb
+check "takeback: the 100% mark starts now" "$(awk -F'|' '$1 == "dave" { print $2 }' "$T/state/tm-capped.txt")" "$now"
+check "takeback: the record shows cappedSince" "$(j '.workers[] | select(.handle == "dave") | .cappedSince')" "$now"
+check "takeback: not before 12h" "$(taken 40 dave)" 0
+echo "dave|$((now - 13 * 3600))" > "$T/state/tm-capped.txt"; tb
+check "takeback: 13h at 100%: the unstarted ticket goes to the TM" "$(taken 40 dave)" 1
+check "takeback: the ticket says why" "$(grep -c 'issue comment 40 --repo example/project --body Taken back by the triagemaster (alice): @dave has been at 100% of its weekly usage for 13h' "$T/gh.log")" 1
+check "takeback: a ticket with a pushed branch stays" "$(taken 41 dave)" 0
+check "takeback: a ticket that is not ready stays" "$(taken 42 dave)" 0
+check "takeback: an account under 100% keeps its tickets" "$(taken 43 bob)" 0
+check "takeback: logged as a decision" "$(j '[.decisions[] | select(.ticket == 40 and .to == "alice")] | length')" 1
+check "takeback: the mark survives the takeback" "$(awk -F'|' '$1 == "dave" { print $2 }' "$T/state/tm-capped.txt")" "$((now - 13 * 3600))"
+tb
+check "takeback: a ticket handed back is not taken again" "$(taken 40 dave)" 1
+: > "$T/gh.log"; echo "dave|$((now - 13 * 3600))" > "$T/state/tm-capped.txt"; rm -f "$T/state/tm-takeback.log"
+HIVE_TM_TAKEBACK=0 HIVE_TM_AUTOASSIGN=0 st tick >/dev/null 2>&1
+check "takeback: HIVE_TM_TAKEBACK=0 never takes" "$(taken 40 dave)" 0
+{ grep -v '|dave|USAGE|' "$T/inbox.keep"; beacon "$((now - 10800))" dave 100 0; } > "$T/state/msg-inbox.log"; tb
+check "takeback: a stale beacon keeps the old mark" "$(awk -F'|' '$1 == "dave" { print $2 }' "$T/state/tm-capped.txt")" "$((now - 13 * 3600))"
+{ grep -v '|dave|USAGE|' "$T/inbox.keep"; beacon "$now" dave 99 0; } > "$T/state/msg-inbox.log"; tb
+check "takeback: a beacon under 100% clears the mark" "$(grep -c '^dave|' "$T/state/tm-capped.txt")" 0
+ACCT=alice; { grep -v '|dave|USAGE|' "$T/inbox.keep"; beacon "$now" dave 100 0; } > "$T/state/msg-inbox.log"
+echo "alice|$((now - 13 * 3600))" > "$T/state/tm-capped.txt"; tb
+check "takeback: the TM's own account is never marked" "$(grep -c '^alice|' "$T/state/tm-capped.txt")" 0
+unset ACCT
+mv "$T/issues.keep" "$T/issues.json"; mv "$T/inbox.keep" "$T/state/msg-inbox.log"; git -C "$T/root" branch -q -D feat/issue-41-started
 
 # --- the beacon tick runs it
 rm -f "$T/state/tm-state.json"; HIVE_NOW=$now HIVE_ACCOUNT=alice bash "$AG/hive-beacon.sh" >/dev/null 2>&1
