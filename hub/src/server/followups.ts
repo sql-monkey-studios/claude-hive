@@ -2,6 +2,9 @@
 // its GitHub refresh (and the channel stream), posts a hive message in that tab when the target lands: a PR merged, an
 // issue closed, an ANSWER for a relay q-id, or a studio setting changed. Targets the hub cannot see fall back to the
 // relay: the triagemaster's session is asked to ANSWER when it is done, and that ANSWER resolves the follow-up.
+// The speaker can start one too, from a plain-language "tell me when #92 merges" (issue #156): its reply ends with
+// `@follow <target> [Nd]` (anything `/follow` takes) or `@follow ask <project> <condition>` (a condition the hub cannot
+// watch, relayed to the triagemaster), and `fromReply` strips the line and starts it for the member who asked.
 import type Database from "better-sqlite3";
 import { STUDIO_SETTINGS_SPEC, type ChatMessage, type ChannelMessage } from "../shared/types.js";
 import type { GhIssue } from "./github.js";
@@ -76,6 +79,26 @@ const REPO = "[\\w.-]+/[\\w.-]+";
 const URL_RE = new RegExp(`^https://github\\.com/(${REPO})/(pull|issues)/(\\d+)(?:[/?#].*)?$`, "i");
 const REF_RE = new RegExp(`^(${REPO})?#(\\d+)$`);
 
+/** a voice reply starts at most this many follow-ups */
+export const FOLLOW_MAX_PER_REPLY = 3;
+/** the longest condition an `@follow ask` passes to the triagemaster (the relay itself is capped at RELAY_MAX) */
+const FOLLOW_CONDITION_MAX = 100;
+/** the voice's follow-up directive: a whole line `@follow <target> [Nd]` or `@follow ask <project id> <condition>` */
+const DIRECTIVE = /^[ \t]*@follow[ \t]+(.+?)[ \t]*$/gm;
+
+/** a voice reply's `@follow` lines (their bodies) and the text without them */
+export function parseFollows(text: string): { visible: string; follows: string[] } {
+  const follows: string[] = [];
+  const visible = text
+    .replace(DIRECTIVE, (_l, body: string) => {
+      follows.push(body);
+      return "";
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { visible, follows };
+}
+
 export const FOLLOW_HELP =
   "**Follow-ups.** `/follow <target> [Nd]` pings you here when it lands. Targets: `#92` (this tab's repo), `owner/repo#92`, a GitHub PR or issue URL, a relay id like `q1763600000000123`, or `setting <name>`. `Nd` is how many days to keep watching (default 7, most 30). `/followups` lists yours, `/unfollow <id>` cancels one.";
 
@@ -114,6 +137,71 @@ export class Followups {
     }
   }
 
+  /**
+   * A finished voice reply (the speaker answering a plain-language "tell me when #92 merges"): strip its `@follow` lines
+   * and start each one as a follow-up for `asker`, in the reply's tab, exactly as if they had typed `/follow`. Returns
+   * the text to show; `done` settles once every hive note (the confirmation, or why not) is posted under the reply.
+   */
+  fromReply(reply: ChatMessage, asker: string | null): { text: string; done: Promise<void> } {
+    const { visible, follows } = parseFollows(reply.text);
+    if (follows.length === 0) return { text: reply.text, done: Promise.resolve() };
+    const note = (text: string) => this.d.post({ author: "hive", text, tab: reply.tab, status: "done", replyTo: reply.id, host: null, redacted: false });
+    const done = (async () => {
+      if (!asker) return note("_I couldn't start the follow-up: I can't tell who asked for it. Type `/follow <target>` instead._");
+      for (const line of follows.slice(0, FOLLOW_MAX_PER_REPLY)) {
+        const text = await this.fromLine(asker, reply, line).catch((e: unknown) => `_The follow-up didn't start: ${e instanceof Error ? e.message : String(e)}._`);
+        note(text);
+      }
+      if (follows.length > FOLLOW_MAX_PER_REPLY) note(`_Only the first ${FOLLOW_MAX_PER_REPLY} follow-ups were started._`);
+    })();
+    return { text: visible || "🔔 Setting up the follow-up.", done };
+  }
+
+  /** one `@follow` line's body: `ask <project> <condition>`, or the arguments `/follow` takes */
+  private async fromLine(login: string, reply: ChatMessage, line: string): Promise<string> {
+    const ask = /^ask\s+(\S+)\s+(.+)$/i.exec(line);
+    if (ask) return this.createAsk(login, reply, ask[1]!, ask[2]!);
+    const text = await this.create(login, reply, line.split(/\s+/));
+    return text === FOLLOW_HELP ? `_I couldn't follow "${line.slice(0, 80)}". Type \`/follow\` to see the targets I can watch._` : text;
+  }
+
+  /** the member's pending rows, or why they may not start another */
+  private room(login: string): Row[] | string {
+    const pending = this.rows(`status = 'pending' AND lower(requester) = ?`, login.toLowerCase());
+    return pending.length >= FOLLOW_MAX_PENDING ? `_You already have ${FOLLOW_MAX_PENDING} follow-ups pending. Cancel one with \`/unfollow <id>\`._` : pending;
+  }
+
+  private inserter(login: string, tab: string, days: number): (f: NewFollow) => number {
+    const created = this.s();
+    return (f) =>
+      Number(
+        this.d.db
+          .prepare("INSERT INTO followups (requester, tab, kind, repo, number, qid, key, baseline, label, url, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(login, tab, f.kind, f.repo, f.number, f.qid, f.key, f.baseline, f.label, f.url, created, created + days * 86400).lastInsertRowid,
+      );
+  }
+
+  /**
+   * A condition the hub cannot watch ("the triagemaster is the speaker"): ask that project's triagemaster to ANSWER when it
+   * holds and follow the relay's q-id, the same fallback a PR or issue the hub cannot see gets.
+   */
+  private createAsk(login: string, msg: ChatMessage, projectId: string, condition: string): string {
+    const pending = this.room(login);
+    if (typeof pending === "string") return pending;
+    const project =
+      this.d.projects().find((p) => p.id.toLowerCase() === projectId.toLowerCase()) ?? this.d.projects().find((p) => p.id === msg.tab);
+    if (!project) return `_I couldn't start the follow-up: there is no project "${projectId}" to ask._`;
+    const what = condition.replace(/\s+/g, " ").trim().replace(/[.?!]+$/, "").slice(0, FOLLOW_CONDITION_MAX);
+    const label = `when ${what}`;
+    const dup = pending.find((r) => r.kind === "qid" && r.label.toLowerCase() === label.toLowerCase());
+    if (dup) return `You are already following ${this.show(dup)} (#${dup.id}).`;
+    const text = `${login} wants to know when ${what}. Reply ANSWER [q<id>] when it is true, saying what changed.`;
+    const { note, qid } = this.d.relay.sendQ({ project: project.id, to: "tm", text }, msg, login);
+    if (!qid) return `_I couldn't start the follow-up._ ${note}`;
+    const id = this.inserter(login, msg.tab, FOLLOW_DEFAULT_DAYS)({ kind: "qid", repo: null, number: null, qid, key: null, baseline: null, label, url: null });
+    return `🔔 I asked ${project.name}'s triagemaster to ANSWER ${label} (#${id}, relay ${qid}); I'll tell you here. I'll watch for ${FOLLOW_DEFAULT_DAYS} days.`;
+  }
+
   private async create(login: string, msg: ChatMessage, args: string[]): Promise<string> {
     if (args.length === 0) return FOLLOW_HELP;
     let days = FOLLOW_DEFAULT_DAYS;
@@ -122,19 +210,13 @@ export class Followups {
       days = Math.min(FOLLOW_MAX_DAYS, Math.max(1, Number(last[1])));
       args = args.slice(0, -1);
     }
-    const pending = this.rows(`status = 'pending' AND lower(requester) = ?`, login.toLowerCase());
-    if (pending.length >= FOLLOW_MAX_PENDING) return `_You already have ${FOLLOW_MAX_PENDING} follow-ups pending. Cancel one with \`/unfollow <id>\`._`;
+    const pending = this.room(login);
+    if (typeof pending === "string") return pending;
     const t = this.target(args, msg.tab);
     if (typeof t === "string") return t;
     const dup = pending.find((r) => r.kind === t.kind && r.label.toLowerCase() === t.label.toLowerCase());
     if (dup) return `You are already following ${this.show(dup)} (#${dup.id}).`;
-    const created = this.s();
-    const insert = (f: NewFollow) =>
-      Number(
-        this.d.db
-          .prepare("INSERT INTO followups (requester, tab, kind, repo, number, qid, key, baseline, label, url, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(login, msg.tab, f.kind, f.repo, f.number, f.qid, f.key, f.baseline, f.label, f.url, created, created + days * 86400).lastInsertRowid,
-      );
+    const insert = this.inserter(login, msg.tab, days);
     const row: NewFollow = { repo: null, number: null, qid: null, key: null, baseline: null, url: null, ...t };
     const until = `I'll watch for ${days} day${days === 1 ? "" : "s"}.`;
     if (t.kind === "setting") {

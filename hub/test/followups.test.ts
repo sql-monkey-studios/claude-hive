@@ -3,7 +3,7 @@ import { createApp, type StoreView } from "../src/server/app.js";
 import { signSession } from "../src/server/auth.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
 import { HubDb } from "../src/server/db.js";
-import { Followups } from "../src/server/followups.js";
+import { Followups, parseFollows } from "../src/server/followups.js";
 import type { GhIssue } from "../src/server/github.js";
 import { Relay } from "../src/server/relay.js";
 import { VoiceHub } from "../src/server/voice.js";
@@ -216,6 +216,86 @@ describe("followups", () => {
     for (let n = 1; n <= 20; n++) t.gh.set(`o/pf#${n}`, t.item({ number: n }));
     for (let n = 1; n <= 20; n++) await t.say(`/follow #${n}`);
     expect(await t.say("/follow #21")).toMatch(/already have 20/);
+  });
+});
+
+describe("follow-ups from the speaker's reply (@follow)", () => {
+  const reply = (text: string, tab = "pf"): ChatMessage => ({ id: "r9", time: 1, author: "hive", text, tab, status: "done", replyTo: "m9", host: null, redacted: false });
+
+  it("parses whole @follow lines only and leaves the rest", () => {
+    expect(parseFollows("Sure, I'll tell you.\n@follow #92\n  @follow ask pf the tm is the speaker  ")).toEqual({
+      visible: "Sure, I'll tell you.",
+      follows: ["#92", "ask pf the tm is the speaker"],
+    });
+    expect(parseFollows("Type `@follow #92` yourself.").follows).toEqual([]);
+  });
+
+  it("starts the same follow-up /follow would, for the member who asked, and hides the line", async () => {
+    const t = setup();
+    t.gh.set("o/pf#92", t.item({ pull_request: { merged_at: null } }));
+    const out = t.fu.fromReply(reply("I'll let you know when #92 merges.\n@follow #92"), "sam");
+    expect(out.text).toBe("I'll let you know when #92 merges.");
+    await out.done;
+    expect(t.posted).toHaveLength(1);
+    expect(t.posted[0]).toMatchObject({ author: "hive", tab: "pf", replyTo: "r9" });
+    expect(t.posted[0]!.text).toMatch(/Following \[o\/pf#92\].*7 days/);
+    expect(t.fu.list("sam")[0]).toMatchObject({ requester: "sam", tab: "pf", kind: "item", repo: "o/pf", number: 92 });
+    expect(await t.say("/follow #92")).toMatch(/already following/);
+    t.gh.set("o/pf#92", t.item({ state: "closed", pull_request: { merged_at: "2026-11-26T00:00:00Z" } }));
+    await t.fu.check();
+    expect(t.posted.at(-1)!.text).toMatch(/\*\*sam\*\*, \[o\/pf#92\].* was merged/);
+  });
+
+  it("takes a day count and the targets /follow takes", async () => {
+    const t = setup();
+    await t.fu.fromReply(reply("ok\n@follow setting offlineHours 3d"), "sam").done;
+    expect(t.posted[0]!.text).toMatch(/Following \*\*setting offlineHours\*\*.*3 days/);
+  });
+
+  it("asks the triagemaster about a condition the hub can't watch, and pings on its ANSWER", async () => {
+    const t = setup();
+    await t.fu.fromReply(reply("I'll ask the TM to tell me.\n@follow ask pf the triagemaster is the speaker.", "studio"), "sam").done;
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toMatch(/^ASK @tm1 \[(q\d+)\] sam wants to know when the triagemaster is the speaker\. Reply ANSWER/);
+    const qid = /\[(q\d+)\]/.exec(t.sent[0]!)![1]!;
+    expect(t.fu.list("sam")[0]).toMatchObject({ kind: "qid", qid, tab: "studio", label: "when the triagemaster is the speaker" });
+    expect(t.posted[0]!.text).toMatch(/asked Pickfight's triagemaster to ANSWER when the triagemaster is the speaker/);
+    // asking again is a duplicate, not a second relay
+    await t.fu.fromReply(reply("again\n@follow ask pf the triagemaster is the speaker", "studio"), "sam").done;
+    expect(t.posted[1]!.text).toMatch(/already following/);
+    expect(t.sent).toHaveLength(1);
+    t.fu.onChannel("pf", { id: "a", time: 1, from: "tm1", type: "ANSWER", text: `[${qid}] tm1 is the speaker now` });
+    expect(t.posted.at(-1)).toMatchObject({ tab: "studio" });
+    expect(t.posted.at(-1)!.text).toMatch(/\*\*sam\*\*, tm1's session answered about when the triagemaster is the speaker: tm1 is the speaker now/);
+  });
+
+  it("refuses without a known asker, explains a target it can't read, and caps a reply at 3", async () => {
+    const t = setup();
+    await t.fu.fromReply(reply("ok\n@follow #92"), null).done;
+    expect(t.posted[0]!.text).toMatch(/can't tell who asked/);
+    expect(t.fu.list("sam")).toHaveLength(0);
+    await t.fu.fromReply(reply("ok\n@follow when it merges"), "sam").done;
+    expect(t.posted[1]!.text).toMatch(/couldn't follow "when it merges"/);
+    // an unknown project id falls back to the tab's own project
+    await t.fu.fromReply(reply("ok\n@follow ask nope x"), "sam").done;
+    expect(t.posted[2]!.text).toMatch(/Pickfight's triagemaster/);
+    for (const n of [1, 2, 3, 4]) t.gh.set(`o/pf#${n}`, t.item({ number: n }));
+    await t.fu.fromReply(reply("ok\n@follow #1\n@follow #2\n@follow #3\n@follow #4"), "sam").done;
+    expect(t.fu.list("sam").filter((f) => f.kind === "item")).toHaveLength(3);
+    expect(t.posted.at(-1)!.text).toMatch(/Only the first 3/);
+  });
+
+  it("leaves a reply without @follow alone", async () => {
+    const t = setup();
+    const out = t.fu.fromReply(reply("Nothing to follow here."), "sam");
+    await out.done;
+    expect(out.text).toBe("Nothing to follow here.");
+    expect(t.posted).toHaveLength(0);
+  });
+
+  it("shows a short line when the reply was nothing but the directive", () => {
+    const t = setup();
+    expect(t.fu.fromReply(reply("@follow #92"), "sam").text).toMatch(/Setting up the follow-up/);
   });
 });
 

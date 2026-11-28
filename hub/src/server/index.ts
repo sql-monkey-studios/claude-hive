@@ -73,7 +73,13 @@ const voice: VoiceHub = new VoiceHub({
       replyId,
     ),
   log: (line) => console.log(`hub: ${line}`),
-  onDone: (reply, asker) => relay?.handleReply(reply, asker) ?? reply.text,
+  onDone: (reply, asker) => {
+    // `@follow` lines first (followups.ts: the speaker starting a follow-up from a plain-language ask), then `@relay` lines
+    const who = (reply.replyTo && db.chat.get(reply.replyTo)?.author) || null;
+    const f = followups.fromReply(reply, who);
+    f.done.catch((e: unknown) => console.log(`hub: follow-up from the voice failed: ${e instanceof Error ? e.message : String(e)}`));
+    return relay?.handleReply({ ...reply, text: f.text }, asker) ?? f.text;
+  },
   onHello: (handle) => controls.online(handle),
   onControlResult: (handle, msg) => controls.result(handle, msg),
 });
