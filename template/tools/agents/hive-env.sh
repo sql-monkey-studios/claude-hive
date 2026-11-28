@@ -809,7 +809,7 @@ EOT
     if [ -n "$n" ] && [ $(( n * 100 )) -ge $(( mx * 70 )) ]; then
       echo "beacon held: send cap $n/$mx (alive; check its CLAIMs/messages)"; return 0; fi
     if [ "$h" = "$HIVE_ACCOUNT" ]; then heard=$(hive_mtime "$HIVE_STATE/msg-status.json" 2>/dev/null || echo 0); else heard=$(hive_peer_heard "$h"); fi
-    if [ "${heard:-0}" -le 0 ] || [ $(( now - heard )) -gt 1800 ]; then
+    if [ "${heard:-0}" -le 0 ] || [ $(( now - heard )) -gt "${HIVE_PEER_LIVE_SECS:-5400}" ]; then
       if [ "${heard:-0}" -le 0 ]; then echo "session down? (never heard)"; else echo "session down? (no message in $(( (now - heard) / 60 )) min)"; fi
       return 0; fi
     return 0   # alive, not capped, yet no fresh beacon: nothing explains it
