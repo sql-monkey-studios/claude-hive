@@ -420,7 +420,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
   .top { gap: 10px; }
   .tabs { order: 3; flex-basis: 100%; }
   .grid.studio { grid-template-columns: minmax(0, 1fr); }
-  .chat { inset: 0; width: auto; height: 100dvh; border-radius: 0; border: 0; }
+  .chat { position: fixed; z-index: 20; inset: 0; width: auto; height: 100dvh; border-radius: 0; border: 0; }
   .chat-input { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 
