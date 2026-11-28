@@ -1,6 +1,7 @@
 #!/bin/bash
 # Usage: install.sh <target-repo-path>
 #        install.sh --private <workspace-dir> <client-checkout>...
+#        install.sh --check <target-repo-path>
 # Installs claude-hive (AT mode) into a git repo. Idempotent; safe to re-run to pick up script updates.
 #   - tools/agents/        scripts, prompts, tests and service templates are refreshed from this template (they are
 #                          vendored); accounts/*.conf you created are never touched; missing example/shared confs are added
@@ -23,11 +24,30 @@
 # copies it into ~/.claude/hive/<repo>/<handle> the first time a hive script runs on each machine.
 # --private: private client mode. Installs into a workspace dir that is NOT inside any git repo (refuses otherwise) and
 # drives the listed client checkouts from there: local markdown tracker, single account, nothing about AT on GitHub.
+# --check: read-only. Lists every template file the target's tools/agents/ (and docs/agents/ hive rules) lacks, so a
+# hand-ported or partial copy cannot silently drop a piece, the background session (hive-keepalive.sh and friends) above
+# all (issue #8). Exit 0 when nothing is missing, 1 when something is (re-run install.sh to add it), 2 on bad usage.
+# Hand edits to files that are there are hive-drift.sh's job.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); T=$HERE/template
+if [ "${1:-}" = --check ]; then
+  [ $# -eq 2 ] && [ -d "$2" ] || { sed -n '4,4p' "$0"; exit 2; }
+  C=$(cd "$2" && pwd); miss=0; bg=0
+  while read -r f; do
+    [ -f "$C/$f" ] && continue
+    case ${f#tools/agents/} in
+      hive-keepalive.sh|hive-session-prompt.md|hive-at-headless.sh|hive-watchdog.sh|hive-install-watchdog.sh|launchd/hive-keepalive.plist.template|systemd/hive-keepalive.service.template|windows/hive-keepalive.ps1|windows/hive-install-task.ps1)
+        echo "missing  $f   (background session: without it AT work dies with the terminal)"; bg=1;;
+      *) echo "missing  $f";;
+    esac; miss=$((miss+1))
+  done < <( { ( cd "$T" && find tools/agents -type f ! -path 'tools/agents/accounts/*' ); for b in hive.md hive-debrief.md discord.md; do echo "docs/agents/$b"; done; } | sort)
+  if [ $miss = 0 ]; then echo "install --check: $C has every claude-hive file (hand edits: tools/agents/hive-drift.sh)"; exit 0; fi
+  [ $bg = 1 ] && echo "install --check: the background session is incomplete; closing the terminal would stop AT work"
+  echo "install --check: $miss file(s) missing from $C; run: bash $HERE/install.sh $C"; exit 1
+fi
 . "$T/tools/agents/hive-label.sh"
 PRIV=0; [ "${1:-}" = --private ] && { PRIV=1; shift; }
-if [ $PRIV = 1 ]; then [ $# -ge 2 ] || { sed -n '3,3p' "$0"; exit 2; }; else [ $# -eq 1 ] || { sed -n '2,3p' "$0"; exit 2; }; fi
+if [ $PRIV = 1 ]; then [ $# -ge 2 ] || { sed -n '3,3p' "$0"; exit 2; }; else [ $# -eq 1 ] || { sed -n '2,4p' "$0"; exit 2; }; fi
 [ -d "$1" ] || { echo "install: $1 is not a directory" >&2; exit 1; }
 TARGET=$(cd "$1" && pwd); shift
 if [ $PRIV = 1 ]; then
@@ -336,7 +356,7 @@ Done. Remaining manual steps:
      ### The hive (autonomous triage)
      AT mode rules, scripts and per-account settings: read docs/agents/hive.md (team debrief: hive-debrief.md;
      team preferences: team-memory.md).
-7. Keep the background session alive (installs nothing by itself):
+7. Keep the background session alive. Required: without it, AT work stops when the terminal closes (installs nothing by itself):
      macOS: fill tools/agents/launchd/hive-keepalive.plist.template, save to ~/Library/LaunchAgents/, launchctl load it.
      Linux: fill tools/agents/systemd/hive-keepalive.service.template, save to ~/.config/systemd/user/, systemctl --user enable --now.
      Windows (Git Bash): tools/agents/windows/README.md.
@@ -359,6 +379,7 @@ Done. Remaining manual steps:
 9. Check: HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh   (prints AT·on pace or AT·ahead)
           bash tools/agents/hive.sh status                           (the whole hive)
           bash tools/agents/tests/all.sh                             (offline tests)
+          bash $HERE/install.sh --check $TARGET                      (no hive file missing)
 
    Installing or upgrading in a game goes in a PR that carries the $HIVE_INSTALL_LABEL label (hive-ship.sh adds it when MANIFEST
    changes and the hive files match it; by hand: gh pr create --label $HIVE_INSTALL_LABEL, or gh pr edit <n> --add-label $HIVE_INSTALL_LABEL), else the automerger holds it.
