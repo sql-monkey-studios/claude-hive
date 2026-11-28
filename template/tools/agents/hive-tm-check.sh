@@ -53,7 +53,7 @@ fi
 if [ "$SINGLE_ACCOUNT" = 1 ]; then say INFO "single-account mode: no private channel or peers"
 elif hive_channel_fresh 2>/dev/null; then say PASS "peer beacons fresh on the private channel"
 else
-  nu=$(awk -F'|' -v me="$HIVE_ACCOUNT" '$3=="USAGE" && $2!=me && $1+0>m {m=$1+0; f=$2} END {if (m) print int(m), f}' "$HIVE_INBOX" 2>/dev/null)
+  nu=$(hive_newest_usage)
   if [ -n "$nu" ]; then say WARN "no peer USAGE beacon under ${BEACON_FRESH_HOURS}h old (newest: ${nu#* }, $(( ($(date +%s) - ${nu%% *}) / 60 )) min ago): peers may be offline, or this listener is deaf (check msg.conf)"
   else say WARN "no peer USAGE beacon in the inbox at all: peers may be offline, or this listener is deaf (check msg.conf)"; fi
 fi
