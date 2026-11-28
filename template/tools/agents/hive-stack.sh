@@ -1,13 +1,16 @@
 #!/bin/bash
 # Usage: hive-stack.sh list | next | triage | review | claim <owner/repo> <n> | checkout <owner/repo>
 # The studio's project priority stack (hive.md rule 28): the studio repo's hive/projects.conf, edited from the hub, top line
-# first. Workers take tickets by project rank first, then p1/p2/p3, so work on a repo ranked above this game comes first.
+# first. Workers take tickets by priority first (p1, p2, p3, unlabelled), then project rank, then oldest (grill R3 Q3,
+# #131): a p1 anywhere beats a p2 in the hive, and among equal priorities a higher-ranked repo comes first.
 #   list               the stack, one repo per line (this game's REPO appended when the stack doesn't list it)
-#   next               the first ready ticket this account may take in a repo ranked ABOVE this game: "<repo> <n> <title>",
-#                      exit 0; nothing above has one: exit 1. In a hive game (its repo has a hive.conf) only tickets its
+#   next               the best ready ticket this account may take in ANOTHER stacked repo: "<repo> <n> <title>", exit 0.
+#                      Every repo in the stack is weighed, this game included: best priority wins, then the higher-ranked
+#                      repo, then the oldest. Exit 1 when the winner is in this game (take this game's ticket as usual) or
+#                      no repo has one. In a hive game (its repo has a hive.conf) only tickets its
 #                      triagemaster assigned to this account count (rule 5). In a repo with no hive of its own (the hive's
 #                      own repo, claude-hive) any open ready-for-agent ticket counts that nobody is assigned to or claimed
-#                      in the last 24h. Order: p1, p2, p3, unlabelled, then oldest.
+#                      in the last 24h.
 #   triage             one triagemaster for the whole studio (rule 7): on its machine, "<repo> <n> <title>" for each open
 #                      issue in EVERY repo in the stack (self-serve and hive games alike, this game included) that is not
 #                      triaged yet (no ready-for-agent, ready-for-human, needs-info or wontfix label, so needs-triage and
@@ -51,18 +54,18 @@ has_hive() {
   [ "$v" = 1 ]
 }
 
-# "<n>\t<title>" for each ready ticket this account may take in a repo, best first
+# "<p>\t<n>\t<title>" (p: 1-4 for p1, p2, p3, unlabelled) for each ready ticket this account may take in a repo, best first
 ready_in() {
   local repo=$1 me; me=$(lc "$HIVE_ACCOUNT")
   local q='[.[] | {n: .number, t: .title, a: [.assignees[].login | ascii_downcase], p: ([.labels[].name] | if index("p1") then 1 elif index("p2") then 2 elif index("p3") then 3 else 4 end)}]'
   local all; all=$(gh issue list -R "$repo" -s open -l ready-for-agent -L 100 --json number,title,assignees,labels -q "$q" 2>/dev/null) || return 0
   if has_hive "$repo"; then
-    printf '%s' "$all" | jq -r --arg me "$me" '[.[] | select(.a | index($me))] | sort_by(.p, .n) | .[] | "\(.n)\t\(.t)"'
+    printf '%s' "$all" | jq -r --arg me "$me" '[.[] | select(.a | index($me))] | sort_by(.p, .n) | .[] | "\(.p)\t\(.n)\t\(.t)"'
   else
-    printf '%s' "$all" | jq -r --arg me "$me" '[.[] | select((.a | length) == 0 or (.a | index($me)))] | sort_by(.p, .n) | .[] | "\(.n)\t\(.t)"' |
-      while IFS=$'\t' read -r n t; do
+    printf '%s' "$all" | jq -r --arg me "$me" '[.[] | select((.a | length) == 0 or (.a | index($me)))] | sort_by(.p, .n) | .[] | "\(.p)\t\(.n)\t\(.t)"' |
+      while IFS=$'\t' read -r p n t; do
         claimed_by_other "$repo" "$n" && continue
-        printf '%s\t%s\n' "$n" "$t"
+        printf '%s\t%s\t%s\n' "$p" "$n" "$t"
       done
   fi
 }
@@ -99,11 +102,19 @@ case $cmd in
     exit 1 ;;
   next)
     hive_studio_sync
+    # priority first, then stack rank (the walk order), then oldest (ready_in's order): a strictly better priority
+    # further down the stack beats the current best; a tie keeps the higher-ranked repo. p1 is the best there is.
+    best_p=9 best=""
     while read -r repo; do
-      [ "$(lc "$repo")" = "$(lc "${REPO:-}")" ] && break
       first=$(ready_in "$repo" | head -n 1)
-      [ -n "$first" ] && { printf '%s %s\n' "$repo" "${first/$'\t'/ }"; exit 0; }
+      [ -n "$first" ] || continue
+      p=${first%%$'\t'*}
+      [ "$p" -lt "$best_p" ] || continue
+      best_p=$p
+      if [ "$(lc "$repo")" = "$(lc "${REPO:-}")" ]; then best=""; else best="$repo ${first#*$'\t'}"; fi
+      [ "$p" -le 1 ] && break
     done < <(stack)
+    [ -n "$best" ] && { printf '%s\n' "${best/$'\t'/ }"; exit 0; }
     exit 1 ;;
   claim)
     repo=${2:-}; n=${3:-}
