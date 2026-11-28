@@ -1,7 +1,8 @@
 #!/bin/bash
 # Offline test for the project priority stack (hive.md rule 28, hive-stack.sh): the studio's hive/projects.conf cached in
-# HIVE_STUDIO_CACHE; `next` walks the repos ranked above this game (a hive game: only tickets assigned to this account; a
-# repo with no hive.conf, the hive's own: unassigned and unclaimed ones too; p1 before p2 before unlabelled, then oldest);
+# HIVE_STUDIO_CACHE; `next` weighs every stacked repo, this game included (a hive game: only tickets assigned to this
+# account; a repo with no hive.conf, the hive's own: unassigned and unclaimed ones too): priority first (p1, p2, p3,
+# unlabelled), then stack rank, then oldest (#131), and exits 1 when the winner is in this game;
 # `claim` refuses a ticket someone else has; `triage` and `review` run only on the (studio-wide) triagemaster and cover
 # every stacked repo. Stub gh, no network.
 #   bash tools/agents/tests/stack.sh
@@ -68,9 +69,26 @@ echo '[]' > "$T/gh/example__hive.json"
 check "next: a hive game counts only tickets assigned to me" "$(stk next)" "example/game2 21 game2 mine"
 echo '[]' > "$T/gh/example__game2.json"
 check "next: nothing above: exit 1" "$(stk next; echo "exit $?")" "exit 1"
-echo "[$(iss 30 ready-for-agent - "below me")]" > "$T/gh/example__other.json"
-printf 'example/project\nexample/other\n' > "$T/studio/projects.conf"
-check "next: never looks below this game" "$(stk next; echo "exit $?")" "exit 1"
+# --- priority first, stack rank second (#131)
+printf 'example/hive\nexample/game2\nexample/project\nexample/other\n' > "$T/studio/projects.conf"
+echo "[$(iss 7 ready-for-agent,p2 - "hive p2")]" > "$T/gh/example__hive.json"
+echo "[$(iss 21 ready-for-agent,p1 alice "game2 p1")]" > "$T/gh/example__game2.json"
+check "next: a p1 lower in the stack beats a p2 in the hive" "$(stk next)" "example/game2 21 game2 p1"
+echo "[$(iss 21 ready-for-agent,p2 alice "game2 p2")]" > "$T/gh/example__game2.json"
+check "next: equal priority: the higher-ranked repo" "$(stk next)" "example/hive 7 hive p2"
+echo "[$(iss 50 ready-for-agent,p1 alice "my game p1")]" > "$T/gh/example__project.json"
+check "next: this game's p1 beats the hive's p2: exit 1" "$(stk next; echo "exit $?")" "exit 1"
+echo "[$(iss 50 ready-for-agent,p2 alice "my game p2")]" > "$T/gh/example__project.json"
+check "next: this game's p2 loses to a hive p2 ranked above" "$(stk next)" "example/hive 7 hive p2"
+echo '[]' > "$T/gh/example__hive.json"; echo '[]' > "$T/gh/example__game2.json"
+echo "[$(iss 30 ready-for-agent,p2 - "below me p2")]" > "$T/gh/example__other.json"
+check "next: a tie with a repo below: this game wins, exit 1" "$(stk next; echo "exit $?")" "exit 1"
+echo "[$(iss 30 ready-for-agent,p1 - "below me p1")]" > "$T/gh/example__other.json"
+check "next: a p1 below this game beats its p2" "$(stk next)" "example/other 30 below me p1"
+echo "[$(iss 50 ready-for-agent,p1 bob "bob's game p1")]" > "$T/gh/example__project.json"
+check "next: this game's tickets for others don't count" "$(stk next)" "example/other 30 below me p1"
+echo '[]' > "$T/gh/example__project.json"; echo '[]' > "$T/gh/example__other.json"
+check "next: nothing anywhere: exit 1" "$(stk next; echo "exit $?")" "exit 1"
 
 # --- claim
 echo "[$(iss 9 ready-for-agent,p1 - "free"),$(iss 4 ready-for-agent bob "taken")]" > "$T/gh/example__hive.json"

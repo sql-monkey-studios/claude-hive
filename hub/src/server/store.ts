@@ -49,7 +49,7 @@ const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and 
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
-# Workers pick tickets by project rank first, then p1/p2/p3. Edited from the hub app.
+# Workers pick tickets by priority first (p1/p2/p3), then project rank. Edited from the hub app.
 `;
 
 interface StudioData {
