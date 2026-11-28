@@ -52,7 +52,11 @@ if [ "${HIVE_TM_CHECK_SKIP_PROCS:-0}" != 1 ]; then
 fi
 if [ "$SINGLE_ACCOUNT" = 1 ]; then say INFO "single-account mode: no private channel or peers"
 elif hive_channel_fresh 2>/dev/null; then say PASS "peer beacons fresh on the private channel"
-else say WARN "no peer USAGE beacon under ${BEACON_FRESH_HOURS}h old: peers may be offline, or this listener is deaf (check msg.conf)"; fi
+else
+  nu=$(awk -F'|' -v me="$HIVE_ACCOUNT" '$3=="USAGE" && $2!=me && $1+0>m {m=$1+0; f=$2} END {if (m) print int(m), f}' "$HIVE_INBOX" 2>/dev/null)
+  if [ -n "$nu" ]; then say WARN "no peer USAGE beacon under ${BEACON_FRESH_HOURS}h old (newest: ${nu#* }, $(( ($(date +%s) - ${nu%% *}) / 60 )) min ago): peers may be offline, or this listener is deaf (check msg.conf)"
+  else say WARN "no peer USAGE beacon in the inbox at all: peers may be offline, or this listener is deaf (check msg.conf)"; fi
+fi
 
 # 4b. Peers (rule 27, issue #34): a peer with agents 0 or a stale beacon is ASKed only when nothing explains it. Its reason
 #     (hive.sh status prints the same words: held: AHEAD / weekly floor / 5h stop / weekly guard, beacon held: send cap,

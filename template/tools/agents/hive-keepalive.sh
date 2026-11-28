@@ -90,6 +90,7 @@ refresh_usage() {
 nudged=0; idle_nudged=0; relogged=0
 while true; do
   refresh_usage
+  bash "$HIVE_DIR/hive-msg.sh" hello >/dev/null 2>&1 || true   # liveness HELLO when nothing was sent for 60 min (issue #154)
   if ! session_up; then
     echo "$(date '+%F %T %Z') starting $SESSION"
     start_session

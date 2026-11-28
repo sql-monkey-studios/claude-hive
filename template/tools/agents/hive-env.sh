@@ -410,6 +410,18 @@ hive_peer_silent() {
   case $seen in ''|0|*[!0-9]*) return 1;; esac
   [ $(( now - seen )) -ge "$TM_SILENT_SECS" ]
 }
+# hive_tm_unresponsive <handle>: 0 when the account sent no message of any type for TM_QUIET_SECS (default 2 h; heard at least once)
+# and an ASK to it is unanswered: an ASK from a peer addressed @<handle> (or a broadcast) older than TM_ASK_SECS (default 30 min)
+# with nothing from it since, or this machine's own open question to it (ask-open.txt, "<id>|<to>|<epoch>"). Issue #154: a holder
+# like that is not viable, so the next in line steps in (rule 7).
+hive_tm_unresponsive() {
+  local h=$1 now heard; now=$(date +%s); heard=$(hive_peer_heard "$h")
+  [ "${heard:-0}" -gt 0 ] && [ $(( now - heard )) -ge "${TM_QUIET_SECS:-7200}" ] || return 1
+  awk -F'|' -v h="$h" -v now="$now" -v heard="$heard" -v w="${TM_ASK_SECS:-1800}" '
+    $3 == "ASK" && $2 != h && $1 + 0 > heard && now - $1 >= w && ($4 !~ /^@/ || index($4, "@" h) == 1) { f = 1 }
+    END { exit !f }' "$HIVE_INBOX" 2>/dev/null && return 0
+  awk -F'|' -v h="$h" -v now="$now" -v w="${TM_ASK_SECS:-1800}" '$2 == h && $3 + 0 > 0 && now - $3 >= w && now - $3 < 86400 { f = 1 } END { exit !f }' "$HIVE_STATE/ask-open.txt" 2>/dev/null
+}
 # hive_viable <handle>: may the account hold the triagemaster role right now? Its beacon (hive_beacon; this account's own
 # usage snapshot) is under BEACON_FRESH_HOURS old, and the account would take tickets: not at its own 5h stop with the
 # window open, and not at its own weekly ticket limit (hive_weekly_capped with hive_limits' l_wmin; ignored in the last
@@ -420,6 +432,7 @@ hive_viable() {
   hive_beacon "$1"
   [ "$b_age" -lt $(( BEACON_FRESH_HOURS * 3600 )) ] || return 1
   hive_peer_silent "$1" && return 1
+  hive_tm_unresponsive "$1" && return 1   # silent 2h+ with an unanswered ASK (issue #154)
   hive_limits "$1"
   if [ -n "$b_used" ] && [ -n "$b_reset" ] && r=$(hive_iso_to_epoch "$b_reset" 2>/dev/null) && [ "$r" -gt "$now" ]; then
     if [ "$b_used" -ge 100 ]; then t=0; v_free=$r
@@ -849,7 +862,8 @@ hive_usage_backfill() {
 # hive_channel_fresh: 0 when the inbox holds at least one other account's USAGE line younger than BEACON_FRESH_HOURS. With
 # none (no channel configured, listener down and backfill failed) there is no beacon evidence: callers make no decision.
 hive_channel_fresh() {
-  awk -F'|' -v me="$HIVE_ACCOUNT" -v now="$(date +%s)" -v w="$(( BEACON_FRESH_HOURS * 3600 ))" '$3=="USAGE" && $2!=me && now-$1<w {f=1} END {exit !f}' "$HIVE_INBOX" 2>/dev/null
+  # CR-tolerant (a Windows-written inbox or conf), numeric time forced with +0, case-insensitive handle compare (issue #154)
+  awk -F'|' -v me="${HIVE_ACCOUNT//$'\r'/}" -v now="$(date +%s)" -v w="$(( BEACON_FRESH_HOURS * 3600 ))" 'BEGIN{me=tolower(me)} $3=="USAGE" && tolower($2)!=me && now-($1+0)<w {f=1} END {exit !f}' "$HIVE_INBOX" 2>/dev/null
 }
 # hive_claude_at: epoch of the newest write to any Claude Code transcript (*.jsonl, sessions and subagents) under this
 # account's projects/ dir, i.e. the last message or tool call of any session. The status line and supervisors rewrite

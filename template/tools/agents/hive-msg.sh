@@ -13,6 +13,8 @@
 #   hive-msg.sh heartbeat             one pass: send HELLO when this account sent nothing for 60 min; wake (MSG FIRE peer-silent)
 #                                   when a peer sent nothing (any type) for 2h+; ASK a peer whose USAGE has no real weekly numbers (7d ? or reset 1970; r5=1970 alone is fine) to
 #                                   fix its status line (every 6h at most)
+#   hive-msg.sh hello                 send HELLO when this account sent nothing for 60 min (the heartbeat's liveness half alone; the
+#                                   headless TM wrapper and keepalive call it between claude passes, issue #154)
 #   hive-msg.sh run                   supervisor: keeps `listen` alive and runs `heartbeat` every 60 s (screen/launchd/systemd;
 #                                   windows/hive-supervise.sh msg on Windows). hive-join.sh restarts it when it is down.
 #   hive-msg.sh status [line]         writes msg-status.json (state running, the line, and quota: the 429 backoff's until ISO or null)
@@ -207,6 +209,9 @@ EOT
         else if ($3 == "RELEASE") delete c[$2] }
       END { for (a in c) if (now - c[a] <= 86400) exit 0; exit 1 }' "$INBOX"
     exit $?;;
+  hello)
+    [ -z "${HIVE_MSG_NOSEND:-}" ] && [ $(( $(now) - $(last_sent) )) -ge "${HELLO_GATE_SECS:-${HIVE_HELLO_GATE_SECS:-3600}}" ] && send HELLO "$HIVE_ACCOUNT"
+    exit 0;;
   heartbeat)
     t=$(now)
     # HELLO only when nothing else went out for 60 min: any send proves this account is alive
@@ -256,5 +261,5 @@ EOT
       sleep 60 & wait $!
     done;;
   status) write_status "${1:-}"; exit 0;;
-  *) echo "usage: hive-msg.sh init|send <TYPE> <text>|claim <n>|release <n>|listen|backfill|claimed <n>|heartbeat|run|status [line]" >&2; exit 2;;
+  *) echo "usage: hive-msg.sh init|send <TYPE> <text>|claim <n>|release <n>|listen|backfill|claimed <n>|heartbeat|hello|run|status [line]" >&2; exit 2;;
 esac
