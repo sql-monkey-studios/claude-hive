@@ -338,14 +338,15 @@ export function parseHiveConf(text: string): { owner: string | null; decisionsIs
   return { owner: get("OWNER"), decisionsIssue: Number.isInteger(n) && n > 0 ? n : null };
 }
 
-const TAG_RE = /(?:^|\s)(Options|Recommended|Next|Rule):\s*/gi;
+// a tag counts only at the start of the item or after sentence-ending punctuation, exactly cased, optionally in bold
+const TAG_RE = /(?:^|(?<=[.?!;])\s+)(?:\*\*)?(Options|Recommended|Next|Rule)\s*(?:\*\*)?:(?:\*\*)?\s*/g;
 
 /** why the hive asks, inferred from the label when the item has no `Rule:` tag */
 export function inferRule(label: string): DecisionRule {
-  if (/review[- ]bug/i.test(label)) return "review-bug";
-  if (/secret|credential|password|token|api key|store submission/i.test(label)) return "secret";
-  if (/contradict|supersede|conflicts? with|bypass/i.test(label)) return "contradiction";
-  if (/file as|ticket|suggestion/i.test(label)) return "ticket-maker";
+  if (/\[review-bug\]|\breview[- ]bug\b/i.test(label)) return "review-bug";
+  if (/\b(api keys?|credentials?|passwords?|store submission)\b/i.test(label)) return "secret";
+  if (/\b(contradicts?|supersede[sd]?)\b/i.test(label)) return "contradiction";
+  if (/\bticket-maker\b|\bfile as (a )?tickets?\b/i.test(label)) return "ticket-maker";
   return "owner-call";
 }
 
@@ -357,7 +358,7 @@ export function parseQuestion(label: string, text: string): Omit<OwnerDecision, 
     const start = m.index! + m[0].length;
     const end = i + 1 < marks.length ? marks[i + 1].index! : text.length;
     const name = m[1].toLowerCase();
-    if (!(name in tags)) tags[name] = text.slice(start, end).trim().replace(/[.;]+$/, "").trim();
+    if (!(name in tags)) tags[name] = text.slice(start, end).trim().replace(/[.;!?]+$/, "").trim();
   });
   const question = (marks.length ? text.slice(0, marks[0].index!) : text).trim();
   const rule = tags.rule?.toLowerCase() as DecisionRule | undefined;

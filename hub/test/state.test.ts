@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STUDIO_SETTINGS_DEFAULTS, type ChannelMessage, type StudioSettings } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
-import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, decidedDecisions, parseQuestion, parseHiveConf } from "../src/server/state.js";
+import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, decidedDecisions, parseQuestion, inferRule, parseHiveConf } from "../src/server/state.js";
 
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
@@ -215,11 +215,38 @@ describe("owner decisions", () => {
   });
 
   it("parses the structured question tags and the rule", () => {
-    const q = parseQuestion("Port", "Which port? Options: 24600; 8080 Recommended: 24600. Next: update hive.conf Rule: Secret");
+    const q = parseQuestion("Port", "Which port? Options: 24600; 8080. Recommended: 24600. Next: update hive.conf. Rule: Secret");
     expect(q).toEqual({ text: "Which port?", options: ["24600", "8080"], recommended: "24600", next: "update hive.conf", rule: "secret" });
-    expect(parseQuestion("x", "q Rule: contradiction").rule).toBe("contradiction");
+    expect(parseQuestion("x", "q. Rule: contradiction").rule).toBe("contradiction");
     expect(parseQuestion("Review bug PR #4", "file as a ticket?").rule).toBe("review-bug");
-    expect(parseQuestion("Need API token", "q").rule).toBe("secret");
+    expect(parseQuestion("Need API key", "q").rule).toBe("secret");
+  });
+
+  it("does not parse tags out of prose", () => {
+    for (const t of ["what is next: ship or hold?", "the rule: be nice", "pick options: a or b", "NEXT: x", "Has options: yes? ok"]) {
+      expect(parseQuestion("Q", t)).toEqual({ text: t, options: [], recommended: null, next: null, rule: "owner-call" });
+    }
+  });
+
+  it("handles odd spacing and bold tags", () => {
+    expect(parseQuestion("Q", "Pick?   Options:a;b ;  c.\tRecommended:  b (cheap)! **Next:** ship. **Rule**: secret")).toEqual({
+      text: "Pick?", options: ["a", "b", "c"], recommended: "b (cheap)", next: "ship", rule: "secret",
+    });
+    expect(parseQuestion("Q", "**Options:** x; y").options).toEqual(["x", "y"]);
+    expect(parseQuestion("Q", "Options: x; y").text).toBe("");
+  });
+
+  it("infers rules only from explicit phrases", () => {
+    expect(inferRule("how many tokens per run?")).toBe("owner-call");
+    expect(inferRule("Token economy")).toBe("owner-call");
+    expect(inferRule("Ticket 5")).toBe("owner-call");
+    expect(inferRule("Need api key")).toBe("secret");
+    expect(inferRule("[REVIEW-BUG] PR 3")).toBe("review-bug");
+    expect(inferRule("ticket-maker mode")).toBe("ticket-maker");
+  });
+
+  it("keeps duplicate Decided labels", () => {
+    expect(decidedDecisions("## Decided\n- [x] **A** one\n- [x] **A** two").map((d) => d.text)).toEqual(["one", "two"]);
   });
 
   it("lists checked items under Decided", () => {

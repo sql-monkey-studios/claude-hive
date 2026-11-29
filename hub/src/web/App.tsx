@@ -474,8 +474,8 @@ function Decisions({ project, projectName, d }: { project: string; projectName: 
         <details className="dec-decided">
           <summary>Decided ({d.decided.length})</summary>
           <ul className="list">
-            {d.decided.map((x) => (
-              <li key={x.label}>
+            {d.decided.map((x, i) => (
+              <li key={`${i}-${x.label}`}>
                 <b>{x.label}</b> <Markdown text={x.text} />
               </li>
             ))}
@@ -517,7 +517,7 @@ function DecisionCard({ project, projectName, item }: { project: string; project
             <button
               key={o}
               type="button"
-              className={o === item.recommended ? "chip rec" : "chip"}
+              className={item.recommended && (o === item.recommended || item.recommended.startsWith(o)) ? "chip rec" : "chip"}
               onClick={() => {
                 setAnswer(o);
                 setOpen(true);
