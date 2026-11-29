@@ -204,6 +204,9 @@ check "project ask keeps the gh reads" "$(grep -cx 'Bash(gh pr view:\*)' "$A5")"
 check "project ask denies edits and writes" "$(grep -A9 -x -- '--disallowedTools' "$A5" | grep -cx -e Edit -e MultiEdit -e Write -e NotebookEdit -e 'Bash(git:\*)')" 5
 check "project ask never allows Edit/Write/git" "$(sed '/--disallowedTools/,$d' "$A5" | grep -cx -e Edit -e Write -e MultiEdit -e NotebookEdit -e 'Bash(git:\*)' -e Bash)" 0
 check "project ask ignores the checkout's own settings" "$(grep -A1 -x -- '--setting-sources' "$A5" | tail -n 1)" user
+# a user-level bypassPermissions must not lift the allow list: every ask pins the permission mode (TM review of #168)
+check "project ask pins --permission-mode default" "$(grep -A1 -x -- '--permission-mode' "$A5" | tail -n 1)" default
+check "studio ask pins --permission-mode default" "$(NS=$(grep -l 'PLEASE HANG' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); grep -A1 -x -- '--permission-mode' "$T/fake/args.$NS" | tail -n 1)" default
 check "project ask prompt: cite path:line, from the code" "$(grep -c 'path:line' "$A5")" 1
 check "project ask from the TM host: no stand-in note" "$(grep -c 'not the one answering' "$A5")" 0
 check "checkout dir untouched" "$(ls -A "$T/otherag" | sort | tr '\n' ' ')" ".git hive-control.sh "

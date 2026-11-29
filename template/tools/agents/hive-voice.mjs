@@ -248,7 +248,10 @@ const busyTabs = new Set();
 
 // the claude argument list for an ask. Studio asks, and project asks with no checkout, get exactly the old list.
 function askArgs(ask, code) {
+  // --permission-mode default: a machine whose user settings say bypassPermissions would otherwise let the voice run any
+  // tool, and the allow list would restrict nothing. In -p mode, default mode denies every tool not allowed below.
   const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model,
+    "--permission-mode", "default",
     "--append-system-prompt", voicePrompt(ask.context, code), "--allowedTools", ...(code?.dir ? [...CODE_TOOLS, ...ALLOWED_TOOLS] : ALLOWED_TOOLS)];
   // the checkout's own .claude settings and hooks never run from here: user settings only
   if (code?.dir) args.push("--setting-sources", "user", "--disallowedTools", ...DENIED_TOOLS);
