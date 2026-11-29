@@ -129,6 +129,8 @@ interface ProjectData {
 }
 
 /** what the machine channel carries (TICK is the ntfy-only fallback for a dead hub) */
+/** seconds a `cap` report keeps an account counted as reading the machine channel (the runner refreshes every 5 min) */
+const CAPABLE_TTL = 900;
 const MACHINE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
 const nowS = () => Math.floor(Date.now() / 1000);
 /** the hive's own repo (claude-hive): a project tab like a game, but its triagemaster is the studio's (see latestFor) */
@@ -643,7 +645,7 @@ export class HubStore {
     const project = studioRepo && want === studioRepo ? STUDIO : this.deps.config.projects.find((p) => p.repo.toLowerCase() === want)?.id;
     if (!project) return { ok: false, error: "unknown repo" };
     const msg: ChannelMessage = { id: `hv-${handle.toLowerCase()}-${id}`, time: nowS(), from: handle, type, text: clean };
-    const legacy = this.legacyCount(handle);
+    const legacy = this.legacyCount(handle, want);
     if (!this.deps.db.addMessage(project, msg)) return { ok: true, msg: null, project, legacy };
     this.changed(project);
     if (project !== STUDIO) for (const fn of this.channelListeners) fn(project, msg);
@@ -655,15 +657,19 @@ export class HubStore {
     return project === STUDIO ? (this.deps.config.studio?.repo ?? null) : (this.data.get(project)?.cfg.repo ?? null);
   }
 
-  /** roster accounts (other than `except`) not known to read the machine channel: while any, beacons are also sent over ntfy */
-  legacyCount(except?: string): number {
-    const capable = this.deps.db.capableHandles();
+  /**
+   * Roster accounts (other than `except`) not known to read the machine channel FOR THIS REPO, with a report in the last
+   * CAPABLE_TTL seconds: while any, beacons are also sent over ntfy. Per repo, because each repo carries its own copy of
+   * tools/agents and versions drift; expiring, because a listener that was rolled back or stopped must not stay "capable".
+   */
+  legacyCount(except: string | undefined, repo: string): number {
+    const capable = this.deps.db.capableHandles(repo, nowS() - CAPABLE_TTL);
     return this.roster().accounts.filter((a) => a.handle.toLowerCase() !== except?.toLowerCase() && !capable.has(a.handle.toLowerCase())).length;
   }
 
-  /** a runner's listener reads the machine channel */
-  capable(handle: string): void {
-    if (this.allowedHandles().has(handle.toLowerCase())) this.deps.db.markCapable(handle, nowS());
+  /** a runner's listeners read the machine channel for these repos */
+  capable(handle: string, repos: string[]): void {
+    if (this.allowedHandles().has(handle.toLowerCase())) this.deps.db.markCapable(handle, repos.slice(0, 50), nowS());
   }
 
   /** the last 2 hours of machine messages (every repo, at most 300), for a runner that just connected */

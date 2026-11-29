@@ -9,6 +9,7 @@ interface NtfyEvent {
   time?: number;
   event?: string;
   message?: string;
+  tags?: string[];
 }
 
 /** One ntfy JSON event to a channel message, or null for keepalives, opens and anything not in hive-msg.sh's format. */
@@ -17,7 +18,11 @@ export function parseNtfyEvent(e: NtfyEvent): ChannelMessage | null {
   const m = /^(\S+) (\S+) ?([\s\S]*)$/.exec(e.message.trim());
   if (!m || !MESSAGE_TYPES.has(m[2])) return null;
   // hive-msg.sh send ends every line with its daily send count, " [s<n>/<max>]": not part of the text
-  return { id: e.id, time: e.time, from: m[1], type: m[2], text: m[3].replace(/ ?\[s\d+\/\d+\]$/, "") };
+  const msg: ChannelMessage = { id: e.id, time: e.time, from: m[1], type: m[2], text: m[3].replace(/ ?\[s\d+\/\d+\]$/, "") };
+  // hive-msg.sh send tags the ntfy copy "m-<id>" with the id it also gives the hub copy: the dedupe key (issue #135)
+  const mid = (Array.isArray(e.tags) ? e.tags : []).map((t) => /^m-([A-Za-z0-9._-]{1,64})$/.exec(String(t))?.[1]).find(Boolean);
+  if (mid) msg.mid = mid;
+  return msg;
 }
 
 export const isoToEpoch = (s: string | undefined): number | null => {

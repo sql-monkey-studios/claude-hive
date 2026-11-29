@@ -53,7 +53,7 @@ server.on("upgrade", (req, sock) => {
     else if (m.type === "done") log(`DONE ${n} ${m.id} ${m.text}`);
     else if (m.type === "error") log(`ERROR ${n} ${m.id} ${m.error}`);
     else if (m.type === "msg") { log(`MSG ${n} ${m.id} ${m.repo} ${m.mtype} ${m.text}`); send(m.text === "REFUSE" ? { type: "msg-ack", id: m.id, ok: false, error: "unknown repo" } : { type: "msg-ack", id: m.id, ok: true, legacy: 2 }); }
-    else if (m.type === "cap") log(`CAP ${n}`);
+    else if (m.type === "cap") log(`CAP ${n} ${(m.repos || []).join(",")}`);
     else log(`OTHER ${n} ${s}`);
     if (m.type === "hello" && n === 1) {
       send({ type: "role", active: true });
@@ -226,6 +226,7 @@ check "hub-link says up with a fresh epoch" "$(awk '$1 == "up" && systime_ok {pr
 check "hub-link in the other project folder too" "$(awk '{print $1}' "$T/hive/example__other/tester/hub-link" 2>/dev/null)" up
 wait_for '^CAP ' "$HL" 50
 check "cap frame sent while a listener is alive" "$([ "$(grep -c '^CAP ' "$HL")" -ge 1 ] && echo yes)" yes
+check "cap names only the repo whose folder has a live listener (B3), not the other project" "$(grep '^CAP ' "$HL" | awk '{print $3}' | sort -u | tr '\n' ' ')" "example/game1 "
 for _ in $(seq 1 50); do [ -s "$T/hive/example__other/tester/hub-inbox.log" ] && break; sleep 0.1; done
 check "incoming message filed in the repo's inbox" "$(cat "$ST/hub-inbox.log" 2>/dev/null)" "hv-bob-1|1800000000|bob|HELLO|bob"
 check "incoming message for another repo (case-insensitive), control chars blanked, pipes kept" "$(cat "$T/hive/example__other/tester/hub-inbox.log" 2>/dev/null)" "hv-bob-2|1800000001|bob|ASK|multi line|with pipe"

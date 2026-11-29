@@ -24,7 +24,7 @@ const fakeGitHub = {
   recentMerges: async () => [],
   file: async () => undefined,
 } as unknown as GitHub;
-const config = { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] };
+const config = { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }, { id: "gm", name: "Game", repo: "o/game", topicEnv: "G" }] };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let stores: HubStore[] = [];
@@ -114,6 +114,63 @@ describe("HubStore machine channel", () => {
     expect(db.takeTwin("pf", { id: "n3", time: 1299, from: "tk", type: "ASK", text: "same" })).toBe(false); // already claimed
   });
 
+  it("B1: copies carrying the sender's id pair by id, not by content: a genuine repeat of the same text is never eaten", async () => {
+    const db = new HubDb(":memory:");
+    db.addMessage("pf", { id: "hv-tk-1764-1", time: 1000, from: "tk", type: "RELEASE", text: "42" });
+    // an hour later the same words go over ntfy only, under another id: not the twin of the hub row
+    expect(db.takeTwin("pf", { id: "n1", time: 4600, from: "tk", type: "RELEASE", text: "42", mid: "1764-2" })).toBe(false);
+    // within the window but with a different id: still not a twin
+    expect(db.takeTwin("pf", { id: "n2", time: 1001, from: "tk", type: "RELEASE", text: "42", mid: "1764-9" })).toBe(false);
+    // its own id pairs it, however far apart the clocks (a replayed or late copy)
+    expect(db.takeTwin("pf", { id: "n3", time: 9999, from: "TK", type: "RELEASE", text: "42", mid: "1764-1" })).toBe(true);
+    expect(db.takeTwin("pf", { id: "n4", time: 1001, from: "tk", type: "RELEASE", text: "42", mid: "1764-1" })).toBe(false); // claimed once
+  });
+
+  it("B1: a copy without an id (an old sender) pairs only within 300 s", async () => {
+    const db = new HubDb(":memory:");
+    db.addMessage("pf", { id: "hv-tk-a", time: 1000, from: "tk", type: "HELLO", text: "tk" });
+    expect(db.takeTwin("pf", { id: "n1", time: 1000 + 3600, from: "tk", type: "HELLO", text: "tk" })).toBe(false);
+    expect(db.takeTwin("pf", { id: "n2", time: 1100, from: "tk", type: "HELLO", text: "tk" })).toBe(true);
+  });
+
+  it("B1: the ntfy event's m-<id> tag becomes the message's mid", async () => {
+    const { parseNtfyEvent } = await import("../src/server/parse.js");
+    expect(parseNtfyEvent({ id: "n", time: 5, event: "message", message: "tk ASK hi [s1/100]", tags: ["m-1764-77"] })).toMatchObject({ mid: "1764-77", text: "hi" });
+    expect(parseNtfyEvent({ id: "n", time: 5, event: "message", message: "tk ASK hi", tags: ["warning"] })).not.toHaveProperty("mid");
+  });
+
+  it("B4: a twinned ntfy copy is recorded, so a stream reconnect or hub restart does not store it again", async () => {
+    const db = new HubDb(":memory:");
+    db.addMessage("pf", { id: "hv-tk-a", time: 1000, from: "tk", type: "ASK", text: "x" });
+    const copy = { id: "ntfy-1", time: 1001, from: "tk", type: "ASK", text: "x", mid: "a" };
+    expect(db.takeTwin("pf", copy)).toBe(true);
+    expect(db.lastId("pf")).toBe("ntfy-1"); // the stream resumes after it
+    expect(db.takeTwin("pf", copy)).toBe(true); // and if it comes again anyway, it is still a twin, not a new row
+    expect(db.messagesSince("pf", 0)).toHaveLength(1);
+  });
+
+  it("B4: reconnecting the follower over the same feed stores nothing new", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const ev = (id: string, message: string) => JSON.stringify({ id, time: now, event: "message", message, tags: ["m-a1"] });
+    let feed: string[] = [];
+    const { store, db } = await makeStore(() => feed);
+    store.machineMessage("tk", "o/pf", "a1", "ASK", "once");
+    feed = [ev("n1", "tk ASK once [s1/100]")];
+    const store1 = new HubStore({ config, db, github: fakeGitHub, topics: { pf: "secret-topic" }, fetchImpl: ntfyFetch(() => feed) });
+    stores.push(store1);
+    await store1.start();
+    await sleep(80);
+    expect(db.messagesSince("pf", 0)).toHaveLength(1); // the first read claimed the twin
+    const heard: ChannelMessage[] = [];
+    const store2 = new HubStore({ config, db, github: fakeGitHub, topics: { pf: "secret-topic" }, fetchImpl: ntfyFetch(() => feed) });
+    stores.push(store2);
+    store2.onChannelMessage((_p, m) => heard.push(m));
+    await store2.start();
+    await sleep(80);
+    expect(db.messagesSince("pf", 0)).toHaveLength(1);
+    expect(heard).toEqual([]);
+  });
+
   it("resuming the ntfy stream never uses a machine-channel id", async () => {
     const db = new HubDb(":memory:");
     db.addMessage("pf", { id: "n1", time: 1000, from: "tk", type: "HELLO", text: "" });
@@ -121,18 +178,38 @@ describe("HubStore machine channel", () => {
     expect(db.lastId("pf")).toBe("n1");
   });
 
-  it("counts roster accounts whose listener has not said it reads the channel (legacy), across a restart", async () => {
+  it("counts roster accounts whose listener has not said it reads the channel (legacy), per repo, across a restart", async () => {
     const { store, db } = await makeStore();
-    expect(store.legacyCount()).toBe(2);
-    store.capable("tk");
-    store.capable("mallory"); // not on the roster: ignored
-    expect(store.legacyCount()).toBe(1);
+    expect(store.legacyCount(undefined, "o/pf")).toBe(2);
+    store.capable("tk", ["o/pf"]);
+    store.capable("mallory", ["o/pf"]); // not on the roster: ignored
+    expect(store.legacyCount(undefined, "o/pf")).toBe(1);
     const r = store.machineMessage("tk", "o/pf", "h1", "HELLO", "tk");
     expect(r).toMatchObject({ ok: true, legacy: 1 }); // sam is still on ntfy only
-    expect(store.legacyCount("sam")).toBe(0); // the sender itself is not counted against the beacon
-    store.capable("sam");
-    expect(store.legacyCount()).toBe(0);
-    expect(db.capableHandles()).toEqual(new Set(["tk", "sam"]));
+    expect(store.legacyCount("sam", "o/pf")).toBe(0); // the sender itself is not counted against the beacon
+    store.capable("sam", ["o/pf"]);
+    expect(store.legacyCount(undefined, "o/pf")).toBe(0);
+    expect(db.capableHandles("o/pf", 0)).toEqual(new Set(["tk", "sam"]));
+  });
+
+  it("B3: capability is per repo: an updated checkout does not vouch for a stale one", async () => {
+    const { store } = await makeStore();
+    store.capable("tk", ["o/pf"]);
+    store.capable("sam", ["o/pf"]);
+    expect(store.legacyCount(undefined, "o/pf")).toBe(0);
+    expect(store.legacyCount(undefined, "o/game")).toBe(2); // the listener there never reported
+    expect(store.machineMessage("tk", "o/game", "h2", "HELLO", "tk")).toMatchObject({ ok: true, legacy: 1 });
+    expect(store.machineMessage("tk", "o/pf", "h3", "HELLO", "tk")).toMatchObject({ ok: true, legacy: 0 });
+  });
+
+  it("B3: a capability expires without a refresh (a stopped or rolled-back listener)", async () => {
+    const { store, db } = await makeStore();
+    const now = Math.floor(Date.now() / 1000);
+    db.markCapable("tk", ["o/pf"], now - 20 * 60);
+    db.markCapable("sam", ["o/pf"], now - 5 * 60);
+    expect(store.legacyCount(undefined, "o/pf")).toBe(1); // tk's report is 20 min old: counted as legacy again
+    store.capable("tk", ["o/pf"]);
+    expect(store.legacyCount(undefined, "o/pf")).toBe(0);
   });
 
   it("replays the last 2 hours of machine messages, other senders only", async () => {
@@ -257,16 +334,17 @@ describe("VoiceHub machine channel", () => {
   it("takes cap frames from a connected runner and replays recent messages at hello", async () => {
     const caps: string[] = [];
     await start({
-      onCapable: (h) => caps.push(h),
+      onCapable: (h, repos) => caps.push(`${h}:${repos.join(",")}`),
       replay: (h) => (h === "sam" ? [{ type: "msg", id: "hv-tk-1", repo: "o/pf", from: "tk", mtype: "HELLO", text: "tk", at: 9 }] : []),
     });
     const tk = await host("tk");
     await tk.next("presence");
-    tk.send({ type: "cap" });
+    tk.send({ type: "cap", repos: ["o/pf", "bad repo", 7] }); // junk entries are dropped
+    tk.send({ type: "cap" }); // a cap without repos says nothing
     const sam = await host("sam");
     expect(await sam.next("msg")).toEqual({ type: "msg", id: "hv-tk-1", repo: "o/pf", from: "tk", mtype: "HELLO", text: "tk", at: 9, replay: true });
     await sleep(60);
-    expect(caps).toEqual(["tk"]);
+    expect(caps).toEqual(["tk:o/pf"]);
     expect(tk.got.filter((m) => m.type === "msg")).toEqual([]);
   });
 });

@@ -51,7 +51,7 @@ const voice: VoiceHub = new VoiceHub({
     if (!r.ok) return r;
     return { ok: true, legacy: r.legacy, deliver: r.msg ? { id: r.msg.id, repo: msg.repo, from: r.msg.from, mtype: r.msg.type, text: r.msg.text, at: r.msg.time } : null };
   },
-  onCapable: (handle) => store.capable(handle),
+  onCapable: (handle, repos) => store.capable(handle, repos),
   replay: (handle) => store.recentMachine(handle).map((m) => ({ type: "msg" as const, ...m })),
   ticks: () => store.ticks(),
   verdicts: () => store.verdicts(),

@@ -10,6 +10,8 @@ export interface ChannelMessage {
   /** CLAIM RELEASE USAGE ASK ANSWER INFO FIRE HELLO TM */
   type: string;
   text: string;
+  /** the sender's message id when the ntfy copy carried one (a "m-<id>" tag; the machine channel's dedupe key, issue #135) */
+  mid?: string;
 }
 
 export interface Usage {
@@ -388,7 +390,7 @@ export type HostToHub =
    */
   | { type: "msg"; id: string; repo: string; mtype: string; text: string }
   /** this machine's channel listener reads hub messages (hive-msg.sh listen is alive): beacons may go hub-only once everyone does */
-  | { type: "cap" }
+  | { type: "cap"; repos: string[] }
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }

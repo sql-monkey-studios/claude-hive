@@ -412,8 +412,9 @@ setInterval(() => pushTmState(), 60_000).unref();
 //  in:  a {type:"msg"} frame from the hub (another machine's message, or the last 2 h replayed at connect) is appended to
 //       <state>/hub-inbox.log of every project folder of the repo as "<id>|<epoch>|<from>|<TYPE>|<text>"; hive-msg.sh listen
 //       reads it, drops what it already has by id, and de-duplicates against the ntfy copy.
-//  cap: while a listener is alive in any project folder (hub-listen-alive under 60 s old) the runner sends {type:"cap"} every
-//       5 min and at connect: the hub counts the account as reading the channel, which is what lets beacons go hub-only.
+//  cap: the runner sends {type:"cap", repos:[...]} every 5 min and at connect, listing the repos that have a listener alive
+//       (hub-listen-alive under 60 s old): the hub counts the account as reading the channel for those repos only, for 15 min
+//       after each report, which is what lets that repo's beacons go hub-only.
 const OUT_STALE_MS = 30_000;
 const SAFE_HANDLE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const sentAt = new Map(); // outbox id -> { dir, t }: waiting for the hub's answer
@@ -475,11 +476,12 @@ let capSent = 0;
 function pushCap(force) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   if (!force && Date.now() - capSent < 300_000) return;
-  for (const d of dirsNow().keys()) {
-    try {
-      if (Date.now() - statSync(join(d, "hub-listen-alive")).mtimeMs < 60_000) { if (send({ type: "cap" })) capSent = Date.now(); return; }
-    } catch {}
+  // per repo: each repo carries its own copy of tools/agents, so one updated checkout must not vouch for the others
+  const repos = new Set();
+  for (const [d, repo] of dirsNow()) {
+    try { if (repo && Date.now() - statSync(join(d, "hub-listen-alive")).mtimeMs < 60_000) repos.add(repo); } catch {}
   }
+  if (repos.size && send({ type: "cap", repos: [...repos] })) capSent = Date.now();
 }
 setInterval(() => pumpOutbox(), 400).unref();
 setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) { writeLink(true); pushCap(false); } }, 10_000).unref();

@@ -76,7 +76,7 @@ export interface VoiceOptions {
    */
   onMachine?: (handle: string, msg: Extract<HostToHub, { type: "msg" }>) => MachineResult;
   /** a runner's listener reads the machine channel */
-  onCapable?: (handle: string) => void;
+  onCapable?: (handle: string, repos: string[]) => void;
   /** what a runner that just connected is sent: the last 2 hours of machine messages */
   replay?: (handle: string) => Extract<HubToHost, { type: "msg" }>[];
   /** machine messages one runner may send per minute (default 120) */
@@ -337,7 +337,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       return;
     }
     if (msg.type === "cap") {
-      if (host.handle) this.opts.onCapable?.(host.handle);
+      const repos = Array.isArray(msg.repos) ? msg.repos.filter((r: unknown): r is string => typeof r === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) : [];
+      if (host.handle && repos.length) this.opts.onCapable?.(host.handle, repos);
       return;
     }
     if (msg.type === "msg") return this.machine(host, msg);

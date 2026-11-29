@@ -138,7 +138,10 @@ send_pending() {
   local pending=$HIVE_STATE/.selftest-pending day fire digest send_rc
   { IFS= read -r day; IFS= read -r fire; IFS= read -r digest; } < "$pending"
   if [ -n "$fire" ]; then
-    if bash "$HIVE_DIR/hive-msg.sh" send FIRE "$fire" >/dev/null 2>>"$HIVE_STATE/beacon.log"; then
+    bash "$HIVE_DIR/hive-msg.sh" send FIRE "$fire" >/dev/null 2>>"$HIVE_STATE/beacon.log"; send_rc=$?
+    # 5 = the hub delivered it, only the ntfy phone push failed: sent (a retry would FIRE every peer again)
+    if [ "$send_rc" = 0 ] || [ "$send_rc" = 5 ]; then
+      [ "$send_rc" = 5 ] && note "FIRE delivered over the hub; phone push (ntfy) pending"
       hive_outbox FIRE "$fire"; printf '%s\n\n%s\n' "$day" "$digest" > "$pending"   # the FIRE is out: only the digest is left
     else note "FIRE not sent, will retry next tick"; return 1; fi
   fi
