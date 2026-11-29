@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { DECISION_RULES } from "../shared/types";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
@@ -455,9 +456,10 @@ const DEC_SHOWN = 4;
 
 function Decisions({ project, projectName, d }: { project: string; projectName: string; d: OwnerDecisions }) {
   const [all, setAll] = useState(false);
-  if (d.items.length === 0) return <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>;
+  if (d.items.length === 0 && d.decided.length === 0) return <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>;
   return (
     <>
+      {d.items.length === 0 && <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>}
       <ul className="list dec-list">
         {(all ? d.items : d.items.slice(0, DEC_SHOWN)).map((item) => (
           <DecisionCard key={item.key} project={project} projectName={projectName} item={item} />
@@ -467,6 +469,18 @@ function Decisions({ project, projectName, d }: { project: string; projectName: 
         <button className="link dec-more" onClick={() => setAll(!all)}>
           {all ? "Show fewer" : `Show all ${d.items.length}`}
         </button>
+      )}
+      {d.decided.length > 0 && (
+        <details className="dec-decided">
+          <summary>Decided ({d.decided.length})</summary>
+          <ul className="list">
+            {d.decided.map((x, i) => (
+              <li key={`${i}-${x.label}`}>
+                <b>{x.label}</b> <Markdown text={x.text} />
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </>
   );
@@ -497,6 +511,25 @@ function DecisionCard({ project, projectName, item }: { project: string; project
       <div className="dec-q">
         <b>{item.label}</b> <Markdown text={item.text} />
       </div>
+      {item.options.length > 0 && (
+        <p className="dec-options">
+          {item.options.map((o) => (
+            <button
+              key={o}
+              type="button"
+              className={item.recommended && (o === item.recommended || item.recommended.startsWith(o)) ? "chip rec" : "chip"}
+              onClick={() => {
+                setAnswer(o);
+                setOpen(true);
+              }}
+            >
+              {o}
+            </button>
+          ))}
+        </p>
+      )}
+      {item.recommended && <p className="small dec-rec">Recommended: <b>{item.recommended}</b></p>}
+      {item.next && <p className="small muted dec-next">Then: {item.next}</p>}
       {item.answered && (
         <p className="small dec-done">
           ✓ {item.answered.by} answered: <i>{item.answered.answer}</i>.{" "}
@@ -542,6 +575,7 @@ function DecisionCard({ project, projectName, item }: { project: string; project
         </form>
       )}
       {error && <p className="error small">{error}</p>}
+      <p className="small muted dec-rule">Why you are asked: {DECISION_RULES[item.rule]}</p>
     </li>
   );
 }
