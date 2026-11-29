@@ -382,6 +382,13 @@ export type HostToHub =
   | { type: "tm-state"; repo: string; state: unknown }
   /** hive-tm-tick.sh found this machine's TM loop healthy (issue #185); the hub stamps it with its own clock */
   | { type: "tick" }
+  /**
+   * the machine channel (issue #135): a hive-msg.sh send the runner picked up from hub-outbox/. The hub takes the sender from
+   * the connection, never from the frame. `id` is unique per sender; a resend is acked again and stored once.
+   */
+  | { type: "msg"; id: string; repo: string; mtype: string; text: string }
+  /** this machine's channel listener reads hub messages (hive-msg.sh listen is alive): beacons may go hub-only once everyone does */
+  | { type: "cap" }
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
@@ -397,6 +404,13 @@ export type HubToHost =
    */
   | { type: "presence"; at: number; seen: Record<string, number>; ticks?: Record<string, number>; tm?: Record<string, string | null> }
   | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext }
+  /** the machine channel (issue #135): another machine's message (or a replay of the last 2 h at hello) for the runner to file in hub-inbox.log */
+  | { type: "msg"; id: string; repo: string; from: string; mtype: string; text: string; at: number; replay?: true }
+  /**
+   * the answer to a `msg`: ok false means refused (unknown repo, bad type, rate limit): the sender then falls back to ntfy.
+   * `legacy` counts roster accounts that have not said their listener reads the channel; while it is above 0 a beacon also goes to ntfy.
+   */
+  | { type: "msg-ack"; id: string; ok: boolean; legacy?: number; error?: string }
   | { type: "control"; id: string; repo: string; action: ControlAction; value: string };
 
 export interface PullRequest {

@@ -45,6 +45,14 @@ const voice: VoiceHub = new VoiceHub({
   onTick: (handle) => {
     if (store.allowedHandles().has(handle.toLowerCase())) store.tick(handle);
   },
+  // the machine channel (issue #135)
+  onMachine: (handle, msg) => {
+    const r = store.machineMessage(handle, msg.repo, msg.id, msg.mtype, msg.text);
+    if (!r.ok) return r;
+    return { ok: true, legacy: r.legacy, deliver: r.msg ? { id: r.msg.id, repo: msg.repo, from: r.msg.from, mtype: r.msg.type, text: r.msg.text, at: r.msg.time } : null };
+  },
+  onCapable: (handle) => store.capable(handle),
+  replay: (handle) => store.recentMachine(handle).map((m) => ({ type: "msg" as const, ...m })),
   ticks: () => store.ticks(),
   verdicts: () => store.verdicts(),
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),

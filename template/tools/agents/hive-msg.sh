@@ -1,5 +1,7 @@
 #!/bin/bash
-# Private account-to-account doorbell over an ntfy topic. The channel only nudges; verify everything on GitHub.
+# Private account-to-account doorbell. Transport (issue #135): the hub's machine channel first (over the voice runner's socket, shown in
+# the Hive log only, never in chat), ntfy as the fallback when the hub is unreachable and as the phone push for FIREs; see "the machine
+# channel" below. The channel only nudges; verify everything on GitHub.
 #   hive-msg.sh init                  create $HIVE_STATE/msg.conf with a random secret topic (never commit it)
 #   hive-msg.sh send <TYPE> <text>    TYPE: CLAIM RELEASE USAGE ASK ANSWER INFO FIRE HELLO TM TICK
 #                                   USAGE is the only usage beacon (hive-beacon.sh); TM "<handle> until <reset ISO>" (hive-succession.sh --post)
@@ -103,13 +105,69 @@ log_throttled() {
     echo "$t 0" > "$f"
   else echo "$dl $((sup + 1))" > "$f"; fi
 }
+# ---- the machine channel (issue #135) ------------------------------------------------------------------------------------
+# Transport: the hub first, ntfy as the fallback and the phone push. The voice runner (hive-voice.mjs) holds the hub socket; this
+# script talks to it through files in $HIVE_STATE (docs/hub/voice-protocol.md, "Machine channel").
+#   hub-link          the runner rewrites it every 10 s: "up <epoch>" while connected, "down <epoch>" after a disconnect
+#   hub-outbox/       send writes <id>.msg here; the runner forwards it and writes <id>.ack ("ok <legacy>" | "no <why>")
+#   hub-inbox.log     the runner appends what other machines sent: "<id>|<epoch>|<from>|<TYPE>|<text>"; `listen` follows it
+# Rollout scheme (old machines only read ntfy): CLAIM RELEASE ASK ANSWER FIRE TM go to BOTH, always (FIRE is also the phone push; TICK
+# is the dead-hub fallback and goes to ntfy only). The beacons USAGE HELLO INFO go hub-only, which is what saves the ntfy quota, but only
+# once the hub reports `legacy 0` in its ack (every roster account has a listener that reads the hub channel); until then they go to
+# both. HIVE_MSG_TRANSPORT (env or msg.conf): auto (default), dual (beacons always both), hub (beacons hub-only whatever legacy says),
+# ntfy (the hub is not used). A receiver reads both paths and delivers a message that arrives by both once (twin_seen).
+TRANSPORT=${HIVE_MSG_TRANSPORT:-}
+hub_link_up() {  # the runner says it is connected, and said so within 30 s (real clock: the runner writes real time)
+  local st="" at=""; { read -r st at; } 2>/dev/null < "$HIVE_STATE/hub-link"
+  [ "$st" = up ] || return 1
+  case $at in ''|*[!0-9]*) return 1;; esac
+  [ $(( $(date -u +%s) - at )) -le 30 ]
+}
+# hub_send <TYPE> <text...>: 0 when the hub accepted it (HUB_LEGACY = accounts not yet reading the hub channel); else 1 at once
+# (no link, refused) or after HIVE_MSG_HUB_WAIT_DS tenths of a second (default 40, so never more than 4 s) without an answer.
+hub_send() {
+  HUB_LEGACY=""
+  [ "$TRANSPORT" = ntfy ] && return 1
+  local type=$1 text id box ack st="" leg="" i=0 w=${HIVE_MSG_HUB_WAIT_DS:-40}; shift
+  [ -f "$HIVE_STATE/hub-link" ] || return 1   # no runner ever ran for this state folder: plain ntfy, silently
+  hub_link_up || { log_throttled hub-down 1800 "hub link is down: $type goes over ntfy"; return 1; }
+  text=$(printf '%s' "$*" | tr '[:cntrl:]' ' ' | cut -c1-300)
+  box=$HIVE_STATE/hub-outbox; id=$(date -u +%s)-$$-$RANDOM
+  mkdir -p "$box" 2>/dev/null || return 1
+  find "$box" -type f -mmin +5 -exec rm -f {} + 2>/dev/null
+  printf '%s\t%s\t%s\n' "${HIVE_SLUG/__//}" "$type" "$text" > "$box/$id.tmp" && mv -f "$box/$id.tmp" "$box/$id.msg" || return 1
+  ack=$box/$id.ack
+  while [ "$i" -lt "$w" ] && [ ! -f "$ack" ]; do sleep 0.1; i=$((i + 1)); done
+  if [ -f "$ack" ]; then
+    { read -r st leg; } 2>/dev/null < "$ack"; rm -f "$ack" "$box/$id.msg"
+    [ "$st" = ok ] || { log_throttled hub-refused 1800 "hub refused $type ($leg): using ntfy"; return 1; }
+    case $leg in ''|*[!0-9]*) leg=1;; esac
+    HUB_LEGACY=$leg; return 0
+  fi
+  rm -f "$box/$id.msg"
+  log_throttled hub-silent 1800 "hub did not answer a $type in $((w / 10)) s: using ntfy"
+  return 1
+}
 send() {  # send <TYPE> <text...>   exit 0 sent, 1 failed or refused, 2 bad type, 3 quota backoff (429), 4 over the budget
-  local type=$1 t day n code hdr ra u max=${HIVE_MSG_DAILY_MAX:-100}; shift
+  local type=$1 hub=0 rc; shift
   case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|INFO|FIRE|HELLO|TM|TICK) ;; *) echo "hive-msg: bad type '$type'" >&2; return 2;; esac
   [ "$type" = CLAIM ] && { hive_guard claim || return 1; }
   load_conf || { echo "hive-msg: no topic configured (run hive-msg.sh init); not sent" >&2; return 0; }
   case "$*" in *"$HIVE_MSG_TOPIC"*) echo "hive-msg: refusing to send text containing the topic" >&2; return 1;; esac
   if [ -n "$HIVE_MSG_TOKEN" ]; then case "$*" in *"$HIVE_MSG_TOKEN"*) echo "hive-msg: refusing to send text containing the access token" >&2; return 1;; esac; fi
+  [ -n "$TRANSPORT" ] || TRANSPORT=$(conf_val HIVE_MSG_TRANSPORT); TRANSPORT=${TRANSPORT:-auto}
+  if [ "$type" != TICK ] && hub_send "$type" "$@"; then
+    hub=1; echo "$(now)" > "$HIVE_STATE/.msg-last-sent"; touch "$HIVE_STATE/.msg-sent-ok"
+    case $type in USAGE|HELLO|INFO)   # beacons: hub-only once nobody is left on ntfy
+      { [ "$HUB_LEGACY" = 0 ] && [ "$TRANSPORT" != dual ]; } || [ "$TRANSPORT" = hub ] && return 0;; esac
+  fi
+  send_ntfy "$type" "$@"; rc=$?
+  # the hub took a beacon, so the log has it even when ntfy is capped or backing off; a dual type returns ntfy's own result
+  [ "$hub" = 1 ] && case $type in USAGE|HELLO|INFO) return 0;; esac
+  return $rc
+}
+send_ntfy() {  # send_ntfy <TYPE> <text...>: the ntfy half (budget, 429 backoff); same exit codes as send
+  local type=$1 t day n code hdr ra u max=${HIVE_MSG_DAILY_MAX:-100}; shift
   t=$(now)
   hive_msg_quota_until >/dev/null && return 3   # paused after a 429 (logged once, when it started)
   day=$(TZ=UTC hive_fmt "$t" +%Y-%m-%d)
@@ -154,6 +212,96 @@ write_status() {  # write_status <line>: msg-status.json, the liveness signal hi
   jq -n --arg a "$HIVE_ACCOUNT" --arg l "${1:-}" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg q "$qi" \
     '{account:$a,state:"running",line:$l,at:$t,quota:(if $q == "" then null else $q end)}' > "$HIVE_STATE/msg-status.json"
 }
+# ---- receiving: one delivery path for ntfy and the hub (issue #135) -------------------------------------------------------
+# twin_seen <ntfy|hub> <from> <type> <text>: 0 when the OTHER path already delivered this message (the pending copy is consumed,
+# so two genuine identical sends still deliver twice), else records this one as pending and returns 1. Ledger .msg-twin
+# ("<path>\t<epoch>\t<from|type|text>") keeps 3 h, longer than the hub's 2 h replay, so a replay never double-delivers.
+twin_seen() {
+  local other=hub l=$HIVE_STATE/.msg-twin; [ "$1" = hub ] && other=ntfy
+  [ -f "$l" ] || : > "$l"
+  K="$2|$3|$4" P=$1 O=$other N=$(date -u +%s) awk -F'\t' 'BEGIN { k = ENVIRON["K"]; p = ENVIRON["P"]; o = ENVIRON["O"]; n = ENVIRON["N"] + 0 }
+    n - $2 > 10800 { next }
+    !f && $1 == o && $3 == k { f = 1; next }
+    { print }
+    END { if (!f) printf "%s\t%d\t%s\n", p, n, k; exit !f }' "$l" > "$l.tmp"
+  local rc=$?
+  tail -n 3000 "$l.tmp" > "$l" 2>/dev/null; rm -f "$l.tmp"
+  return $rc
+}
+LOCKD=$HIVE_STATE/.msg-deliver.lock
+lock_take() {  # a mkdir lock around the inbox append (two readers: ntfy and hub); 0 held, 1 gave up (deliver anyway: never lose a message)
+  local i=0
+  while ! mkdir "$LOCKD" 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -ge 30 ] && { rmdir "$LOCKD" 2>/dev/null; mkdir "$LOCKD" 2>/dev/null && return 0; return 1; }
+    sleep 0.1
+  done
+  return 0
+}
+DELIVERED=0
+# deliver <ntfy|hub> <epoch> <from> <type> <text>: append to the inbox unless it is the twin of one already delivered, then wake
+# for fresh events only (a reconnect replaying older history must not re-wake the triage watcher). 1 = dropped as a duplicate.
+deliver() {
+  local path=$1 t=$2 from=$3 type=$4 rest=$5 held=0 dup=1
+  lock_take && held=1
+  if ! twin_seen "$path" "$from" "$type" "$rest"; then
+    dup=0; echo "$t|$from|$type|$rest" >> "$INBOX"
+    DELIVERED=$((DELIVERED + 1))
+    if [ $((DELIVERED % 100)) -eq 0 ] && [ "$(wc -l < "$INBOX")" -gt 2000 ]; then
+      tail -n 2000 "$INBOX" > "$INBOX.tmp" && mv "$INBOX.tmp" "$INBOX"
+    fi
+  fi
+  [ "$held" = 1 ] && rmdir "$LOCKD" 2>/dev/null
+  [ "$dup" = 0 ] || return 1
+  case $type in
+    # an ASK addressed `@other` is not ours to wake on; `@me ...` and an unaddressed broadcast are
+    ASK) ask_for_me "$rest" && [ $(( $(date -u +%s) - ${t%.*} )) -le 600 ] && echo "MSG $type $from $rest" > "$WAKE";;
+    CLAIM|FIRE) [ $(( $(date -u +%s) - ${t%.*} )) -le 600 ] && echo "MSG $type $from $rest" > "$WAKE";;
+    ANSWER) [ $(( $(date -u +%s) - ${t%.*} )) -le 600 ] && late_answer "$from" "$rest" && echo "MSG $type $from $rest" > "$WAKE";; esac
+  return 0
+}
+# hub_follow: the listener's second reader. Follows hub-inbox.log (the runner appends; a smaller file than our offset means it was
+# trimmed, so start over: ids already delivered are skipped via .msg-hub-ids). hub-listen-alive tells the runner a listener reads
+# the channel (its `cap` frame to the hub). Only whole lines are consumed.
+hub_follow() {
+  local f=$HIVE_STATE/hub-inbox.log ids=$HIVE_STATE/.msg-hub-ids off=0 size n tmp=$HIVE_STATE/.hub-chunk.$$ id t from type rest
+  trap 'rm -f "$tmp" "$tmp.c"' EXIT
+  touch "$ids"
+  while true; do
+    touch "$HIVE_STATE/hub-listen-alive"
+    size=0; [ -f "$f" ] && size=$(wc -c < "$f" 2>/dev/null | tr -d ' \r'); size=${size:-0}
+    [ "$size" -lt "$off" ] && off=0
+    if [ "$size" -gt "$off" ]; then
+      tail -c +$((off + 1)) "$f" > "$tmp" 2>/dev/null
+      n=$(wc -l < "$tmp" | tr -d ' \r')
+      if [ "${n:-0}" -gt 0 ]; then
+        head -n "$n" "$tmp" > "$tmp.c"
+        off=$((off + $(wc -c < "$tmp.c" | tr -d ' \r')))
+        while IFS='|' read -r id t from type rest; do
+          [ -n "$id" ] && [ -n "$from" ] && [ -n "$type" ] || continue
+          case $t in ''|*[!0-9]*) continue;; esac
+          grep -qxF -- "$id" "$ids" && continue
+          echo "$id" >> "$ids"
+          [ "$(wc -l < "$ids")" -gt 3000 ] && { tail -n 2000 "$ids" > "$ids.tmp" && mv "$ids.tmp" "$ids"; }
+          [ "$from" = "$HIVE_ACCOUNT" ] && continue
+          strip_sends "$from" "$t" "$rest"
+          deliver hub "$t" "$from" "$type" "$SENDS_REST"
+        done < "$tmp.c"
+      fi
+    fi
+    sleep 1
+  done
+}
+# win_secs <12h|30m|90s|2d|secs>: seconds, 43200 when unreadable
+win_secs() { local n=${1%[smhd]}; case $n in ''|*[!0-9]*) echo 43200; return;; esac; case $1 in *m) echo $((n * 60));; *h) echo $((n * 3600));; *d) echo $((n * 86400));; *) echo "$n";; esac; }
+# hub_blind: this machine once had a runner (hub-link exists) but it has not been connected for 10 min, so hub-only beacons
+# are not reaching it: the heartbeat's peer-silent alert holds off (a false FIRE) until the link is back
+hub_blind() {
+  local st="" at=""; [ -f "$HIVE_STATE/hub-link" ] || return 1
+  { read -r st at; } 2>/dev/null < "$HIVE_STATE/hub-link"
+  case $at in ''|*[!0-9]*) return 0;; esac
+  [ "$st" = up ] && [ $(( $(date -u +%s) - at )) -le 600 ] && return 1
+  return 0
+}
 cmd=${1:-}; [ $# -gt 0 ] && shift
 if [ "$SINGLE_ACCOUNT" = 1 ]; then case $cmd in claimed) exit 1;; listen|run|backfill) echo "hive-msg: single-account mode, no channel" >&2; exit 3;; *) exit 0;; esac; fi
 case $cmd in
@@ -174,13 +322,14 @@ case $cmd in
     load_conf || { echo "hive-msg: no topic configured; run: bash $HIVE_DIR/hive-msg.sh init" >&2; exit 3; }
     LOCK=$HIVE_STATE/msg-listen.pid
     hive_pidlock "$LOCK" || { echo "hive-msg: listener already running (pid $(cat "$LOCK" 2>/dev/null)); not starting a second" >&2; exit 0; }
-    trap 'exit 0' INT TERM; trap 'hive_pidunlock "$LOCK"' EXIT
+    hf=""
+    trap 'exit 0' INT TERM; trap '[ -n "$hf" ] && kill "$hf" 2>/dev/null; hive_pidunlock "$LOCK"' EXIT
+    hub_follow & hf=$!
     delay=5
     while true; do
       since=$(cat "$HIVE_STATE/.msg-last-id" 2>/dev/null); since=${since:-24h}
       began=$(date -u +%s)
       topic_url_conf "/json?since=$since" | curl -sN -m 0 -K - 2>/dev/null | {
-        n=0
         while IFS= read -r line; do
           rec=$(printf '%s' "$line" | jq -r 'select(.event=="message") | "\(.id)\t\(.time)\t\(.message|gsub("[[:cntrl:]]";" ")|.[0:300])"' 2>/dev/null) || continue
           [ -n "$rec" ] || continue
@@ -191,17 +340,7 @@ EOT
           from=${msg%% *}; rest=${msg#* }; type=${rest%% *}; rest=${rest#"$type"}; rest=${rest# }
           [ "$from" = "$HIVE_ACCOUNT" ] && continue
           strip_sends "$from" "$t" "$rest"; rest=$SENDS_REST
-          echo "$t|$from|$type|$rest" >> "$INBOX"
-          # wake only for fresh events: a reconnect replaying older history must not re-wake the triage watcher
-          case $type in
-            # an ASK addressed `@other` is not ours to wake on; `@me ...` and an unaddressed broadcast are
-            ASK) ask_for_me "$rest" && [ $(( $(date -u +%s) - ${t%.*} )) -le 600 ] && echo "MSG $type $from $rest" > "$WAKE";;
-            CLAIM|FIRE) [ $(( $(date -u +%s) - ${t%.*} )) -le 600 ] && echo "MSG $type $from $rest" > "$WAKE";;
-            ANSWER) [ $(( $(date -u +%s) - ${t%.*} )) -le 600 ] && late_answer "$from" "$rest" && echo "MSG $type $from $rest" > "$WAKE";; esac
-          n=$((n+1))
-          if [ $((n % 100)) -eq 0 ] && [ "$(wc -l < "$INBOX")" -gt 2000 ]; then
-            tail -n 2000 "$INBOX" > "$INBOX.tmp" && mv "$INBOX.tmp" "$INBOX"
-          fi
+          deliver ntfy "$t" "$from" "$type" "$rest"
         done
       }
       [ $(( $(date -u +%s) - began )) -gt 60 ] && delay=5
@@ -216,8 +355,17 @@ EOT
       | "\(.time)|\($w[0])|\($w[1])|\($w[2:]|join(" "))"' 2>/dev/null |
       while IFS='|' read -r bt bf bty brest; do
         strip_sends "$bf" "$bt" "$brest"; l="$bt|$bf|$bty|$SENDS_REST"
-        grep -qxF -- "$l" "$INBOX" || echo "$l" >> "$INBOX.new"
+        grep -qxF -- "$l" "$INBOX" || twin_seen ntfy "$bf" "$bty" "$SENDS_REST" || echo "$l" >> "$INBOX.new"
       done
+    # what other machines sent over the hub (hub-only beacons are not on ntfy): lines the inbox lacks
+    if [ -f "$HIVE_STATE/hub-inbox.log" ]; then
+      while IFS='|' read -r hid ht hf_ hty hrest; do
+        case $ht in ''|*[!0-9]*) continue;; esac
+        [ "$hf_" = "$HIVE_ACCOUNT" ] && continue
+        l="$ht|$hf_|$hty|$hrest"
+        grep -qxF -- "$l" "$INBOX" || grep -qxF -- "$l" "$INBOX.new" || echo "$l" >> "$INBOX.new"
+      done < "$HIVE_STATE/hub-inbox.log"
+    fi
     # merge keeping the inbox time-ordered (claimed/heartbeat read it in file order); stable, so ties keep their order
     if [ -s "$INBOX.new" ]; then
       cat "$INBOX" "$INBOX.new" | sort -s -t'|' -k1,1n > "$INBOX.tmp" && mv "$INBOX.tmp" "$INBOX"
@@ -226,8 +374,10 @@ EOT
     exit 0;;
   ping)   # [window, default 12h] passive: the topic returns at least one message in the window (any account's HELLO/USAGE counts). Sends nothing.
     load_conf || { echo "hive-msg: no topic configured" >&2; exit 3; }
-    got=$(topic_url_conf "/json?poll=1&since=${1:-12h}" | curl -sf -m 15 -K - 2>/dev/null) || { echo "hive-msg: ping poll failed" >&2; exit 1; }
-    printf '%s\n' "$got" | jq -e 'select(.event=="message")' >/dev/null 2>&1 || { echo "hive-msg: channel returned no message in ${1:-12h}" >&2; exit 1; }
+    # the hub's machine channel counts too: a hub-only beacon leaves ntfy quiet (hub-inbox.log written within the window)
+    hub_recent() { local m; m=$(hive_mtime "$HIVE_STATE/hub-inbox.log" 2>/dev/null) || return 1; [ $(( $(date -u +%s) - ${m:-0} )) -le "$(win_secs "${1:-12h}")" ]; }
+    got=$(topic_url_conf "/json?poll=1&since=${1:-12h}" | curl -sf -m 15 -K - 2>/dev/null) || { hub_recent "${1:-}" && exit 0; echo "hive-msg: ping poll failed" >&2; exit 1; }
+    printf '%s\n' "$got" | jq -e 'select(.event=="message")' >/dev/null 2>&1 || { hub_recent "${1:-}" && exit 0; echo "hive-msg: channel returned no message in ${1:-12h}" >&2; exit 1; }
     exit 0;;
   claimed)
     n=${1:?usage: hive-msg.sh claimed <n>}; n=${n#\#}
@@ -259,7 +409,9 @@ EOT
         send ASK "@$peer your USAGE reports no real numbers ($u). Point your Claude statusLine at tools/agents/statusline.sh with HIVE_ACCOUNT=$peer (Windows: the Git Bash command in tools/agents/windows/README.md), restart Claude, then reply ANSWER." \
           && touch "$HIVE_STATE/.msg-usage-nudge-$peer"
       fi
-      # silent = no message of any type for 2 h (HELLO goes out only after an hour with no other send)
+      # silent = no message of any type for 2 h (HELLO goes out only after an hour with no other send). Not while our own hub link is
+      # down: hub-only beacons cannot reach us then, and a peer would look silent (hub_blind, issue #135)
+      hub_blind && continue
       last=$(hive_peer_heard "$peer")
       [ "$last" -gt 0 ] || continue
       [ $(( t - last )) -gt 7200 ] || continue

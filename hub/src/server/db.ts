@@ -16,7 +16,11 @@ export class HubDb {
       project TEXT NOT NULL, id TEXT NOT NULL, time INTEGER NOT NULL,
       sender TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (project, id));
-    CREATE INDEX IF NOT EXISTS messages_time ON messages (project, time);`);
+    CREATE INDEX IF NOT EXISTS messages_time ON messages (project, time);
+    -- the machine channel (issue #135): hub-origin rows have ids "hv-..." and each one is claimed by at most one ntfy twin;
+    -- machine_capable = accounts whose listener has said it reads the hub channel (so beacons may go hub-only)
+    CREATE TABLE IF NOT EXISTS machine_twin (project TEXT NOT NULL, hv_id TEXT NOT NULL, PRIMARY KEY (project, hv_id));
+    CREATE TABLE IF NOT EXISTS machine_capable (handle TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
     // the chat transcript lives next to the database (on Fly, the /data volume); an in-memory database keeps none
     this.chat = new ChatLog(this.db, path === ":memory:" ? null : join(dirname(path), "chat-transcript.txt"));
   }
@@ -50,9 +54,44 @@ export class HubDb {
       .all(project, project) as ChannelMessage[];
   }
 
-  /** newest message id, for resuming the ntfy stream */
+  /**
+   * A message that came over ntfy and was also sent over the machine channel (dual-published) is one message: when an unclaimed
+   * hub-origin row from the same sender with the same type and text (first 200 chars) sits within 5 minutes, claim it and
+   * return true (the caller skips the ntfy copy). Two genuine identical sends are two rows and two claims.
+   */
+  takeTwin(project: string, m: ChannelMessage): boolean {
+    const r = this.db
+      .prepare(
+        `SELECT id FROM messages WHERE project = ? AND id LIKE 'hv-%' AND sender = ? COLLATE NOCASE AND type = ?
+           AND substr(text, 1, 200) = substr(?, 1, 200) AND time BETWEEN ? AND ?
+           AND id NOT IN (SELECT hv_id FROM machine_twin WHERE project = ?) ORDER BY time, rowid LIMIT 1`,
+      )
+      .get(project, m.from, m.type, m.text, m.time - 300, m.time + 300, project) as { id: string } | undefined;
+    if (!r) return false;
+    this.db.prepare("INSERT OR IGNORE INTO machine_twin (project, hv_id) VALUES (?, ?)").run(project, r.id);
+    return true;
+  }
+
+  /** an account's listener reads the machine channel */
+  markCapable(handle: string, at: number): void {
+    this.db.prepare("INSERT INTO machine_capable (handle, at) VALUES (?, ?) ON CONFLICT(handle) DO UPDATE SET at = excluded.at").run(handle.toLowerCase(), at);
+  }
+
+  capableHandles(): Set<string> {
+    return new Set((this.db.prepare("SELECT handle FROM machine_capable").all() as { handle: string }[]).map((r) => r.handle));
+  }
+
+  /** hub-origin (machine channel) messages at or after `since`, every project, oldest first, newest `limit` */
+  machineSince(since: number, limit: number): (ChannelMessage & { project: string })[] {
+    const rows = this.db
+      .prepare(`SELECT project, id, time, sender AS "from", type, text FROM messages WHERE id LIKE 'hv-%' AND time >= ? ORDER BY time DESC, rowid DESC LIMIT ?`)
+      .all(since, limit) as (ChannelMessage & { project: string })[];
+    return rows.reverse();
+  }
+
+  /** newest ntfy message id, for resuming the ntfy stream (machine-channel rows are not ntfy ids) */
   lastId(project: string): string | null {
-    const r = this.db.prepare("SELECT id FROM messages WHERE project = ? ORDER BY time DESC, rowid DESC LIMIT 1").get(project) as
+    const r = this.db.prepare("SELECT id FROM messages WHERE project = ? AND id NOT LIKE 'hv-%' ORDER BY time DESC, rowid DESC LIMIT 1").get(project) as
       | { id: string }
       | undefined;
     return r?.id ?? null;

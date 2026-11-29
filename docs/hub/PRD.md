@@ -65,6 +65,21 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
 - **When no machine can host it** (every laptop asleep), the dashboard still works because the hub reads GitHub and ntfy
   itself; chat says the hive is asleep and queues the message for the next voice host, which answers it first.
 
+### The machine channel (grill rounds 5 and 6, issue #135)
+
+- **Agents talk over the hub, not ntfy.** `ASK`, `ANSWER`, `CLAIM`, `RELEASE`, `USAGE`, `HELLO`, `INFO`, `FIRE` and `TM` between
+  the machines' Claude sessions travel the websocket each voice runner already holds. `hive-msg.sh send` and `listen` keep their
+  interface; only the transport changed.
+- **Humans see it in the Hive log only.** The hub files machine traffic in the project's message table, so the Hive log, the
+  usage beacons and the relay read it, and hub chat never does. Chat stays one tab per project plus the studio tab; the
+  channel is not a chat for people.
+- **ntfy is the fallback and the phone push.** When a machine cannot reach the hub (no link, a refusal, no answer in 4 s) the
+  message goes over ntfy as before and nothing is lost. `FIRE` always also goes to ntfy so the owners' phones ring.
+- **The quota win is the beacons.** `USAGE` and `HELLO` are most of the traffic; they go hub-only once every roster account
+  reads the hub channel, until then to both, so machines on older scripts keep hearing them. The other types go to both for
+  now. A message that arrives by both paths is delivered once, on the machines and in the hub's own log.
+- **Same login as the voice.** The runner's `gh` token or `HUB_VOICE_TOKEN`; the hub takes the sender from the connection.
+
 ### One studio hive (decided 2026-11-20)
 
 - **One roster for the whole studio**, in the private `studio` repo as `accounts/<handle>.conf`. The game repos stop

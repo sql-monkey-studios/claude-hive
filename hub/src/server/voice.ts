@@ -70,11 +70,26 @@ export interface VoiceOptions {
   onTmState?: (handle: string, msg: Extract<HostToHub, { type: "tm-state" }>) => void;
   /** a runner reported a healthy TM loop (issue #185) */
   onTick?: (handle: string) => void;
+  /**
+   * a runner forwarded a hive-msg.sh send over the machine channel (issue #135). Returns what to answer; on a stored one with a
+   * `msg`, the hub also hands it to every other connected runner. A refusal makes the sender fall back to ntfy.
+   */
+  onMachine?: (handle: string, msg: Extract<HostToHub, { type: "msg" }>) => MachineResult;
+  /** a runner's listener reads the machine channel */
+  onCapable?: (handle: string) => void;
+  /** what a runner that just connected is sent: the last 2 hours of machine messages */
+  replay?: (handle: string) => Extract<HubToHost, { type: "msg" }>[];
+  /** machine messages one runner may send per minute (default 120) */
+  msgPerMin?: number;
   /** every account's newest tick, for the presence frame (lowercased handle -> epoch s) */
   ticks?: () => Record<string, number>;
   /** the hub's triagemaster per repo, for the presence frame */
   verdicts?: () => Record<string, string | null>;
 }
+
+export type MachineResult =
+  | { ok: true; legacy: number; deliver: Omit<Extract<HubToHost, { type: "msg" }>, "type"> | null }
+  | { ok: false; error: string };
 
 interface Ask {
   tab: string;
@@ -98,6 +113,8 @@ interface Host {
   sickUntil: number;
   /** epoch ms until which this host never speaks: its Claude said it is out of usage */
   limitUntil: number;
+  /** machine-channel sends in the current minute (rate limit) */
+  msgWindow: { at: number; n: number };
 }
 
 export interface VoiceEvents {
@@ -285,7 +302,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /** a host socket that already passed auth (exposed for tests) */
   connect(ws: WebSocket, verified: string | null = null): void {
-    const host: Host = { ws, handle: null, verified, alive: true, asks: new Map(), speaking: null, helloTimer: null, sickUntil: 0, limitUntil: 0 };
+    const host: Host = { ws, handle: null, verified, alive: true, asks: new Map(), speaking: null, helloTimer: null, sickUntil: 0, limitUntil: 0, msgWindow: { at: 0, n: 0 } };
     this.hosts.add(host);
     host.helloTimer = setTimeout(() => {
       if (!host.handle) ws.close(1008, "hello first");
@@ -319,6 +336,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       if (host.handle) this.opts.onTick?.(host.handle);
       return;
     }
+    if (msg.type === "cap") {
+      if (host.handle) this.opts.onCapable?.(host.handle);
+      return;
+    }
+    if (msg.type === "msg") return this.machine(host, msg);
     if (msg.type === "tm-state") {
       if (host.handle && typeof msg.repo === "string") this.opts.onTmState?.(host.handle, msg);
       return;
@@ -331,6 +353,28 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (msg.type === "delta" && typeof msg.text === "string") this.delta(host, msg.id, msg.text);
     else if (msg.type === "done" && typeof msg.text === "string") this.finish(host, msg.id, "done", msg.text || host.asks.get(msg.id)!.raw);
     else if (msg.type === "error") this.finish(host, msg.id, "error", String(msg.error ?? "error"));
+  }
+
+  /** the machine channel (issue #135): answer the sender, then hand a stored message to every other connected runner */
+  private machine(host: Host, msg: Extract<HostToHub, { type: "msg" }>) {
+    const id = typeof msg.id === "string" ? msg.id.slice(0, 64) : "";
+    const nack = (error: string) => this.send(host, { type: "msg-ack", id, ok: false, error });
+    if (!host.handle || !this.opts.onMachine) return nack("no machine channel");
+    const minute = Math.floor(this.now() / 60_000);
+    if (host.msgWindow.at !== minute) host.msgWindow = { at: minute, n: 0 };
+    if (++host.msgWindow.n > (this.opts.msgPerMin ?? 120)) return nack("rate limit");
+    let r: MachineResult;
+    try {
+      r = this.opts.onMachine(host.handle, msg);
+    } catch {
+      return nack("hub error");
+    }
+    if (!r.ok) return nack(r.error);
+    this.send(host, { type: "msg-ack", id, ok: true, legacy: r.legacy });
+    if (!r.deliver) return;
+    const frame: HubToHost = { type: "msg", ...r.deliver };
+    for (const h of this.hosts)
+      if (h !== host && h.handle && h.ws.readyState === WebSocket.OPEN) this.send(h, frame);
   }
 
   private hello(host: Host, handle: unknown) {
@@ -353,6 +397,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     // a member coming back after a network blip takes its tabs back now, not at the next re-rank
     this.refresh();
     this.presence(host);
+    for (const m of this.opts.replay?.(handle) ?? []) this.send(host, { ...m, replay: true });
     this.opts.onHello?.(handle);
   }
 

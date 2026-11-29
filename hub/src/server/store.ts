@@ -128,6 +128,8 @@ interface ProjectData {
   decisions: { issue: number; url: string; body: string } | null;
 }
 
+/** what the machine channel carries (TICK is the ntfy-only fallback for a dead hub) */
+const MACHINE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
 const nowS = () => Math.floor(Date.now() / 1000);
 /** the hive's own repo (claude-hive): a project tab like a game, but its triagemaster is the studio's (see latestFor) */
 export const isHiveRepo = (repo: string) => /\/claude-hive$/i.test(repo);
@@ -625,6 +627,55 @@ export class HubStore {
     this.verdicts();
   }
 
+  /**
+   * The machine channel (issue #135): a hive-msg.sh send that a member's runner forwarded. Stored like an ntfy message (so the
+   * Hive log, the beacons and the relay read it the same way) under a "hv-" id; never chat. The sender is the connection's
+   * handle. A resend of the same id is stored once. Returns the stored message (null when it was a resend) or an error.
+   */
+  machineMessage(handle: string, repo: string, id: string, type: string, text: string): { ok: true; msg: ChannelMessage | null; project: string; legacy: number } | { ok: false; error: string } {
+    if (!this.allowedHandles().has(handle.toLowerCase())) return { ok: false, error: "not on the roster" };
+    if (!MACHINE_TYPES.has(type)) return { ok: false, error: "bad type" };
+    if (typeof id !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(id)) return { ok: false, error: "bad id" };
+    const clean = String(text ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300);
+    if (!clean && type !== "HELLO") return { ok: false, error: "empty" };
+    const want = String(repo ?? "").toLowerCase();
+    const studioRepo = this.deps.config.studio?.repo.toLowerCase();
+    const project = studioRepo && want === studioRepo ? STUDIO : this.deps.config.projects.find((p) => p.repo.toLowerCase() === want)?.id;
+    if (!project) return { ok: false, error: "unknown repo" };
+    const msg: ChannelMessage = { id: `hv-${handle.toLowerCase()}-${id}`, time: nowS(), from: handle, type, text: clean };
+    const legacy = this.legacyCount(handle);
+    if (!this.deps.db.addMessage(project, msg)) return { ok: true, msg: null, project, legacy };
+    this.changed(project);
+    if (project !== STUDIO) for (const fn of this.channelListeners) fn(project, msg);
+    return { ok: true, msg, project, legacy };
+  }
+
+  /** the repo (owner/name) a stored message's project belongs to */
+  repoOf(project: string): string | null {
+    return project === STUDIO ? (this.deps.config.studio?.repo ?? null) : (this.data.get(project)?.cfg.repo ?? null);
+  }
+
+  /** roster accounts (other than `except`) not known to read the machine channel: while any, beacons are also sent over ntfy */
+  legacyCount(except?: string): number {
+    const capable = this.deps.db.capableHandles();
+    return this.roster().accounts.filter((a) => a.handle.toLowerCase() !== except?.toLowerCase() && !capable.has(a.handle.toLowerCase())).length;
+  }
+
+  /** a runner's listener reads the machine channel */
+  capable(handle: string): void {
+    if (this.allowedHandles().has(handle.toLowerCase())) this.deps.db.markCapable(handle, nowS());
+  }
+
+  /** the last 2 hours of machine messages (every repo, at most 300), for a runner that just connected */
+  recentMachine(forHandle: string): { id: string; repo: string; from: string; mtype: string; text: string; at: number }[] {
+    const out = [];
+    for (const m of this.deps.db.machineSince(nowS() - 2 * 3600, 300)) {
+      const repo = this.repoOf(m.project);
+      if (repo && m.from.toLowerCase() !== forHandle.toLowerCase()) out.push({ id: m.id, repo, from: m.from, mtype: m.type, text: m.text, at: m.time });
+    }
+    return out;
+  }
+
   /** every account's newest tick, lowercased handle -> epoch s (the presence frame relays it to each machine) */
   ticks(): Record<string, number> {
     return Object.fromEntries(this.tmTicks);
@@ -952,6 +1003,8 @@ export class HubStore {
         since: () => this.deps.db.lastId(id) ?? "12h",
         onMessage: (m) => {
           d.channel = { ok: true, at: nowS(), error: null };
+          // a dual-published message already arrived over the machine channel: it is that one message, not two
+          if (this.deps.db.takeTwin(id, m)) return;
           if (this.deps.db.addMessage(id, m)) {
             this.changed(id);
             for (const fn of this.channelListeners) fn(id, m);
