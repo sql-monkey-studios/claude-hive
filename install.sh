@@ -36,7 +36,7 @@ if [ "${1:-}" = --check ]; then
   while read -r f; do
     [ -f "$C/$f" ] && continue
     case ${f#tools/agents/} in
-      hive-keepalive.sh|hive-session-prompt.md|hive-at-headless.sh|hive-watchdog.sh|hive-install-watchdog.sh|launchd/hive-keepalive.plist.template|systemd/hive-keepalive.service.template|windows/hive-keepalive.ps1|windows/hive-install-task.ps1)
+      hive-keepalive.sh|hive-session-prompt.md|hive-at-headless.sh|hive-watchdog.sh|hive-install-watchdog.sh|hive-install-macos.sh|launchd/hive-keepalive.plist.template|systemd/hive-keepalive.service.template|windows/hive-keepalive.ps1|windows/hive-install-task.ps1)
         echo "missing  $f   (background session: without it AT work dies with the terminal)"; bg=1;;
       *) echo "missing  $f";;
     esac; miss=$((miss+1))
