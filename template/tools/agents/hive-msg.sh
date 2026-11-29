@@ -456,8 +456,8 @@ $u
 EOT
       nl=$(hive_mtime "$HIVE_STATE/.msg-usage-nudge-$peer" || true); nl=${nl:-0}
       if [ -z "${HIVE_MSG_NOSEND:-}" ] && [ -n "$u" ] && { [ "$uw7" = "?%" ] || [ "$uw7" = "?" ] || [[ "$ur7" == 1970-01-01* ]]; } && [ $(( $(date -u +%s) - nl )) -gt 21600 ]; then
-        send ASK "@$peer your USAGE reports no real numbers ($u). Point your Claude statusLine at tools/agents/statusline.sh with HIVE_ACCOUNT=$peer (Windows: the Git Bash command in tools/agents/windows/README.md), restart Claude, then reply ANSWER." \
-          && touch "$HIVE_STATE/.msg-usage-nudge-$peer"
+        send ASK "@$peer your USAGE reports no real numbers ($u). Point your Claude statusLine at tools/agents/statusline.sh with HIVE_ACCOUNT=$peer (Windows: the Git Bash command in tools/agents/windows/README.md), restart Claude, then reply ANSWER."
+        _nr=$?; { [ $_nr = 0 ] || [ $_nr = 5 ]; } && touch "$HIVE_STATE/.msg-usage-nudge-$peer"   # 5: hub delivered, ntfy push failed
       fi
       # silent = no message of any type for 2 h (HELLO goes out only after an hour with no other send). Not while our own hub link is
       # down: hub-only beacons cannot reach us then, and a peer would look silent (hub_blind, issue #135)
