@@ -82,6 +82,10 @@ export HIVE_ACCOUNT HIVE_DIR
 # while it is itself under PEER_PRESENCE_MAX_AGE_SECS old (default 10 min; the hub sends it every ~30 s); without it, or
 # without a line for the account, the beacon rule above decides alone. hub/src/shared/types.ts mirrors TM_SILENT_SEC.
 : "${TM_SILENT_SECS:=1800}" "${PEER_PRESENCE_MAX_AGE_SECS:=600}"
+# A holder with no message of any type for TM_QUIET_SECS (2 h) and an ASK to it unanswered for TM_ASK_SECS (30 min; an ASK is only
+# counted for TM_ASK_MAX_SECS, 24 h) is not viable either (hive_tm_unresponsive, issue #154). HIVE_HELLO_GATE_SECS (60 min) is the one HELLO
+# cadence: hive-msg.sh heartbeat and hello, the headless wrapper and the keepalive all send through it.
+: "${TM_QUIET_SECS:=7200}" "${TM_ASK_SECS:=1800}" "${TM_ASK_MAX_SECS:=86400}" "${HIVE_HELLO_GATE_SECS:=3600}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${QUIET_START:=${NIGHT_START:-20}}" "${QUIET_END:=${NIGHT_END:-9}}"   # NIGHT_*: pre-pace confs
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
 : "${STUDIO_REPO:=}" "${HIVE_STUDIO_CACHE:=$HOME/.claude/hive/studio}"
@@ -410,6 +414,42 @@ hive_peer_silent() {
   case $seen in ''|0|*[!0-9]*) return 1;; esac
   [ $(( now - seen )) -ge "$TM_SILENT_SECS" ]
 }
+# hive_tm_heard <handle>: epoch of the newest message of any type from the account: a peer from the inbox, this account from its own
+# last-sent marker (the inbox never holds our own lines, and a lagging listener must not demote a live holder). 0 when none.
+hive_tm_heard() {
+  local s=""
+  if [ "$1" = "$HIVE_ACCOUNT" ]; then
+    { read -r s; } 2>/dev/null < "$HIVE_STATE/.msg-last-sent"; s=${s//$'\r'/}; s=${s// /}
+    case $s in ''|*[!0-9]*) s=0;; esac; echo "$s"
+  else hive_peer_heard "$1"; fi
+}
+# hive_tm_unresponsive <handle>: 0 when the account sent no message of any type for TM_QUIET_SECS and an ASK to it is unanswered
+# (issue #154): an ASK in the inbox after its last message, TM_ASK_SECS to TM_ASK_MAX_SECS old, addressed to exactly this handle
+# (`@<handle>` followed by end, space, : or ,; `@tommy` is not `@tom`) or a broadcast nobody ANSWERed since, or this machine's own open
+# question to it (ask-open.txt, "<id>|<to>|<epoch>"). Handles compare case-insensitively with any CR stripped. Hysteresis: once
+# judged unresponsive the verdict is kept in .tm-unresponsive-<handle> until the account actually speaks again, so an ASK aging out or
+# one answered by someone else does not hand the role straight back. The holder itself reads its own last-sent marker.
+hive_tm_unresponsive() {
+  local h=$1 now heard mark="$HIVE_STATE/.tm-unresponsive-$1" ms=0; now=$(date +%s); heard=$(hive_tm_heard "$h")
+  [ -f "$mark" ] && { read -r ms < "$mark"; case $ms in ''|*[!0-9]*) ms=0;; esac; }
+  if [ -f "$mark" ] && [ "${heard:-0}" -gt "$ms" ]; then rm -f "$mark"; return 1; fi   # it spoke after the verdict (the mark holds its last-heard epoch): viable again
+  [ -f "$mark" ] && return 0
+  [ "${heard:-0}" -gt 0 ] && [ $(( now - heard )) -ge "$TM_QUIET_SECS" ] || return 1
+  if awk -F'|' -v h="$h" -v now="$now" -v heard="$heard" -v w="$TM_ASK_SECS" -v mx="$TM_ASK_MAX_SECS" '
+      BEGIN { h = tolower(h) }
+      { f2 = $2; gsub(/\r/, "", f2); f2 = tolower(f2); t = $1 + 0 }
+      $3 == "ASK" && f2 != h && t > heard && now - t >= w && now - t < mx {
+        a = $4; gsub(/\r/, "", a)
+        if (a ~ /^@/) { if (tolower(substr(a, 1, length(h) + 1)) == "@" h && (length(a) == length(h) + 1 || substr(a, length(h) + 2, 1) ~ /[ :,]/)) { if (t > ask) ask = t } }
+        else if (t > bro) bro = t
+      }
+      $3 == "ANSWER" && t > ans { ans = t }
+      END { exit !(ask > 0 || (bro > 0 && ans < bro)) }' "$HIVE_INBOX" 2>/dev/null \
+    || awk -F'|' -v h="$h" -v now="$now" -v w="$TM_ASK_SECS" -v mx="$TM_ASK_MAX_SECS" 'tolower($2) == tolower(h) && $3 + 0 > 0 && now - $3 >= w && now - $3 < mx { f = 1 } END { exit !f }' "$HIVE_STATE/ask-open.txt" 2>/dev/null; then
+    echo "$heard" > "$mark"; return 0
+  fi
+  return 1
+}
 # hive_viable <handle>: may the account hold the triagemaster role right now? Its beacon (hive_beacon; this account's own
 # usage snapshot) is under BEACON_FRESH_HOURS old, and the account would take tickets: not at its own 5h stop with the
 # window open, and not at its own weekly ticket limit (hive_weekly_capped with hive_limits' l_wmin; ignored in the last
@@ -420,6 +460,7 @@ hive_viable() {
   hive_beacon "$1"
   [ "$b_age" -lt $(( BEACON_FRESH_HOURS * 3600 )) ] || return 1
   hive_peer_silent "$1" && return 1
+  hive_tm_unresponsive "$1" && return 1   # silent 2h+ with an unanswered ASK (issue #154)
   hive_limits "$1"
   if [ -n "$b_used" ] && [ -n "$b_reset" ] && r=$(hive_iso_to_epoch "$b_reset" 2>/dev/null) && [ "$r" -gt "$now" ]; then
     if [ "$b_used" -ge 100 ]; then t=0; v_free=$r
@@ -848,8 +889,14 @@ hive_usage_backfill() {
 }
 # hive_channel_fresh: 0 when the inbox holds at least one other account's USAGE line younger than BEACON_FRESH_HOURS. With
 # none (no channel configured, listener down and backfill failed) there is no beacon evidence: callers make no decision.
+# hive_newest_usage: "<epoch> <handle>" of the newest USAGE line from an account other than this one; empty when none. One
+# normalisation (CR stripped from the handle, case-insensitive compare, time forced numeric) for hive_channel_fresh and hive-tm-check.
+hive_newest_usage() {
+  awk -F'|' -v me="${HIVE_ACCOUNT//$'\r'/}" 'BEGIN { me = tolower(me) } { h = $2; gsub(/\r/, "", h) }
+    $3 == "USAGE" && tolower(h) != me && $1 + 0 > m { m = $1 + 0; f = h } END { if (m) print int(m), f }' "$HIVE_INBOX" 2>/dev/null
+}
 hive_channel_fresh() {
-  awk -F'|' -v me="$HIVE_ACCOUNT" -v now="$(date +%s)" -v w="$(( BEACON_FRESH_HOURS * 3600 ))" '$3=="USAGE" && $2!=me && now-$1<w {f=1} END {exit !f}' "$HIVE_INBOX" 2>/dev/null
+  local n; n=$(hive_newest_usage); [ -n "$n" ] && [ $(( $(date +%s) - ${n%% *} )) -lt $(( BEACON_FRESH_HOURS * 3600 )) ]
 }
 # hive_claude_at: epoch of the newest write to any Claude Code transcript (*.jsonl, sessions and subagents) under this
 # account's projects/ dir, i.e. the last message or tool call of any session. The status line and supervisors rewrite
