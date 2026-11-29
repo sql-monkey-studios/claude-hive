@@ -20,7 +20,7 @@
 #                      merges them, rules 12 and 28), exit 0; on any other machine, or with none, exit 1.
 #   claim <repo> <n>   take such a self-serve ticket: refuses one already assigned or claimed; assigns this account and
 #                      comments "[CLAIM] <account>". Exit 1 when someone else has it.
-#   checkout <repo>    a clone of the repo for working its tickets, in $HIVE_CHECKOUT_DIR/<repo-name> (default: beside this
+#   checkout <repo>    (never switches branches: see #175) a clone of the repo for working its tickets, in $HIVE_CHECKOUT_DIR/<repo-name> (default: beside this
 #                      game's checkout; never under ~/.claude, where headless sessions cannot edit), fetched
 #                      and on its default branch; prints the path. An old clone under ~/.claude/hive/checkouts is moved
 #                      when clean, else left alone with a note. Work there in a worktree, never on its default branch.
@@ -140,8 +140,12 @@ case $cmd in
       else mkdir -p "$HIVE_CHECKOUT_DIR" && mv "$old" "$dir" && echo "note: moved clone $old -> $dir" >&2; fi
     fi
     if [ -d "$dir/.git" ]; then
-      git -C "$dir" fetch -q origin && git -C "$dir" checkout -q "$(git -C "$dir" symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')" \
-        && git -C "$dir" merge -q --ff-only "$(git -C "$dir" symbolic-ref --short refs/remotes/origin/HEAD)" || { echo "cannot update $dir" >&2; exit 2; }
+      # never switch the branch of a clone someone may be working in (#175): fetch is always safe; fast-forward only a clean clone
+      # already on the default branch. Otherwise leave it alone: callers work in a worktree off it, so any state will do.
+      git -C "$dir" fetch -q origin || { echo "cannot update $dir" >&2; exit 2; }
+      db=$(git -C "$dir" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')
+      if [ -n "$db" ] && hive_checkout_idle "$dir" "$db"; then git -C "$dir" merge -q --ff-only "origin/$db" || { echo "cannot update $dir" >&2; exit 2; }
+      else echo "note: $dir is dirty or not on ${db:-its default branch}: fetched only, branch untouched" >&2; fi
     else
       mkdir -p "$HIVE_CHECKOUT_DIR" && gh repo clone "$repo" "$dir" -- -q || { echo "cannot clone $repo" >&2; exit 2; }
     fi
