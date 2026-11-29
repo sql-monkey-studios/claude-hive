@@ -12,7 +12,7 @@ invoked skill.
 
 | Classification | Trigger | Required consideration |
 |---|---|---|
-| confirmed team policy | Ticket is an epic or labelled `needs-plan` | Run /atlas-plan first (hive.md rule 14); /atlas-red-team only when the owner asks. |
+| confirmed team policy | Ticket is an epic or labelled `needs-plan` | Run /atlas-plan first (hive.md rule 14); /atlas-red-team per the red-team policy below. |
 | confirmed team policy | Change to hive rules or script behavior | Update template/docs/agents/hive.md in the same PR and extend the matching template/tools/agents/tests script. |
 | discovered repository fact | Deployment or release changes (deploy-hub.yml, install.sh) | Plan rollout, rollback, observability, and operational verification; installed game repos pick changes up on their next hive install. |
 | discovered repository fact | Authentication, authorization, or security changes | Plan threat, privilege, privacy, and audit impacts (hub auth, ntfy topics, Discord tokens). |
@@ -41,7 +41,7 @@ tickets from unresolved material.
 
 ## Review and publication
 
-Red-team policy: Only when the owner asks (hive.md rule 14).
+Red-team policy: Required on epics and on any ticket that touches player saves or persistence, networking or online play, logins, tokens or secrets, or hive automation that handles git or merges. Skipped otherwise unless the owner asks (hive.md rule 14).
 
 Storage: **repository**. Drafts before approval:
 **true**. A repository spec uses
