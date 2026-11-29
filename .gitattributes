@@ -3,3 +3,9 @@
 *.conf text eol=lf
 *.template text eol=lf
 *.md text eol=lf
+
+# atlas-v3:gitattributes:start
+.githooks/** text eol=lf
+.claude/hooks/** text eol=lf
+.github/hooks/** text eol=lf
+# atlas-v3:gitattributes:end

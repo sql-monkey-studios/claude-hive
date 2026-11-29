@@ -1,0 +1,60 @@
+{
+  "atlas_version": "0.1.0",
+  "cloud_tools": [],
+  "customized_files": {},
+  "guardrails_mode": "off",
+  "guardrails_off_authorization": null,
+  "hook_activation": {
+    "decision": "standard",
+    "hook_managers": [],
+    "preexisting_hooks_path": ""
+  },
+  "human_only_state_ids": [],
+  "human_only_states": [
+    "ready-for-human",
+    "closed"
+  ],
+  "managed_files": {
+    ".atlas/hosts.json": "2d274c9ed29ab81350e63628d199cd117219dd8850791374b726878d171126b2"
+  },
+  "managed_sections": {
+    ".gitattributes": "gitattributes",
+    ".gitignore": "gitignore",
+    "CLAUDE.md": "guidance",
+    "README.md": "readme",
+    "docs/agents/issue-tracker.md": "tracker",
+    "docs/agents/planning.md": "planning",
+    "docs/agents/testing.md": "testing",
+    "docs/agents/tooling.md": "tooling",
+    "docs/atlas-operators-guide.md": "operators-guide"
+  },
+  "mattpocock_skills_marketplace": "claude-plugins-official",
+  "mattpocock_skills_tested": "1.2.0",
+  "repositories": [
+    {
+      "id": "claude-hive",
+      "path": ".",
+      "protected_branches": [
+        "main"
+      ]
+    }
+  ],
+  "section_provenance": {
+    ".gitattributes": "611d415a0ec0e1e7f9515114f497cb33ee5e09d2e451fd8041702ca0ad3c84c5",
+    ".gitignore": "51662d61f56fc55514c50fbc54f5990fb61140503f2ea54d143c848559e2e6f8",
+    "CLAUDE.md": "cdb0f566a1ee49ef1cd5f999230a486ba6277edf9696c711283b237223cfc030",
+    "README.md": "825f176fb86a5ec73077dbedfffa8a91cd728dc7cdf3f7d7c51055e981da0f48",
+    "docs/agents/issue-tracker.md": "03572ce83f9dd22ff508f0670ec9dc5fa5a094843ecfedd79394a1a723888958",
+    "docs/agents/planning.md": "7a8490b2eef7f21e277e49add38becf308723884de19309ae97a874bb9d4fb46",
+    "docs/agents/testing.md": "561d5ae18bca3d42aaa07f456d810d39f8f413653e61d359c29b39ea107f1aa9",
+    "docs/agents/tooling.md": "2e12c711fcb564844afe083a558ea6493bc67711e75b2158b282bc292cc3415c",
+    "docs/atlas-operators-guide.md": "1d18aef0a0794e43c1dd08a651847f263fafd4461fee6e829ac618aadee042bb"
+  },
+  "settings_provenance": {
+    "hooks": {},
+    "permissions": {
+      "ask": [],
+      "deny": []
+    }
+  }
+}
