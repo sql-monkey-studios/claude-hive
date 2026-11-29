@@ -276,6 +276,39 @@ function runAsk(ask, send) {
   });
 }
 
+// ---- summaries: the hub's "What's new" headline (issue #178) --------------------------------------------------------
+// `summarize {id, prompt}`: one plain `claude -p` run (no tools, scratch dir, 60 s), answered with `summary {id, text}` or
+// `summary {id, error}`. Separate from asks: it never touches a chat tab or its queue.
+const SUMMARY_SEC = 60;
+function runSummary(msg, send) {
+  const id = String(msg.id);
+  const prompt = typeof msg.prompt === "string" ? msg.prompt.slice(0, 60000) : "";
+  const dir = mkdtempSync(join(tmpdir(), "hive-voice-"));
+  let out = "", err = "", done = false, timer = null;
+  const finish = (m) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    send({ type: "summary", id, ...m });
+  };
+  const env = { ...process.env };
+  delete env.HUB_VOICE_TOKEN;
+  let child;
+  try { child = spawn(claudeBin, ["-p", "--output-format", "text", "--tools", "", "--model", model], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
+  catch (e) { return finish({ error: `could not start claude: ${e.message}` }); }
+  timer = setTimeout(() => { log(`summary ${id}: timed out after ${SUMMARY_SEC}s`); finish({ error: `timed out after ${SUMMARY_SEC}s` }); child.kill("SIGKILL"); }, SUMMARY_SEC * 1000);
+  child.stdout.setEncoding("utf8"); child.stdout.on("data", (d) => { out = (out + d).slice(0, 20000); });
+  child.stderr.setEncoding("utf8"); child.stderr.on("data", (d) => { err = (err + d).slice(-500); });
+  child.on("error", (e) => finish({ error: `could not start claude: ${e.message}` }));
+  child.stdin.on("error", () => {});
+  child.on("close", (code) => {
+    if (code === 0 && out.trim()) { log(`summary ${id}: done`); finish({ text: out.trim() }); }
+    else finish({ error: `claude exited ${code}${err.trim() ? `: ${err.trim().split("\n").slice(-2).join(" ")}` : ""}` });
+  });
+  child.stdin.end(prompt);
+}
+
 // abort every running ask (connection lost or shutting down): the hub re-queues their replies, so nothing is sent
 function abortAll() {
   queues.clear();
@@ -496,6 +529,8 @@ function connect() {
       writePresence(msg);
     } else if (msg.type === "control" && msg.id) {
       runControl(msg, send);
+    } else if (msg.type === "summarize" && msg.id) {
+      runSummary(msg, send);
     } else if (msg.type === "ask" && msg.id) {
       const tab = typeof msg.tab === "string" && msg.tab ? msg.tab : "studio";
       const q = queues.get(tab) ?? [];

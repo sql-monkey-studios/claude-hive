@@ -21,6 +21,8 @@ import { scrub } from "./scrub.js";
 import { isMaxWorkers } from "../shared/types.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
+import type { WhatsNew } from "./whatsnew.js";
+import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
@@ -82,6 +84,8 @@ export interface AppDeps {
   loginForCode?: typeof loginForCode;
   /** the chat transcript file (chat.ts), served to members at /api/chat/transcript; null or missing: 404 */
   transcript?: string | null;
+  /** the What's new panel's data (whatsnew.ts); missing: its routes answer 404 */
+  whatsnew?: WhatsNew;
 }
 
 type Vars = { Variables: { login: string } };
@@ -181,6 +185,25 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const id = c.req.param("id");
     if (!store.state(id)) return c.json({ error: "no such project" }, 404);
     return live(c, id, () => store.state(id));
+  });
+
+  /** What's new (#178): a project's merges for ?range= (day, 3days, week, 2weeks, month, quarter, year) with a headline summary */
+  app.get("/api/projects/:id/whatsnew", async (c) => {
+    if (!deps.whatsnew) return c.json({ error: "not found" }, 404);
+    const range = c.req.query("range") ?? DEFAULT_RANGE;
+    if (!isRange(range)) return c.json({ error: "unknown range" }, 400);
+    try {
+      const r = await deps.whatsnew.project(c.req.param("id"), range);
+      return r ? c.json(r) : c.json({ error: "no such project" }, 404);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 502);
+    }
+  });
+  app.get("/api/studio/whatsnew", async (c) => {
+    if (!deps.whatsnew) return c.json({ error: "not found" }, 404);
+    const range = c.req.query("range") ?? DEFAULT_RANGE;
+    if (!isRange(range)) return c.json({ error: "unknown range" }, 400);
+    return c.json(await deps.whatsnew.studio(range));
   });
 
   app.get("/api/studio", (c) => c.json(store.studioState()));

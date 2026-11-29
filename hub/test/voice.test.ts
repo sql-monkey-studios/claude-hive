@@ -607,3 +607,45 @@ describe("voice: the triagemaster's state record", () => {
     expect(got[0]).toEqual(["bob", { type: "tm-state", repo: "o/pf", state: { holder: "bob", tickAt: 5 } }]);
   });
 });
+
+describe("voice: summarize (issue #178)", () => {
+  it("asks the project's triagemaster first and resolves with its text", async () => {
+    await start({ preferred: (tab) => (tab === "pf" ? ["tm"] : []) });
+    const other = await host("aaa");
+    const tm = await host("tm");
+    await waitFor(() => voice.liveAt("tm") !== null && voice.liveAt("aaa") !== null, "hosts");
+    const p = voice.summarize("pf", "WRITE BULLETS");
+    const req = await tm.next("summarize");
+    expect(req.prompt).toBe("WRITE BULLETS");
+    await other.none("summarize");
+    tm.send({ type: "summary", id: req.id, text: "- Map is playable" });
+    expect(await p).toBe("- Map is playable");
+  });
+  it("rejects with no host, on a host error, on a drop, and on the timeout", async () => {
+    await start();
+    await expect(voice.summarize("pf", "x")).rejects.toThrow(/no voice host/);
+    const a = await host("a");
+    await waitFor(() => voice.liveAt("a") !== null, "a");
+    const failing = voice.summarize("pf", "x");
+    const r1 = await a.next("summarize");
+    a.send({ type: "summary", id: r1.id, error: "claude exited 1" });
+    await expect(failing).rejects.toThrow("claude exited 1");
+    const hung = voice.summarize("pf", "x", 50);
+    await a.next("summarize");
+    await expect(hung).rejects.toThrow(/in time/);
+    const dropped = voice.summarize("pf", "x", 5000);
+    await a.next("summarize");
+    a.ws.terminate();
+    await expect(dropped).rejects.toThrow(/disconnected/);
+  });
+  it("ignores an answer from a host that was not asked", async () => {
+    await start({ preferred: () => ["a"] });
+    const a = await host("a");
+    const b = await host("b");
+    await waitFor(() => voice.liveAt("b") !== null, "b");
+    const p = voice.summarize("pf", "x", 200);
+    const r = await a.next("summarize");
+    b.send({ type: "summary", id: r.id, text: "forged" });
+    await expect(p).rejects.toThrow(/in time/);
+  });
+});

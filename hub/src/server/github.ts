@@ -15,8 +15,18 @@ export interface GhIssue {
   /** set on a pull request; merged_at is null until it merges */
   pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";
+  closed_at?: string | null;
   sub_issues_summary?: { total: number; completed: number; percent_completed: number };
   issue_dependencies_summary?: { blocked_by: number; total_blocked_by?: number };
+}
+
+export interface GhMergedPull {
+  number: number;
+  title: string;
+  html_url: string;
+  body: string | null;
+  user: { login: string } | null;
+  merged_at: string;
 }
 
 export interface Account {
@@ -81,6 +91,33 @@ export class GitHub {
     return all
       .filter((p): p is typeof p & { merged_at: string } => !!p.merged_at && Date.parse(p.merged_at) >= since)
       .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
+  }
+
+  /** PRs merged in the last `days` days with their bodies, newest first; pages back as far as `days` needs (What's new) */
+  async mergedPulls(repo: string, days: number): Promise<GhMergedPull[]> {
+    const since = Date.now() - days * 86400_000;
+    const out: GhMergedPull[] = [];
+    for (let page = 1; page <= 12; page++) {
+      const res = await this.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+      const batch = (await res.json()) as (GhMergedPull & { merged_at: string | null; updated_at: string })[];
+      for (const p of batch) if (p.merged_at && Date.parse(p.merged_at) >= since) out.push(p as GhMergedPull);
+      // sorted by last update, and a merge is never later than that: once a whole page is older, no merge in range is left
+      if (batch.length < 100 || Date.parse(batch[batch.length - 1]!.updated_at) < since) break;
+    }
+    return out.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
+  }
+
+  /** issues (not PRs) closed in the last `days` days, with labels */
+  async closedIssues(repo: string, days: number): Promise<GhIssue[]> {
+    const since = new Date(Date.now() - days * 86400_000).toISOString();
+    const out: GhIssue[] = [];
+    for (let page = 1; page <= 8; page++) {
+      const res = await this.get(`/repos/${repo}/issues?state=closed&since=${since}&per_page=100&page=${page}`);
+      const batch = (await res.json()) as GhIssue[];
+      out.push(...batch.filter((i) => !i.pull_request && i.closed_at && Date.parse(i.closed_at) >= Date.parse(since)));
+      if (batch.length < 100) break;
+    }
+    return out;
   }
 
   /** markdown files at the repo root and in docs/ */
