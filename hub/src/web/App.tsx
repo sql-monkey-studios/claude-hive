@@ -4,6 +4,7 @@ import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, Contro
 import { paceChip } from "../shared/pace";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
+import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
@@ -176,7 +177,7 @@ function Project({ id }: { id: string }) {
         <h2>
           Tickets <span className="count">{state.tickets.length}</span>
         </h2>
-        <Tickets tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
+        <Tickets project={state.id} tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
       </section>
       <details className="panel stream">
         <summary>
@@ -341,10 +342,7 @@ const LANES: { key: string; title: string; hint: string; states: Ticket["state"]
   { key: "accept", title: "Acceptance", hint: "waiting on the PR", states: ["review blocked", "in review", "review passed"] },
 ];
 
-const MERGED_SHOWN = 8;
-
-function Tickets({ tickets, prs, merges, now }: { tickets: Ticket[]; prs: ProjectState["prs"]; merges: ProjectState["merges"]; now: number }) {
-  const [allMerged, setAllMerged] = useState(false);
+function Tickets({ project, tickets, prs, merges, now }: { project: string; tickets: Ticket[]; prs: ProjectState["prs"]; merges: ProjectState["merges"]; now: number }) {
   // open PRs no in-flight ticket points at (plans, tooling, hand-made PRs) still wait for acceptance
   const linked = new Set(tickets.flatMap((t) => (t.pr ? [t.pr.number] : [])));
   const loose = prs.filter((p) => !linked.has(p.number));
@@ -388,37 +386,7 @@ function Tickets({ tickets, prs, merges, now }: { tickets: Ticket[]; prs: Projec
           </div>
         );
       })}
-      <div className="lane lane-done">
-        <h3 className="lane-head">
-          Merged <span className="count">{merges.length}</span>
-          <span className="lane-hint">last 7 days</span>
-        </h3>
-        {merges.length === 0 ? (
-          <p className="calm small">Nothing merged this week.</p>
-        ) : (
-          <ul className="list tickets-list">
-            {(allMerged ? merges : merges.slice(0, MERGED_SHOWN)).map((m) => (
-              <li key={m.number} className="ticket">
-                <div className="ticket-main">
-                  <a href={m.url} target="_blank" rel="noreferrer" className="num">
-                    #{m.number}
-                  </a>{" "}
-                  <span className="title">{m.title}</span>
-                </div>
-                <div className="chips">
-                  <span className="chip good">merged {ago(now - m.mergedAt)}</span>
-                  {m.author && <span className="muted small">{m.author}</span>}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {merges.length > MERGED_SHOWN && (
-          <button className="link lane-more" onClick={() => setAllMerged((a) => !a)}>
-            {allMerged ? "Show fewer" : `Show all ${merges.length}`}
-          </button>
-        )}
-      </div>
+      <WhatsNew project={project} now={now} mergedCount={merges.length} />
     </div>
   );
 }
@@ -1062,6 +1030,7 @@ function Studio({ login }: { login: string }) {
         </ol>
       </section>
       <StudioBusiness state={state} />
+      <StudioWhatsNew />
       <section className="panel">
         <h2>
           Activity <span className="muted small">last 7 days</span>
