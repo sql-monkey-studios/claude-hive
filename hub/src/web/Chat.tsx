@@ -270,7 +270,7 @@ function VoiceLine({ voice, tab, queued }: { voice: VoiceStatus | null; tab: str
   );
 }
 
-function Bubble({ m, me }: { m: ChatMessage; me: Me }) {
+export function Bubble({ m, me }: { m: ChatMessage; me: Me }) {
   const hive = m.author === "hive";
   const mine = !hive && m.author === me.login;
   const meta = (

@@ -34,6 +34,8 @@ export interface Usage {
 export interface AccountState {
   handle: string;
   displayName: string;
+  /** the account's crew name for the Hive log's routine lines; null or absent when personas are off (issue #182) */
+  persona?: string | null;
   role: "triagemaster" | "dev" | "reserve";
   /** epoch seconds of the last HELLO or USAGE, null when never heard */
   lastSeen: number | null;

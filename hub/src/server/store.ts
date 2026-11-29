@@ -7,7 +7,7 @@ import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { DECISION_WINDOW_S, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
-import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
+import { isSetting, parseActive, parseLimits, parsePersonas, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { decidedDecisions, deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
@@ -47,6 +47,7 @@ const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and 
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
+# personas=on|off (edit by hand; default on): off drops the agents' names and voices from chat and the Hive log, for everyone.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by priority first (p1/p2/p3), then project rank. Edited from the hub app.
@@ -59,6 +60,8 @@ interface StudioData {
   /** keyed by lowercased handle */
   limits: Map<string, AccountLimits>;
   settings: Partial<StudioSettings>;
+  /** hive/settings.conf personas=on|off (issue #182) */
+  personas: boolean;
   /** keyed by lowercased repo */
   ticketMaker: Map<string, TicketMakerMode>;
   stack: string[];
@@ -159,7 +162,7 @@ export class HubStore {
   private lastTm = new Map<string, string | null>();
   /** studio files the hub committed: path -> the text and blob sha it wrote, and when (see WRITE_HOLD_MS) */
   private written = new Map<string, { text: string; sha: string; at: number }>();
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
+  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, personas: true, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
@@ -188,6 +191,11 @@ export class HubStore {
 
   /** the one studio roster: the studio repo's accounts, or until it has any, the union of the game repos' rosters */
   roster(): { accounts: Account[]; from: "studio" | "projects" } {
+    const r = this.rosterRaw();
+    return this.studio.personas ? r : { ...r, accounts: r.accounts.map((a) => ({ ...a, persona: null })) };
+  }
+
+  private rosterRaw(): { accounts: Account[]; from: "studio" | "projects" } {
     if (this.deps.config.studio && this.studio.accounts.length > 0) return { accounts: this.ordered(this.studio.accounts), from: "studio" };
     const byHandle = new Map<string, Account>();
     for (const d of this.data.values())
@@ -683,6 +691,7 @@ export class HubStore {
         [ACTIVE_PATH, STACK_PATH, LIMITS_PATH, SETTINGS_PATH, TICKET_MAKER_PATH].map(async (p) => this.heldWrite(p) ?? (await gh.file(repo, p))),
       );
       this.studio.settings = parseSettings(settings?.text ?? "");
+      this.studio.personas = parsePersonas(settings?.text ?? "");
       this.studio.ticketMaker = parseTicketMaker(tmaker?.text ?? "");
       this.studio.active = parseActive(active?.text ?? "");
       this.studio.limits = parseLimits(limits?.text ?? "");

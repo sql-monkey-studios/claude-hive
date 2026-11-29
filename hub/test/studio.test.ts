@@ -243,6 +243,17 @@ describe("studio hive state", () => {
     expect(commits).toHaveLength(n);
   });
 
+  it("personas=on|off in settings.conf: names reach the roster, off drops them for everyone, saving settings keeps the line (#182)", async () => {
+    const withPersona = (h: string, rank: number): Account => ({ ...acct(h, rank), persona: h === "tkneeland" ? "Vesper" : null });
+    const on = await makeStore({ "hive/settings.conf": "offline_hours=8\n" }, [withPersona("tkneeland", 1), withPersona("sam", 2)]);
+    expect(on.store.roster().accounts.map((a) => a.persona)).toEqual(["Vesper", null]);
+    const off = await makeStore({ "hive/settings.conf": "offline_hours=8\npersonas=off\n" }, [withPersona("tkneeland", 1), withPersona("sam", 2)]);
+    expect(off.store.roster().accounts.map((a) => a.persona)).toEqual([null, null]);
+    await off.store.setSettings("tkneeland", { resetSpendHours: 12 });
+    expect(off.files["hive/settings.conf"]).toContain("personas=off\n");
+    expect(off.store.roster().accounts.map((a) => a.persona)).toEqual([null, null]);
+  });
+
   it("drops a stale chat_switch_margin line and its header comment on save; a retired key from an old page is ignored", async () => {
     const old = "# Studio-wide hive settings.\n# chat_switch_margin: hub chat moves only when this many points lower.\noffline_hours=8\nchat_switch_margin=10\n";
     const { store, files } = await makeStore({ "hive/settings.conf": old }, [acct("tkneeland", 1)]);

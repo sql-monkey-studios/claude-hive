@@ -46,6 +46,12 @@ server.on("upgrade", (req, sock) => {
   sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   const n = ++conns; let buf = Buffer.alloc(0); const answered = new Set();
   const send = (o) => sock.write(frame(1, JSON.stringify(o)));
+  // issue #182: the test drops "<ask id>" lines in $LOG.cmd to have the hub ask one more question on the current connection
+  const poll = setInterval(() => {
+    let t = ""; try { t = fs.readFileSync(`${LOG}.cmd`, "utf8"); fs.unlinkSync(`${LOG}.cmd`); } catch { return; }
+    for (const id of t.split("\n").filter(Boolean)) send({ type: "ask", id, from: "alice", tab: "game1", text: `how is this game going? (${id})`, context: context() });
+  }, 50);
+  sock.on("close", () => clearInterval(poll));
   const onText = (s) => {
     const m = JSON.parse(s);
     if (m.type === "hello") log(`HELLO ${n} ${m.handle} v${m.version}`);
@@ -129,7 +135,10 @@ printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "
 printf '{"v":1,"repo":"example/game1","holder":"tester","tickAt":1800000000,"unassigned":[]}\n' > "$ST/tm-state.json"
 printf '{"v":1,"repo":"example/other","holder":"alice","tickAt":1800000000}\n' > "$T/hive/example__other/tester/tm-state.json"
 date +%s > "$ST/tm-tick"   # a fresh TM liveness tick (issue #185): sent to the hub once
-env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
+# issue #182: this account has a persona in the studio cache's roster conf (the runner reads it the way hive_acct_path does)
+SC=$T/studio; mkdir -p "$SC/accounts"
+printf 'ROLE=dev\nDISPLAY_NAME="Tess"\nPERSONA_NAME="Vesper"\nPERSONA_VOICE="dry, unhurried, fond of understatement"\n' > "$SC/accounts/tester.conf"
+env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_STUDIO_CACHE="$SC" HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
 
 wait_for '^HELLO 2 ' "$HL" 150 || echo "FAIL no reconnect hello (hub log: $(tr '\n' '|' < "$HL"))"
@@ -215,6 +224,24 @@ check "voice prompt: @follow only on the member's own ask" "$(grep -cF "latest m
 wait_for '^SUMMARY 2 s1 ' "$HL" 50
 check "summarize answered with claude's text" "$(grep '^SUMMARY 2 s1 ' "$HL")" "SUMMARY 2 s1 - Fake bullet"
 check "summarize gives claude no tools" "$(grep -l '^text$' "$T"/fake/args.* | xargs grep -c 'allowedTools' | awk -F: '{s+=$2} END {print s}')" 0
+# 7g personas (issue #182): the persona comes from the roster conf and joins the voice prompt as one brief instruction
+check "persona: name and voice from the conf" "$(grep -c '^Your crew name is Vesper and your voice is: dry, unhurried, fond of understatement\. ' "$A")" 1
+check "persona: phrasing only, no extra lines" "$(grep -c 'add no extra lines, and keep every `@relay`, `@follow` line, issue link and number exactly as the rules require' "$A")" 1
+check "persona: the persona line is the only addition" "$(grep -c 'Your crew name is' "$A")" 1
+# the studio toggle (settings.conf personas=off) and the account's PERSONA=off each give exactly today's prompt (no persona line, nothing else changed)
+printf '# studio settings\nreset_spend_hours=24\npersonas=off\n' > "$SC/settings.conf"
+echo a5 > "$HL.cmd"; wait_for '^DONE [0-9] a5 ' "$HL" 50
+rm -f "$SC/settings.conf"; printf 'ROLE=dev\nPERSONA_NAME="Vesper"\nPERSONA_VOICE="dry"\nPERSONA=off\n' > "$SC/accounts/tester.conf"
+echo a6 > "$HL.cmd"; wait_for '^DONE [0-9] a6 ' "$HL" 50
+printf 'ROLE=dev\nDISPLAY_NAME="Tess"\n' > "$SC/accounts/tester.conf"   # no persona keys at all
+echo a7 > "$HL.cmd"; wait_for '^DONE [0-9] a7 ' "$HL" 50
+run_of() { grep -l "($1)" "$T"/fake/stdin.* 2>/dev/null | head -n 1 | sed 's/.*stdin\./args./'; }
+base=$(grep -v '^Your crew name is ' "$A")
+for id in a5 a6 a7; do
+  R=$T/fake/$(run_of $id)
+  check "personas off ($id): no persona line" "$(grep -c 'crew name' "$R")" 0
+  check "personas off ($id): the voice prompt is byte-identical to today's" "$(cat "$R")" "$base"
+done
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
 check "sigterm exit" "$(kill -0 $RP 2>/dev/null && echo running || { wait $RP; echo "exit $?"; })" "exit 0"

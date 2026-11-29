@@ -97,8 +97,38 @@ function log(msg) {
   if (process.stderr.isTTY) process.stderr.write(line);
 }
 
+// ---- this account's persona (issue #182) ---------------------------------------------------------------------------
+// A name and one sentence of tone from the account conf (PERSONA_NAME, else DISPLAY_NAME; PERSONA_VOICE; PERSONA=off), read the way
+// hive-env.sh's hive_acct_path does: the studio cache (accounts/<handle>.conf under $HIVE_STUDIO_CACHE, default
+// ~/.claude/hive/studio), else this install's tools/agents/accounts/. The studio's hive/settings.conf `personas=off` turns it off for
+// everyone. Returns null for no persona. The result only ever flavours the phrasing of a reply; see personaLines.
+function persona() {
+  const cache = process.env.HIVE_STUDIO_CACHE || join(homedir(), ".claude", "hive", "studio");
+  for (const raw of (() => { try { return readFileSync(join(cache, "settings.conf"), "utf8"); } catch { return ""; } })().split(/\r?\n/)) {
+    const m = raw.replace(/#.*$/, "").trim().match(/^personas\s*=\s*(\w+)$/i);
+    if (m && m[1].toLowerCase() === "off") return null;
+  }
+  let c = readConf(join(cache, "accounts", `${handle}.conf`));
+  if (!Object.keys(c).length) c = readConf(join(HERE, "accounts", `${handle}.conf`));
+  if ((c.PERSONA || "").toLowerCase() === "off") return null;
+  const clean = (s, n) => String(s || "").replace(/[\u0000-\u001f`]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+  const voice = clean(c.PERSONA_VOICE, 200);
+  const name = clean(c.PERSONA_NAME || (voice ? c.DISPLAY_NAME : ""), 40);
+  if (!voice && !name) return null;
+  return { name: name || clean(c.DISPLAY_NAME, 40) || handle, voice };
+}
+// The one brief instruction added to the system prompt: personality lives in the phrasing only. It never changes what is said,
+// the length, or the machine-read lines (`@relay`, `@follow`, tickets, links), which stay exactly as the rules above say.
+function personaLines(p) {
+  if (!p) return [];
+  return [
+    `Your crew name is ${p.name}${p.voice ? ` and your voice is: ${p.voice}` : ""}. Let that show in the phrasing of your reply only: ` +
+      "stay as concise as you would be anyway, add no extra lines, and keep every `@relay`, `@follow` line, issue link and number exactly as the rules require.",
+  ];
+}
+
 // ---- the voice prompt and the ask prompt ---------------------------------------------------------------------
-function voicePrompt(ctx) {
+function voicePrompt(ctx, who = null) {
   const hive = ctx?.hiveName || "the hive";
   const studio = ctx?.studioName || "the studio";
   return [
@@ -167,6 +197,7 @@ function voicePrompt(ctx) {
     "Never write code, merge, push or change files yourself.",
     "Never repeat SSNs, EINs, bank or card numbers, even when the context or the question holds one.",
     "Humans do filings, payments and signatures: you can remind, summarise and file a ticket, never do them.",
+    ...personaLines(who),
   ].join("\n");
 }
 
@@ -221,7 +252,7 @@ function runAsk(ask, send) {
     const env = { ...process.env };
     delete env.HUB_VOICE_TOKEN;
     const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model,
-      "--append-system-prompt", voicePrompt(ask.context), "--allowedTools", ...ALLOWED_TOOLS];
+      "--append-system-prompt", voicePrompt(ask.context, persona()), "--allowedTools", ...ALLOWED_TOOLS];
     let child;
     try { child = spawn(claudeBin, args, { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (e) { log(`ask ${ask.id}: spawn failed: ${e.message}`); finish({ type: "error", id: ask.id, error: `could not start claude: ${e.message}` }); return; }

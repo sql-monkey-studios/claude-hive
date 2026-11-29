@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DECISION_RULES } from "../shared/types";
+import { logName } from "./log-logic";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
@@ -185,7 +186,7 @@ function Project({ id }: { id: string }) {
             Hive log <span className="muted small">what the sessions said to each other, last 24h</span>
           </h2>
         </summary>
-        <Stream messages={state.stream} />
+        <Stream messages={state.stream} accounts={state.accounts} />
       </details>
     </main>
   );
@@ -627,7 +628,7 @@ function SuggestionCard({ project, s }: { project: string; s: Suggestion }) {
   );
 }
 
-function Stream({ messages }: { messages: ChannelMessage[] }) {
+export function Stream({ messages, accounts }: { messages: ChannelMessage[]; accounts: AccountState[] }) {
   if (messages.length === 0) return <p className="calm">Quiet. Nothing on the channel in the last 24h but heartbeats.</p>;
   return (
     <ol className="list stream-list">
@@ -635,7 +636,7 @@ function Stream({ messages }: { messages: ChannelMessage[] }) {
         <li key={m.id}>
           <span className="time">{clock(m.time)}</span>
           <span className={`type t-${m.type.toLowerCase()}`}>{m.type}</span>
-          <b>{m.from}</b> <span className="text">{m.text}</span>
+          <b title={logName(m, accounts) === m.from ? undefined : m.from}>{logName(m, accounts)}</b> <span className="text">{m.text}</span>
         </li>
       ))}
     </ol>

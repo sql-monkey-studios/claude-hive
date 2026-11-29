@@ -34,9 +34,18 @@ export interface Account {
   displayName: string;
   rank: number;
   reserve: boolean;
+  /** the crew name from PERSONA_NAME (else DISPLAY_NAME, else the handle) when the conf has a persona and PERSONA is not off; else null */
+  persona?: string | null;
 }
 
 export type Fetch = typeof fetch;
+
+/** an account conf's crew name (issue #182): null with PERSONA=off or when it sets neither PERSONA_NAME nor PERSONA_VOICE */
+export function personaName(conf: Record<string, string>, handle: string): string | null {
+  if ((conf.PERSONA ?? "").toLowerCase() === "off") return null;
+  if (!conf.PERSONA_NAME && !conf.PERSONA_VOICE) return null;
+  return conf.PERSONA_NAME || conf.DISPLAY_NAME || handle;
+}
 
 export class GitHubError extends Error {
   constructor(
@@ -232,6 +241,7 @@ export class GitHub {
         displayName: conf.DISPLAY_NAME || handle,
         rank: /^\d+$/.test(conf.SUCCESSION_RANK ?? "") ? Number(conf.SUCCESSION_RANK) : 9,
         reserve: conf.RESERVE === "1",
+        persona: personaName(conf, handle),
       });
     }
     return accounts.sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle));

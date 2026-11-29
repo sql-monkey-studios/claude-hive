@@ -315,6 +315,7 @@ export function deriveState(s: StateInput): ProjectState {
     return {
       handle: a.handle,
       displayName: a.displayName,
+      persona: a.persona ?? null,
       role: a.handle === tm ? "triagemaster" : a.reserve ? "reserve" : "dev",
       lastSeen,
       online: lastSeen !== null && s.now - lastSeen <= HOUR,

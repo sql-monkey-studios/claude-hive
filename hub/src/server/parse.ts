@@ -203,6 +203,16 @@ export function parseSettings(text: string): Partial<StudioSettings> {
   return out;
 }
 
+/** studio/hive/settings.conf `personas=on|off` (issue #182): on unless a line says off. Not a numeric setting, so parseSettings ignores it. */
+export function parsePersonas(text: string): boolean {
+  let on = true;
+  for (const raw of text.split(/\r?\n/)) {
+    const m = /^personas\s*=\s*(\w+)$/i.exec(raw.replace(/#.*$/, "").trim());
+    if (m) on = m[1].toLowerCase() !== "off";
+  }
+  return on;
+}
+
 /** is this a valid value for that setting */
 export const isSetting = (name: keyof StudioSettings, n: unknown): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= STUDIO_SETTINGS_SPEC[name].min && n <= STUDIO_SETTINGS_SPEC[name].max;

@@ -71,6 +71,19 @@ touch "$T/404"; sync
 check "404 on accounts/: back to the repo conf" "$(env_do bob 'hive_rank_of bob')" 2
 rm -f "$T/404"; sync
 
+# --- personas (issue #182): PERSONA_NAME/PERSONA_VOICE are plain roster keys; settings.conf's personas=on|off is not numeric, so
+# hive_studio_settings skips it and the numeric settings around it still apply
+printf 'ROLE=dev\nSUCCESSION_RANK=7\nDISPLAY_NAME="Bobby"\nPERSONA_NAME="Bo"  # crew name\nPERSONA_VOICE="warm, a little chatty"\nPERSONA=off\n' > "$T/cache/accounts/bob.conf"
+check "persona: name read from the roster conf" "$(env_do bob 'hive_conf_of bob PERSONA_NAME')" Bo
+check "persona: voice read from the roster conf" "$(env_do bob 'hive_conf_of bob PERSONA_VOICE')" "warm, a little chatty"
+check "persona: PERSONA=off read" "$(env_do bob 'hive_conf_of bob PERSONA')" off
+check "persona: DISPLAY_NAME output unchanged" "$(env_do bob 'hive_display_name bob')" "Bobby (bob)"
+printf 'personas=off\nreset_spend_hours=12\n' > "$T/cache/settings.conf"
+check "personas=off in settings.conf leaves the numeric settings alone" "$(env_do bob 'echo $RESET_GRACE_HOURS')" 12
+printf 'reset_spend_hours=12\npersonas=on\n' > "$T/cache/settings.conf"
+check "personas=on in settings.conf is ignored too" "$(env_do bob 'echo $RESET_GRACE_HOURS')" 12
+rm -f "$T/cache/settings.conf"
+
 # --- hive-roster.sh
 out=$(env_do alice 'bash "$HIVE_DIR/hive-roster.sh" status')
 case $out in *"bob  reads=studio  differs: "*) pass=$((pass+1));; *) fail=$((fail+1)); echo "FAIL status bob: $out";; esac
