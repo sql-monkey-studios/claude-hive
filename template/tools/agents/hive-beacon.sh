@@ -14,6 +14,10 @@
 # Errors go to $HIVE_STATE/beacon.log; exit 1 when a due beacon was not sent. A no-op in SINGLE_ACCOUNT (and PRIVATE) mode.
 # Run by statusline.sh, hive-usage.sh, and `windows/hive-supervise.sh beacon`, which outlives the status line: all go
 # through this gate, so they only refresh the snapshot as often as they like.
+# thr=1 thr_why=<reasons, comma-joined> when this machine is self-throttled (issue #179: $HIVE_STATE/throttled exists; thr=0 otherwise); a change
+# makes a beacon due, and the sixth field of .usage-last-sent holds the last sent thr. Not why=, which the pace state already uses.
+# drill=fail when the last weekly recovery drill failed (issue #181: $HIVE_STATE/drill-last says result=fail); omitted otherwise. A change makes a
+# beacon due; the last sent value is in .usage-drill-sent.
 # Fork budget (issue #338): a process spawn costs 6-20 s per call on Git Bash, so this script avoids $(...) in the gate, parses
 # the snapshot with one jq call, and gets the pace state and last window from one hive-pace.sh process; its output is unchanged.
 _s=$0; case $_s in */*) _s=${_s%/*};; *) _s=.;; esac
@@ -30,6 +34,12 @@ bash "$HIVE_DIR/hive-tm-state.sh" tick >/dev/null 2>>"$HIVE_STATE/beacon.log" ||
 bash "$HIVE_DIR/hive-stalls.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 # Daily self-test (issue #134): once per ET day at 09:00+, on the triagemaster only: FIRE on any failed check, digest to hub chat.
 bash "$HIVE_DIR/hive-selftest.sh" --daily >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
+# Self-throttle sample (issue #179, zero tokens): load, heat and memory -> $HIVE_STATE/throttled (hive-throttle.sh). Before the
+# SINGLE_ACCOUNT exit (a lone machine overheats too) and before the TM tick, which obeys the file. Never stops the beacon.
+( HIVE_THROTTLE_LIB=1; . "$HIVE_DIR/hive-throttle.sh" && cmd_tick ) >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
+# Weekly recovery drill (issue #181, zero tokens): cheap gates (week, turn, quiet hours, not busy, not throttled); when due it starts the
+# drill DETACHED, so this tick never waits on it. Never stops the beacon. Result: $HIVE_STATE/drill-last (hive-drill.sh).
+bash "$HIVE_DIR/hive-drill.sh" tick >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
 # TM liveness tick (issue #185, zero tokens): every account writes tm-tick while its TM loop is healthy (the voice runner sends it to
 # the hub, free), then re-decides the triagemaster (hive-succession.sh --post). Never stops the beacon.
@@ -54,8 +64,15 @@ read -r p5 p7 r5 <<EOT
 $cur
 EOT
 last=$HIVE_STATE/.usage-last-sent
-lt=0; l5=0; l7=0; lr=0; la=""
-[ -r "$last" ] && read -r lt l5 l7 lr la < "$last"
+lt=0; l5=0; l7=0; lr=0; la=""; lthr=0
+[ -r "$last" ] && read -r lt l5 l7 lr la lthr < "$last"
+# throttle state (issue #179): builtins only, no process
+thr=0; thr_why=""; if [ -f "$HIVE_STATE/throttled" ]; then thr=1; read -r thr_why < "$HIVE_STATE/throttled"; thr_why=${thr_why// /,}; fi
+case $lthr in 1) ;; *) lthr=0;; esac
+# drill state (issue #181): drill=fail while the last weekly recovery drill failed; a change makes a beacon due (.usage-drill-sent holds the last sent)
+drill=""; ldrill=""
+if [ -r "$HIVE_STATE/drill-last" ]; then while IFS= read -r _l; do [ "$_l" = result=fail ] && drill=fail; done < "$HIVE_STATE/drill-last"; fi
+[ -r "$HIVE_STATE/.usage-drill-sent" ] && read -r ldrill < "$HIVE_STATE/.usage-drill-sent"
 # num <var>: a non-number becomes 0 (no subshell)
 num() { eval "case \${$1:-} in ''|*[!0-9]*) $1=0;; esac"; }
 num lt; num l5; num l7; num lr
@@ -66,6 +83,8 @@ age=$(( t - lt ))
 due=0
 [ "$age" -ge "$BEACON_RESEND_SECS" ] && due=1
 [ "$agents" != "$la" ] && due=1
+[ "$thr" != "$lthr" ] && due=1
+[ "$drill" != "$ldrill" ] && due=1
 if [ $due = 0 ]; then
   absdiff "$p5" "$l5"; [ "$D" -ge 5 ] && due=1
   absdiff "$p7" "$l7"; [ "$D" -ge 5 ] && due=1
@@ -85,6 +104,9 @@ msg="$msg pace=${ps:-UNKNOWN}"; [ -n "$pw" ] && msg="$msg why=$pw"
 ca=$(hive_claude_at)
 [ -n "$ca" ] && msg="$msg claude_at=$(TZ=UTC hive_fmt "$ca" +%Y-%m-%dT%H:%M:%SZ)"
 hive_tm_mode; msg="$msg tmaker=$tm_mode"
+[ "$thr" = 1 ] && msg="$msg thr=1 thr_why=${thr_why:-unknown}"
+[ -n "$drill" ] && msg="$msg drill=$drill"
 # hive-msg.sh logs its own failures (budget drop, 429 backoff, HTTP code) to beacon.log
 bash "$HIVE_DIR/hive-msg.sh" send USAGE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log" || exit 1
-echo "$t $p5 $p7 $r5 $agents" > "$last"
+echo "$t $p5 $p7 $r5 $agents $thr" > "$last"
+echo "$drill" > "$HIVE_STATE/.usage-drill-sent"

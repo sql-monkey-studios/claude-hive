@@ -20,6 +20,7 @@ const store: StoreView = {
   state: (id) => (id === "pf" ? state : null),
   onChange: () => () => {},
   allowedHandles: () => new Set(["tk", "sam"]),
+  healthFor: (s) => (s === "pf" || s === "studio" ? { level: "green", line: null, reasons: [] } : null),
   studioState: () => ({ repo: "o/studio", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } }),
   setActive: async (login, handle, on) => {
     if (handle === "nobody") throw Object.assign(new Error("nobody is not in the roster"), { status: 400 });
@@ -97,6 +98,11 @@ describe("app", () => {
     expect(await r.json()).toEqual({ login: "tk", hiveName: "the hive", studioName: "SQL Monkey Studios" });
     expect((await app.request("/api/projects/pf/state", cookie("tk"))).status).toBe(200);
     expect((await app.request("/api/projects/nope/state", cookie("tk"))).status).toBe(404);
+  });
+  it("serves the health light per tab, to members only", async () => {
+    expect((await app.request("/api/health/pf")).status).toBe(401);
+    expect(await (await app.request("/api/health/studio", cookie("tk"))).json()).toEqual({ level: "green", line: null, reasons: [] });
+    expect((await app.request("/api/health/nope", cookie("tk"))).status).toBe(404);
   });
   it("refreshes on demand for members only", async () => {
     expect((await app.request("/api/refresh", { method: "POST" })).status).toBe(401);

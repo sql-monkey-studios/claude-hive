@@ -95,7 +95,7 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
   left. When the holder stops being viable the role passes down the list, so someone viable always holds it; with
   nobody viable, the top account that is in keeps it. (Machine side: #58.)
 - **Project priority stack.** The order projects get work in is a stack any member can reorder in the app (drag to
-  reorder). Workers pick tickets by priority first (p1/p2/p3), then by project rank (#131).
+  reorder). Workers pick tickets by priority first (critical/high/medium/low), then by project rank (#131).
 - **Both live in the `studio` repo** (`hive/accounts-active.conf`, `hive/projects.conf`), and the hub writes them by
   commit with its token. GitHub stays the source of truth, so the hive honours them with the hub down, and every change
   is announced in the shared stream ("Sam moved Pickfight to the top").

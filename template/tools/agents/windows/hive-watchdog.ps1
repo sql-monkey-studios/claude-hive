@@ -60,7 +60,7 @@ foreach ($repo in $repos) {
   if (Test-Pid $pidFile) { continue }
   $own = Join-Path $checkouts $n
   $hasHive = (Test-Path (Join-Path $own "hive.conf")) -and (Test-Path (Join-Path $own "tools\agents\windows\hive-supervise.sh")) -and
-    (Test-Path (Join-Path $own "tools\agents\accounts\$Account.conf"))
+    ((Test-Path (Join-Path $own "tools\agents\accounts\$Account.conf")) -or (Test-Path (Join-Path $HOME ".claude\hive\studio\accounts\$Account.conf")))
   if (-not $hasHive -and $root -ne $own) {
     # the install's own repo is always run from this checkout
     $self = (Invoke-Bash "cd '$rootU' && . tools/agents/hive-env.sh >/dev/null 2>&1; echo `$REPO" | Select-Object -Last 1)
@@ -83,7 +83,7 @@ if ($tm) {
   foreach ($repo in $repos) {
     $n = ($repo -split "/")[-1]
     $own = Join-Path $checkouts $n
-    if ((Test-Path (Join-Path $own "hive.conf")) -and (Test-Path (Join-Path $own "tools\agents\accounts\$Account.conf"))) { continue }
+    if ((Test-Path (Join-Path $own "hive.conf")) -and ((Test-Path (Join-Path $own "tools\agents\accounts\$Account.conf")) -or (Test-Path (Join-Path $HOME ".claude\hive\studio\accounts\$Account.conf")))) { continue }
     $self = (Invoke-Bash "cd '$rootU' && . tools/agents/hive-env.sh >/dev/null 2>&1; echo `$REPO" | Select-Object -Last 1)
     if ($repo -ieq "$self") { continue }
     $chanDir = Join-Path $env:USERPROFILE ".claude\hive\$($repo -replace '/', '__')\$Account"

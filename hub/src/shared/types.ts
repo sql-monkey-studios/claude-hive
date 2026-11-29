@@ -31,6 +31,12 @@ export interface Usage {
   lastWindow: { used: number; idleMinutes: number } | null;
   /** the ticket-maker mode the machine runs (its beacon's tmaker=; an old "on" reads as full) */
   ticketMaker: TicketMakerMode | null;
+  /** thr=1 on the beacon: the machine is self-throttled (issue #179); absent from an older hub */
+  throttled?: boolean;
+  /** the beacon's thr_why= (comma-joined reasons such as load=5.1/8cpu), not why= */
+  throttleWhy?: string | null;
+  /** drill=fail on the beacon: this machine's last weekly recovery drill failed (issue #181); absent or null otherwise */
+  drill?: "fail" | null;
 }
 
 export interface AccountState {
@@ -47,11 +53,21 @@ export interface AccountState {
 
 export type TicketState = "queued" | "working" | "in review" | "review passed" | "review blocked";
 
+/** ticket priorities, most urgent first (#132). The old p1/p2/p3 labels still read as high/medium/low until every repo is migrated. */
+export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
+export type Priority = (typeof PRIORITIES)[number];
+const OLD_PRIORITY: Record<string, Priority> = { p1: "high", p2: "medium", p3: "low" };
+/** the most urgent priority among a ticket's label names, or null when it has none */
+export function priorityOf(labels: string[]): Priority | null {
+  const found = labels.map((n) => (PRIORITIES as readonly string[]).includes(n) ? (n as Priority) : OLD_PRIORITY[n]).filter((p): p is Priority => !!p);
+  return PRIORITIES.find((p) => found.includes(p)) ?? null;
+}
+
 export interface Ticket {
   number: number;
   title: string;
   url: string;
-  priority: "p1" | "p2" | "p3" | null;
+  priority: Priority | null;
   assignee: string | null;
   claimedBy: string | null;
   state: TicketState;
@@ -394,7 +410,9 @@ export type HostToHub =
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
-  | { type: "error"; id: string; error: string };
+  | { type: "error"; id: string; error: string }
+  /** the answer to a `summarize` (issue #178): text, or an error */
+  | { type: "summary"; id: string; text?: string; error?: string };
 
 export type HubToHost =
   | { type: "role"; active: boolean }
@@ -413,7 +431,9 @@ export type HubToHost =
    * `legacy` counts roster accounts that have not said their listener reads the channel; while it is above 0 a beacon also goes to ntfy.
    */
   | { type: "msg-ack"; id: string; ok: boolean; legacy?: number; error?: string }
-  | { type: "control"; id: string; repo: string; action: ControlAction; value: string };
+  | { type: "control"; id: string; repo: string; action: ControlAction; value: string }
+  /** one plain model run with no tools for the What's new headline (issue #178); answered with `summary` */
+  | { type: "summarize"; id: string; prompt: string };
 
 export interface PullRequest {
   number: number;
@@ -422,6 +442,8 @@ export interface PullRequest {
   author: string | null;
   state: "review blocked" | "review passed" | "awaiting review";
   draft: boolean;
+  /** epoch s of its last change on GitHub (a label counts); absent from an older hub */
+  updatedAt?: number | null;
   /** issues it says it closes */
   issues: number[];
 }
@@ -508,7 +530,7 @@ export interface EpicTicket {
   /** issues outside this epic it waits on */
   external: number[];
   assignee: string | null;
-  priority: "p1" | "p2" | "p3" | null;
+  priority: Priority | null;
 }
 
 export interface EpicDetail {

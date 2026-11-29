@@ -8,7 +8,7 @@
 
 **Your settings** live in `tools/agents/accounts/<your-handle>.conf`. Edit it and commit it like any file:
 - `TZ`: your timezone. Quiet hours and every printed time follow it.
-- `QUIET_START` / `QUIET_END`: your quiet hours (default 20 to 9), when the hive pings you only about p1. They never slow the work.
+- `QUIET_START` / `QUIET_END`: your quiet hours (default 20 to 9), when the hive pings you only about critical and high. They never slow the work.
 - `AUTO_FILE`: `0` = your Claude asks for tickets instead of filing them. Set `1` only if the team agrees.
 - `MIN_WEEKLY_REMAINING_FOR_TICKETS`: your account takes no new tickets and starts no work when its remaining weekly percent is at or below this (use 50 for a reserve account), except in the last 24h before your weekly reset (100% always stops). Set it, and your 5-hour stop, in the hive hub; the hub's values win over the conf.
 - `SUCCESSION_RANK`: who stands in as triagemaster when the current one runs low (2 is next, then 3). With a studio, the hive hub's members list sets this order instead.
@@ -17,7 +17,7 @@
 
 **What your Claude does on its own:** starts workers on tickets assigned to you, ships and merges your PRs once they pass review, keeps your usage beacon (a `USAGE` message on the private channel) current, joins the hive whenever you open a session (the SessionStart hook prints the hive status), and shows the status line. **What it won't do:** file tickets itself (unless `AUTO_FILE=1`), or merge a `conflict-risk` PR. Those are for the triagemaster, which is the rank-1 account or, when that account is low on weekly budget, the next account in rank (it sends a `TM ...` message on the private channel).
 
-**Quality gates.** Every ticket is built through Atlas (`/atlas-implement`, with `/atlas-plan` first for risky or p1 tickets). Before any PR merges, including yours, a reviewer agent checks it against repo standards, the ticket, and for correctness bugs. A confirmed bug or spec miss blocks the merge (label `review-blocked`) until your Claude fixes it; a clean pass adds `review-passed`, which merging needs. Style notes are advisory. Bugs it spots elsewhere become new tickets automatically.
+**Quality gates.** Every ticket is built through Atlas (`/atlas-implement`, with `/atlas-plan` first for risky, critical or high tickets). Before any PR merges, including yours, a reviewer agent checks it against repo standards, the ticket, and for correctness bugs. A confirmed bug or spec miss blocks the merge (label `review-blocked`) until your Claude fixes it; a clean pass adds `review-passed`, which merging needs. Style notes are advisory. Bugs it spots elsewhere become new tickets automatically.
 
 **Requesting tickets.** Ask the triagemaster, send an `ASK` on the private channel (`hive-ask.sh <account> "<question>"` waits for the answer), or, when the team uses Discord, post in the dev channel. Before asking, your Claude runs `tools/agents/hive-dupe-check.sh "<keywords>"` so you do not request something that exists.
 

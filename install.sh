@@ -36,7 +36,7 @@ if [ "${1:-}" = --check ]; then
   while read -r f; do
     [ -f "$C/$f" ] && continue
     case ${f#tools/agents/} in
-      hive-keepalive.sh|hive-session-prompt.md|hive-at-headless.sh|hive-watchdog.sh|hive-install-watchdog.sh|launchd/hive-keepalive.plist.template|systemd/hive-keepalive.service.template|windows/hive-keepalive.ps1|windows/hive-install-task.ps1)
+      hive-keepalive.sh|hive-session-prompt.md|hive-at-headless.sh|hive-watchdog.sh|hive-install-watchdog.sh|hive-install-macos.sh|launchd/hive-keepalive.plist.template|systemd/hive-keepalive.service.template|windows/hive-keepalive.ps1|windows/hive-install-task.ps1)
         echo "missing  $f   (background session: without it AT work dies with the terminal)"; bg=1;;
       *) echo "missing  $f";;
     esac; miss=$((miss+1))
@@ -91,7 +91,7 @@ s/^NIGHT_END=/QUIET_END=/
 s/^INSTALL_SCRIPT=([^[:space:]#]+)/INSTALL_CMD="bash \1"/
 s/^#[[:space:]]*INSTALL_SCRIPT=/# INSTALL_CMD=/
 s/day mode worker target/worker target/
-s/night mode begins at this hour/quiet hours begin: pings only for p1/
+s/night mode begins at this hour/quiet hours begin: pings only for critical and high/
 s/night mode ends at this hour/quiet hours end/
 s#timezone for day/night#timezone for quiet hours#
 s/Sourced first;/Sourced after hive.conf;/
@@ -342,9 +342,11 @@ Done. Remaining manual steps:
      gh label create $HIVE_INSTALL_LABEL   -R <owner/name> -c $HIVE_INSTALL_LABEL_COLOR -d "$HIVE_INSTALL_LABEL_DESC"
      gh issue create -R <owner/name> -t "Owner decisions" -b "Decisions that need a human; the daily digest reads this."
    Put the issue number into hive.conf. (Also create the Atlas triage labels if you do not have them:
-   needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement p1 p2 p3.)
+   needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement critical high medium low;
+   hive-priority-migrate.sh creates them and retires p1 p2 p3.)
 3. Copy tools/agents/accounts/example-triagemaster.conf (one account), example-dev.conf (the others) and, for a spare
-   subscription, example-reserve.conf to tools/agents/accounts/<github-handle>.conf. Commit them with hive.conf,
+   subscription, example-reserve.conf to <github-handle>.conf: in the studio repo's accounts/ folder when hive.conf sets STUDIO_REPO (one roster
+   for every project), else in tools/agents/accounts/. Commit them with hive.conf,
    .claude/settings.json and docs/agents/*.md (fill in team-memory.md's per-dev lines).
 4. Private channel: HIVE_ACCOUNT=<handle> bash tools/agents/hive-msg.sh init on one machine; give the HIVE_MSG_TOPIC line
    to each teammate out of band for their own msg.conf. Optional Discord bot: hive.conf DISCORD_* keys plus

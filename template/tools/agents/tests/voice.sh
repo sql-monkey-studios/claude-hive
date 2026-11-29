@@ -54,6 +54,7 @@ server.on("upgrade", (req, sock) => {
     else if (m.type === "error") log(`ERROR ${n} ${m.id} ${m.error}`);
     else if (m.type === "msg") { log(`MSG ${n} ${m.id} ${m.repo} ${m.mtype} ${m.text}`); send(m.text === "REFUSE" ? { type: "msg-ack", id: m.id, ok: false, error: "unknown repo" } : { type: "msg-ack", id: m.id, ok: true, legacy: 2 }); }
     else if (m.type === "cap") log(`CAP ${n} ${(m.repos || []).join(",")}`);
+    else if (m.type === "summary") log(`SUMMARY ${n} ${m.id} ${m.text ?? "ERR " + m.error}`);
     else log(`OTHER ${n} ${s}`);
     if (m.type === "hello" && n === 1) {
       send({ type: "role", active: true });
@@ -73,6 +74,7 @@ server.on("upgrade", (req, sock) => {
       send({ type: "msg", id: "hv-x-4", repo: "example/game1", from: "bob", mtype: "ROOT; rm", text: "no", at: 1800000003 });
       send({ type: "msg", id: "hv-tester-5", repo: "example/game1", from: "tester", mtype: "HELLO", text: "no", at: 1800000004 });
       send({ type: "msg", id: "hv-bob-6", repo: "example/nowhere", from: "bob", mtype: "HELLO", text: "no", at: 1800000005 });
+      send({ type: "summarize", id: "s1", prompt: "WRITE BULLETS" });
       send({ type: "control", id: "c1", repo: "example/other", action: "ticketmaker", value: "off" });
       send({ type: "control", id: "c2", repo: "example/other", action: "shell", value: "rm -rf /" });
       send({ type: "control", id: "c3", repo: "example/other", action: "toString", value: "x" });
@@ -108,6 +110,7 @@ cat > "$T/claude" <<'EOF'
 n=1; until mkdir "$FAKE_DIR/slot.$n" 2>/dev/null; do n=$((n+1)); done   # atomic: asks on different tabs run at once
 printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; cat > "$FAKE_DIR/stdin.$n"
 env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
+if grep -qx -- 'text' "$FAKE_DIR/args.$n"; then echo "- Fake bullet"; exit 0; fi   # a summarize run: plain text
 if grep -q 'PLEASE FAIL' "$FAKE_DIR/stdin.$n"; then echo "fake claude: boom" >&2; exit 3; fi
 if grep -q 'PLEASE HANG' "$FAKE_DIR/stdin.$n"; then exec sleep 30; fi
 echo '{"type":"system","subtype":"init"}'
@@ -241,6 +244,10 @@ check "voice prompt: ticket-maker is studio-wide, beacon field not a setting" "$
 check "voice prompt: @follow for a hub-watchable target" "$(grep -cF '`@follow <target> [Nd]`' "$A")" 1
 check "voice prompt: @follow ask for a condition the hub can't watch" "$(grep -cF '`@follow ask <project id>' "$A")" 1
 check "voice prompt: @follow only on the member's own ask" "$(grep -cF "latest message asks to be told" "$A")" 1
+# 7f a hub `summarize` (issue #178) is answered with one plain claude run: the prompt on stdin, no tools, no chat message
+wait_for '^SUMMARY 2 s1 ' "$HL" 50
+check "summarize answered with claude's text" "$(grep '^SUMMARY 2 s1 ' "$HL")" "SUMMARY 2 s1 - Fake bullet"
+check "summarize gives claude no tools" "$(grep -l '^text$' "$T"/fake/args.* | xargs grep -c 'allowedTools' | awk -F: '{s+=$2} END {print s}')" 0
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
 check "hub-link says down after the runner stops" "$(awk '{print $1}' "$ST/hub-link")" down

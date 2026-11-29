@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { DECISION_RULES } from "../shared/types";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
+import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
+import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
@@ -77,6 +79,7 @@ export function App() {
             Studio
           </button>
         </nav>
+        {active && <HealthLight scope={active} />}
         <RefreshButton />
         <div className="who">
           <img src={`https://github.com/${me.login}.png?size=64`} alt="" />
@@ -176,7 +179,7 @@ function Project({ id }: { id: string }) {
         <h2>
           Tickets <span className="count">{state.tickets.length}</span>
         </h2>
-        <Tickets tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
+        <Tickets project={state.id} tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
       </section>
       <details className="panel stream">
         <summary>
@@ -341,10 +344,7 @@ const LANES: { key: string; title: string; hint: string; states: Ticket["state"]
   { key: "accept", title: "Acceptance", hint: "waiting on the PR", states: ["review blocked", "in review", "review passed"] },
 ];
 
-const MERGED_SHOWN = 8;
-
-function Tickets({ tickets, prs, merges, now }: { tickets: Ticket[]; prs: ProjectState["prs"]; merges: ProjectState["merges"]; now: number }) {
-  const [allMerged, setAllMerged] = useState(false);
+function Tickets({ project, tickets, prs, merges, now }: { project: string; tickets: Ticket[]; prs: ProjectState["prs"]; merges: ProjectState["merges"]; now: number }) {
   // open PRs no in-flight ticket points at (plans, tooling, hand-made PRs) still wait for acceptance
   const linked = new Set(tickets.flatMap((t) => (t.pr ? [t.pr.number] : [])));
   const loose = prs.filter((p) => !linked.has(p.number));
@@ -388,37 +388,7 @@ function Tickets({ tickets, prs, merges, now }: { tickets: Ticket[]; prs: Projec
           </div>
         );
       })}
-      <div className="lane lane-done">
-        <h3 className="lane-head">
-          Merged <span className="count">{merges.length}</span>
-          <span className="lane-hint">last 7 days</span>
-        </h3>
-        {merges.length === 0 ? (
-          <p className="calm small">Nothing merged this week.</p>
-        ) : (
-          <ul className="list tickets-list">
-            {(allMerged ? merges : merges.slice(0, MERGED_SHOWN)).map((m) => (
-              <li key={m.number} className="ticket">
-                <div className="ticket-main">
-                  <a href={m.url} target="_blank" rel="noreferrer" className="num">
-                    #{m.number}
-                  </a>{" "}
-                  <span className="title">{m.title}</span>
-                </div>
-                <div className="chips">
-                  <span className="chip good">merged {ago(now - m.mergedAt)}</span>
-                  {m.author && <span className="muted small">{m.author}</span>}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {merges.length > MERGED_SHOWN && (
-          <button className="link lane-more" onClick={() => setAllMerged((a) => !a)}>
-            {allMerged ? "Show fewer" : `Show all ${merges.length}`}
-          </button>
-        )}
-      </div>
+      <WhatsNew project={project} now={now} mergedCount={merges.length} />
     </div>
   );
 }
@@ -433,7 +403,7 @@ function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
         <span className="title">{t.title}</span>
       </div>
       <div className="chips">
-        {t.priority && <span className={t.priority === "p1" ? "chip bad" : "chip"}>{t.priority}</span>}
+        {t.priority && <span className={t.priority === "critical" || t.priority === "high" ? "chip bad" : "chip"}>{t.priority}</span>}
         {showState && <span className={stateClass[t.state]}>{t.state === "review passed" ? "ready to merge" : t.state}</span>}
         {t.conflictRisk && <span className="chip warn">conflict-risk</span>}
         {(t.claimedBy ?? t.assignee) && <span className="muted small">{t.claimedBy ?? t.assignee}</span>}
@@ -789,7 +759,7 @@ const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string
 ];
 
 /** studio-wide hive settings: inputs and Save for any studio member */
-function Settings({ settings, editable, busy, disabled, onSave }: {
+export function Settings({ settings, editable, busy, disabled, onSave }: {
   settings: StudioSettings;
   editable: boolean;
   busy: boolean;
@@ -1023,7 +993,7 @@ function Studio({ login }: { login: string }) {
       </section>
       <section className="panel">
         <h2>Project priority</h2>
-        <p className="muted small">Workers take tickets from the top project first, then by p1, p2, p3. Drag or use the arrows.</p>
+        <p className="muted small">Workers take tickets from the top project first, then by critical, high, medium, low. Drag or use the arrows.</p>
         <ol className="list stack">
           {state.stack.map((p, i) => (
             <li
@@ -1062,6 +1032,7 @@ function Studio({ login }: { login: string }) {
         </ol>
       </section>
       <StudioBusiness state={state} />
+      <StudioWhatsNew />
       <section className="panel">
         <h2>
           Activity <span className="muted small">last 7 days</span>
@@ -1123,6 +1094,51 @@ function StudioBusiness({ state }: { state: StudioState }) {
         </>
       )}
     </section>
+  );
+}
+
+/** The one health light (issue #180): a dot, plus one plain line when it is not green; tap for the reasons. The tab's scope: a project, or the whole hive on Studio. */
+function HealthLight({ scope }: { scope: string }) {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setHealth(null);
+    setOpen(false);
+    const load = () => getJson<Health>(`/api/health/${encodeURIComponent(scope)}`).then((h) => live && setHealth(h)).catch(() => {});
+    void load();
+    const t = setInterval(load, 30_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [scope]);
+  if (!health) return null;
+  const word = health.level === "green" ? "Healthy" : health.level === "amber" ? "Needs a look" : "Needs attention";
+  return (
+    <div className={`health ${health.level}`}>
+      <button className="health-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Hive health: ${word}${health.line ? `. ${health.line}` : ""}`} title={health.line ?? "Healthy"}>
+        <span className="health-dot" />
+        {health.line && <span className="health-line">{health.line}</span>}
+      </button>
+      {open && (
+        <div className="health-pop" role="status">
+          <b>{word}</b>
+          {health.reasons.length === 0 ? (
+            <p className="muted small">Nothing to report.</p>
+          ) : (
+            <ul>
+              {health.reasons.map((r) => (
+                <li key={r.key} className={r.level}>
+                  {r.scope ? `${r.scope}: ` : ""}
+                  {r.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

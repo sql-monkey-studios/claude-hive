@@ -346,6 +346,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       if (host.handle && typeof msg.repo === "string") this.opts.onTmState?.(host.handle, msg);
       return;
     }
+    if (msg.type === "summary") {
+      if (host.handle && typeof msg.id === "string") this.summaryDone(host, msg);
+      return;
+    }
     if (msg.type === "control-result") {
       if (host.handle) this.opts.onControlResult?.(host.handle, msg);
       return;
@@ -376,6 +380,37 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     const frame: HubToHost = { type: "msg", ...r.deliver };
     for (const h of this.hosts)
       if (h !== host && h.handle && h.ws.readyState === WebSocket.OPEN) this.send(h, frame);
+  }
+
+  /** summarize requests in flight, by id (issue #178) */
+  private summaries = new Map<string, { host: Host; resolve: (t: string) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+
+  /**
+   * ask a connected host for one plain-text model answer, outside the chat (the What's new headline). The tab's preferred
+   * host (its triagemaster) goes first, then by the usual ranking; hosts that are spent or recently failed are skipped.
+   * Rejects at once when no host can answer, and after `timeoutMs` (default 60 s) or when the host drops or errors.
+   */
+  summarize(tab: string, prompt: string, timeoutMs = 60_000): Promise<string> {
+    const host = this.ranked(tab).find((h) => this.usable(h) && h.ws.readyState === WebSocket.OPEN);
+    if (!host) return Promise.reject(new Error("no voice host connected"));
+    const id = this.newId();
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.summaries.delete(id);
+        reject(new Error("the voice host did not answer in time"));
+      }, timeoutMs);
+      this.summaries.set(id, { host, resolve, reject, timer });
+      this.send(host, { type: "summarize", id, prompt });
+    });
+  }
+
+  private summaryDone(host: Host, msg: { id: string; text?: string; error?: string }) {
+    const s = this.summaries.get(msg.id);
+    if (!s || s.host !== host) return;
+    this.summaries.delete(msg.id);
+    clearTimeout(s.timer);
+    if (typeof msg.text === "string" && msg.text.trim()) s.resolve(scrub(msg.text).text);
+    else s.reject(new Error(String(msg.error ?? "empty answer")));
   }
 
   private hello(host: Host, handle: unknown) {
@@ -526,6 +561,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       if (m) this.emit("message", m);
     }
     host.asks.clear();
+    for (const [id, s] of [...this.summaries]) if (s.host === host) { this.summaries.delete(id); clearTimeout(s.timer); s.reject(new Error("the voice host disconnected")); }
     for (const [tab, h] of [...this.speakers]) if (h === host) this.speakers.delete(tab);
     this.refresh();
   }

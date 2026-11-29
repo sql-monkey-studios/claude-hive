@@ -52,7 +52,7 @@ watch() {   # watch <account>: the watcher's first line, after one poll and one 
   echo "SENTINEL" > "$T/state/msg-wake.txt"; echo carol > "$T/state/triagemaster"
   HIVE_ACCOUNT=$1 HIVE_TICK=1 WATCH_INTERVAL=1 bash "$AG/hive-triage-watch.sh" 2>/dev/null | head -n 1
 }
-echo '[{"number":900,"labels":[{"name":"ready-for-agent"},{"name":"p2"}],"assignees":[{"login":"bob"}],"pull_request":null}]' > "$T/issues.json"
+echo '[{"number":900,"labels":[{"name":"ready-for-agent"},{"name":"medium"}],"assignees":[{"login":"bob"}],"pull_request":null}]' > "$T/issues.json"
 check "out: no MYTICKET" "$(watch bob)" SENTINEL
 sed -i.bak 's/^bob=off/bob=on/; s/bob = off/bob=on/' "$ACT"
 check "in: MYTICKET" "$(watch bob)" "MYTICKET 900"

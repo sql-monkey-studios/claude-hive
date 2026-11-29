@@ -25,7 +25,7 @@ describe("parseUsage", () => {
   it("reads hive-beacon.sh's fields", () => {
     expect(parseUsage(`${base} claude_at=2026-11-20T11:59:00Z pace=AHEAD win5=97 idle=12 mode=MT tmaker=off`)).toEqual({
       fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
-      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off",
+      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null,
     });
   });
   it("reads pace=BURN and drops unknown pace states", () => {
@@ -36,6 +36,18 @@ describe("parseUsage", () => {
     expect(parseUsage(`${base} pace=UNKNOWN why=stale-3h`)).toMatchObject({ pace: "UNKNOWN", paceWhy: "stale-3h" });
     expect(parseUsage(`${base} pace=UNKNOWN`)).toMatchObject({ pace: "UNKNOWN", paceWhy: null });
     expect(parseUsage(`${base} pace=ON_PACE why=stale-3h`).paceWhy).toBeNull();
+  });
+  it("reads thr=1 with thr_why= (issue #179), not the pace why=", () => {
+    expect(parseUsage(`${base} pace=UNKNOWN why=missing thr=1 thr_why=load=9/8cpu,mem=4%free`)).toMatchObject({
+      throttled: true, throttleWhy: "load=9/8cpu,mem=4%free", paceWhy: "missing",
+    });
+    expect(parseUsage(`${base} thr=1`)).toMatchObject({ throttled: true, throttleWhy: null });
+    expect(parseUsage(`${base} thr_why=load=9/8cpu`)).toMatchObject({ throttled: false, throttleWhy: null });
+  });
+  it("reads drill=fail (issue #181), nothing else counts", () => {
+    expect(parseUsage(`${base} drill=fail`).drill).toBe("fail");
+    expect(parseUsage(`${base} drill=pass`).drill).toBeNull();
+    expect(parseUsage(base).drill).toBeNull();
   });
   it("reads the ticket-maker mode, mapping the old on/off", () => {
     const tm = (v: string) => parseUsage(`${base} tmaker=${v}`).ticketMaker;

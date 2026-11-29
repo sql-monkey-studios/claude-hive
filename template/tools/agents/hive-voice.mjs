@@ -157,7 +157,7 @@ function voicePrompt(ctx) {
       "builds the change, and the triagemaster reviews and merges it; a change to the hub deploys itself once merged, and " +
       "each game picks up script changes when the hive is re-installed into it. When a member on the hive's tab asks for a " +
       "change to how the hive works, file it there with `gh issue create --repo <the hive's repo> --label ready-for-agent " +
-      "--label p1` (every ticket in the hive's repo is p1, never lower; a member's request is already approved, so it " +
+      "--label high` (every ticket in the hive's repo is high, never lower, unless it is a true critical; a member's request is already approved, so it " +
       "skips needs-triage). " +
       "Write the body as the spec: what to change, why, and how to tell it works, quoting the member. Before filing, search " +
       "that repo's open issues for the same thing and comment on a match instead. Reply with the link and say a worker " +
@@ -274,6 +274,39 @@ function runAsk(ask, send) {
     });
     child.stdin.end(askPrompt(ask));
   });
+}
+
+// ---- summaries: the hub's "What's new" headline (issue #178) --------------------------------------------------------
+// `summarize {id, prompt}`: one plain `claude -p` run (no tools, scratch dir, 60 s), answered with `summary {id, text}` or
+// `summary {id, error}`. Separate from asks: it never touches a chat tab or its queue.
+const SUMMARY_SEC = 60;
+function runSummary(msg, send) {
+  const id = String(msg.id);
+  const prompt = typeof msg.prompt === "string" ? msg.prompt.slice(0, 60000) : "";
+  const dir = mkdtempSync(join(tmpdir(), "hive-voice-"));
+  let out = "", err = "", done = false, timer = null;
+  const finish = (m) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    send({ type: "summary", id, ...m });
+  };
+  const env = { ...process.env };
+  delete env.HUB_VOICE_TOKEN;
+  let child;
+  try { child = spawn(claudeBin, ["-p", "--output-format", "text", "--tools", "", "--model", model], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
+  catch (e) { return finish({ error: `could not start claude: ${e.message}` }); }
+  timer = setTimeout(() => { log(`summary ${id}: timed out after ${SUMMARY_SEC}s`); finish({ error: `timed out after ${SUMMARY_SEC}s` }); child.kill("SIGKILL"); }, SUMMARY_SEC * 1000);
+  child.stdout.setEncoding("utf8"); child.stdout.on("data", (d) => { out = (out + d).slice(0, 20000); });
+  child.stderr.setEncoding("utf8"); child.stderr.on("data", (d) => { err = (err + d).slice(-500); });
+  child.on("error", (e) => finish({ error: `could not start claude: ${e.message}` }));
+  child.stdin.on("error", () => {});
+  child.on("close", (code) => {
+    if (code === 0 && out.trim()) { log(`summary ${id}: done`); finish({ text: out.trim() }); }
+    else finish({ error: `claude exited ${code}${err.trim() ? `: ${err.trim().split("\n").slice(-2).join(" ")}` : ""}` });
+  });
+  child.stdin.end(prompt);
 }
 
 // abort every running ask (connection lost or shutting down): the hub re-queues their replies, so nothing is sent
@@ -586,6 +619,8 @@ function connect() {
       hubMsg(msg);
     } else if (msg.type === "control" && msg.id) {
       runControl(msg, send);
+    } else if (msg.type === "summarize" && msg.id) {
+      runSummary(msg, send);
     } else if (msg.type === "ask" && msg.id) {
       const tab = typeof msg.tab === "string" && msg.tab ? msg.tab : "studio";
       const q = queues.get(tab) ?? [];

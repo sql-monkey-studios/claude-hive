@@ -64,13 +64,35 @@ if [ -z "${HIVE_ACCOUNT:-}" ]; then
   if [ -f "$_c" ] && [ $(( $(date +%s) - ${_m:-0} )) -lt 3600 ]; then HIVE_ACCOUNT=$(cat "$_c")
   else HIVE_ACCOUNT=$(gh api user -q .login 2>/dev/null); [ -n "$HIVE_ACCOUNT" ] && { mkdir -p "$HOME/.claude/hive"; echo "$HIVE_ACCOUNT" > "$_c"; }; fi
 fi
-if [ ! -f "$HIVE_DIR/accounts/${HIVE_ACCOUNT:-none}.conf" ]; then
-  echo "hive-env: no tools/agents/accounts/${HIVE_ACCOUNT:-<unknown>}.conf (set HIVE_ACCOUNT or add the conf)" >&2; return 1 2>/dev/null || exit 1
-fi
 export HIVE_ACCOUNT HIVE_DIR
 . "$HIVE_CONF"
-[ -f "$HIVE_DIR/accounts/_shared.conf" ] && . "$HIVE_DIR/accounts/_shared.conf"
-. "$HIVE_DIR/accounts/$HIVE_ACCOUNT.conf"
+# The roster (epic #44, grill round 6): account confs live in the studio repo (accounts/<handle>.conf, cached by
+# hive_studio_sync into $HIVE_STUDIO_CACHE/accounts/). A game repo's tools/agents/accounts/<handle>.conf is the fallback while
+# a machine has no cached studio copy yet, so a rollout never breaks a machine mid-way (and rolling back is deleting the cache).
+# hive_acct_path <handle> sets acct_path (and acct_src: studio|repo) with no forks; hive_shared_path sets shared_path.
+: "${STUDIO_REPO:=}" "${HIVE_STUDIO_CACHE:=$HOME/.claude/hive/studio}"
+hive_acct_path() {
+  if [ -n "$STUDIO_REPO" ] && [ -s "$HIVE_STUDIO_CACHE/accounts/$1.conf" ]; then acct_path=$HIVE_STUDIO_CACHE/accounts/$1.conf; acct_src=studio
+  else acct_path=$HIVE_DIR/accounts/$1.conf; acct_src=repo; fi
+}
+hive_shared_path() {
+  if [ -n "$STUDIO_REPO" ] && [ -s "$HIVE_STUDIO_CACHE/accounts/_shared.conf" ]; then shared_path=$HIVE_STUDIO_CACHE/accounts/_shared.conf
+  else shared_path=$HIVE_DIR/accounts/_shared.conf; fi
+}
+hive_acct_path "${HIVE_ACCOUNT:-none}"
+if [ ! -f "$acct_path" ]; then
+  echo "hive-env: no account conf for ${HIVE_ACCOUNT:-<unknown>} (studio accounts/${HIVE_ACCOUNT:-<handle>}.conf or tools/agents/accounts/${HIVE_ACCOUNT:-<handle>}.conf; set HIVE_ACCOUNT or add the conf)" >&2; return 1 2>/dev/null || exit 1
+fi
+hive_shared_path
+# REPO_PATH and INSTALL_CMD are per project: a studio conf is shared by every game, so it never sets them (hive.conf or the
+# environment does); a repo conf may, as before.
+_rp0=${REPO_PATH-}; _ic0=${INSTALL_CMD-}
+[ -f "$shared_path" ] && . "$shared_path"
+. "$acct_path"
+if [ "$acct_src" = studio ]; then
+  if [ -n "$_rp0" ]; then REPO_PATH=$_rp0; else unset REPO_PATH; fi
+  if [ -n "$_ic0" ]; then INSTALL_CMD=$_ic0; else unset INSTALL_CMD; fi
+fi
 : "${RESET_GRACE_HOURS:=24}" "${MAX_WORKERS:=3}" "${FIVE_H_STOP_USED:=90}"   # the hub wins: settings.conf (hive_studio_settings), max_workers per account (hive_limits)
 # Beacon resend gate and staleness (issue #77): hive-beacon.sh resends USAGE at least this often even when nothing moved, so a
 # beacon is stale only when older than the resend interval plus a margin (default 60 + 15 = 75 min). Every "is this beacon
@@ -163,9 +185,19 @@ if [ -z "${HIVE_STATE_DIR:-}" ] && [ ! -e "$HIVE_STATE" ] && [ -n "${LEGACY_STAT
 HIVE_OUTBOX=$HIVE_STATE/outbox.log
 
 # ---- accounts and the triagemaster role -----------------------------------------------------------------
-hive_handles() { for f in "$HIVE_DIR"/accounts/*.conf; do [ -e "$f" ] || continue; b=$(basename "$f" .conf); case $b in _*|example-*) ;; *) echo "$b";; esac; done; }
-hive_rank_of() { sed -n 's/^SUCCESSION_RANK=\([0-9]*\).*/\1/p' "$HIVE_DIR/accounts/$1.conf" | head -n 1; }
-hive_conf_of() { sed -n "s/^$2=//p" "$HIVE_DIR/accounts/$1.conf" 2>/dev/null | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//' | head -n 1; }   # <handle> <KEY>
+# hive_handles: the studio roster (cached accounts/*.conf) and this repo's confs, each handle once (a studio conf wins)
+hive_handles() {
+  local f b seen=" "
+  for f in "$HIVE_STUDIO_CACHE"/accounts/*.conf "$HIVE_DIR"/accounts/*.conf; do
+    [ -e "$f" ] || continue; b=${f##*/}; b=${b%.conf}
+    case $b in _*|example-*) continue;; esac
+    [ -n "$STUDIO_REPO" ] || case $f in "$HIVE_STUDIO_CACHE"/*) continue;; esac
+    case $seen in *" $b "*) continue;; esac
+    seen="$seen$b "; echo "$b"
+  done
+}
+hive_rank_of() { hive_acct_path "$1"; sed -n 's/^SUCCESSION_RANK=\([0-9]*\).*/\1/p' "$acct_path" 2>/dev/null | head -n 1; }
+hive_conf_of() { hive_acct_path "$1"; sed -n "s/^$2=//p" "$acct_path" 2>/dev/null | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//' | head -n 1; }   # <handle> <KEY>
 hive_is_reserve() { [ "$(hive_conf_of "$1" RESERVE)" = 1 ]; }
 hive_display_name() { local n; n=$(hive_conf_of "$1" DISPLAY_NAME); hive_is_reserve "$1" && n="${n:-$1} (reserve)"; [ -n "$n" ] && echo "$n ($1)" || echo "$1"; }
 hive_rank1() { for h in $(hive_handles); do [ "$(hive_rank_of "$h")" = 1 ] && echo "$h"; done | head -1; }
@@ -259,6 +291,31 @@ hive_slug_of() { git -C "$1" remote get-url origin 2>/dev/null | sed -E 's#^.*[:
 # ---- studio-wide settings (STUDIO_REPO, edited from the hive hub) ----------------------------------------
 # The cache is $HIVE_STUDIO_CACHE (~/.claude/hive/studio), shared by every game on this machine. Reads never call GitHub.
 HIVE_STUDIO_FILES="hive/account-limits.conf hive/accounts-active.conf hive/settings.conf hive/ticket-maker.conf hive/projects.conf"
+# hive_studio_sync_accounts: cache the studio's accounts/*.conf (the roster, epic #44) in $HIVE_STUDIO_CACHE/accounts/. A conf is
+# replaced only by a successful, non-empty fetch (a failed one keeps the last copy). A conf the studio no longer lists is
+# removed, but only after a successful listing, so GitHub being down never empties the roster; a 404 on the folder empties
+# it (the machine then falls back to the repo's confs).
+hive_studio_sync_accounts() {
+  local d=$HIVE_STUDIO_CACHE/accounts names n t f
+  mkdir -p "$d" || return 0
+  if names=$(gh api "repos/$STUDIO_REPO/contents/accounts" --jq '.[].name' 2>&1); then
+    names=${names//$'\r'/}
+    for n in $names; do
+      case $n in *.conf) ;; *) continue;; esac
+      case ${n%.conf} in ''|*[!A-Za-z0-9_.-]*) continue;; esac
+      if t=$(gh api "repos/$STUDIO_REPO/contents/accounts/$n" -H "Accept: application/vnd.github.raw+json" 2>&1) && [ -n "$t" ]; then
+        printf '%s\n' "$t" > "$d/$n.tmp.$$" && mv "$d/$n.tmp.$$" "$d/$n"
+      fi
+    done
+    for f in "$d"/*.conf; do
+      [ -e "$f" ] || continue; n=${f##*/}
+      case $'\n'$names$'\n' in *$'\n'"$n"$'\n'*) ;; *) rm -f "$f";; esac
+    done
+  else
+    case $names in *"Not Found"*|*"HTTP 404"*) rm -f "$d"/*.conf;; esac
+  fi
+  return 0
+}
 # hive_studio_sync: refresh the cached studio files from GitHub at most every 5 min (hive-beacon.sh calls it). A failed
 # fetch keeps the last copy; a file the studio does not have is cached empty.
 hive_studio_sync() {
@@ -268,6 +325,7 @@ hive_studio_sync() {
   m=$(hive_mtime "$stamp" || echo 0)
   [ $(( $(date +%s) - ${m:-0} )) -lt 300 ] && return 0
   touch "$stamp"
+  hive_studio_sync_accounts
   for p in $HIVE_STUDIO_FILES; do
     f=$HIVE_STUDIO_CACHE/${p##*/}
     if t=$(gh api "repos/$STUDIO_REPO/contents/$p" -H "Accept: application/vnd.github.raw+json" 2>&1); then
@@ -364,7 +422,8 @@ hive_limits() {
   for k in FIVE_H_STOP_USED MIN_WEEKLY_REMAINING_FOR_TICKETS; do
     case $k in FIVE_H_STOP_USED) [ -n "$l_5h" ] && continue;; *) [ -n "$l_wmin" ] && continue;; esac
     v=$(hive_conf_of "$1" "$k")
-    case $v in ''|*[!0-9]*) v=$(sed -n "s/^$k=//p" "$HIVE_DIR/accounts/_shared.conf" 2>/dev/null | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//' | head -n 1);; esac
+    hive_shared_path
+    case $v in ''|*[!0-9]*) v=$(sed -n "s/^$k=//p" "$shared_path" 2>/dev/null | sed 's/[[:space:]]*#.*//; s/^"//; s/"$//' | head -n 1);; esac
     case $v in ''|*[!0-9]*) case $k in FIVE_H_STOP_USED) v=90;; *) v=0;; esac;; esac
     case $k in FIVE_H_STOP_USED) l_5h=$v;; *) l_wmin=$v;; esac
   done
@@ -532,7 +591,7 @@ hive_queue() {
   hive_studio_read
   for h in $s_listed; do
     case $h in _*|example-*) continue;; esac
-    [ -f "$HIVE_DIR/accounts/$h.conf" ] || continue
+    hive_acct_path "$h"; [ -f "$acct_path" ] || continue
     case $s_out in *" $h "*) continue;; esac
     echo "$h"
   done
@@ -640,7 +699,7 @@ hive_worker_target() {
   elif [ "$p_state" = AHEAD ] || [ "$p_state" = UNKNOWN ]; then echo "$p_floor"
   else echo "$p_max"; fi
 }
-# 0 inside an account's quiet hours (QUIET_START..QUIET_END in its TZ), when the hive pings that person only about p1. Work is
+# 0 inside an account's quiet hours (QUIET_START..QUIET_END in its TZ), when the hive pings that person only about critical and high work. Work is
 # unaffected. Optional $1: another account's handle (its conf's TZ and hours; NIGHT_* in a pre-pace conf); default this account.
 hive_quiet() {
   local tz=${TZ:-} qs=$QUIET_START qe=$QUIET_END h
