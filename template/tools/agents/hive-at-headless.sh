@@ -20,7 +20,7 @@ hello_tick() {
   bash "$HIVE_DIR/hive-msg.sh" hello >/dev/null 2>>"$L" & hello_pid=$!
 }
 # pull_main: git pull bounded to 60 s (when `timeout` exists) so a hung pull cannot delay the cap
-pull_main() { if command -v timeout >/dev/null 2>&1; then timeout 60 git pull -q --ff-only 2>/dev/null; else git pull -q --ff-only 2>/dev/null; fi; return 0; }
+pull_main() { hive_checkout_idle . || return 0; if command -v timeout >/dev/null 2>&1; then timeout 60 git pull -q --ff-only 2>/dev/null; else git pull -q --ff-only 2>/dev/null; fi; return 0; }
 run_pass() {
   local fp0 start pid why="" tick=0 kl
   fp0=$(hive_pass_fingerprint); start=$(date +%s)

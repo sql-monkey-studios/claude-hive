@@ -148,8 +148,8 @@ if ! hive_review_passed "$slug" "$n"; then echo "AWAITING REVIEW $n: CI green; h
 if ! hive_review_pass_ok "$slug" "$n" "$i"; then echo "AWAITING REVIEW $n: conflict-risk PR whose review-passed was added by its own author, or the [HIVE-REVIEW] findings comment is missing; another account must review it, or the triagemaster's reviewer must post its findings."; exit 0; fi
 gh pr merge "$n" -R "$slug" "$(hive_merge_flag)" --delete-branch 2>&1 | tail -1; st=$(gh pr view "$n" -R "$slug" --json state -q .state); echo "$n $st"; [ "$st" = MERGED ] || { echo "MERGE FAILED $n"; exit 1; }
 # Never move a human's checkout: fast-forward and install only when it is already on MAIN_BRANCH.
-if [ "$(git -C "$checkout" branch --show-current 2>/dev/null)" = "$MAIN_BRANCH" ]; then
+if hive_checkout_idle "$checkout"; then
   { git -C "$checkout" fetch -q origin && git -C "$checkout" merge -q --ff-only "origin/$MAIN_BRANCH"; } || echo "WARN: $checkout not fast-forwarded"
   ( cd "$checkout" && hive_run_install 2>&1 | tail -1 )
-else echo "NOTE: $checkout is not on $MAIN_BRANCH: not updated, no install"; fi
+else echo "NOTE: $checkout is dirty or not on $MAIN_BRANCH: not updated, no install"; fi
 exit 0
