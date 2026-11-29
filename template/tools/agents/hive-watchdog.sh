@@ -41,7 +41,7 @@ stop() { screen -S "$1" -X quit >/dev/null 2>&1 && log "stopped $2 ($1)"; }
 own_hive() {  # <owner/repo> -> prints its checkout dir
   local d
   if [ "$(lc "$1")" = "$(lc "${REPO:-}")" ]; then d=$ROOT; else d=$HIVE_CHECKOUT_DIR/${1#*/}; fi
-  [ -f "$d/hive.conf" ] && [ -f "$d/tools/agents/windows/hive-supervise.sh" ] && [ -f "$d/tools/agents/accounts/$HIVE_ACCOUNT.conf" ] || return 1
+  [ -f "$d/hive.conf" ] && [ -f "$d/tools/agents/windows/hive-supervise.sh" ] && { [ -f "$d/tools/agents/accounts/$HIVE_ACCOUNT.conf" ] || { [ -n "$STUDIO_REPO" ] && [ -s "$HIVE_STUDIO_CACHE/accounts/$HIVE_ACCOUNT.conf" ]; }; } || return 1
   echo "$d"
 }
 
