@@ -20,14 +20,23 @@ cat > "$T/bin/gh" <<'STUB'
 echo "gh $*" >> "$HIVE_TEST_LOG"
 case "$*" in *432*) exit 1;; "issue list"*|"pr list"*|"api --paginate repos/"*"/issues?"*) echo '[]';; *) exit 1;; esac
 STUB
-chmod +x "$T/bin/curl" "$T/bin/gh"
+# A date shim freezes the clock: `date +%s` / `date -u +%s` answer HIVE_NOW (every script that reads the time through `date`, hive-succession.sh
+# included), anything else goes to the real date. Without it the ages here ran on real time, so a test slowed by load (a 2 min run) moved
+# every "N minutes silent" case toward its threshold (issue #188). Nothing in this file sleeps.
+REAL_DATE=$(command -v date)
+cat > "$T/bin/date" <<STUB
+#!/bin/bash
+case "\$*" in "+%s"|"-u +%s") [ -n "\${HIVE_NOW:-}" ] && { echo "\$HIVE_NOW"; exit 0;};; esac
+exec $REAL_DATE "\$@"
+STUB
+chmod +x "$T/bin/curl" "$T/bin/gh" "$T/bin/date"
 git init -q --bare "$T/origin.git"; git init -q "$T/repo"
 git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git -C "$T/repo" branch -M main; git -C "$T/repo" remote add origin "$T/origin.git"; git -C "$T/repo" push -q origin main
 export PATH="$T/bin:$PATH" HIVE_STATE_DIR=$T/state REPO_PATH=$T/repo HIVE_TEST_LOG=$T/calls.log HIVE_TEST_NTFY=$T/ntfy.json
 HIVE_ACCOUNT=alice . "$AG/hive-env.sh" || exit 1
 echo "HIVE_MSG_TOPIC=hive-testtopic" > "$T/state/msg.conf"
-now=$(date +%s); iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
+now=$($REAL_DATE +%s); export HIVE_NOW=$now; iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
 far=$(iso $((now + 4 * 86400))); soon=$(iso $((now + 3600)))   # weekly resets: outside / inside the 24h grace window
 INBOX=$T/state/msg-inbox.log
 usage() { echo "$1|$2|USAGE|$3% $4% $5 r5=${6:-$soon} agents=1"; }   # usage <epoch> <handle> <5h> <7d> <7d reset> [5h reset]
@@ -86,7 +95,7 @@ check "post holder" "$(tm bob --post)" carol
 check "not the holder: no post" "$(tm carol --post)" bob
 check "no TM from a non-holder" "$(grep -c TM "$HIVE_TEST_LOG")" 0
 echo "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":5,\"resets_at\":$((now + 3600))},\"seven_day\":{\"used_percentage\":20,\"resets_at\":$((now + 4 * 86400))}}}" > "$T/state/usage-snapshot.json"
-usage $fresh alice 10 95 "$far" > "$INBOX"; date +%s > "$T/state/.msg-last-sent"   # bob was heard: it sent a message
+usage $fresh alice 10 95 "$far" > "$INBOX"; echo "$now" > "$T/state/.msg-last-sent"   # bob was heard: it sent a message
 echo alice > "$T/state/triagemaster"; HIVE_ACCOUNT=bob bash "$AG/hive-succession.sh" --post >/dev/null
 check "TM sent, naming the previous holder (#185)" "$(grep -c "bob TM bob until .* (from alice)" "$HIVE_TEST_LOG")" 1
 : > "$HIVE_TEST_LOG"; HIVE_ACCOUNT=bob bash "$AG/hive-succession.sh" --post >/dev/null
@@ -134,7 +143,7 @@ printf '# hub 1 shift 0\nalice %s\nbob %s\ncarol %s\n' $((now - 120)) $((now - 6
 check "ticking: keeps the role" "$(tm dave)" alice
 printf 'alice %s\nbob %s\ncarol %s\n' $((now - 1900)) $((now - 60)) $((now - 60)) > "$PT"
 check "alice's loop silent 31 min: role passes down" "$(tm dave)" bob
-printf 'alice %s\nbob %s\ncarol %s\n' $(($(date +%s) - 1500)) $((now - 60)) $((now - 60)) > "$PT"
+printf 'alice %s\nbob %s\ncarol %s\n' $((now - 1500)) $((now - 60)) $((now - 60)) > "$PT"
 check "alice silent 25 min: keeps the role" "$(tm dave)" alice
 printf 'Alice %s\nbob %s\ncarol %s\n' $((now - 1900)) $((now - 1900)) $((now - 60)) > "$PT"
 check "case-insensitive, down the queue" "$(tm dave)" carol

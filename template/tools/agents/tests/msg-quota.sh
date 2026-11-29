@@ -203,15 +203,18 @@ case $part in volume?)
 # 9 steady-state volume: 24 h of unchanged usage, the beacon and the heartbeat every 10 min: <= 60 sends. Run as three 8 h slices
 # (volume1..3, each its own file under all.sh and so its own watchdog), each <= 20 sends, so the three together stay <= 60.
 reset; snap 10 20 $r5
-# the beacon's TM liveness tick (#185) re-runs succession each tick: slow here, and it sends nothing unless the hub relay is stale
-# (then one TICK per 20 min at most; tests/tm-liveness.sh covers that limit). Stubbed so the 8 h slice fits its watchdog.
-printf '#!/bin/bash\nexit 0\n' > "$AG/hive-tm-tick.sh"
+# Each beacon tick also runs five zero-token side jobs (TM liveness tick #185, coverage-gap FIRE, TM state, stalls, daily self-test); each
+# is dozens of spawns (hive-tm-check, gh/jq loops) and was 85% of the slice's run time, enough to hit the watchdog under load (#188).
+# The first tick of the slice runs them for real, so a side job that sends in steady state still fails the <= 20 count; later ticks
+# stub them (they have their own tests: tm-liveness.sh, tm-fire.sh, tm-state.sh, stalls.sh, selftest.sh). Time is HIVE_NOW, never slept.
+stub_side_jobs() { for j in tm-tick tm-fire tm-state stalls selftest; do printf '#!/bin/bash\nexit 0\n' > "$AG/hive-$j.sh"; done; }
 # every iteration starts two bash scripts; a Windows process spawn is ~10x slower, so Git Bash samples every 30 min (still <= 20)
 step=10; [ "$HIVE_TEST_WIN" = 1 ] && step=30
 k=${part#volume}; m=$(( (k - 1) * 480 )); end=$(( k * 480 ))
 while [ $m -lt $end ]; do
   HIVE_NOW=$((base + m * 60)) bash "$AG/hive-beacon.sh"
   HIVE_NOW=$((base + m * 60)) bash "$AG/hive-msg.sh" heartbeat >/dev/null
+  [ $m = $(( (k - 1) * 480 )) ] && stub_side_jobs
   m=$((m + step))
 done
 n=$(sends); check "volume: at most 20 sends in 8 h slice $k (got $n)" "$([ "$n" -le 20 ] && echo ok)" ok
