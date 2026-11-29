@@ -61,7 +61,7 @@ case $KIND in
   beacon)
     [ "$SINGLE_ACCOUNT" = 1 ] && { echo "single-account mode: no beacon" >&2; exit 0; }
     while true; do
-      snap=$HIVE_STATE/usage-snapshot.json
+      snap=$HIVE_ACCT_STATE/usage-snapshot.json
       [ $(( $(date +%s) - $(hive_mtime "$snap" 2>/dev/null || echo 0) )) -ge 300 ] && bash "$HIVE_DIR/hive-usage.sh" --no-beacon
       if bash "$HIVE_DIR/hive-beacon.sh"; then status ok; else status failed "see beacon.log"; fi
       sleep 300

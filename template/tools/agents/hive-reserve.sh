@@ -90,7 +90,7 @@ for h in $(hive_handles); do
   else needed=1; who+="$h:unable "; fi
 done
 # own budget: at its own weekly stop (hive_budget_ok) no new tickets and no work at all
-snap_age=$(( now - $(hive_mtime "$HIVE_STATE/usage-snapshot.json" || echo 0) ))
+snap_age=$(( now - $(hive_mtime "$HIVE_ACCT_STATE/usage-snapshot.json" || echo 0) ))
 take_new=$needed; run_any=1; hive_budget_ok || { run_any=0; take_new=0; }
 [ "$DRY" = 0 ] && [ "$snap_age" -gt 1800 ] && log "own usage snapshot is $((snap_age / 60)) min old (hive-usage.sh failing?)"
 
