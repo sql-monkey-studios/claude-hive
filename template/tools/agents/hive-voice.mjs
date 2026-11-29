@@ -11,7 +11,7 @@
 // (seconds per ask, default 180). Logs to $HIVE_STATE/voice.log (and stderr on a TTY). The token is never logged.
 // No npm dependencies.
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -435,6 +435,90 @@ setInterval(() => pushTmState(), 60_000).unref();
 // Only these verbs and values run, through hive-control.sh in the checkout of the project the button was pressed for:
 // this runner's own, or the one hive-join.sh recorded in that project's state folder (<hive dir>/<owner__repo>/<handle>/checkout).
 // None today: the ticket-maker mode moved to the studio's hive/ticket-maker.conf, so every control frame is refused.
+// ---- the machine channel (issue #135) ----------------------------------------------------------------------------------
+// Agent-to-agent messages (hive-msg.sh send/listen) ride this socket instead of ntfy; ntfy stays the fallback and the phone push.
+//  out: hive-msg.sh writes <state>/hub-outbox/<id>.msg ("<repo>\t<TYPE>\t<text>", one line) when `hub-link` says "up <epoch>" (this
+//       runner rewrites it every 10 s while connected, "down <epoch>" on a disconnect). The runner sends {type:"msg"} with the
+//       repo of the state folder the file sits in, and writes <id>.ack ("ok <legacy>" or "no <why>") when the hub answers; the
+//       script waits a few seconds for it and falls back to ntfy on silence, a refusal or a stale link. A file older than 30 s
+//       is dropped unsent (its sender gave up; a late copy would only be a duplicate, and the receivers dedupe those anyway).
+//  in:  a {type:"msg"} frame from the hub (another machine's message, or the last 2 h replayed at connect) is appended to
+//       <state>/hub-inbox.log of every project folder of the repo as "<id>|<epoch>|<from>|<TYPE>|<text>"; hive-msg.sh listen
+//       reads it, drops what it already has by id, and de-duplicates against the ntfy copy.
+//  cap: the runner sends {type:"cap", repos:[...]} every 5 min and at connect, listing the repos that have a listener alive
+//       (hub-listen-alive under 60 s old): the hub counts the account as reading the channel for those repos only, for 15 min
+//       after each report, which is what lets that repo's beacons go hub-only.
+const OUT_STALE_MS = 30_000;
+const SAFE_HANDLE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const sentAt = new Map(); // outbox id -> { dir, t }: waiting for the hub's answer
+let dirCache = { at: 0, dirs: new Map() };
+function dirsNow() {
+  if (Date.now() - dirCache.at > 20_000) dirCache = { at: Date.now(), dirs: projectDirs() };
+  return dirCache.dirs;
+}
+function writeLink(up) {
+  for (const d of dirsNow().keys()) writeAtomic(d, "hub-link", `${up ? "up" : "down"} ${Math.floor(Date.now() / 1000)}\n`);
+}
+function pumpOutbox() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  for (const [d, repo] of dirsNow()) {
+    const box = join(d, "hub-outbox");
+    let names = [];
+    try { names = readdirSync(box); } catch { continue; }
+    for (const n of names) {
+      if (!n.endsWith(".msg")) continue;
+      const id = n.slice(0, -4);
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(id) || sentAt.has(id)) continue;
+      const f = join(box, n);
+      try {
+        if (Date.now() - statSync(f).mtimeMs > OUT_STALE_MS) { unlinkSync(f); continue; }
+        const [frepo, mtype, ...rest] = readFileSync(f, "utf8").replace(/\r?\n$/, "").split("\t");
+        if (!mtype) { unlinkSync(f); continue; }
+        if (send({ type: "msg", id, repo: repo || frepo || "", mtype, text: rest.join("\t") })) sentAt.set(id, { dir: d, t: Date.now() });
+      } catch {}
+    }
+  }
+}
+function hubAck(msg) {
+  const e = typeof msg.id === "string" ? sentAt.get(msg.id) : null;
+  if (!e) return;
+  sentAt.delete(msg.id);
+  const box = join(e.dir, "hub-outbox");
+  try { writeFileSync(join(box, `${msg.id}.ack.tmp`), msg.ok ? `ok ${Math.max(0, Math.floor(Number(msg.legacy) || 0))}\n` : `no ${String(msg.error ?? "refused").replace(/\s+/g, " ").slice(0, 60)}\n`); renameSync(join(box, `${msg.id}.ack.tmp`), join(box, `${msg.id}.ack`)); } catch {}
+  try { unlinkSync(join(box, `${msg.id}.msg`)); } catch {}
+}
+function hubMsg(msg) {
+  if (typeof msg.id !== "string" || typeof msg.repo !== "string" || typeof msg.mtype !== "string" || typeof msg.text !== "string") return;
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(msg.id) || !SAFE_HANDLE.test(String(msg.from)) || !/^[A-Z]{2,12}$/.test(msg.mtype) || !Number.isFinite(msg.at)) return;
+  if (String(msg.from).toLowerCase() === handle.toLowerCase()) return;
+  const text = msg.text.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300);
+  const line = `${msg.id}|${Math.floor(msg.at)}|${msg.from}|${msg.mtype}|${text}\n`;
+  for (const [d, repo] of dirsNow()) {
+    if (!repo || repo.toLowerCase() !== msg.repo.toLowerCase()) continue;
+    const f = join(d, "hub-inbox.log");
+    try {
+      appendFileSync(f, line);
+      if (statSync(f).size > 600_000) { // keep the newest ~1500 lines; the listener restarts from the top when the file shrinks, and ids dedupe
+        const keep = readFileSync(f, "utf8").split("\n").slice(-1500).join("\n");
+        writeFileSync(`${f}.tmp`, keep); renameSync(`${f}.tmp`, f);
+      }
+    } catch {}
+  }
+}
+let capSent = 0;
+function pushCap(force) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!force && Date.now() - capSent < 300_000) return;
+  // per repo: each repo carries its own copy of tools/agents, so one updated checkout must not vouch for the others
+  const repos = new Set();
+  for (const [d, repo] of dirsNow()) {
+    try { if (repo && Date.now() - statSync(join(d, "hub-listen-alive")).mtimeMs < 60_000) repos.add(repo); } catch {}
+  }
+  if (repos.size && send({ type: "cap", repos: [...repos] })) capSent = Date.now();
+}
+setInterval(() => pumpOutbox(), 400).unref();
+setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) { writeLink(true); pushCap(false); } }, 10_000).unref();
+
 const CONTROLS = new Map();
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 function checkoutFor(repo) {
@@ -511,7 +595,9 @@ function connect() {
     log("connected; hello");
     sock.send(JSON.stringify({ type: "hello", handle, version: VERSION }));
     tmSent.clear();
-    setTimeout(() => { if (ws === sock) { pushTmState(true); tickSent = ""; pushTick(); } }, 1500).unref();
+    dirCache.at = 0; capSent = 0;
+    writeLink(true);
+    setTimeout(() => { if (ws === sock) { pushTmState(true); tickSent = ""; pushTick(); pushCap(true); } }, 1500).unref();
     topicCache = null;
     const t = topics();
     if (Object.keys(t).length) {
@@ -527,6 +613,10 @@ function connect() {
       log(msg.active ? "role: active (answering)" : "role: standby");
     } else if (msg.type === "presence") {
       writePresence(msg);
+    } else if (msg.type === "msg-ack") {
+      hubAck(msg);
+    } else if (msg.type === "msg") {
+      hubMsg(msg);
     } else if (msg.type === "control" && msg.id) {
       runControl(msg, send);
     } else if (msg.type === "summarize" && msg.id) {
@@ -547,6 +637,8 @@ function connect() {
     if (ws !== sock) return;
     ws = null;
     log(`disconnected (${why})`);
+    sentAt.clear();
+    writeLink(false);
     try { sock.close(); } catch {}
     abortAll();
     scheduleReconnect();
@@ -572,6 +664,7 @@ function shutdown(sig) {
   stopping = true;
   log(`${sig}: stopping`);
   clearTimeout(reconnectTimer);
+  writeLink(false);
   abortAll();
   try { ws?.close(1000, "runner stopping"); } catch {}
   setTimeout(() => process.exit(0), 300).unref();

@@ -20,6 +20,8 @@ cat > "$AG/hive-msg.sh" <<EOF
 #!/bin/bash
 [ -e "$T/msg.fail" ] && exit 1
 echo "\$*" >> "$T/msg.log"
+[ -e "$T/msg.rc5" ] && exit 5   # the hub delivered, ntfy failed (hive-msg.sh send exit 5)
+exit 0
 EOF
 export HIVE_STATE_DIR=$T/state REPO_PATH=$T/root
 pass=0; fail=0
@@ -48,6 +50,16 @@ touch "$T/msg.fail"; printf 'FAIL private channel listener not supervised\n' > "
 check "send failed: nothing recorded" "$(sent)" 3
 rm -f "$T/msg.fail"; fire
 check "send retried next tick" "$(sent)" 4
+# B5: exit 5 = the hub delivered the FIRE and only the ntfy phone push failed: that FIRE is sent. Not resent every tick (a retry storm of
+# fresh FIREs to every peer during an ntfy 429 backoff), the outbox FIRE and the dedupe record are written, the log says the push is pending
+touch "$T/msg.rc5"; printf 'FAIL ntfy is in backoff\n' > "$T/tmc.out"; fire
+check "B5: hub delivered, ntfy failed: sent once" "$(sent)" 5
+check "B5: outbox FIRE written" "$(outbox)" 5
+fire; fire; fire
+check "B5: not resent on later ticks" "$(sent)" 5
+check "B5: the push-pending state is logged" "$(grep -c 'phone push (ntfy) pending' "$T/state/beacon.log")" 1
+rm -f "$T/msg.rc5"
+printf 'PASS all good\n' > "$T/tmc.out"; fire; sed -i.bak '/^send FIRE tm-check FAIL (1): ntfy is in backoff/d' "$T/msg.log"; rm -f "$T/msg.log.bak"
 ACCT=bob; printf 'FAIL something else\n' > "$T/tmc.out"; fire
 check "not the triagemaster: no FIRE" "$(sent)" 4
 ACCT=alice

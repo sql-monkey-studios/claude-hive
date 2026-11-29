@@ -25,6 +25,8 @@ cat > "$AG/hive-msg.sh" <<EOF2
 #!/bin/bash
 [ -e "$T/msg.fail" ] && exit 1
 echo "\$*" >> "$T/msg.log"
+[ -e "$T/msg.rc5" ] && [ "\$2" = FIRE ] && exit 5   # the hub delivered the FIRE, ntfy failed (hive-msg.sh send exit 5)
+exit 0
 EOF2
 cat > "$T/bin/gh" <<EOF2
 #!/bin/bash
@@ -147,6 +149,15 @@ rm -f "$S/.selftest-day"; : > "$T/msg.log"; touch "$T/msg.fail"; daily $ET9
 check "FIRE send failed: no stamp" "$([ -e "$S/.selftest-day" ] && echo yes || echo no)" no
 rm -f "$T/msg.fail"; daily $ET9
 check "FIRE retried next tick" "$(sent FIRE)" 1
+# B5: a FIRE the hub delivered but ntfy did not (exit 5) is sent: stamped, digest posted, never resent (a retry would FIRE every peer again)
+rm -f "$S/.selftest-day" "$S/.selftest-pending"; : > "$T/msg.log"; touch "$T/msg.rc5"; daily $ET9
+check "B5: FIRE sent once" "$(sent FIRE)" 1
+check "B5: stamped, nothing pending" "$(cat "$S/.selftest-day") $([ -e "$S/.selftest-pending" ] && echo pending || echo clear)" "2026-11-27 clear"
+check "B5: digest posted" "$(sent INFO)" 1
+daily $((ET9 + 600)); daily $((ET9 + 1200))
+check "B5: no resend on later ticks" "$(sent FIRE)" 1
+check "B5: push-pending state logged" "$(grep -c 'phone push (ntfy) pending' "$S/beacon.log")" 1
+rm -f "$T/msg.rc5"
 echo 200 > "$T/hub.code"
 # not the triagemaster: nothing
 rm -f "$S/.selftest-day"; : > "$T/msg.log"; echo 500 > "$T/hub.code"; ACCT=bob daily $ET9; ACCT=alice

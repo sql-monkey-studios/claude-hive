@@ -52,6 +52,8 @@ server.on("upgrade", (req, sock) => {
     else if (m.type === "delta") log(`DELTA ${n} ${m.id} ${m.text}`);
     else if (m.type === "done") log(`DONE ${n} ${m.id} ${m.text}`);
     else if (m.type === "error") log(`ERROR ${n} ${m.id} ${m.error}`);
+    else if (m.type === "msg") { log(`MSG ${n} ${m.id} ${m.repo} ${m.mtype} ${m.text}`); send(m.text === "REFUSE" ? { type: "msg-ack", id: m.id, ok: false, error: "unknown repo" } : { type: "msg-ack", id: m.id, ok: true, legacy: 2 }); }
+    else if (m.type === "cap") log(`CAP ${n} ${(m.repos || []).join(",")}`);
     else if (m.type === "summary") log(`SUMMARY ${n} ${m.id} ${m.text ?? "ERR " + m.error}`);
     else log(`OTHER ${n} ${s}`);
     if (m.type === "hello" && n === 1) {
@@ -65,6 +67,13 @@ server.on("upgrade", (req, sock) => {
     if (m.type === "hello" && n === 2) {
       send({ type: "presence", at: 1800000200, seen: { alice: 1800000000, tester: 1800000200, "bad handle": 5 } });
       send({ type: "presence", at: Math.floor(Date.now() / 1000) - 100, seen: { tester: 1 }, ticks: { alice: Math.floor(Date.now() / 1000) - 160, "bad handle": 5 }, tm: { "example/game1": "alice", "EXAMPLE/other": "bob", "example/nope": "carol" } });
+      // the machine channel (issue #135): other machines' messages; junk (bad sender, bad type, our own) must not reach any inbox
+      send({ type: "msg", id: "hv-bob-1", repo: "example/game1", from: "bob", mtype: "HELLO", text: "bob", at: 1800000000 });
+      send({ type: "msg", id: "hv-bob-2", repo: "EXAMPLE/other", from: "bob", mtype: "ASK", text: "multi\nline|with pipe", at: 1800000001, replay: true });
+      send({ type: "msg", id: "hv-x-3", repo: "example/game1", from: "bad handle", mtype: "HELLO", text: "no", at: 1800000002 });
+      send({ type: "msg", id: "hv-x-4", repo: "example/game1", from: "bob", mtype: "ROOT; rm", text: "no", at: 1800000003 });
+      send({ type: "msg", id: "hv-tester-5", repo: "example/game1", from: "tester", mtype: "HELLO", text: "no", at: 1800000004 });
+      send({ type: "msg", id: "hv-bob-6", repo: "example/nowhere", from: "bob", mtype: "HELLO", text: "no", at: 1800000005 });
       send({ type: "summarize", id: "s1", prompt: "WRITE BULLETS" });
       send({ type: "control", id: "c1", repo: "example/other", action: "ticketmaker", value: "off" });
       send({ type: "control", id: "c2", repo: "example/other", action: "shell", value: "rm -rf /" });
@@ -128,6 +137,13 @@ printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "
 # the triagemaster's state record (issue #149): this account's own record is sent; one held by someone else is not
 printf '{"v":1,"repo":"example/game1","holder":"tester","tickAt":1800000000,"unassigned":[]}\n' > "$ST/tm-state.json"
 printf '{"v":1,"repo":"example/other","holder":"alice","tickAt":1800000000}\n' > "$T/hive/example__other/tester/tm-state.json"
+# the machine channel (issue #135): two sends waiting in hub-outbox (one the hub refuses), one the sender gave up on long ago, and a live listener
+mkdir -p "$ST/hub-outbox"
+printf 'example/ignored\tHELLO\ttester\n' > "$ST/hub-outbox/o1.msg"
+printf 'example/ignored\tASK\tREFUSE\n' > "$ST/hub-outbox/o2.msg"
+printf 'example/ignored\tASK\told\n' > "$ST/hub-outbox/old.msg"
+node -e 'const t=Date.now()/1000-120; require("fs").utimesSync(process.argv[1], t, t)' "$ST/hub-outbox/old.msg"
+touch "$ST/hub-listen-alive"
 date +%s > "$ST/tm-tick"   # a fresh TM liveness tick (issue #185): sent to the hub once
 env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
@@ -201,6 +217,23 @@ check "hub verdict for the other repo (case-insensitive)" "$(cat "$T/hive/exampl
 wait_for '"type":"tick"' "$HL" 50
 check "a fresh tm-tick goes to the hub once per connection" "$([ "$(grep -c '"type":"tick"' "$HL")" -ge 1 ] && echo yes)" yes
 check "presence frame not 'ignored'" "$(grep -c 'ignored message type presence' "$ST/voice.log")" 0
+# 7c'' the machine channel (issue #135)
+wait_for '^MSG [12] o2 ' "$HL" 80; wait_for '^MSG [12] o1 ' "$HL" 80
+check "outbox send reaches the hub with the state folder's repo, not the file's" "$(grep -c '^MSG [12] o1 example/game1 HELLO tester$' "$HL")" 1
+for _ in $(seq 1 30); do [ -f "$ST/hub-outbox/o1.ack" ] && [ -f "$ST/hub-outbox/o2.ack" ] && break; sleep 0.1; done
+check "ack file says ok and the legacy count" "$(cat "$ST/hub-outbox/o1.ack" 2>/dev/null)" "ok 2"
+check "a refusal is written for the script" "$(cat "$ST/hub-outbox/o2.ack" 2>/dev/null)" "no unknown repo"
+check "answered sends leave the outbox" "$(ls "$ST/hub-outbox" | grep -c '\.msg$')" 0
+check "a send the script gave up on (30 s old) is dropped unsent" "$(grep -c ' old$' "$HL")" 0
+check "hub-link says up with a fresh epoch" "$(awk '$1 == "up" && systime_ok {print "up"}' systime_ok="$([ $(( $(date +%s) - $(awk '{print $2}' "$ST/hub-link") )) -le 15 ] && echo 1)" "$ST/hub-link")" up
+check "hub-link in the other project folder too" "$(awk '{print $1}' "$T/hive/example__other/tester/hub-link" 2>/dev/null)" up
+wait_for '^CAP ' "$HL" 50
+check "cap frame sent while a listener is alive" "$([ "$(grep -c '^CAP ' "$HL")" -ge 1 ] && echo yes)" yes
+check "cap names only the repo whose folder has a live listener (B3), not the other project" "$(grep '^CAP ' "$HL" | awk '{print $3}' | sort -u | tr '\n' ' ')" "example/game1 "
+for _ in $(seq 1 50); do [ -s "$T/hive/example__other/tester/hub-inbox.log" ] && break; sleep 0.1; done
+check "incoming message filed in the repo's inbox" "$(cat "$ST/hub-inbox.log" 2>/dev/null)" "hv-bob-1|1800000000|bob|HELLO|bob"
+check "incoming message for another repo (case-insensitive), control chars blanked, pipes kept" "$(cat "$T/hive/example__other/tester/hub-inbox.log" 2>/dev/null)" "hv-bob-2|1800000001|bob|ASK|multi line|with pipe"
+check "no junk reached any inbox" "$(cat "$ST/hub-inbox.log" "$T/hive/example__other/tester/hub-inbox.log" | grep -c 'no$')" 0
 # 7d the TM state record goes to the hub as a tm-state frame, only when this account holds the role (issue #149)
 wait_for '"type":"tm-state"' "$HL" 50
 check "tm-state sent for the project this account is TM of" "$([ "$(grep -c '"type":"tm-state","repo":"example/game1","state":{"v":1,"repo":"example/game1","holder":"tester"' "$HL")" -ge 1 ] && echo yes)" yes
@@ -217,6 +250,7 @@ check "summarize answered with claude's text" "$(grep '^SUMMARY 2 s1 ' "$HL")" "
 check "summarize gives claude no tools" "$(grep -l '^text$' "$T"/fake/args.* | xargs grep -c 'allowedTools' | awk -F: '{s+=$2} END {print s}')" 0
 # 8 SIGTERM stops it cleanly
 kill -TERM $RP; for _ in $(seq 1 30); do kill -0 $RP 2>/dev/null || break; sleep 0.1; done
+check "hub-link says down after the runner stops" "$(awk '{print $1}' "$ST/hub-link")" down
 check "sigterm exit" "$(kill -0 $RP 2>/dev/null && echo running || { wait $RP; echo "exit $?"; })" "exit 0"
 RP=""
 kill $HP 2>/dev/null; wait $HP 2>/dev/null; HP=""

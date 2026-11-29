@@ -18,7 +18,11 @@ n=$(printf '%s\n' "$fails" | grep -c .)
 text=$(printf '%s\n' "$fails" | sed 's/^FAIL //' | tr '\n' ';' | sed 's/;$//; s/;/; /g')
 msg="tm-check FAIL ($n): $text"
 [ ${#msg} -gt 200 ] && msg="${msg:0:197}..."
-if bash "$HIVE_DIR/hive-msg.sh" send FIRE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log"; then
+bash "$HIVE_DIR/hive-msg.sh" send FIRE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log"; send_rc=$?
+# exit 5 = the hub delivered it and the ntfy half failed (429 backoff, network): the FIRE is sent, only the phone push is pending. Treating
+# it as a failure would resend the same FIRE to every peer on every tick.
+if [ "$send_rc" = 0 ] || [ "$send_rc" = 5 ]; then
+  [ "$send_rc" = 5 ] && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) tm-fire: FIRE delivered over the hub; phone push (ntfy) pending" >> "$HIVE_STATE/beacon.log"
   hive_outbox FIRE "$msg"
   printf '%s\n' "$fails" > "$last"
 else
