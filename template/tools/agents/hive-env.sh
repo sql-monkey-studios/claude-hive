@@ -699,7 +699,7 @@ hive_worker_target() {
   elif [ "$p_state" = AHEAD ] || [ "$p_state" = UNKNOWN ]; then echo "$p_floor"
   else echo "$p_max"; fi
 }
-# 0 inside an account's quiet hours (QUIET_START..QUIET_END in its TZ), when the hive pings that person only about p1. Work is
+# 0 inside an account's quiet hours (QUIET_START..QUIET_END in its TZ), when the hive pings that person only about critical and high work. Work is
 # unaffected. Optional $1: another account's handle (its conf's TZ and hours; NIGHT_* in a pre-pace conf); default this account.
 hive_quiet() {
   local tz=${TZ:-} qs=$QUIET_START qe=$QUIET_END h

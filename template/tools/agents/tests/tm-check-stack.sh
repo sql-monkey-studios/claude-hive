@@ -36,16 +36,16 @@ printf 'example/hive\nexample/project\nexample/game2\n' > "$T/studio/projects.co
 old=2020-01-01T00:00:00Z; new=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 pr() { printf '{"number":%s,"createdAt":"%s","isDraft":%s,"labels":%s}' "$1" "$2" "$3" "$4"; }
 echo "[$(pr 40 $old false '[]'),$(pr 41 $old true '[]'),$(pr 42 $old false '[{"name":"review-passed"}]'),$(pr 43 $new false '[]')]" > "$T/gh/example__hive.prs.json"
-echo "[$(pr 50 $old false '[{"name":"p2"}]'),$(pr 51 $old false '[{"name":"review-blocked"}]')]" > "$T/gh/example__game2.prs.json"
+echo "[$(pr 50 $old false '[{"name":"medium"}]'),$(pr 51 $old false '[{"name":"review-blocked"}]')]" > "$T/gh/example__game2.prs.json"
 echo "[$(pr 60 $old false '[]')]" > "$T/gh/example__project.prs.json"   # this game: check 7's job, not 7b's
 check "tm: stale unlabelled PRs in other stacked repos" "$(tmc)" "WARN stacked-repo PR(s) open 2h+ with no review label: example/hive#40 example/game2#50: review them now with your reviewer subagent (hive-stack.sh review; rules 12, 28)"
 check "not tm: no line" "$(ACCT=bob tmc)" ""
 echo '[]' > "$T/gh/example__hive.prs.json"; echo '[]' > "$T/gh/example__game2.prs.json"
 check "tm: nothing waiting" "$(tmc)" "PASS no stacked-repo PR waits 2h+ for review"
 # --- check 6: the decisions issue and meta tickets are never untriaged (#169)
-unt() { HIVE_ACCOUNT=alice bash "$AG/hive-tm-check.sh" 2>/dev/null | grep -i 'untriaged\|missing a p1'; }
+unt() { HIVE_ACCOUNT=alice bash "$AG/hive-tm-check.sh" 2>/dev/null | grep -i 'untriaged\|missing a priority'; }
 iss() { printf '{"number":%s,"labels":%s,"assignees":%s}' "$1" "$2" "$3"; }
-echo "[$(iss 1 '[]' '[]'),$(iss 2 '[]' '[]'),$(iss 3 '[{"name":"p2"}]' '[{"login":"bob"}]')]" > "$T/gh/issues.json"
+echo "[$(iss 1 '[]' '[]'),$(iss 2 '[]' '[]'),$(iss 3 '[{"name":"medium"}]' '[{"login":"bob"}]')]" > "$T/gh/issues.json"
 check "untriaged: decisions and meta issues are skipped" "$(unt)" "PASS no untriaged issues"
 echo "[$(iss 1 '[]' '[]'),$(iss 2 '[]' '[]'),$(iss 4 '[]' '[]')]" > "$T/gh/issues.json"
 check "untriaged: a real one still counts" "$(unt | cut -c1-12)" "WARN 1 open "

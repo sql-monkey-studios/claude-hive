@@ -14,7 +14,7 @@ lives in one `hive.conf`, and every secret stays in each machine's state dir.
 
 - **AT mode / MT mode.** AT: the agent triages, files, assigns, dispatches and merges on its own. MT: it acts only when its human asks.
 - **Pace.** How fast an account is spending its weekly budget. On pace it runs its full worker target; ahead of pace, one worker.
-- **Quiet hours.** Default 20 to 9 in each account's timezone: the hive pings that person only about p1 work. They never slow the work.
+- **Quiet hours.** Default 20 to 9 in each account's timezone: the hive pings that person only about critical and high work. They never slow the work.
 - **Triagemaster.** The one account whose agent auto-files tickets, orders conflict-risk tickets and merges them. Others are devs.
 - **Succession.** When the triagemaster has used 85% of its weekly limit, the next ranked account stands in until the reset.
 - **Failover.** When a dev's message in the Discord dev channel has no answer for 10 minutes, the next live account takes over.

@@ -110,10 +110,10 @@ fi
 # 6. Untriaged backlog (the UNTRIAGED wake should keep this at zero). The beacon, decisions and meta issues are never untriaged work
 # (the same skip list as hive-triage-watch.sh), so they never count here.
 skip=" ${BEACON_ISSUE:-} ${DECISIONS_ISSUE:-} ${META_TICKETS:-} "
-u=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null | jq -s --arg skip "$skip" 'add // [] | [.[] | select(.pull_request==null) | select(. as $i | ($skip | contains(" \($i.number) ")) | not) | select(((.labels|map(.name)|map(test("^p[123]$"))|any)|not) or ((.assignees|length)==0))] | length' 2>/dev/null)
+u=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null | jq -s --arg skip "$skip" 'add // [] | [.[] | select(.pull_request==null) | select(. as $i | ($skip | contains(" \($i.number) ")) | not) | select(((.labels|map(.name)|map(test("^(critical|high|medium|low|p[123])$"))|any)|not) or ((.assignees|length)==0))] | length' 2>/dev/null)
 if [ -z "$u" ]; then say WARN "could not count untriaged issues"
 elif [ "$u" = 0 ]; then say PASS "no untriaged issues"
-else say WARN "$u open issue(s) missing a p1/p2/p3 label or an assignee: triage them"; fi
+else say WARN "$u open issue(s) missing a priority label (critical/high/medium/low) or an assignee: triage them"; fi
 
 # 7. Review gate (rule 12): open PRs 2h+ old with no review label; review-blocked PRs idle 2h+ (stale re-check).
 if prs=$(gh pr list --repo "$REPO" --state open -L 200 --json number,updatedAt,createdAt,isDraft,labels 2>/dev/null) && [ -n "$prs" ]; then

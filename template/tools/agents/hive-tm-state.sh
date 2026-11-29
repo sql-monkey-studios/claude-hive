@@ -130,9 +130,9 @@ if [ "$TRACKER" = github ] && [ "$PRIVATE" != 1 ]; then
   ev=$(gh api "repos/$REPO/issues/events?per_page=100" --jq '[.[] | select(.event == "labeled" and (.label.name == "review-passed" or .label.name == "review-blocked")) | {n: .issue.number, l: .label.name, at: .created_at}]' 2>/dev/null) && printf '%s' "$ev" | jq -e 'type == "array"' >/dev/null 2>&1 && events=$ev
 fi
 ptk=$(hive_pr_tickets "$prs")   # tickets an open PR already works on are not waiting for anyone
-# ready tickets nobody took, in issue order: number|conflict-risk|p1|blocked|title (meta tickets and tickets with a PR are left out)
+# ready tickets nobody took, in issue order: number|conflict-risk|urgent (critical or high)|blocked|title (meta tickets and tickets with a PR are left out)
 ready=$(printf '%s' "$issues" | jq -r --arg skip " ${META_TICKETS:-} $ptk " '[.[] | select(any(.labels[]; .name == "ready-for-agent")) | select((.assignees | length) == 0)
-  | select(. as $i | ($skip | contains(" \($i.number) ")) | not)] | sort_by(.number) | .[] | "\(.number)|\(any(.labels[]; .name == "conflict-risk"))|\(any(.labels[]; .name == "p1"))|\(any(.labels[]; .name | test("blocked"; "i")))|\(.title | gsub("[|\n\r]"; " ") | .[0:80])"')
+  | select(. as $i | ($skip | contains(" \($i.number) ")) | not)] | sort_by(.number) | .[] | "\(.number)|\(any(.labels[]; .name == "conflict-risk"))|\(any(.labels[]; .name == "critical" or .name == "high" or .name == "p1"))|\(any(.labels[]; .name | test("blocked"; "i")))|\(.title | gsub("[|\n\r]"; " ") | .[0:80])"')
 # per-account worker state, read once per tick: beacon age, stops, the reason an idle one idles, and whether it has headroom
 workers='[]'; cand=""; skips=""
 touch "$CAPPED" 2>/dev/null; : > "$CAPPED.new"
@@ -198,7 +198,7 @@ waiting=" $(printf '%s\n' "$ready" | cut -d'|' -f1 | tr '\n' ' ')"
 : > "$SEEN.new"
 while IFS='|' read -r n fs; do [ -n "$n" ] && case $waiting in *" $n "*) echo "$n|$fs" >> "$SEEN.new";; esac; done < "$SEEN"
 rows='[]'; nrows=0
-while IFS='|' read -r n cr p1 blk title; do
+while IFS='|' read -r n cr urgent blk title; do
   [ -n "$n" ] || continue
   fs=$(awk -F'|' -v n="$n" '$1 == n { print $2; exit }' "$SEEN.new"); [ -n "$fs" ] || { fs=$t; echo "$n|$t" >> "$SEEN.new"; }
   lo=$(awk -F'|' -v n="$n" '$2 == n { l = $0 } END { print l }' "$OFFERS")   # newest offer of this ticket
@@ -213,9 +213,9 @@ while IFS='|' read -r n cr p1 blk title; do
   elif [ -n "$lf" ] && [ $(( t - lf )) -lt 600 ]; then reason="assigning failed $(( (t - lf) / 60 ))m ago; retrying after a 10 minute backoff"
   else
     pick=""; tried=0
-    while IFS='|' read -r ra used q h; do   # the next candidate on a failed assignment; in its quiet hours only p1
+    while IFS='|' read -r ra used q h; do   # the next candidate on a failed assignment; in its quiet hours only critical and high
       [ -n "$h" ] || continue
-      [ "$q" = 1 ] && [ "$p1" != true ] && continue
+      [ "$q" = 1 ] && [ "$urgent" != true ] && continue
       tried=1
       if gh issue edit "$n" --repo "$REPO" --add-assignee "$h" >/dev/null 2>&1; then pick=$h; break; fi
     done <<EOC
@@ -227,7 +227,7 @@ EOC
       continue   # assigned: no longer waiting
     fi
     if [ $tried = 1 ]; then reason="assigning failed on every candidate; retrying after a 10 minute backoff"; echo "$n|$t" >> "$FAILS"
-    elif [ -n "$cand" ]; then reason="no taker for $(( waited / 60 ))m; the accounts with headroom are in their quiet hours and it is not p1"
+    elif [ -n "$cand" ]; then reason="no taker for $(( waited / 60 ))m; the accounts with headroom are in their quiet hours and it is not critical or high"
     else reason="no taker for $(( waited / 60 ))m and no account has headroom:${skips:- none in this hive}"; fi
   fi
   nrows=$((nrows+1)); [ $nrows -gt "$HIVE_TM_MAX_UNASSIGNED" ] && continue

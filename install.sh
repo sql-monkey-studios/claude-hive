@@ -91,7 +91,7 @@ s/^NIGHT_END=/QUIET_END=/
 s/^INSTALL_SCRIPT=([^[:space:]#]+)/INSTALL_CMD="bash \1"/
 s/^#[[:space:]]*INSTALL_SCRIPT=/# INSTALL_CMD=/
 s/day mode worker target/worker target/
-s/night mode begins at this hour/quiet hours begin: pings only for p1/
+s/night mode begins at this hour/quiet hours begin: pings only for critical and high/
 s/night mode ends at this hour/quiet hours end/
 s#timezone for day/night#timezone for quiet hours#
 s/Sourced first;/Sourced after hive.conf;/
@@ -342,7 +342,8 @@ Done. Remaining manual steps:
      gh label create $HIVE_INSTALL_LABEL   -R <owner/name> -c $HIVE_INSTALL_LABEL_COLOR -d "$HIVE_INSTALL_LABEL_DESC"
      gh issue create -R <owner/name> -t "Owner decisions" -b "Decisions that need a human; the daily digest reads this."
    Put the issue number into hive.conf. (Also create the Atlas triage labels if you do not have them:
-   needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement p1 p2 p3.)
+   needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement critical high medium low;
+   hive-priority-migrate.sh creates them and retires p1 p2 p3.)
 3. Copy tools/agents/accounts/example-triagemaster.conf (one account), example-dev.conf (the others) and, for a spare
    subscription, example-reserve.conf to <github-handle>.conf: in the studio repo's accounts/ folder when hive.conf sets STUDIO_REPO (one roster
    for every project), else in tools/agents/accounts/. Commit them with hive.conf,

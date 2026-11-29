@@ -45,11 +45,21 @@ export interface AccountState {
 
 export type TicketState = "queued" | "working" | "in review" | "review passed" | "review blocked";
 
+/** ticket priorities, most urgent first (#132). The old p1/p2/p3 labels still read as high/medium/low until every repo is migrated. */
+export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
+export type Priority = (typeof PRIORITIES)[number];
+const OLD_PRIORITY: Record<string, Priority> = { p1: "high", p2: "medium", p3: "low" };
+/** the most urgent priority among a ticket's label names, or null when it has none */
+export function priorityOf(labels: string[]): Priority | null {
+  const found = labels.map((n) => (PRIORITIES as readonly string[]).includes(n) ? (n as Priority) : OLD_PRIORITY[n]).filter((p): p is Priority => !!p);
+  return PRIORITIES.find((p) => found.includes(p)) ?? null;
+}
+
 export interface Ticket {
   number: number;
   title: string;
   url: string;
-  priority: "p1" | "p2" | "p3" | null;
+  priority: Priority | null;
   assignee: string | null;
   claimedBy: string | null;
   state: TicketState;
@@ -496,7 +506,7 @@ export interface EpicTicket {
   /** issues outside this epic it waits on */
   external: number[];
   assignee: string | null;
-  priority: "p1" | "p2" | "p3" | null;
+  priority: Priority | null;
 }
 
 export interface EpicDetail {
