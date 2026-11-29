@@ -570,13 +570,16 @@ hive_live_agents() {   # optional $1: the open issue numbers (space separated) w
 }
 hive_five_h_used() { jq -r '.rate_limits.five_hour.used_percentage // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
 hive_five_h_reset() { jq -r '.rate_limits.five_hour.resets_at // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
-# hive_pace_now: sets p_state (AHEAD | ON_PACE | BEHIND | BURN, hive-pace.sh state) and p_max (the effective max workers, hive-pace.sh
-# max) from the pace governor, loaded as a library in a subshell (no second bash). Anything unreadable: ON_PACE.
+# hive_pace_now: sets p_state (AHEAD | ON_PACE | BEHIND | BURN | UNKNOWN, hive-pace.sh state), p_max (the effective max workers,
+# hive-pace.sh max) and p_floor (the capacity of the floor of one: 1 when no hard stop or throttle applies, whether or not work is
+# ready, so the triagemaster still sees idle slots and files tickets; hive-pace.sh floor adds the ready-work test) from the pace governor, loaded as a library in a subshell (no second bash). Anything unreadable:
+# UNKNOWN (never ON_PACE: issue #184).
 hive_pace_now() {
-  local o; o=$( HIVE_PACE_LIB=1; . "$HIVE_DIR/hive-pace.sh" >/dev/null 2>&1 && compute >/dev/null 2>&1 && echo "$state $eff_max" )
-  p_state=${o%% *}; p_max=${o#* }
-  case $p_state in AHEAD|ON_PACE|BEHIND|BURN) ;; *) p_state=ON_PACE;; esac
+  local o; o=$( HIVE_PACE_LIB=1; . "$HIVE_DIR/hive-pace.sh" >/dev/null 2>&1 && compute >/dev/null 2>&1 && floor_calc 1 >/dev/null 2>&1 && echo "$state $eff_max $floor" )
+  p_state=${o%% *}; o=${o#* }; p_max=${o%% *}; p_floor=${o#* }
+  case $p_state in AHEAD|ON_PACE|BEHIND|BURN|UNKNOWN) ;; *) p_state=UNKNOWN;; esac
   case $p_max in ''|*[!0-9]*) p_max=$MAX_WORKERS;; esac
+  case $p_floor in 0|1) ;; *) p_floor=0;; esac
 }
 # hive_usage_stale: 0 when this account's usage-snapshot.json exists but is older than USAGE_STALE_HOURS (hive.conf, default 6),
 # so budget gates would decide on stale numbers. A missing snapshot is not stale (fresh installs, no usage source yet).
@@ -606,17 +609,22 @@ hive_usage_stale() {
   [ $(( $(date +%s) - m )) -gt $(( USAGE_STALE_HOURS * 3600 )) ]
 }
 # hive_worker_target: how many workers this account may run now. 0 while it is switched out in the hub (hive_is_out), at its
-# weekly stop (hive_budget_ok), at its 5h stop (FIVE_H_STOP_USED) with the window open (an unknown reset counts as open), or
-# while the pace governor says AHEAD; otherwise the effective max workers (hive-pace.sh max). Start workers only while
-# running < target; never above it.
+# weekly stop (hive_budget_ok), or at its 5h stop (FIVE_H_STOP_USED) with the window open (an unknown reset counts as open).
+# While the pace governor says AHEAD or UNKNOWN, or the usage snapshot is over USAGE_STALE_HOURS old, the target is the floor of
+# one (1 while no hard stop or throttle applies; whether work is ready is the session's test, hive-pace.sh need; issue #184); otherwise the effective max workers (hive-pace.sh max). Start workers only while running < target; never above it.
 hive_worker_target() {
   hive_is_out && { echo 0; return; }   # out: start nothing; running work finishes or is handed back
-  hive_usage_stale && { echo "hive: usage snapshot is over ${USAGE_STALE_HOURS}h old; not starting new workers until it refreshes (hive-usage.sh)" >&2; echo 0; return; }
+  local stale=0
+  if hive_usage_stale; then
+    echo "hive: usage snapshot is over ${USAGE_STALE_HOURS}h old; pace unknown, running at most one worker until it refreshes (hive-usage.sh)" >&2; stale=1
+  fi
   hive_budget_ok || { echo 0; return; }
   local f r; f=$(hive_five_h_used); r=$(hive_five_h_reset)
   if [ "$f" -ge "$FIVE_H_STOP_USED" ] && { [ "$r" -le 0 ] || [ "$r" -gt "$(date +%s)" ]; }; then echo 0; return; fi
   hive_pace_now
-  if [ "$p_state" = AHEAD ]; then echo 0; else echo "$p_max"; fi
+  if [ "$stale" = 1 ]; then echo "$p_floor"
+  elif [ "$p_state" = AHEAD ] || [ "$p_state" = UNKNOWN ]; then echo "$p_floor"
+  else echo "$p_max"; fi
 }
 # 0 inside an account's quiet hours (QUIET_START..QUIET_END in its TZ), when the hive pings that person only about p1. Work is
 # unaffected. Optional $1: another account's handle (its conf's TZ and hours; NIGHT_* in a pre-pace conf); default this account.
@@ -784,7 +792,7 @@ hive_pidlock() {
   return 1
 }
 hive_pidunlock() { [ "$(tr -d '\r ' 2>/dev/null < "$1")" = "$$" ] && rm -f "$1"; return 0; }
-# hive_beacon <handle>: sets b_pace (AHEAD/ON_PACE/BEHIND/BURN from pace=, empty if absent) b_age (s, 999999 if none) b_p5 b_r5 b_used b_reset (7d) b_at (ISO stamp) from the handle's newest
+# hive_beacon <handle>: sets b_pace (AHEAD/ON_PACE/BEHIND/BURN/UNKNOWN from pace=, empty if absent) b_age (s, 999999 if none) b_p5 b_r5 b_used b_reset (7d) b_at (ISO stamp) from the handle's newest
 # USAGE line, or from this account's own usage-snapshot.json. Percent values are floored and empty when unknown ("?", or a
 # 1970 reset). The age is from at= (when the snapshot was taken) when present. Run hive_usage_backfill first so a machine
 # that was off does not decide on an empty or stale inbox.
@@ -867,7 +875,7 @@ EOT
   r5=""; [ -n "$b_r5" ] && r5=$(hive_iso_to_epoch "$b_r5")
   if [ -n "$b_p5" ] && [ -n "$r5" ] && [ "$r5" -gt "$now" ] && [ "$b_p5" -ge "${l_5h:-90}" ]; then
     echo "held: 5h stop ($b_p5% of ${l_5h:-90}%)"; return 0; fi
-  if [ "$b_pace" = AHEAD ]; then
+  if [ "$b_pace" = AHEAD ] && [ "$rd" = "?" ]; then   # AHEAD still runs the floor of one worker while ready work exists (#184): with a known ready count, zero workers is a stall (or "no ready tickets"), not a hold
     if [ -n "$b_p5" ] && [ -n "$r5" ] && [ "$r5" -gt "$now" ]; then
       el=$(( 18000 - (r5 - now) )); [ "$el" -lt 0 ] && el=0; tgt=$(( (el * 100 + 9000) / 18000 ))
       [ "$b_p5" -gt $(( tgt + ${PACE_MARGIN:-10} )) ] && { echo "held: AHEAD (5h $b_p5%, target $tgt%)"; return 0; }

@@ -22,7 +22,9 @@ export interface Usage {
   at: number | null;
   mode: "AT" | "MT" | null;
   /** hive-pace.sh state */
-  pace: "AHEAD" | "ON_PACE" | "BEHIND" | "BURN" | null;
+  pace: "AHEAD" | "ON_PACE" | "BEHIND" | "BURN" | "UNKNOWN" | null;
+  /** UNKNOWN only: the beacon's why= token (missing, unreadable, no-data, stale-3h, stale-20m) */
+  paceWhy: string | null;
   /** last closed 5h window: final 5h % and idle minutes with ready work */
   lastWindow: { used: number; idleMinutes: number } | null;
   /** the ticket-maker mode the machine runs (its beacon's tmaker=; an old "on" reads as full) */

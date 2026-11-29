@@ -30,10 +30,11 @@ age 1800; touch "$X/usage-fail"; run
 grep -q 'hive-usage.sh failed' "$X/out" && ok "failure logs one line" || bad "no log line on failure"
 rm -f "$X/usage-fail"
 # stale gate: a library call under the same env
+printf '%s 3\nexample/project 3\n' "$(date +%s)" > "$X/state/ready-stack.txt"   # ready work in the stack: the floor of one applies (issue #184)
 target() { ( export PATH="$X/bin:$PATH"; . "$A/hive-env.sh" >/dev/null 2>&1; hive_worker_target 2>"$X/target.err" ); }
-age 3600; t=$(target); [ "${t:-0}" -gt 0 ] && ok "fresh snapshot (1h) allows workers (target $t)" || bad "fresh snapshot gave target ${t:-?}"
+age 3600; t=$(target); [ "${t:-0}" -gt 0 ] && ok "snapshot over the 30 min pace limit (1h): pace unknown, floor of one (target $t)" || bad "fresh snapshot gave target ${t:-?}"
 age $((7 * 3600)); t=$(target)
-[ "$t" = 0 ] && grep -q 'usage snapshot is over 6h old' "$X/target.err" && ok "7h-old snapshot refuses workers with a reason" || bad "stale snapshot: target ${t:-?}, reason: $(cat "$X/target.err")"
+[ "$t" = 1 ] && grep -q 'usage snapshot is over 6h old' "$X/target.err" && ok "7h-old snapshot: one worker at most, with a reason" || bad "stale snapshot: target ${t:-?}, reason: $(cat "$X/target.err")"
 t=$( export USAGE_STALE_HOURS=12; . "$A/hive-env.sh" >/dev/null 2>&1; hive_worker_target 2>/dev/null ); [ "${t:-0}" -gt 0 ] && ok "USAGE_STALE_HOURS overrides the threshold" || bad "override ignored (target ${t:-?})"
 rm -f "$X/state/usage-snapshot.json"; t=$(target); [ "${t:-0}" -gt 0 ] && ok "missing snapshot is not stale" || bad "missing snapshot refused workers"
 [ $fail = 0 ] && echo PASS || { echo FAIL; exit 1; }

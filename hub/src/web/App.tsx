@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DECISION_RULES } from "../shared/types";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
+import { paceChip } from "../shared/pace";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -226,6 +227,7 @@ function Bar({ label, pct, reset }: { label: string; pct: number | null; reset: 
 function AccountCard({ a, now, project, projectName, controls }: { a: AccountState; now: number; project: string; projectName: string; controls: Control[] }) {
   const u = a.usage;
   const stale = u?.at ? now - u.at >= BEACON_STALE_SEC : false;
+  const pc = paceChip(u, a.lastSeen, now);
   return (
     <article className={a.online && a.active !== false ? "card" : "card off"}>
       <div className="card-head">
@@ -239,7 +241,7 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
         {a.active === false && <span className="chip warn">Switched out</span>}
       </div>
       <div className="chips">
-        {u?.pace && <span className={paceClass[u.pace]}>{paceLabel[u.pace]}</span>}
+        {pc && <span className={pc.cls}>{pc.label}</span>}
         {u?.ticketMaker && u.ticketMaker !== "full" && <span className="chip">ticket-maker {u.ticketMaker === "off" ? "off" : "suggestions only"}</span>}
         {u?.agents != null && (
           <span className="chip">
@@ -324,8 +326,6 @@ function Controls({ a, project, projectName, controls }: { a: AccountState; proj
   );
 }
 
-const paceClass = { AHEAD: "chip warn", ON_PACE: "chip good", BEHIND: "chip honey", BURN: "chip honey" } as const;
-const paceLabel = { AHEAD: "ahead of pace", ON_PACE: "on pace", BEHIND: "behind pace", BURN: "burning (spend before reset)" } as const;
 
 const stateClass: Record<Ticket["state"], string> = {
   queued: "chip",
