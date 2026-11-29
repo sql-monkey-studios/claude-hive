@@ -217,7 +217,7 @@ tickn() { HIVE_NOW=$1 bash "$D" tick; }
 waitlast() { local i=0; while [ $i -lt 100 ] && [ "$(last result)" = "$1" ]; do sleep 0.1; i=$((i+1)); done; }
 failed_last "https://github.com/tkneeland/claude-hive/issues/900"; echo OPEN > "$GL.state"
 tickn "$NT"; sleep 1; check "11 ticket still open: no re-run" "$(last result)" fail; has "11 asked gh for the ticket state" "issue view https://github.com/tkneeland/claude-hive/issues/900" "$GL"
-check "11 open ticket: nothing logged" "$(grep -c retry "$S/drill.log" 2>/dev/null)" 0
+check "11 open ticket: nothing logged" "$(cat "$S/drill.log" 2>/dev/null | grep -c retry)" 0
 echo CLOSED > "$GL.state"; : > "$GL"; tickn "$((NT + 600))"; sleep 1
 check "11 asked at most every 30 min (10 min later: cached, no gh call)" "$(grep -c 'issue view' "$GL")" 0; check "11 cached open: still no re-run" "$(last result)" fail
 tickn "$((NT + 1900))"; waitlast fail
