@@ -40,6 +40,7 @@ a=" $* "
 case $1:$2 in
   label:list) cat "$HIVE_TEST_GH.labels" 2>/dev/null;;
   issue:list) case $a in *" number -q "*) [ -f "$HIVE_TEST_GH.busy" ] && echo 7;; *) [ -f "$HIVE_TEST_GH.listfail" ] && exit 1; cat "$HIVE_TEST_GH.open" 2>/dev/null || echo '[]';; esac;;
+  issue:view) cat "$HIVE_TEST_GH.state" 2>/dev/null || echo OPEN;;
   issue:create) [ -f "$HIVE_TEST_GH.createfail" ] && exit 1; echo "https://github.com/tkneeland/claude-hive/issues/900";;
 esac
 exit 0
@@ -209,6 +210,27 @@ case $out in *"an extra drill"*"drill extra: pass"*) pass=$((pass+1));; *) fail=
 reset; : > "$T/calls.log"
 ( HIVE_DRILL_LIB=1; . "$D"; DRILLS="lock watchdog"; drill_lock_check() { return 1; }; cmd_run >/dev/null 2>&1 )
 check "9 first failure wins drill-last" "$(last drill)" lock; check "9 result fail" "$(last result)" fail
+
+# 11 drill=fail clears itself: a failed drill whose ticket is closed re-runs at the next quiet moment, outside the rotation
+failed_last() { reset; printf 'drill=lock\nresult=fail\nat=1\nticket=%s\n' "$1" > "$S/drill-last"; : > "$GL"; }
+tickn() { HIVE_NOW=$1 bash "$D" tick; }
+waitlast() { local i=0; while [ $i -lt 100 ] && [ "$(last result)" = "$1" ]; do sleep 0.1; i=$((i+1)); done; }
+failed_last "https://github.com/tkneeland/claude-hive/issues/900"; echo OPEN > "$GL.state"
+tickn "$NT"; sleep 1; check "11 ticket still open: no re-run" "$(last result)" fail; has "11 asked gh for the ticket state" "issue view https://github.com/tkneeland/claude-hive/issues/900" "$GL"
+check "11 open ticket: nothing logged" "$(grep -c retry "$S/drill.log" 2>/dev/null)" 0
+echo CLOSED > "$GL.state"; : > "$GL"; tickn "$((NT + 600))"; sleep 1
+check "11 asked at most every 30 min (10 min later: cached, no gh call)" "$(grep -c 'issue view' "$GL")" 0; check "11 cached open: still no re-run" "$(last result)" fail
+tickn "$((NT + 1900))"; waitlast fail
+check "11 ticket closed (30 min on): same drill re-runs out of turn and passes" "$(last result)" pass; check "11 same drill" "$(last drill)" lock
+has "11 retry logged" "retry lock" "$S/drill.log"; check "11 a retry does not claim the week" "$([ -f "$S/.drill-week" ] && echo 1 || echo 0)" 0
+check "11 pass clears it for the beacon" "$(grep -c '^result=fail' "$S/drill-last")" 0
+# closed ticket but the machine is busy / throttled / in active hours: waits, then runs once the gate opens
+failed_last "https://github.com/tkneeland/claude-hive/issues/900"; echo CLOSED > "$GL.state"; touch "$S/throttled"
+tickn "$NT"; sleep 1; check "11 closed but throttled: waits" "$(last result)" fail; rm -f "$S/throttled"
+tickn "$((NT + 60))"; sleep 1; check "11 closed, cached, inside the 30 min: gates now open but cache says closed -> runs" "$(last result)" pass
+failed_last "https://github.com/tkneeland/claude-hive/issues/900"; echo CLOSED > "$GL.state"
+tickn "$((NT - 12 * 3600))"; sleep 1; check "11 closed but owner is active: waits" "$(last result)" fail
+failed_last "none (private mode)"; tickn "$NT"; sleep 1; check "11 no ticket url to track: no re-run" "$(last result)" fail
 
 # 10 the beacon: drill=fail rides USAGE and a change makes it due; a pass clears it
 export HIVE_THR_STUB=1 DRILL=0

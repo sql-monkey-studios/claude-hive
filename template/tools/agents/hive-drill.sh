@@ -5,7 +5,8 @@
 #   hive-drill.sh due [drill]             "due <drill>" (exit 0) when the schedule says run now, else "not due: <why>" (exit 1). Read-only.
 #   hive-drill.sh run [--dry-run] [drill] run one drill, or every drill with none named. --dry-run prints each drill's skip check and its
 #                                         inject / check / cleanup plan and touches nothing (no inject, no log, no ticket).
-#   hive-drill.sh tick                    the beacon's entry (hive-beacon.sh, every tick): when due, claims the week and starts the drill
+#   hive-drill.sh tick                    (first: a failed drill whose ticket is now closed re-runs at the next quiet, idle moment: retry_check)
+#                                         the beacon's entry (hive-beacon.sh, every tick): when due, claims the week and starts the drill
 #                                         DETACHED, so the beacon never waits on it. Cheap gates first; always exits 0.
 # Schedule (all must hold; `due` says which one did not):
 #   weekly      one run per machine per week; the week is the Monday-based week of the date in HIVE_TZ (ET), the same on every machine
@@ -320,8 +321,35 @@ cmd_run() {
   else write_last "$ld" "$lr" "$ls" "$lt" "$lk"; fi
   return $rc
 }
+# retry_check: prints "retry <drill>" and returns 0 when the last drill FAILED, its auto-filed ticket is now closed (the fix landed) and the
+# machine is quiet, idle and not throttled: the same drill re-runs at once, outside the rotation, so a pass clears drill=fail instead of
+# leaving the health light red until this machine's next turn. The ticket state is asked of gh at most every DRILL_RECHECK_MINS (30) and
+# cached in .drill-ticket-check ("<epoch> <state>"): a closed ticket keeps counting from the cache while the gates wait.
+retry_check() {
+  local r="" d="" tk="" k t st="" at=0 cf=$HIVE_STATE/.drill-ticket-check
+  [ "${DRILL:-1}" = 0 ] && return 1
+  [ -r "$DRILL_LAST" ] || return 1
+  while IFS='=' read -r k t; do case $k in result) r=$t;; drill) d=$t;; ticket) tk=${t%% *};; esac; done < "$DRILL_LAST"
+  [ "$r" = fail ] && known "$d" && case $tk in http*) ;; *) false;; esac || return 1
+  t=$(now)
+  [ -r "$cf" ] && read -r at st < "$cf"
+  isint "$at" || at=0
+  if [ $(( t - at )) -ge $(( ${DRILL_RECHECK_MINS:-30} * 60 )) ] || [ "${st%% *}" = "" ]; then
+    command -v gh >/dev/null 2>&1 || return 1
+    st=$(gh issue view "$tk" --json state -q .state 2>/dev/null) || return 1
+    echo "$t $st" > "$cf"
+  fi
+  [ "$st" = CLOSED ] || return 1
+  [ -f "$HIVE_STATE/throttled" ] && return 1
+  quiet_now "$t" || return 1
+  [ -n "$(hive_live_agents)" ] && return 1
+  echo "retry $d"
+}
 cmd_tick() {
   local out d
+  if out=$(retry_check); then d=${out#retry }; rm -f "$HIVE_STATE/.drill-ticket-check"; dlog "retry $d: its ticket is closed"
+    ( exec </dev/null >/dev/null 2>&1; bash "$HIVE_DIR/hive-drill.sh" run "$d" ) &
+    disown $! 2>/dev/null; return 0; fi
   out=$(schedule_check) || return 0
   d=${out#due }
   # claim the week before starting (a crash must not retry every 5 minutes); the run itself holds drill.pid
