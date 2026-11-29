@@ -29,6 +29,15 @@ check "idle: clean main" "$(idle "$T/co/proj")" yes
 stk checkout example/proj >/dev/null
 check "clean main: fast-forwarded" "$(git -C "$T/co/proj" rev-parse HEAD)" "$(git -C "$T/origin.git" rev-parse main)"
 
+# --- untracked files only (a stray .claude/ or a .bak, as in the live pickfight and claude-hive clones): still idle, still updated
+echo b2 > "$T/seed/g"; g -C "$T/seed" add g; g -C "$T/seed" commit -q -m two-b; g -C "$T/seed" push -q origin main
+mkdir -p "$T/co/proj/.claude"; echo x > "$T/co/proj/.claude/settings.local.json.bak"
+check "idle: untracked only" "$(idle "$T/co/proj")" yes
+stk checkout example/proj >/dev/null
+check "untracked only: fast-forwarded" "$(git -C "$T/co/proj" rev-parse HEAD)" "$(git -C "$T/origin.git" rev-parse main)"
+check "untracked only: file kept" "$(cat "$T/co/proj/.claude/settings.local.json.bak")" x
+rm -rf "$T/co/proj/.claude"
+
 # --- the incident: a feature branch with uncommitted work
 echo c > "$T/seed/f"; g -C "$T/seed" commit -q -am three; g -C "$T/seed" push -q origin main
 git -C "$T/co/proj" checkout -q -b chore/atlas-setup

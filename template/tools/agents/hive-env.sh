@@ -1032,12 +1032,13 @@ hive_ticket_in_progress() {
   case " $2 " in *" $1 "*) return 0;; esac
   git -C "$ROOT" branch -a --list "*issue-$1-*" "*/$1-*" | grep -q .
 }
-# hive_checkout_idle <dir> [branch]: 0 only when <dir> is on <branch> (default MAIN_BRANCH) with a clean tree. A daemon that
+# hive_checkout_idle <dir> [branch]: 0 only when <dir> is on <branch> (default MAIN_BRANCH) with no tracked changes (untracked files
+# are ignored: a fast-forward never touches them, and git refuses one that would overwrite them). A daemon that
 # does not own a checkout (a human or a session may be working in it) must pass it before any pull/merge there, and must
 # NEVER checkout/switch/reset it (#175: hive-stack.sh checkout moved a working session from its branch to main).
 hive_checkout_idle() {
   [ "$(git -C "$1" branch --show-current 2>/dev/null)" = "${2:-$MAIN_BRANCH}" ] || return 1
-  [ -z "$(git -C "$1" status --porcelain 2>/dev/null)" ]
+  [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null)" ]
 }
 # hive_tm_paused: the headless TM session is deliberately held (hive-at-headless.sh's at-headless.pause)
 hive_tm_paused() { [ -f "${HIVE_PAUSE_FILE:-$HOME/.claude/hive/at-headless.pause}" ]; }
