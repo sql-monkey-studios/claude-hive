@@ -1,4 +1,5 @@
 // HTTP routes: GitHub login, the JSON API with a live event stream per project, and the built web app.
+import type { Health } from "../shared/health.js";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
@@ -35,6 +36,8 @@ export interface StoreView {
   onChange(id: string, fn: () => void): () => void;
   allowedHandles(): Set<string>;
   studioState(): StudioState;
+  /** the health light for a project id or "studio"; null for an unknown tab */
+  healthFor(scope: string): Health | null;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
   /** an account's ticket limits; 403 unless the login is a studio member */
@@ -219,6 +222,11 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 502);
     }
+  });
+  // the health light (issue #180): a project id or "studio"
+  app.get("/api/health/:scope", (c) => {
+    const h = store.healthFor(c.req.param("scope"));
+    return h ? c.json(h) : c.json({ error: "no such tab" }, 404);
   });
   app.get("/api/studio/events", (c) => live(c, STUDIO, () => store.studioState()));
 

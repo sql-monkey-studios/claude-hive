@@ -166,6 +166,13 @@ const whatsnew = new WhatsNew({
   voice: voiceSummarizer(voice),
   summarize: process.env.ANTHROPIC_API_KEY ? anthropicSummarizer(process.env.ANTHROPIC_API_KEY, process.env.WHATSNEW_MODEL || undefined) : null,
 });
+store.stallsFor = (id) => tmStore.stalls(id);
+store.onHealthRed((h, since) => {
+  const mins = Math.floor((Date.now() / 1000 - since) / 60);
+  const who = store.healthMembers().map((m) => `@${m}`).join(" ");
+  voice.post({ author: "hive", text: `${who ? `${who}: ` : ""}the hive has been red for ${mins} minutes and the triagemaster hasn't cleared it: ${h.line}`, tab: "studio", status: "done", replyTo: null, host: null, redacted: false });
+});
+setInterval(() => store.checkHealthPing(), 60_000).unref();
 const app = createApp({ config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew });
 
 const web = "dist/web";

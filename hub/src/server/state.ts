@@ -181,6 +181,7 @@ export function pullRequests(issues: GhIssue[]): PullRequest[] {
       author: i.user?.login ?? null,
       state: (has(i, "review-blocked") ? "review blocked" : has(i, "review-passed") ? "review passed" : "awaiting review") as PullRequest["state"],
       draft: !!(i as { draft?: boolean }).draft,
+      updatedAt: i.updated_at ? isoToEpoch(i.updated_at) : null,
       issues: linkedIssues(`${i.title}\n${i.body ?? ""}`),
     }))
     .sort((a, b) => PR_ORDER.indexOf(a.state) - PR_ORDER.indexOf(b.state) || a.number - b.number);
