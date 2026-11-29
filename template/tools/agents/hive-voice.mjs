@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // hive-voice.mjs: the voice runner (docs/hub/voice-protocol.md, "The runner"). Connects out to the hub's /voice/ws,
-// says hello, and answers each `ask` with a one-shot `claude -p` run in a scratch dir, streaming deltas back.
+// says hello, and answers each `ask` with a one-shot `claude -p` run (a project tab's in that project's checkout, read only; else a scratch dir), streaming deltas back.
 //   node --experimental-websocket tools/agents/hive-voice.mjs     (Node 20.10-21; plain `node` from Node 22)
 // Config: HUB_URL from env, else $HIVE_STATE/hub.conf (KEY=value), else hive.conf. Sign-in: HUB_VOICE_TOKEN (env or
 // hub.conf) if set, else the member's own `gh auth token` (the hub checks it with GitHub and drops it). After hello it
@@ -21,6 +21,13 @@ const VERSION = "1";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ALLOWED_TOOLS = ["Bash(gh issue create:*)", "Bash(gh issue comment:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)", "Bash(gh pr list:*)", "Bash(gh pr view:*)"];
 const STREAM_KEEP = 60;
+// A project tab's ask runs in that project's checkout with these read-only tools added (issue #168). No Bash beyond the gh
+// reads above: `git log/diff --output=<file>`, `--ext-diff` and textconv drivers can write or run programs, so read-only git
+// cannot be fenced by a prefix rule. Nothing that edits, writes or moves the checkout is ever allowed, and the deny list
+// says so explicitly on top of claude -p refusing every tool not allowed.
+const CODE_TOOLS = ["Read", "Grep", "Glob"];
+const DENIED_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash(git:*)", "Bash(rm:*)", "Bash(mv:*)", "Bash(cp:*)", "Bash(sed:*)", "Bash(tee:*)"];
+const MAX_QUEUE = 5; // asks waiting behind a tab's running one (the hub sends one at a time per tab)
 
 if (typeof WebSocket === "undefined") {
   console.error(`hive-voice: no global WebSocket in Node ${process.versions.node}. On Node 20.10-21 run it as ` +
@@ -98,7 +105,7 @@ function log(msg) {
 }
 
 // ---- the voice prompt and the ask prompt ---------------------------------------------------------------------
-function voicePrompt(ctx) {
+function voicePrompt(ctx, code) {
   const hive = ctx?.hiveName || "the hive";
   const studio = ctx?.studioName || "the studio";
   return [
@@ -164,10 +171,46 @@ function voicePrompt(ctx) {
       "picks it up first. For a one-off action rather than a change (grant access, rerun something, restart a machine), " +
       "relay it to the triagemaster instead. Asked for a hive change on another tab, say it belongs on the hive's tab, " +
       "or file it in the hive's repo all the same if they insist.",
+    ...(code ? codePrompt(code) : []),
     "Never write code, merge, push or change files yourself.",
     "Never repeat SSNs, EINs, bank or card numbers, even when the context or the question holds one.",
     "Humans do filings, payments and signatures: you can remind, summarise and file a ticket, never do them.",
   ].join("\n");
+}
+
+// the extra prompt for a project ask: `code` is {dir, tm} when it runs in the project's checkout, {dir: null, tm} when the
+// checkout is missing here (issue #168)
+function codePrompt(code) {
+  const out = [];
+  if (code.dir) {
+    out.push("This question is about a project, and your working directory is that project's checkout on this machine (read " +
+      "only: Read, Grep and Glob; you cannot run git or change anything). When the question is about the code, the docs or how " +
+      "something works, answer from the files: read them first, do not guess from memory or the context. Cite files as " +
+      "path:line where that helps. Keep the answer concise. The checkout is whatever branch is out on this machine, so say " +
+      "so if it may be behind main.");
+  } else {
+    out.push("The project's checkout is not on this machine, so you cannot read its code. Answer from the context only, say " +
+      "so plainly when the question needs the code, and do not guess.");
+  }
+  if (!code.tm) out.push("The project's triagemaster is not the one answering (it is offline or cannot answer now), so this " +
+    "reply comes from another member's machine. Say so in one short line at the start of your reply.");
+  return out;
+}
+
+// the checkout of a project (owner/name) on this machine: the folder hive-join.sh recorded in its state folder
+// (<hive dir>/<owner__repo>/<handle>/checkout), a git work tree only. null when there is none; the ask then runs in the scratch dir.
+function askCheckout(repo) {
+  if (!REPO_RE.test(repo ?? "")) return null;
+  const slug = repo.replace("/", "__");
+  const ok = (d) => { try { return !!d && statSync(d).isDirectory() && existsSync(join(d, ".git")) ? realpathSync(d) : null; } catch { return null; } };
+  const roots = new Set([dirname(dirname(state)), join(homedir(), ".claude", "hive")]);
+  for (const root of roots) {
+    let dir = "";
+    try { dir = readFileSync(join(root, slug, handle, "checkout"), "utf8").trim(); } catch { continue; }
+    const d = ok(dir);
+    if (d) return d;
+  }
+  return null;
 }
 
 function trimContext(ctx) {
@@ -203,9 +246,23 @@ const jobs = new Map(); // ask id -> {id, child, dir, finished, timer, resolve}
 const queues = new Map(); // tab -> asks waiting behind that tab's running one
 const busyTabs = new Set();
 
+// the claude argument list for an ask. Studio asks, and project asks with no checkout, get exactly the old list.
+function askArgs(ask, code) {
+  const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model,
+    "--append-system-prompt", voicePrompt(ask.context, code), "--allowedTools", ...(code?.dir ? [...CODE_TOOLS, ...ALLOWED_TOOLS] : ALLOWED_TOOLS)];
+  // the checkout's own .claude settings and hooks never run from here: user settings only
+  if (code?.dir) args.push("--setting-sources", "user", "--disallowedTools", ...DENIED_TOOLS);
+  return args;
+}
+
 function runAsk(ask, send) {
   return new Promise((resolve) => {
     const dir = mkdtempSync(join(tmpdir(), "hive-voice-"));
+    // a project tab (not studio) with a checkout here runs in it with read-only tools (issue #168); else the scratch dir
+    const repo = ask.tab && ask.tab !== "studio" ? ask.context?.project?.repo : null;
+    const checkout = repo ? askCheckout(repo) : null;
+    const code = repo ? { dir: checkout, tm: ask.tm !== false } : null;
+    if (code) log(`ask ${ask.id}: project ${repo}, ${checkout ? "reading its checkout" : "no checkout here, scratch dir"}`);
     const job = { id: ask.id, child: null, dir, finished: false, timer: null, resolve };
     jobs.set(ask.id, job);
     let full = "", result = null, resultError = false, stderr = "", buf = "", timedOut = false;
@@ -220,10 +277,9 @@ function runAsk(ask, send) {
     };
     const env = { ...process.env };
     delete env.HUB_VOICE_TOKEN;
-    const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model,
-      "--append-system-prompt", voicePrompt(ask.context), "--allowedTools", ...ALLOWED_TOOLS];
+    const args = askArgs(ask, code);
     let child;
-    try { child = spawn(claudeBin, args, { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
+    try { child = spawn(claudeBin, args, { cwd: checkout || dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (e) { log(`ask ${ask.id}: spawn failed: ${e.message}`); finish({ type: "error", id: ask.id, error: `could not start claude: ${e.message}` }); return; }
     job.child = child;
     job.timer = setTimeout(() => {
@@ -624,6 +680,7 @@ function connect() {
     } else if (msg.type === "ask" && msg.id) {
       const tab = typeof msg.tab === "string" && msg.tab ? msg.tab : "studio";
       const q = queues.get(tab) ?? [];
+      if (q.length >= MAX_QUEUE) { send({ type: "error", id: msg.id, error: "too many questions waiting on this tab" }); return; }
       if (busyTabs.has(tab) || q.length) log(`ask ${msg.id} queued behind another on tab ${tab}`);
       q.push(msg);
       queues.set(tab, q);
