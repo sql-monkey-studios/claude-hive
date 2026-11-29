@@ -1,8 +1,8 @@
 #!/bin/bash
 # Usage: hive-stack.sh list | next | triage | review | claim <owner/repo> <n> | checkout <owner/repo>
 # The studio's project priority stack (hive.md rule 28): the studio repo's hive/projects.conf, edited from the hub, top line
-# first. Workers take tickets by priority first (p1, p2, p3, unlabelled), then project rank, then oldest (grill R3 Q3,
-# #131): a p1 anywhere beats a p2 in the hive, and among equal priorities a higher-ranked repo comes first.
+# first. Workers take tickets by priority first (critical, high, medium or unlabelled, low), then project rank, then oldest (grill R3 Q3,
+# #131): a high anywhere beats a medium in the hive, and among equal priorities a higher-ranked repo comes first.
 #   list               the stack, one repo per line (this game's REPO appended when the stack doesn't list it)
 #   next               the best ready ticket this account may take in ANOTHER stacked repo: "<repo> <n> <title>", exit 0.
 #                      Every repo in the stack is weighed, this game included: best priority wins, then the higher-ranked
@@ -57,10 +57,10 @@ has_hive() {
   [ "$v" = 1 ]
 }
 
-# "<p>\t<n>\t<title>" (p: 1-4 for p1, p2, p3, unlabelled) for each ready ticket this account may take in a repo, best first
+# "<p>\t<n>\t<title>" (p: 1-4 for critical, high, medium, low; unlabelled counts as medium; the old p1, p2, p3 map to high, medium, low until #132 retires them) for each ready ticket this account may take in a repo, best first
 ready_in() {
   local repo=$1 me; me=$(lc "$HIVE_ACCOUNT")
-  local q='[.[] | {n: .number, t: .title, a: [.assignees[].login | ascii_downcase], p: ([.labels[].name] | if index("p1") then 1 elif index("p2") then 2 elif index("p3") then 3 else 4 end)}]'
+  local q='[.[] | {n: .number, t: .title, a: [.assignees[].login | ascii_downcase], p: ([.labels[].name] | if index("critical") then 1 elif (index("high") or index("p1")) then 2 elif (index("low") or index("p3")) and ((index("medium") or index("p2")) | not) then 4 else 3 end)}]'
   local all; all=$(gh issue list -R "$repo" -s open -l ready-for-agent -L 100 --json number,title,assignees,labels -q "$q" 2>/dev/null) || return 1
   if has_hive "$repo"; then
     printf '%s' "$all" | jq -r --arg me "$me" '[.[] | select(.a | index($me))] | sort_by(.p, .n) | .[] | "\(.p)\t\(.n)\t\(.t)"'
@@ -116,7 +116,7 @@ EOT
   next)
     hive_studio_sync
     # priority first, then stack rank (the walk order), then oldest (ready_in's order): a strictly better priority
-    # further down the stack beats the current best; a tie keeps the higher-ranked repo. p1 is the best there is.
+    # further down the stack beats the current best; a tie keeps the higher-ranked repo. critical is the best there is.
     best_p=9 best=""
     while read -r repo; do
       first=$(ready_in "$repo" | head -n 1)

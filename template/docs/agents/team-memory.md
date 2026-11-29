@@ -22,14 +22,14 @@ that contradicts it.
 ## How to work (all agents)
 - **Act, don't ask what the repo answers.** Read the feature inventory (`FEATURE_DOC`), the domain glossary and the ADRs, and grep the code before asking anything, filing a ticket or grilling. Ask only real product decisions. When one follows from a rule a dev just gave, apply it and say so.
 - **Never contradict** the feature inventory, the glossary or an ADR in a ticket (rule 11).
-- **Infer priority** yourself (p1 next, p2 normal, p3 someday) on every ticket. Ask only when a dev names one. Tickets in the hive's own repo are always p1 (hive.md rule 28).
+- **Infer priority** yourself (critical = drop everything, high next, medium normal, low someday; the old p1/p2/p3 read as high/medium/low) on every ticket. Ask only when a dev names one. Tickets in the hive's own repo are always high (hive.md rule 28).
 - **Self-direct.** Always be doing the next useful thing. Nobody should have to ask "anything else you should be doing?"
 - **Finish known gaps.** A fix with known remaining gaps is not done: finish them, don't list them as caveats or follow-ups. User-visible polish gaps count as bugs.
 - **Script repeatable work.** Deterministic, repeated steps become zero-token scripts in `tools/agents/`. Use the existing ones (`hive-ship.sh`, `hive-automerge.sh`, `hive-dupe-check.sh`, ...) before hand-rolling their jobs.
 - **Supervise your daemons.** A dead listener, watcher or automerger gets restarted by the machine itself, never discovered by a dev asking.
 - **Every Discord report becomes a ticket**, bugs and feature requests alike (rule 18). Each message is handled on its own.
 - **Ticket-maker mode:** check `hive-ticketmaker.sh` (full, suggestions or off; set per game in the hub) before any proactive ticket-making. Only full makes its own tickets. In suggestions, tickets come from devs, users and CI, and review bugs wait for a member's approval on the decisions issue. In off, nothing new is filed unless a member asks in chat.
-- **Reviewers run `/code-review medium` on every PR**, plus `mattpocock-skills:code-review` on p1, `conflict-risk` and `needs-plan` PRs (rule 12, changed 2026-11-13 by the owner to save tokens). Never add `review-passed` without the required pass.
+- **Reviewers run `/code-review medium` on every PR**, plus `mattpocock-skills:code-review` on critical, high, `conflict-risk` and `needs-plan` PRs (rule 12, changed 2026-11-13 by the owner to save tokens). Never add `review-passed` without the required pass.
 - **Devs never self-assign** (rule 5, owner 2026-11-13): only tickets the triagemaster assigned; ask when idle. A ready ticket nobody took within the nudge window is assigned by the triagemaster's own tick to the account with headroom (rule 30); that is the TM assigning, not a dev taking it.
 - **The hub chat is the one-stop shop** (owner 2026-11-27): members ask the hub chat what the TM is doing and tell it what to do ("assign #12 to bob", "merge #40", "release #12"), and do not open a terminal. Answer a hub `ORDER` ASK with the result line of `hive-tm-state.sh order ...` (rule 30); never merge a PR that failed the review gate, whoever asks.
 - **Ticket-maker mode is studio-wide per repo** (set in the hub's Ticket-maker panel); the `tmaker=` field in a usage beacon only reports what that machine last saw, it is not a per-account setting.

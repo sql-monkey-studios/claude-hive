@@ -2,7 +2,7 @@
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = the one rule in shared/tmliveness.ts (issue #185) over the roster's order of accounts
 // that are in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
-import { DECISION_RULES, STUDIO_SETTINGS_DEFAULTS, type DecidedItem, type DecisionRule, type StudioSettings } from "../shared/types.js";
+import { DECISION_RULES, PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type DecidedItem, type DecisionRule, type StudioSettings } from "../shared/types.js";
 import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
@@ -136,7 +136,8 @@ export function claims(recent: ChannelMessage[], now: number): Map<number, strin
 }
 
 const STATE_ORDER: TicketState[] = ["review blocked", "working", "in review", "review passed", "queued"];
-const prio = (t: Ticket) => (t.priority ? Number(t.priority[1]) : 9);
+// unlabelled counts as medium (grill R4)
+const prio = (t: Ticket) => PRIORITIES.indexOf(t.priority ?? "medium");
 
 export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticket[] {
   const prs = issues.filter((i) => i.pull_request);
@@ -151,7 +152,7 @@ export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticke
     let state: TicketState = "queued";
     if (pr) state = has(pr, "review-blocked") ? "review blocked" : has(pr, "review-passed") ? "review passed" : "in review";
     else if (claimedBy) state = "working";
-    const p = (["p1", "p2", "p3"] as const).find((l) => has(i, l)) ?? null;
+    const p = priorityOf(i.labels.map((l) => l.name));
     out.push({
       number: i.number,
       title: i.title,
@@ -279,7 +280,7 @@ export function epicTickets(subs: GhIssue[], inFlight: Set<number>, links: Map<n
       const all = depsOf(s, links.get(s.number));
       const deps = all.filter((n) => nums.has(n));
       const closed = s.state === "closed";
-      const prio = s.labels.map((l) => l.name).find((n) => /^p[123]$/.test(n)) as EpicTicket["priority"] | undefined;
+      const prio = priorityOf(s.labels.map((l) => l.name));
       return {
         number: s.number,
         title: s.title,

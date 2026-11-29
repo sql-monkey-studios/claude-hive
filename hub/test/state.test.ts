@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STUDIO_SETTINGS_DEFAULTS, type ChannelMessage, type StudioSettings } from "../src/shared/types.js";
+import { STUDIO_SETTINGS_DEFAULTS, priorityOf, type ChannelMessage, type StudioSettings } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
 import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, decidedDecisions, parseQuestion, inferRule, parseHiveConf } from "../src/server/state.js";
 
@@ -107,10 +107,10 @@ describe("claims", () => {
 });
 
 describe("tickets", () => {
-  it("states and order: blocked, working, in review, passed, queued; p1 first", () => {
+  it("states and order: blocked, working, in review, passed, queued; most urgent first", () => {
     const issues = [
-      issue(1, ["ready-for-agent", "p3"]),
-      issue(2, ["ready-for-agent", "p1"]),
+      issue(1, ["ready-for-agent", "low"]),
+      issue(2, ["ready-for-agent", "high"]),
       issue(3, ["ready-for-agent"]),
       issue(4, ["p2"]),
       issue(5, ["ready-for-agent"]),
@@ -261,5 +261,26 @@ describe("owner decisions", () => {
       { label: "Port", text: "Chose 24600.", rule: "owner-call" },
       { label: "plain settled line", text: "plain settled line", rule: "owner-call" },
     ]);
+  });
+});
+
+describe("priority labels (#132)", () => {
+  it("maps the old p1/p2/p3 onto high/medium/low and reads the new ones as given", () => {
+    expect(priorityOf(["p1"])).toBe("high");
+    expect(priorityOf(["p2"])).toBe("medium");
+    expect(priorityOf(["p3"])).toBe("low");
+    expect(priorityOf(["critical"])).toBe("critical");
+    expect(priorityOf(["ready-for-agent"])).toBeNull();
+  });
+  it("takes the most urgent when both generations are present", () => {
+    expect(priorityOf(["p3", "high"])).toBe("high");
+    expect(priorityOf(["low", "critical", "p1"])).toBe("critical");
+  });
+  it("orders tickets critical, high/p1, unlabelled as medium/p2, low/p3", () => {
+    const t = tickets(
+      [issue(1, ["ready-for-agent", "p3"]), issue(2, ["ready-for-agent"]), issue(3, ["ready-for-agent", "p1"]), issue(4, ["ready-for-agent", "critical"]), issue(5, ["ready-for-agent", "medium"])],
+      new Map(),
+    );
+    expect(t.map((x) => [x.number, x.priority])).toEqual([[4, "critical"], [3, "high"], [2, null], [5, "medium"], [1, "low"]]);
   });
 });

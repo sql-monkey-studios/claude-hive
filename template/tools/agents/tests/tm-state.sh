@@ -9,7 +9,7 @@
 T=$(mktemp -d "${TMPDIR:-/tmp}/hive-tmstate-test.XXXXXX") || exit 1
 hive_test_guard
 hive_fixture "$T" || exit 1
-# never in quiet hours: the fixture's 20-9 ET window would make auto-assign skip non-p1 tickets at night
+# never in quiet hours: the fixture's 20-9 ET window would make auto-assign skip non-urgent tickets at night
 perl -pi -e 's/^QUIET_START=.*/QUIET_START=0/; s/^QUIET_END=.*/QUIET_END=0/' "$T"/repo/tools/agents/accounts/*.conf
 grep -q "^QUIET_START=0$" "$T"/repo/tools/agents/accounts/bob.conf || { echo "FAIL fixture quiet-hours override did not apply"; exit 1; }
 mkdir -p "$T/state" "$T/bin"
@@ -64,7 +64,7 @@ beacon() { printf '%s|%s|USAGE|10%% %s%% %s r5=%s agents=%s at=%s\n' "$1" "$2" "
 { beacon "$now" bob 20 1; beacon "$((now-10800))" carol 20 1; beacon "$now" dave 1 0
   printf '%s|bob|ASK|@alice [q111] can bob merge #7 now?\n%s|carol|ASK|@alice [q222] old question\n%s|alice|ANSWER|[q222] yes\n' "$((now-600))" "$((now-900))" "$((now-800))"; } > "$T/state/msg-inbox.log"
 cat > "$T/issues.json" <<'J'
-[{"number":1,"title":"Ready one","labels":[{"name":"ready-for-agent"},{"name":"p2"}],"assignees":[],"createdAt":"2026-01-01T00:00:00Z"},
+[{"number":1,"title":"Ready one","labels":[{"name":"ready-for-agent"},{"name":"medium"}],"assignees":[],"createdAt":"2026-01-01T00:00:00Z"},
  {"number":2,"title":"Alice has it","labels":[{"name":"ready-for-agent"}],"assignees":[{"login":"alice"}],"createdAt":"2026-01-01T00:00:00Z"},
  {"number":3,"title":"Risky three","labels":[{"name":"ready-for-agent"},{"name":"conflict-risk"}],"assignees":[],"createdAt":"2026-01-01T00:00:00Z"},
  {"number":4,"title":"Not ready","labels":[{"name":"needs-triage"}],"assignees":[],"createdAt":"2026-01-01T00:00:00Z"},

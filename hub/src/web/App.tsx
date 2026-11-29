@@ -433,7 +433,7 @@ function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
         <span className="title">{t.title}</span>
       </div>
       <div className="chips">
-        {t.priority && <span className={t.priority === "p1" ? "chip bad" : "chip"}>{t.priority}</span>}
+        {t.priority && <span className={t.priority === "critical" || t.priority === "high" ? "chip bad" : "chip"}>{t.priority}</span>}
         {showState && <span className={stateClass[t.state]}>{t.state === "review passed" ? "ready to merge" : t.state}</span>}
         {t.conflictRisk && <span className="chip warn">conflict-risk</span>}
         {(t.claimedBy ?? t.assignee) && <span className="muted small">{t.claimedBy ?? t.assignee}</span>}
@@ -1023,7 +1023,7 @@ function Studio({ login }: { login: string }) {
       </section>
       <section className="panel">
         <h2>Project priority</h2>
-        <p className="muted small">Workers take tickets from the top project first, then by p1, p2, p3. Drag or use the arrows.</p>
+        <p className="muted small">Workers take tickets from the top project first, then by critical, high, medium, low. Drag or use the arrows.</p>
         <ol className="list stack">
           {state.stack.map((p, i) => (
             <li
