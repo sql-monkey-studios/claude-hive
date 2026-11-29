@@ -149,3 +149,23 @@ Grill answers:
    autonomous, no human hook step), derelict's 8 tracker states, human-only `ready-for-human` and `closed`, plans in the
    repo with drafts, readiness and red-team per rule 14 and item 4 above. Only commands, folders and purpose differ per
    repo. claude-hive #172 is the reference. (#138, #173)
+
+## Round 7, 2026-11-29 (bulletproof, pleasant, fun)
+
+Owner's bar: "extremely reliable, sturdy, unwavering, pleasant, even fun to use", and "we've been having issues time
+and time again; it's gotta be bulletproof."
+
+1. **Machines protect themselves.** Each machine watches CPU load, heat and memory pressure. When it's struggling it
+   runs fewer workers and stops claiming new tickets until it recovers, and a crash-looping daemon is backed off
+   instead of respawned forever. The owner hears about it only if it lasts. (After the 11-28 freeze, #176.)
+2. **One health light, otherwise silence.** A single green/amber/red light at the top of the hub, with one line saying
+   why when it isn't green. The owner is pinged only for red that the TM could not clear. Silence means healthy.
+3. **Weekly recovery drill.** Once a week, at a quiet time, on one machine, the hive deliberately breaks one small
+   thing (kills a daemon or a worker, drops the hub link) and checks that it heals on its own. A failed drill files
+   a p1 automatically.
+4. **Agent personalities, without clutter.** Each account or worker gets a name and a light voice in hub chat and the
+   Hive log, so it feels like a crew. No new panels, badges or buttons: it lives in the words. The owner likes novel
+   ideas, but never at the cost of a harder-to-use hub.
+5. **Never fix the same thing twice.** (TM proposal from "bulletproof".) Every hive incident gets a regression test
+   that reproduces it, added to the test suite or the drill set, in the same PR as the fix. When a failure of the same
+   kind recurs, the TM files a p1 root-cause ticket, not another patch, and lists the incident in the ticket.
