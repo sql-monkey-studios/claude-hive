@@ -33,8 +33,8 @@ snap 100 84 0; check "B7 no stop set: 100% stops" "$(ok)" stop
 # --- worker target: 0 at the weekly stop, at the 5h stop (window open), or AHEAD; else the max workers
 snap 50 84 0;  check "W1 behind: the max" "$(ev hive_worker_target)" "3"
 snap 50 84 50 9000; check "W2 on pace: the max" "$(ev hive_worker_target)" "3"
-snap 60 84 0;  check "W3 weekly ahead of pace: 0" "$(ev hive_worker_target)" "0"
-snap 50 84 80 9000; check "W4 5h ahead of pace: 0" "$(ev hive_worker_target)" "0"
+snap 60 84 0;  check "W3 weekly ahead of pace: the floor of one, not 0 (#184)" "$(ev hive_worker_target)" "1"
+snap 50 84 80 9000; check "W4 5h ahead of pace: the floor of one, not 0 (#184)" "$(ev hive_worker_target)" "1"
 snap 10 84 95 3600; check "W5 5h stop, window open: 0" "$(ev hive_worker_target)" "0"
 snap 10 84 95; check "W6 5h stop, reset unknown: 0" "$(ev hive_worker_target)" "0"
 snap 100 84 0; check "W7 weekly 100%: 0" "$(ev hive_worker_target)" "0"
