@@ -436,3 +436,11 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .ctl-seg button:disabled { cursor: default; }
 .ctl-seg button:not(.on):not(:disabled):hover { color: var(--text); }
 .ctl-err { color: var(--bad); }
+
+.dec-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.dec-options .chip { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 999px; padding: 4px 12px; font: inherit; cursor: pointer; }
+.dec-options .chip.rec { border-color: var(--honey); }
+.dec-rec, .dec-next, .dec-rule { margin: 0 0 6px; }
+.dec-rule { margin: 8px 0 0; }
+.dec-decided { margin-top: 12px; }
+.dec-decided summary { cursor: pointer; }

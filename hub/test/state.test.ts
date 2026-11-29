@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STUDIO_SETTINGS_DEFAULTS, type ChannelMessage, type StudioSettings } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
-import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, parseHiveConf } from "../src/server/state.js";
+import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, decidedDecisions, parseQuestion, parseHiveConf } from "../src/server/state.js";
 
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
@@ -208,9 +208,25 @@ describe("owner decisions", () => {
       "- [ ] **old** not open",
     ].join("\n");
     expect(openDecisions(body)).toEqual([
-      { key: "#182/#183 Hold Q", label: "#182/#183 Hold Q", text: "pick one. Recommended: #182." },
-      { key: "#154 H1", label: "#154 H1", text: "Server default port 24600?" },
-      { key: "Stash upgrades with no bold lead at all,", label: "Stash upgrades with no bold lead at all,", text: "Stash upgrades with no bold lead at all, and a long tail of words" },
+      { key: "#182/#183 Hold Q", label: "#182/#183 Hold Q", text: "pick one.", options: [], recommended: "#182", next: null, rule: "owner-call" },
+      { key: "#154 H1", label: "#154 H1", text: "Server default port 24600?", options: [], recommended: null, next: null, rule: "owner-call" },
+      { key: "Stash upgrades with no bold lead at all,", label: "Stash upgrades with no bold lead at all,", text: "Stash upgrades with no bold lead at all, and a long tail of words", options: [], recommended: null, next: null, rule: "owner-call" },
+    ]);
+  });
+
+  it("parses the structured question tags and the rule", () => {
+    const q = parseQuestion("Port", "Which port? Options: 24600; 8080 Recommended: 24600. Next: update hive.conf Rule: Secret");
+    expect(q).toEqual({ text: "Which port?", options: ["24600", "8080"], recommended: "24600", next: "update hive.conf", rule: "secret" });
+    expect(parseQuestion("x", "q Rule: contradiction").rule).toBe("contradiction");
+    expect(parseQuestion("Review bug PR #4", "file as a ticket?").rule).toBe("review-bug");
+    expect(parseQuestion("Need API token", "q").rule).toBe("secret");
+  });
+
+  it("lists checked items under Decided", () => {
+    const body = ["## Open", "- [ ] **a** open", "## Decided", "- [x] **Port** Chose 24600. Rule: owner-call", "- [ ] **no** unchecked", "- [x] plain settled line"].join("\n");
+    expect(decidedDecisions(body)).toEqual([
+      { label: "Port", text: "Chose 24600.", rule: "owner-call" },
+      { label: "plain settled line", text: "plain settled line", rule: "owner-call" },
     ]);
   });
 });

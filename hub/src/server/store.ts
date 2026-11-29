@@ -10,7 +10,7 @@ import { DECISION_WINDOW_S, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS
 import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
-import { deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
+import { decidedDecisions, deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 /** GitHub's contents API may serve a file's old text for up to a minute after a commit: the hub's own write wins this long */
@@ -324,6 +324,7 @@ export class HubStore {
     return {
       issue: d.decisions.issue,
       url: d.decisions.url,
+      decided: decidedDecisions(d.decisions.body),
       items: openDecisions(d.decisions.body).map((o) => {
         const a = answers.get(o.key);
         return { ...o, answered: a ? this.answeredView(a) : null };

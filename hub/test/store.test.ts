@@ -257,7 +257,7 @@ describe("HubStore", () => {
 
 describe("owner decisions", () => {
   const conf = 'REPO="o/a"\nDECISIONS_ISSUE=1   # decisions\nOWNER="tk"\n';
-  const body = "## Open\n- [ ] **#154 H1** Server default port 24600?\n- [ ] **Hold Q** pick one\n## Decided\n";
+  const body = "## Open\n- [ ] **#154 H1** Server default port 24600?\n- [ ] **Hold Q** pick one\n## Decided\n- [x] **Old Q** settled. Rule: contradiction\n";
   function make(issueBody: { v: string }, writes: string[], clock = { t: 1_000_000 }, db = new HubDb(":memory:"), extra: Account[] = []) {
     const gh = {
       ...fakeGitHub,
@@ -280,6 +280,7 @@ describe("owner decisions", () => {
     await store.refreshGitHub("a", true);
     const dec = store.state("a")!.decisions!;
     expect(dec).toMatchObject({ issue: 1, url: "u1" });
+    expect(dec.decided).toEqual([{ label: "Old Q", text: "settled.", rule: "contradiction" }]);
     expect(dec.items.map((i) => [i.label, i.answered])).toEqual([["#154 H1", null], ["Hold Q", null]]);
 
     await expect(store.answerDecision("tk", "a", "gone", "yes")).rejects.toMatchObject({ status: 404 });

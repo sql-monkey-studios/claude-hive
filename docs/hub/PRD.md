@@ -107,6 +107,7 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
   - PRs: review-passed, review-blocked, awaiting merge
   - fires and the outbox stream
   - pending digest decisions, answered inline
+    (cards: option chips, recommendation, "then" line, a "Why you are asked" rule footer; settled items collapse into "Decided (n)"; format in template/docs/agents/hive.md, "Ask or decide")
   - incoming Discord reports
   - recent merges and history
   - a **Roadmap** panel (game-specific business: Steam page, release date, marketing beats)
