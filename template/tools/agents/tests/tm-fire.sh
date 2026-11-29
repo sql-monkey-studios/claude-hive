@@ -53,6 +53,6 @@ check "not the triagemaster: no FIRE" "$(sent)" 4
 ACCT=alice
 # the beacon tick runs it (the FAIL set differs from the recorded one, so a FIRE goes out); the beacon itself then stops at no snapshot
 HIVE_ACCOUNT=alice bash "$AG/hive-beacon.sh" >/dev/null 2>&1
-check "beacon tick runs tm-fire" "$(sent)" 5
+check "beacon tick runs tm-fire" "$(grep -c "^send FIRE" "$T/msg.log")" 5
 echo "tm-fire: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

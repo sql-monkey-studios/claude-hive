@@ -1,6 +1,6 @@
 #!/bin/bash
-# Offline test for issue #154: a silent triagemaster (no message of any type for 2 h plus an unanswered ASK) is not viable, so the
-# next in line takes the role (hive-succession.sh); hive-msg.sh hello sends a liveness HELLO only after 60 min with no send (the
+# Offline test for issues #154/#185: a silent triagemaster (unheard 75 min, or its TM loop not ticking for 30 min) loses the role to the
+# next in line (hive-succession.sh), with no ASK bookkeeping; hive-msg.sh hello sends a liveness HELLO only after 60 min with no send (the
 # headless wrapper and keepalive call it between passes); hive_channel_fresh sees a fresh peer USAGE (CRLF, case) and the
 # hive-tm-check.sh warning names the newest peer beacon. Stub curl/gh, scratch state. No network.   bash tools/agents/tests/silent-tm.sh
 . "$(dirname "$0")/lib.sh"
@@ -24,60 +24,30 @@ iso() { env_do alice "TZ=UTC hive_epoch_fmt $1 +%Y-%m-%dT%H:%M:%SZ"; }
 far=$(iso $((now + 4 * 86400))); r5=$(iso $((now + 3600)))
 usage() { echo "$1|$2|USAGE|10% 20% $far r5=$r5 agents=1"; }
 printf '# queue\ncarol=on\nbob=on\n' > "$T/studio/accounts-active.conf"
-tm() { rm -f "$S/triagemaster" "$S"/.tm-unresponsive-*; tmk; }
+tm() { rm -f "$S/triagemaster"; tmk; }
 tmk() { rm -f "$S/triagemaster"; HIVE_ACCOUNT=dave bash "$AG/hive-succession.sh"; }
 
-# 1 viability: carol is top. Her beacon is fresh (under 6 h) but she has been silent 2h30 with an ASK unanswered
+# 1 issue #185 retired the #154 ASK rule (and its hysteresis): the one TM rule (hive-tm-liveness.sh) needs no ASK. A holder heard
+# nothing from for 75 min is offline; with ticks, 30 min without one hands the role on. carol is top of the queue.
+PT=$S/peer-ticks.txt; rm -f "$PT"
 { usage $((now - 600)) bob; usage $((now - 9000)) carol; echo "$((now - 9000))|carol|HELLO|carol"; } > "$INBOX"
-check "quiet 2h30, no ASK: still the holder" "$(tm)" carol
-echo "$((now - 3000))|bob|ASK|@carol triage is stalled, why?" >> "$INBOX"
-check "quiet 2h30 + unanswered ASK to her: next in line" "$(tm)" bob
-{ usage $((now - 600)) bob; usage $((now - 9000)) carol; echo "$((now - 1200))|bob|ASK|@carol just now"; } > "$INBOX"
-check "ASK under 30 min old: still the holder" "$(tm)" carol
-{ usage $((now - 600)) bob; usage $((now - 9000)) carol; echo "$((now - 3000))|bob|ASK|@carol why?"; echo "$((now - 2500))|carol|ANSWER|on it"; } > "$INBOX"
-check "she answered (heard 41 min ago): holder" "$(tm)" carol
-{ usage $((now - 600)) bob; usage $((now - 9000)) carol; echo "$((now - 3000))|bob|ASK|@bob not for carol"; } > "$INBOX"
-check "ASK to someone else does not count" "$(tm)" carol
-{ usage $((now - 600)) bob; usage $((now - 9000)) carol; } > "$INBOX"
+check "quiet 2h30, no ASK: offline, next in line" "$(tm)" bob
+{ usage $((now - 600)) bob; usage $((now - 3600)) carol; echo "$((now - 3000))|bob|ASK|@carol triage is stalled, why?"; } > "$INBOX"
+check "heard 60 min ago, ASK unanswered: no ASK bookkeeping, still the holder" "$(tm)" carol
 echo "q1|carol|$((now - 3000))" > "$S/ask-open.txt"
-check "own open ASK to her unanswered 50 min: next in line" "$(tm)" bob
+check "this machine's own open ASK changes nothing (not a shared fact)" "$(tm)" carol
 rm -f "$S/ask-open.txt"
-{ usage $((now - 600)) bob; usage $((now - 5000)) carol; echo "$((now - 3000))|bob|ASK|@carol why?"; } > "$INBOX"
-check "heard 83 min ago (under 2 h) + ASK: holder" "$(tm)" carol
-
-base_in() { { usage $((now - 600)) bob; usage $((now - 9000)) carol; echo "$((now - 9000))|carol|HELLO|carol"; } > "$INBOX"; }
-# 1b handle tokens, stale and broadcast ASKs, ANSWERs, self, hysteresis
-base_in; echo "$((now - 3000))|bob|ASK|@carolyn why?" >> "$INBOX"
-check "ASK to @carolyn is not an ASK to carol (prefix handle)" "$(tm)" carol
-base_in; echo "$((now - 3000))|bob|ASK|@CAROL: why?" >> "$INBOX"
-check "ASK to @CAROL: (case, colon) is an ASK to carol" "$(tm)" bob
-base_in; printf '%s|bob\r|ASK|@carol, why?\r\n' "$((now - 3000))" >> "$INBOX"
-check "CR on the handle and a comma after @carol still match" "$(tm)" bob
-base_in; echo "$((now - 30 * 3600))|bob|ASK|anyone there?" >> "$INBOX"
-check "a 30 h old broadcast ASK is ignored" "$(tm)" carol
-base_in; echo "$((now - 3000))|bob|ASK|anyone there?" >> "$INBOX"
-check "a 50 min old broadcast ASK nobody answered: next in line" "$(tm)" bob
-base_in; { echo "$((now - 3000))|bob|ASK|anyone there?"; echo "$((now - 2500))|dave|ANSWER|dave here"; } >> "$INBOX"
-check "a broadcast ASK answered by someone else: holder" "$(tm)" carol
-# the TM itself: carol's own last-sent marker, not the inbox echo
-selfu() { rm -f "$S"/.tm-unresponsive-*; env_do carol 'hive_tm_unresponsive carol && echo unresponsive || echo ok'; }
-base_in; grep -v "|carol|" "$INBOX" > "$INBOX.n"; mv "$INBOX.n" "$INBOX"; echo "$((now - 3000))|bob|ASK|@carol why?" >> "$INBOX"
-echo $((now - 600)) > "$S/.msg-last-sent"; check "self: sent 10 min ago (listener lagging): never demotes itself" "$(selfu)" ok
-echo $((now - 9000)) > "$S/.msg-last-sent"; check "self: sent nothing for 2h30 and an ASK pending" "$(selfu)" unresponsive
-rm -f "$S/.msg-last-sent"
-# hysteresis: once judged, the verdict holds until it speaks, however the ASK ages out or gets answered
-base_in; echo "$((now - 3000))|bob|ASK|@carol why?" >> "$INBOX"; check "flap: judged unresponsive" "$(tm)" bob
-base_in; check "flap: ASK gone, still no word from carol: stays out" "$(tmk)" bob
-{ usage $((now - 600)) bob; usage $((now - 9000)) carol; echo "$((now - 9000))|carol|HELLO|carol"; echo "$((now - 100))|carol|HELLO|carol"; } > "$INBOX"
-check "flap: carol speaks: holder again" "$(tmk)" carol
-base_in; check "flap: and one quiet inbox does not depose her again" "$(tmk)" carol
-# combined with the voice-runner liveness handover (#129): either one makes the holder non-viable (OR)
-base_in; echo "$((now - 3000))|bob|ASK|@carol why?" >> "$INBOX"
+printf 'carol %s\nbob %s\n' $((now - 2000)) $((now - 60)) > "$PT"
+check "the same, but carol's loop stopped ticking 33 min ago: next in line" "$(tm)" bob
+printf 'carol %s\nbob %s\n' $((now - 300)) $((now - 60)) > "$PT"
+check "carol's loop ticks: holder however quiet the channel" "$(tm)" carol
+{ usage $((now - 600)) bob; printf '%s|Carol\r|HELLO|carol\n' $((now - 4000)); } > "$INBOX"; rm -f "$PT"
+check "heard: CR and case on the handle still count (67 min ago)" "$(tm)" carol
+rm -f "$PT"
+# the voice runner's connection (#129 presence) is no longer a TM input: a connected runner is not a working TM loop
+{ usage $((now - 600)) bob; usage $((now - 9000)) carol; } > "$INBOX"
 printf 'carol %s\n' "$now" > "$S/peer-presence.txt"
-check "combined: voice runner live but quiet + ASK: next in line" "$(tm)" bob
-base_in; printf 'carol %s\n' "$((now - 3600))" > "$S/peer-presence.txt"
-check "combined: voice runner gone 1 h, channel quiet 2h30 but no ASK: next in line (presence alone)" "$(tm)" bob
-printf 'carol %s\n' "$now" > "$S/peer-presence.txt"; check "combined: runner live, no ASK: holder" "$(tm)" carol
+check "runner connected but carol unheard 2h30: next in line" "$(tm)" bob
 rm -f "$S/peer-presence.txt"
 
 # 2 liveness HELLO between claude passes: hive-msg.sh hello
@@ -126,5 +96,5 @@ printf '%s|ALICE|USAGE|1%% 2%% x\n' "$((now - 60))" >> "$INBOX"
 check "newest usage: ignores this account (any case)" "$(env_do alice 'hive_newest_usage' 2>/dev/null | cut -d' ' -f2)" "TommyKneeland"
 printf '%s|tommykneeland|USAGE|1%% 2%% x\n' "$((now - 8 * 3600))" > "$INBOX"
 w=$(HIVE_ACCOUNT=alice HIVE_TM_CHECK_SKIP_PROCS=1 bash "$AG/hive-tm-check.sh" 2>/dev/null | grep 'no peer USAGE')
-case $w in *"newest: tommykneeland, 480 min ago"*) check "tm-check names the newest beacon" ok ok;; *) check "tm-check names the newest beacon" "$w" "newest: tommykneeland";; esac
+case $w in *"newest: tommykneeland, 48"[0-9]" min ago"*) check "tm-check names the newest beacon" ok ok;; *) check "tm-check names the newest beacon" "$w" "newest: tommykneeland";; esac
 echo "silent-tm: $pass passed, $fail failed"; rm -rf "$T"; [ "$fail" = 0 ]

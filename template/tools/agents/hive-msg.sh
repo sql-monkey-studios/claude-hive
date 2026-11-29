@@ -1,7 +1,7 @@
 #!/bin/bash
 # Private account-to-account doorbell over an ntfy topic. The channel only nudges; verify everything on GitHub.
 #   hive-msg.sh init                  create $HIVE_STATE/msg.conf with a random secret topic (never commit it)
-#   hive-msg.sh send <TYPE> <text>    TYPE: CLAIM RELEASE USAGE ASK ANSWER INFO FIRE HELLO TM
+#   hive-msg.sh send <TYPE> <text>    TYPE: CLAIM RELEASE USAGE ASK ANSWER INFO FIRE HELLO TM TICK
 #                                   USAGE is the only usage beacon (hive-beacon.sh); TM "<handle> until <reset ISO>" (hive-succession.sh --post)
 #   hive-msg.sh claim|release <n>     send CLAIM / RELEASE <n>
 #   hive-msg.sh listen                long-lived: appends to msg-inbox.log, writes CLAIM/ASK/FIRE lines to msg-wake.txt, and
@@ -23,7 +23,7 @@
 # Send budget (issue #111; ntfy.sh's free tier allows about 250 messages a day per IP): send counts this account's sends per
 # UTC day in .msg-count. Once 70% of HIVE_MSG_DAILY_MAX (default 100) is used, USAGE, HELLO and INFO are dropped (exit 4,
 # logged to beacon.log once per 30 min per type with a suppressed count), except a HELLO (the liveness signal), which still goes out every
-# HIVE_HELLO_GATE_SECS (60 min) up to HIVE_MSG_HELLO_STOP_PCT (default 100) of the budget (issue #155), so a capped `send HELLO` can return 0; CLAIM, RELEASE, ASK, ANSWER, FIRE and TM always go out. On HTTP 429 sends stop until now +
+# HIVE_HELLO_GATE_SECS (60 min) up to HIVE_MSG_HELLO_STOP_PCT (default 100) of the budget (issue #155), so a capped `send HELLO` can return 0; CLAIM, RELEASE, ASK, ANSWER, FIRE, TM and TICK (the TM liveness fallback, at most every 20 min and only without the hub, issue #185) always go out. On HTTP 429 sends stop until now +
 # retry-after (.msg-backoff-until, exit 3, logged once); other failures are logged with their HTTP code (exit 1).
 # Conf $HIVE_STATE/msg.conf: HIVE_MSG_TOPIC=..., optional HIVE_MSG_SERVER (default https://ntfy.sh), optional HIVE_MSG_TOKEN
 # (an ntfy access token, sent as Authorization: Bearer through the curl config on stdin, for a paid tier or a self-hosted
@@ -105,7 +105,7 @@ log_throttled() {
 }
 send() {  # send <TYPE> <text...>   exit 0 sent, 1 failed or refused, 2 bad type, 3 quota backoff (429), 4 over the budget
   local type=$1 t day n code hdr ra u max=${HIVE_MSG_DAILY_MAX:-100}; shift
-  case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|INFO|FIRE|HELLO|TM) ;; *) echo "hive-msg: bad type '$type'" >&2; return 2;; esac
+  case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|INFO|FIRE|HELLO|TM|TICK) ;; *) echo "hive-msg: bad type '$type'" >&2; return 2;; esac
   [ "$type" = CLAIM ] && { hive_guard claim || return 1; }
   load_conf || { echo "hive-msg: no topic configured (run hive-msg.sh init); not sent" >&2; return 0; }
   case "$*" in *"$HIVE_MSG_TOPIC"*) echo "hive-msg: refusing to send text containing the topic" >&2; return 1;; esac
@@ -138,6 +138,8 @@ send() {  # send <TYPE> <text...>   exit 0 sent, 1 failed or refused, 2 bad type
     *) log "$type failed: HTTP ${code:-000}"; return 1;;
   esac
   echo "$day $((n + 1))" > "$HIVE_STATE/.msg-count"; echo "$t" > "$HIVE_STATE/.msg-last-sent"; touch "$HIVE_STATE/.msg-sent-ok"
+  [ "$type" = TICK ] && echo "$t" > "$HIVE_STATE/.msg-last-tick"   # hive_tm_tick_of: our own channel tick, as peers see it
+  return 0
 }
 # epoch of this account's last successful send (.msg-last-sent; .msg-sent-ok's mtime from older versions); 0 when none
 last_sent() {

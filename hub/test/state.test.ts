@@ -63,26 +63,32 @@ describe("triagemaster", () => {
     // 5h at its own 95% stop with the window open
     expect(tm([msg("tk", "USAGE", `95% 10% ${inDays(2)} r5=${inDays(0.1)}`), hello("sam")])).toBe("sam");
   });
-  it("counts a machine offline after offline_hours", () => {
+  it("counts a machine offline after 75 min heard nothing, whatever offline_hours says (issue #185)", () => {
     const old = msg("tk", "HELLO", "up", 3 * 3600);
-    expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW)).toBe("tk");
-    expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW, undefined, undefined, { ...STUDIO_SETTINGS_DEFAULTS, offlineHours: 2 })).toBe("sam");
+    expect(triagemaster(accounts, [old, msg("sam", "HELLO", "up")], NOW)).toBe("sam");
+    expect(triagemaster(accounts, [msg("tk", "HELLO", "up", 3500), msg("sam", "HELLO", "up")], NOW)).toBe("tk");
   });
-  it("a holder whose voice runner has been gone 30 min loses the role; it returns when the runner does (issue #129)", () => {
-    const ms = [msg("tk", "HELLO", "up"), msg("sam", "HELLO", "up")]; // both beacons are fresh (60 s)
-    const live = (tk: number | null, sam: number | null = NOW) => (h: string) => (h === "tk" ? tk : h === "sam" ? sam : null);
-    const tm = (l?: (h: string) => number | null, extra: ChannelMessage[] = []) =>
-      triagemaster(accounts, [...ms, ...extra], NOW, undefined, undefined, undefined, l);
-    expect(tm(live(NOW - 120))).toBe("tk");
-    expect(tm(live(NOW - 1700))).toBe("tk"); // 28 min: still the holder
-    expect(tm(live(NOW - 1900))).toBe("sam"); // 31 min: the role passes down
-    expect(tm(live(NOW))).toBe("tk"); // reconnected: back at the top
-    expect(tm(live(null))).toBe("tk"); // no reading (hub restart, no runner): the beacon rule alone
-    expect(tm(undefined)).toBe("tk");
+  it("the role follows the TM loop's ticks: 30 min without one hands it down, the first tick back returns it (issues #129, #185)", () => {
+    const ms = [msg("tk", "HELLO", "up"), msg("sam", "HELLO", "up")]; // both heard 60 s ago
+    const ticks = (tk: number | null, sam: number | null = NOW) => (h: string) => (h === "tk" ? tk : h === "sam" ? sam : null);
+    const tm = (t?: (h: string) => number | null, extra: ChannelMessage[] = []) =>
+      triagemaster(accounts, [...ms, ...extra], NOW, undefined, undefined, undefined, t);
+    expect(tm(ticks(NOW - 120))).toBe("tk");
+    expect(tm(ticks(NOW - 1700))).toBe("tk"); // 28 min: still the holder
+    expect(tm(ticks(NOW - 1900))).toBe("sam"); // 31 min: the role passes down
+    expect(tm(ticks(NOW))).toBe("tk"); // ticking again: back at the top
+    expect(tm(ticks(null))).toBe("sam"); // a fresh HELLO is not a working TM loop
+    expect(tm(undefined)).toBe("tk"); // nobody ticks (an older hive): the first account heard
+    // a channel TICK (the fallback while a machine cannot reach the hub) counts the same
+    expect(tm(ticks(null), [msg("tk", "TICK", "ok", 300)])).toBe("tk");
     // a stand-in claim from a silent account does not hold either
-    expect(tm(live(NOW - 1900), [msg("tk", "TM", `tk until failover ${NOW + 600}`)])).toBe("sam");
-    // everybody silent: nobody viable, the top of the queue
-    expect(tm(live(NOW - 1900, NOW - 1900))).toBe("tk");
+    expect(tm(ticks(NOW - 1900), [msg("tk", "TM", `tk until failover ${NOW - 1900 + 21600}`, 1900)])).toBe("sam");
+    // nobody ticking: the first account heard
+    expect(tm(ticks(NOW - 1900, NOW - 1900))).toBe("tk");
+  });
+  it("11-28 replay: the hub drops a TM that went dark 3h ago although its last message is inside offline_hours (issue #185)", () => {
+    const ms = [msg("tk", "USAGE", "40% 20%", 3 * 3600), msg("tk", "HELLO", "up", 3 * 3600), msg("sam", "HELLO", "up")];
+    expect(triagemaster(accounts, ms, NOW, undefined, undefined, undefined, (h) => (h === "sam" ? NOW - 60 : null))).toBe("sam");
   });
   it("ignores a holder not in the roster", () => {
     expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");

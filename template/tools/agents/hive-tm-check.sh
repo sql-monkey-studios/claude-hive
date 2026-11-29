@@ -24,6 +24,24 @@ tm=$(hive_triagemaster)
 if hive_is_triagemaster; then say PASS "triagemaster is $HIVE_ACCOUNT"
 else say INFO "triagemaster is $tm, not $HIVE_ACCOUNT (checks below are for whoever holds the role)"; fi
 
+# 1b. TM liveness (issue #185, hive.md "TM liveness"): where the verdict came from, the holder's lease, and whether this account's
+#     own tick reaches the hub (an account whose ticks never arrive can never hold a lease, so it silently loses the role).
+if [ "$SINGLE_ACCOUNT" != 1 ]; then
+  now=$(date +%s); src=""; rsn=""; { read -r src rsn _; } 2>/dev/null < "$HIVE_STATE/.tm-verdict"
+  ht=$(hive_tm_tick_of "$tm"); hta="never"; [ "${ht:-0}" -gt 0 ] && hta="$(( (now - ht) / 60 )) min ago"
+  say INFO "TM verdict from ${src:-unknown} (${rsn:--}); holder $tm last ticked $hta"
+  [ -f "$HIVE_STATE/.tm-tick-why" ] && say INFO "this account is not ticking: $(cat "$HIVE_STATE/.tm-tick-why") (it holds no lease until that clears)"
+  own=$(age "$HIVE_STATE/tm-tick"); mt=$(hive_tm_tick_of "$HIVE_ACCOUNT")
+  if [ "$own" -lt 600 ]; then
+    if [ ! -f "$HIVE_STATE/peer-ticks.txt" ]; then
+      say WARN "this machine has no peer-ticks.txt: its hub runner is too old to relay ticks (update hive-voice.mjs and restart it, hive.sh voice), so the hive sees its TM lease only through channel TICKs"
+    elif [ "${mt:-0}" -le 0 ] || [ $(( now - mt )) -ge 600 ]; then
+      if hive_is_triagemaster; then lvl=FAIL; else lvl=WARN; fi
+      say $lvl "this account ticks locally but its tick is not reaching the hub or the channel (newest seen $( [ "${mt:-0}" -gt 0 ] && echo "$(( (now - mt) / 60 )) min ago" || echo never)): check the hub runner (hive.sh voice) and msg.conf, or the role moves to the next account within $(( TM_LEASE_SECS / 60 )) min"
+    else say PASS "TM tick reaches the hub ($(( (now - mt) / 60 )) min ago)"; fi
+  fi
+fi
+
 # 2. AT mode (rule 1), ticket-maker mode (rule 11), worker target (rule 2).
 mode=$(bash "$HIVE_DIR/hive-at-mode.sh" 2>/dev/null)
 case $mode in AT*) say PASS "mode $mode";;

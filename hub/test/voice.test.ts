@@ -134,6 +134,17 @@ describe("voice: presence (issue #129)", () => {
     expect(await sam.next("presence")).toMatchObject({ at: 1_800_001_930, seen: { tk: 1_800_000_000, sam: 1_800_001_930 } });
   });
 
+  it("takes a runner's tick and relays every tick and the triagemaster verdicts in presence (issue #185)", async () => {
+    const t = 1_800_000_000_000;
+    const got: string[] = [];
+    await start({ now: () => t, onTick: (h: string) => got.push(h), ticks: () => ({ tk: 1_799_999_900 }), verdicts: () => ({ "o/pf": "tk" }) });
+    const tk = await host("tk");
+    expect(await tk.next("presence")).toEqual({ type: "presence", at: 1_800_000_000, seen: { tk: 1_800_000_000 }, ticks: { tk: 1_799_999_900 }, tm: { "o/pf": "tk" } });
+    tk.send({ type: "tick" });
+    await waitFor(() => got.length === 1, "tick");
+    expect(got).toEqual(["tk"]);
+  });
+
   it("a replaced connection of the same member stays live", async () => {
     let t = 1_800_000_000_000;
     await start({ now: () => t });

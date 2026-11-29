@@ -2,7 +2,7 @@
 // Formats: template/tools/agents/hive-msg.sh ("<handle> <TYPE> <text>") and hive-beacon.sh (the USAGE text).
 import { STUDIO_SETTINGS_SPEC, isMaxWorkers, isTicketMakerMode, type AccountLimits, type ChannelMessage, type StudioSettings, type TicketMakerMode, type Usage } from "../shared/types.js";
 
-export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM"]);
+export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM", "TICK"]);
 
 interface NtfyEvent {
   id?: string;
@@ -55,10 +55,10 @@ export function parseUsage(text: string): Usage {
 }
 
 /** TM text: "<handle> until <reset ISO>" or "<handle> until failover <expiry epoch>". Returns the holder and expiry (epoch s). */
-export function parseTm(text: string): { holder: string; until: number | null } | null {
+export function parseTm(text: string): { holder: string; until: number | null; failover: boolean } | null {
   const m = /^(\S+) until (?:failover (\d+)|(\S+))/.exec(text.trim());
   if (!m) return null;
-  return { holder: m[1], until: m[2] ? Number(m[2]) : isoToEpoch(m[3]) };
+  return { holder: m[1], until: m[2] ? Number(m[2]) : isoToEpoch(m[3]), failover: !!m[2] };
 }
 
 /** A shell-sourceable account conf (KEY=value lines, # comments, optional quotes), as hive_conf_of reads it. */

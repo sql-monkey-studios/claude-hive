@@ -203,6 +203,9 @@ case $part in volume?)
 # 9 steady-state volume: 24 h of unchanged usage, the beacon and the heartbeat every 10 min: <= 60 sends. Run as three 8 h slices
 # (volume1..3, each its own file under all.sh and so its own watchdog), each <= 20 sends, so the three together stay <= 60.
 reset; snap 10 20 $r5
+# the beacon's TM liveness tick (#185) re-runs succession each tick: slow here, and it sends nothing unless the hub relay is stale
+# (then one TICK per 20 min at most; tests/tm-liveness.sh covers that limit). Stubbed so the 8 h slice fits its watchdog.
+printf '#!/bin/bash\nexit 0\n' > "$AG/hive-tm-tick.sh"
 # every iteration starts two bash scripts; a Windows process spawn is ~10x slower, so Git Bash samples every 30 min (still <= 20)
 step=10; [ "$HIVE_TEST_WIN" = 1 ] && step=30
 k=${part#volume}; m=$(( (k - 1) * 480 )); end=$(( k * 480 ))

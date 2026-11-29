@@ -23,7 +23,7 @@ const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
 const github = new GitHub(env.githubToken);
 // store and voice reference each other; the explicit types break the inference cycle
-const store: HubStore = new HubStore({ config, db, github, topics, live: (handle) => voice.liveAt(handle) });
+const store: HubStore = new HubStore({ config, db, github, topics });
 let relay: Relay | null = null;
 const tmStore = new TmStore(db.raw);
 const voice: VoiceHub = new VoiceHub({
@@ -41,6 +41,12 @@ const voice: VoiceHub = new VoiceHub({
     if (!p || store.triagemaster(p.id)?.toLowerCase() !== handle.toLowerCase()) return;
     if (tmStore.put(p.id, msg.state)) store.touch(p.id);
   },
+  // the TM liveness tick (issue #185): stored with the hub's clock; the presence frame relays all of them and the verdicts
+  onTick: (handle) => {
+    if (store.allowedHandles().has(handle.toLowerCase())) store.tick(handle);
+  },
+  ticks: () => store.ticks(),
+  verdicts: () => store.verdicts(),
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
   tabs: () => ["studio", ...config.projects.map((p) => p.id)],
   preferred: (tab) => {

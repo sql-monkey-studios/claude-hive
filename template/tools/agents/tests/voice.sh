@@ -63,6 +63,7 @@ server.on("upgrade", (req, sock) => {
     }
     if (m.type === "hello" && n === 2) {
       send({ type: "presence", at: 1800000200, seen: { alice: 1800000000, tester: 1800000200, "bad handle": 5 } });
+      send({ type: "presence", at: Math.floor(Date.now() / 1000) - 100, seen: { tester: 1 }, ticks: { alice: Math.floor(Date.now() / 1000) - 160, "bad handle": 5 }, tm: { "example/game1": "alice", "EXAMPLE/other": "bob", "example/nope": "carol" } });
       send({ type: "control", id: "c1", repo: "example/other", action: "ticketmaker", value: "off" });
       send({ type: "control", id: "c2", repo: "example/other", action: "shell", value: "rm -rf /" });
       send({ type: "control", id: "c3", repo: "example/other", action: "toString", value: "x" });
@@ -124,6 +125,7 @@ printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "
 # the triagemaster's state record (issue #149): this account's own record is sent; one held by someone else is not
 printf '{"v":1,"repo":"example/game1","holder":"tester","tickAt":1800000000,"unassigned":[]}\n' > "$ST/tm-state.json"
 printf '{"v":1,"repo":"example/other","holder":"alice","tickAt":1800000000}\n' > "$T/hive/example__other/tester/tm-state.json"
+date +%s > "$ST/tm-tick"   # a fresh TM liveness tick (issue #185): sent to the hub once
 env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=2 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
 
@@ -181,9 +183,20 @@ for c in c1 c2 c3 c4; do
   check "control $c refused" "$(grep -c "\"type\":\"control-result\",\"id\":\"$c\",\"ok\":false,\"error\":\"not an allowed control\"" "$HL")" 1
 done
 check "control never ran" "$(cat "$T/fake/control.log" 2>/dev/null)" ""
-# 7c presence (issue #129): the hub's who-is-live frame lands in peer-presence.txt for hive_viable, junk handles dropped
+# 7c presence (issue #129): the hub's who-is-live frame lands in peer-presence.txt (the newest frame wins), junk handles dropped
 wait_for 'control-result.*c1' "$HL" 50
-check "presence file" "$(cat "$ST/peer-presence.txt" 2>/dev/null | tr '\n' '|')" "alice 1800000000|tester 1800000200|"
+check "presence file" "$(cat "$ST/peer-presence.txt" 2>/dev/null | tr '\n' '|')" "tester 1|"
+# 7c' TM liveness (issue #185): ticks land in peer-ticks.txt in this machine's clock (the hub's clock was 100 s behind, so a
+# tick 60 s before the hub's now is 60 s before local now), in every project dir; the hub's verdict per repo in hub-tm.txt
+for _ in $(seq 1 50); do [ -s "$T/hive/example__other/tester/hub-tm.txt" ] && break; sleep 0.1; done
+tk=$(awk '$1 == "alice" {print $2}' "$ST/peer-ticks.txt" 2>/dev/null); age=$(( $(date +%s) - ${tk:-0} ))
+check "peer tick shifted to the local clock" "$([ "$age" -ge 55 ] && [ "$age" -le 70 ] && echo ok || echo "age $age")" ok
+check "peer ticks: junk handle dropped" "$(grep -c 'bad' "$ST/peer-ticks.txt")" 0
+check "peer ticks in the other project dir too" "$(awk '$1 == "alice"' "$T/hive/example__other/tester/peer-ticks.txt" | wc -l | tr -d ' ')" 1
+check "hub verdict for this repo" "$(cat "$ST/hub-tm.txt" 2>/dev/null)" alice
+check "hub verdict for the other repo (case-insensitive)" "$(cat "$T/hive/example__other/tester/hub-tm.txt" 2>/dev/null)" bob
+wait_for '"type":"tick"' "$HL" 50
+check "a fresh tm-tick goes to the hub once per connection" "$([ "$(grep -c '"type":"tick"' "$HL")" -ge 1 ] && echo yes)" yes
 check "presence frame not 'ignored'" "$(grep -c 'ignored message type presence' "$ST/voice.log")" 0
 # 7d the TM state record goes to the hub as a tm-state frame, only when this account holds the role (issue #149)
 wait_for '"type":"tm-state"' "$HL" 50
