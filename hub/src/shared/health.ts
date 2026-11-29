@@ -50,7 +50,7 @@ export interface HealthFacts {
   projects: HealthProject[];
   /** a daemon the supervisor is backing off (amber). The beacon does not carry this yet: the hook is typed, nothing fills it. */
   backoff?: { handle: string; daemon: string }[];
-  /** failed weekly recovery drills (red). Hook for #181: nothing fills it until the drill exists. */
+  /** failed weekly recovery drills (red): one per machine whose beacon carries drill=fail (issue #181), filled by the store */
   drills?: { key: string; text: string }[];
 }
 

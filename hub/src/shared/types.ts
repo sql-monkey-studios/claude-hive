@@ -33,6 +33,8 @@ export interface Usage {
   throttled?: boolean;
   /** the beacon's thr_why= (comma-joined reasons such as load=5.1/8cpu), not why= */
   throttleWhy?: string | null;
+  /** drill=fail on the beacon: this machine's last weekly recovery drill failed (issue #181); absent or null otherwise */
+  drill?: "fail" | null;
 }
 
 export interface AccountState {
