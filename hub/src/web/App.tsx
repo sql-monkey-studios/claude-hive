@@ -789,7 +789,7 @@ const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string
 ];
 
 /** studio-wide hive settings: inputs and Save for any studio member */
-function Settings({ settings, editable, busy, disabled, onSave }: {
+export function Settings({ settings, editable, busy, disabled, onSave }: {
   settings: StudioSettings;
   editable: boolean;
   busy: boolean;
