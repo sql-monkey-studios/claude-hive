@@ -123,8 +123,6 @@ export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { au
 /** an account with no line in the limits file */
 /** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */
 export const BEACON_STALE_SEC = 3600 + 900;
-/** a triagemaster whose hub voice runner has been disconnected this long loses the role (TM_SILENT_SECS in hive-env.sh) */
-export const TM_SILENT_SEC = 30 * 60;
 export const NO_LIMITS: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
 
 /** the limits file's line for everyone (an account's own line wins key by key) */
@@ -382,6 +380,8 @@ export type HostToHub =
   | { type: "topics"; topics: Record<string, string> }
   /** the triagemaster's state record (hive-tm-state.sh), sent by the runner of the account holding the role; the hub checks the sender holds it */
   | { type: "tm-state"; repo: string; state: unknown }
+  /** hive-tm-tick.sh found this machine's TM loop healthy (issue #185); the hub stamps it with its own clock */
+  | { type: "tick" }
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
@@ -390,7 +390,12 @@ export type HostToHub =
 export type HubToHost =
   | { type: "role"; active: boolean }
   /** every known runner's last connection, handle -> epoch seconds (now for a connected one); the runner writes it to peer-presence.txt for the scripts' hive_viable */
-  | { type: "presence"; at: number; seen: Record<string, number> }
+  /**
+   * every ~30 s and at hello: the hub's clock, who is connected (seen), every account's newest tick (lowercased handle ->
+   * epoch s, hub clock) and the hub's triagemaster verdict per repo (owner/name -> handle); the runner writes them to
+   * peer-ticks.txt and hub-tm.txt (issue #185)
+   */
+  | { type: "presence"; at: number; seen: Record<string, number>; ticks?: Record<string, number>; tm?: Record<string, string | null> }
   | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext }
   | { type: "control"; id: string; repo: string; action: ControlAction; value: string };
 

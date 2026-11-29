@@ -31,6 +31,9 @@ bash "$HIVE_DIR/hive-stalls.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 # Daily self-test (issue #134): once per ET day at 09:00+, on the triagemaster only: FIRE on any failed check, digest to hub chat.
 bash "$HIVE_DIR/hive-selftest.sh" --daily >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
+# TM liveness tick (issue #185, zero tokens): every account writes tm-tick while its TM loop is healthy (the voice runner sends it to
+# the hub, free), then re-decides the triagemaster (hive-succession.sh --post). Never stops the beacon.
+bash "$HIVE_DIR/hive-tm-tick.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$HIVE_STATE/beacon.log"; }
 snap=$HIVE_STATE/usage-snapshot.json
 [ -s "$snap" ] || { log "no usage snapshot yet (status line not run?)"; exit 1; }

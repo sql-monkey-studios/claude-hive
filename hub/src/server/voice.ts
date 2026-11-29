@@ -68,6 +68,12 @@ export interface VoiceOptions {
   onControlResult?: (handle: string, msg: Extract<HostToHub, { type: "control-result" }>) => void;
   /** a runner's triagemaster state record (the caller checks the sender holds the role) */
   onTmState?: (handle: string, msg: Extract<HostToHub, { type: "tm-state" }>) => void;
+  /** a runner reported a healthy TM loop (issue #185) */
+  onTick?: (handle: string) => void;
+  /** every account's newest tick, for the presence frame (lowercased handle -> epoch s) */
+  ticks?: () => Record<string, number>;
+  /** the hub's triagemaster per repo, for the presence frame */
+  verdicts?: () => Record<string, string | null>;
 }
 
 interface Ask {
@@ -210,13 +216,20 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return t === undefined ? null : Math.floor(t);
   }
 
-  /** tell every connected runner who is live, so each machine's scripts can read it (peer-presence.txt); every ping tick and at hello */
+  /**
+   * tell every connected runner who is connected, every account's newest tick and the hub's triagemaster per repo, so each
+   * machine's scripts can read them (peer-ticks.txt, hub-tm.txt; issue #185); every ping tick and at hello
+   */
   private presence(only?: Host) {
     const at = Math.floor(this.now() / 1000);
     const seen: Record<string, number> = {};
     for (const [handle, t] of this.lastSeen) seen[handle] = Math.floor(t);
     for (const h of this.hosts) if (h.handle) seen[h.handle.toLowerCase()] = at;
-    for (const h of only ? [only] : this.hosts) if (h.handle && h.ws.readyState === WebSocket.OPEN) this.send(h, { type: "presence", at, seen });
+    const targets = [...(only ? [only] : this.hosts)].filter((h) => h.handle && h.ws.readyState === WebSocket.OPEN);
+    if (!targets.length) return;
+    const ticks = this.opts.ticks?.();
+    const tm = this.opts.verdicts?.();
+    for (const h of targets) this.send(h, { type: "presence", at, seen, ...(ticks ? { ticks } : {}), ...(tm ? { tm } : {}) });
   }
 
   /** take websocket upgrades on /voice/ws from the hub's http server, and start the ping and re-rank timers */
@@ -300,6 +313,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (msg.type === "hello") return this.hello(host, msg.handle);
     if (msg.type === "topics") {
       if (host.handle && msg.topics && typeof msg.topics === "object") this.opts.onTopics?.(host.handle, msg.topics);
+      return;
+    }
+    if (msg.type === "tick") {
+      if (host.handle) this.opts.onTick?.(host.handle);
       return;
     }
     if (msg.type === "tm-state") {

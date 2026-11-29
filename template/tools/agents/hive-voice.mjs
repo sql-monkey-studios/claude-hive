@@ -11,7 +11,7 @@
 // (seconds per ask, default 180). Logs to $HIVE_STATE/voice.log (and stderr on a TTY). The token is never logged.
 // No npm dependencies.
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -289,24 +289,86 @@ function abortAll() {
   }
 }
 
-// ---- presence: who the hub sees connected (free liveness for hive_viable, no ntfy) -------------------------------
+// ---- presence: who the hub sees connected, and the TM liveness facts (no ntfy) -----------------------------------
 // The hub sends every runner `presence` (handle -> epoch seconds last connected; now for a connected one) at hello and every
 // ~30 s. Written as "<handle> <epoch>" lines to peer-presence.txt in this runner's state dir and in every other
-// project state dir of this handle (~/.claude/hive/<owner__game>/<handle>), where hive-env.sh's hive_viable reads it; the
-// file's own age says how fresh the hub's word is (a silent hub or runner means the scripts fall back to the beacon rule).
+// project state dir of this handle (~/.claude/hive/<owner__game>/<handle>). It is no longer a triagemaster input (a
+// connected runner is not a working TM loop, issue #185); hive-msg.sh's peer-silent alert still reads it.
+// The same frame carries the TM liveness facts (issue #185): every account's newest tick (hub clock) and the hub's own
+// triagemaster verdict per repo. Ticks go to peer-ticks.txt as "<handle> <epoch>" lines in THIS machine's clock (shifted by
+// the hub's `at` against local now, so a skewed clock judges a 30-min lease the same as the hub), in every project state
+// dir; the verdict for owner/name goes to hub-tm.txt in that project's state dir. hive-succession.sh adopts a fresh
+// hub-tm.txt, else runs the same rule (hive-tm-liveness.sh) on peer-ticks.txt and the channel.
+function projectDirs() {
+  // dir -> owner/name (null: unknown); this runner's own state dir and every <hive>/<owner__repo>/<handle> beside it or under ~/.claude/hive
+  const slugRe = /^[\w.-]+__[\w.-]+$/;
+  const own = basename(dirname(state));
+  const dirs = new Map([[state, slugRe.test(own) ? own.replace("__", "/") : null]]);
+  const seen = new Set();
+  try { seen.add(realpathSync(state)); } catch { seen.add(state); }
+  for (const root of new Set([dirname(dirname(state)), join(homedir(), ".claude", "hive")])) {
+    let slugs = [];
+    try { slugs = readdirSync(root); } catch { continue; }
+    for (const slug of slugs) {
+      const d = join(root, slug, handle);
+      if (!slugRe.test(slug) || !existsSync(d)) continue;
+      let real = d; try { real = realpathSync(d); } catch {}
+      if (seen.has(real)) continue;
+      seen.add(real);
+      dirs.set(d, slug.replace("__", "/"));
+    }
+  }
+  return dirs;
+}
+function writeAtomic(dir, name, text) {
+  try { writeFileSync(join(dir, `${name}.tmp`), text); renameSync(join(dir, `${name}.tmp`), join(dir, name)); } catch {}
+}
 function writePresence(msg) {
   if (!msg.seen || typeof msg.seen !== "object") return;
+  const ok = (h) => /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(h);
   const lines = Object.entries(msg.seen)
-    .filter(([h, t]) => /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(h) && Number.isFinite(t))
+    .filter(([h, t]) => ok(h) && Number.isFinite(t))
     .map(([h, t]) => `${h} ${Math.floor(t)}`);
-  const text = lines.join("\n") + "\n";
-  const dirs = new Set([state]);
-  const root = join(homedir(), ".claude", "hive");
-  try { for (const slug of readdirSync(root)) if (/^[\w.-]+__[\w.-]+$/.test(slug) && existsSync(join(root, slug, handle))) dirs.add(join(root, slug, handle)); } catch {}
-  for (const d of dirs) {
-    try { writeFileSync(join(d, "peer-presence.txt.tmp"), text); renameSync(join(d, "peer-presence.txt.tmp"), join(d, "peer-presence.txt")); } catch {}
+  const dirs = projectDirs();
+  for (const d of dirs.keys()) writeAtomic(d, "peer-presence.txt", lines.join("\n") + "\n");
+  if (!Number.isFinite(msg.at)) return;
+  const shift = Math.floor(Date.now() / 1000) - Math.floor(msg.at);
+  if (msg.ticks && typeof msg.ticks === "object") {
+    const t = Object.entries(msg.ticks)
+      .filter(([h, v]) => ok(h) && Number.isFinite(v))
+      .map(([h, v]) => `${h} ${Math.floor(v) + shift}`);
+    for (const d of dirs.keys()) writeAtomic(d, "peer-ticks.txt", `# hub ${Math.floor(msg.at)} shift ${shift}\n` + t.join("\n") + "\n");
+  }
+  if (msg.tm && typeof msg.tm === "object") {
+    for (const [d, repo] of dirs) {
+      if (!repo) continue;
+      const k = Object.keys(msg.tm).find((r) => r.toLowerCase() === repo.toLowerCase());
+      if (k === undefined) continue;
+      const h = msg.tm[k];
+      writeAtomic(d, "hub-tm.txt", (typeof h === "string" && ok(h) ? h : "-") + "\n");
+    }
   }
 }
+
+// ---- the TM liveness tick (issue #185) ------------------------------------------------------------------------------
+// hive-tm-tick.sh (each beacon tick, every account) writes tm-tick in a project state dir when this machine's TM loop is
+// healthy. Send {type:"tick"} for a new one; the hub stamps it with its own clock. Only a tick written in the last 2 min
+// counts: a machine waking from sleep never replays a stale one. Costs no ntfy message.
+let tickSent = "";
+function pushTick() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  let best = null;
+  for (const d of projectDirs().keys()) {
+    const f = join(d, "tm-tick");
+    try { const st = statSync(f); if (!best || st.mtimeMs > best.m) best = { f, m: st.mtimeMs }; } catch {}
+  }
+  if (!best || Date.now() - best.m > 120_000) return;
+  let raw = ""; try { raw = readFileSync(best.f, "utf8").trim(); } catch { return; }
+  const key = `${best.f} ${raw}`;
+  if (key === tickSent) return;
+  if (send({ type: "tick" })) tickSent = key;
+}
+setInterval(() => pushTick(), 30_000).unref();
 
 // ---- the triagemaster's state record (issue #149) ----------------------------------------------------------------
 // hive-tm-state.sh (run by the beacon tick on the triagemaster) writes tm-state.json in the project's state dir. Whenever one
@@ -416,7 +478,7 @@ function connect() {
     log("connected; hello");
     sock.send(JSON.stringify({ type: "hello", handle, version: VERSION }));
     tmSent.clear();
-    setTimeout(() => { if (ws === sock) pushTmState(true); }, 1500).unref();
+    setTimeout(() => { if (ws === sock) { pushTmState(true); tickSent = ""; pushTick(); } }, 1500).unref();
     topicCache = null;
     const t = topics();
     if (Object.keys(t).length) {

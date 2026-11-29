@@ -76,16 +76,18 @@ export HIVE_ACCOUNT HIVE_DIR
 # beacon is stale only when older than the resend interval plus a margin (default 60 + 15 = 75 min). Every "is this beacon
 # stale" check uses BEACON_STALE_SECS; the hub mirrors it (BEACON_STALE_SEC in hub/src/shared/types.ts). Override in hive.conf.
 : "${BEACON_RESEND_SECS:=3600}" "${BEACON_STALE_MARGIN_SECS:=900}"; : "${BEACON_STALE_SECS:=$(( BEACON_RESEND_SECS + BEACON_STALE_MARGIN_SECS ))}"
-# The triagemaster role needs a faster liveness signal than that beacon (issue #129): the hub's view of the account's voice
-# runner connection (free: no ntfy message), written by hive-voice.mjs to $HIVE_STATE/peer-presence.txt. An account the hub
-# has not seen connected for TM_SILENT_SECS (default 30 min) is not viable for the role (hive_viable). The file counts only
-# while it is itself under PEER_PRESENCE_MAX_AGE_SECS old (default 10 min; the hub sends it every ~30 s); without it, or
-# without a line for the account, the beacon rule above decides alone. hub/src/shared/types.ts mirrors TM_SILENT_SEC.
-: "${TM_SILENT_SECS:=1800}" "${PEER_PRESENCE_MAX_AGE_SECS:=600}"
-# A holder with no message of any type for TM_QUIET_SECS (2 h) and an ASK to it unanswered for TM_ASK_SECS (30 min; an ASK is only
-# counted for TM_ASK_MAX_SECS, 24 h) is not viable either (hive_tm_unresponsive, issue #154). HIVE_HELLO_GATE_SECS (60 min) is the one HELLO
-# cadence: hive-msg.sh heartbeat and hello, the headless wrapper and the keepalive all send through it.
-: "${TM_QUIET_SECS:=7200}" "${TM_ASK_SECS:=1800}" "${TM_ASK_MAX_SECS:=86400}" "${HIVE_HELLO_GATE_SECS:=3600}"
+# The triagemaster role (issue #185): ONE rule, hive-tm-liveness.sh here and hub/src/shared/tmliveness.ts on the hub, both
+# bound by tests/tm-liveness-vectors.json. An account holds a LEASE while its newest tick (hive-tm-tick.sh: its TM loop ran
+# healthy) is under TM_LEASE_SECS (30 min) old; it is heard while its newest message or tick is under TM_HEARD_SECS (75 min,
+# BEACON_STALE_SECS). Ticks reach the hub over the voice runner's socket (free) and come back in peer-ticks.txt; the hub's own
+# verdict comes back in hub-tm.txt, which hive-succession.sh adopts while it is under TM_RELAY_FRESH_SECS (10 min) old.
+# Without a fresh relay a healthy account sends a channel TICK at most every TM_TICK_CHANNEL_SECS (20 min). See hive.md
+# "TM liveness". It replaces the runner-presence rule (#129: a connected runner is not a working TM loop) and the silent-holder
+# ASK rule (#154: ticks stop long before anyone ASKs).
+: "${TM_LEASE_SECS:=1800}" "${TM_HEARD_SECS:=$BEACON_STALE_SECS}" "${TM_RELAY_FRESH_SECS:=600}" "${TM_TICK_CHANNEL_SECS:=1200}"
+# HIVE_HELLO_GATE_SECS (60 min) is the one HELLO cadence: hive-msg.sh heartbeat and hello, the headless wrapper and the keepalive
+# all send through it.
+: "${HIVE_HELLO_GATE_SECS:=3600}"
 : "${PEER_QUEUE_MIN:=5}" "${BEACON_FRESH_HOURS:=6}" "${DIGEST_HOUR:=9}" "${QUIET_START:=${NIGHT_START:-20}}" "${QUIET_END:=${NIGHT_END:-9}}"   # NIGHT_*: pre-pace confs
 : "${MAIN_BRANCH:=main}" "${MERGE_METHOD:=merge}" "${DISCORD:=0}" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:=0}" "${SUCCESSION_RANK:=9}"
 : "${STUDIO_REPO:=}" "${HIVE_STUDIO_CACHE:=$HOME/.claude/hive/studio}"
@@ -402,74 +404,86 @@ hive_dev_throttled() {
   fi
   return $t
 }
-# hive_peer_silent <handle>: 0 when the hub reports the account's voice runner last connected TM_SILENT_SECS or more ago
-# (peer-presence.txt, "<handle> <epoch>" lines, case-insensitive; see the TM_SILENT_SECS note up top). 1 when it is live, or
-# nothing reliable says otherwise (no file, file older than PEER_PRESENCE_MAX_AGE_SECS, no line for the account).
-hive_peer_silent() {
-  local f=$HIVE_STATE/peer-presence.txt m now seen; now=$(date +%s)
-  [ -s "$f" ] || return 1
-  m=$(hive_mtime "$f") || return 1
-  [ $(( now - m )) -lt "$PEER_PRESENCE_MAX_AGE_SECS" ] || return 1
-  seen=$(awk -v h="$1" 'tolower($1) == tolower(h) && $2 + 0 > m { m = $2 + 0 } END { print int(m) }' "$f" 2>/dev/null)
-  case $seen in ''|0|*[!0-9]*) return 1;; esac
-  [ $(( now - seen )) -ge "$TM_SILENT_SECS" ]
-}
 # hive_tm_heard <handle>: epoch of the newest message of any type from the account: a peer from the inbox, this account from its own
 # last-sent marker (the inbox never holds our own lines, and a lagging listener must not demote a live holder). 0 when none.
+# Handles compare case-insensitively with any CR stripped.
 hive_tm_heard() {
   local s=""
   if [ "$1" = "$HIVE_ACCOUNT" ]; then
     { read -r s; } 2>/dev/null < "$HIVE_STATE/.msg-last-sent"; s=${s//$'\r'/}; s=${s// /}
     case $s in ''|*[!0-9]*) s=0;; esac; echo "$s"
-  else hive_peer_heard "$1"; fi
+  else awk -F'|' -v p="$1" '{ h = $2; gsub(/\r/, "", h) } tolower(h) == tolower(p) && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$HIVE_INBOX" 2>/dev/null || echo 0; fi
 }
-# hive_tm_unresponsive <handle>: 0 when the account sent no message of any type for TM_QUIET_SECS and an ASK to it is unanswered
-# (issue #154): an ASK in the inbox after its last message, TM_ASK_SECS to TM_ASK_MAX_SECS old, addressed to exactly this handle
-# (`@<handle>` followed by end, space, : or ,; `@tommy` is not `@tom`) or a broadcast nobody ANSWERed since, or this machine's own open
-# question to it (ask-open.txt, "<id>|<to>|<epoch>"). Handles compare case-insensitively with any CR stripped. Hysteresis: once
-# judged unresponsive the verdict is kept in .tm-unresponsive-<handle> until the account actually speaks again, so an ASK aging out or
-# one answered by someone else does not hand the role straight back. The holder itself reads its own last-sent marker.
-hive_tm_unresponsive() {
-  local h=$1 now heard mark="$HIVE_STATE/.tm-unresponsive-$1" ms=0; now=$(date +%s); heard=$(hive_tm_heard "$h")
-  [ -f "$mark" ] && { read -r ms < "$mark"; case $ms in ''|*[!0-9]*) ms=0;; esac; }
-  if [ -f "$mark" ] && [ "${heard:-0}" -gt "$ms" ]; then rm -f "$mark"; return 1; fi   # it spoke after the verdict (the mark holds its last-heard epoch): viable again
-  [ -f "$mark" ] && return 0
-  [ "${heard:-0}" -gt 0 ] && [ $(( now - heard )) -ge "$TM_QUIET_SECS" ] || return 1
-  if awk -F'|' -v h="$h" -v now="$now" -v heard="$heard" -v w="$TM_ASK_SECS" -v mx="$TM_ASK_MAX_SECS" '
-      BEGIN { h = tolower(h) }
-      { f2 = $2; gsub(/\r/, "", f2); f2 = tolower(f2); t = $1 + 0 }
-      $3 == "ASK" && f2 != h && t > heard && now - t >= w && now - t < mx {
-        a = $4; gsub(/\r/, "", a)
-        if (a ~ /^@/) { if (tolower(substr(a, 1, length(h) + 1)) == "@" h && (length(a) == length(h) + 1 || substr(a, length(h) + 2, 1) ~ /[ :,]/)) { if (t > ask) ask = t } }
-        else if (t > bro) bro = t
-      }
-      $3 == "ANSWER" && t > ans { ans = t }
-      END { exit !(ask > 0 || (bro > 0 && ans < bro)) }' "$HIVE_INBOX" 2>/dev/null \
-    || awk -F'|' -v h="$h" -v now="$now" -v w="$TM_ASK_SECS" -v mx="$TM_ASK_MAX_SECS" 'tolower($2) == tolower(h) && $3 + 0 > 0 && now - $3 >= w && now - $3 < mx { f = 1 } END { exit !f }' "$HIVE_STATE/ask-open.txt" 2>/dev/null; then
-    echo "$heard" > "$mark"; return 0
-  fi
-  return 1
+# ---- who holds the triagemaster role (issue #185) -------------------------------------------------------------------
+# hive_tm_tick_of <handle>: epoch of the account's newest tick: the hub's record (peer-ticks.txt, written by hive-voice.mjs in
+# this machine's clock) or a channel TICK (the inbox; this account's own from .msg-last-tick), whichever is newer. 0 when none.
+# This account's local tm-tick file is NOT read: it counts only once it reached the hub or the channel, as peers see it.
+hive_tm_tick_of() {
+  local a=0 b=0
+  a=$(awk -v h="$1" '$1 !~ /^#/ && tolower($1) == tolower(h) && $2 + 0 > m { m = $2 + 0 } END { print int(m) }' "$HIVE_STATE/peer-ticks.txt" 2>/dev/null)
+  if [ "$1" = "$HIVE_ACCOUNT" ]; then { read -r b; } 2>/dev/null < "$HIVE_STATE/.msg-last-tick"; b=${b//[!0-9]/}
+  else b=$(awk -F'|' -v h="$1" '$3 == "TICK" && tolower($2) == tolower(h) && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$HIVE_INBOX" 2>/dev/null); fi
+  a=${a:-0}; b=${b:-0}; [ "$a" -ge "$b" ] && echo "$a" || echo "$b"
 }
-# hive_viable <handle>: may the account hold the triagemaster role right now? Its beacon (hive_beacon; this account's own
-# usage snapshot) is under BEACON_FRESH_HOURS old, and the account would take tickets: not at its own 5h stop with the
-# window open, and not at its own weekly ticket limit (hive_weekly_capped with hive_limits' l_wmin; ignored in the last
-# RESET_GRACE_HOURS, like tickets). Whatever the limits, weekly at 100% with the reset ahead is never viable. Leaves the
-# b_* vars set, and v_free: the epoch it should become viable again (0 = unknown, e.g. a stale beacon: the machine is offline).
-hive_viable() {
-  local t=1 r now; now=$(date +%s); v_free=0
+# hive_tm_relay_fresh: 0 while hive-voice.mjs keeps peer-ticks.txt under TM_RELAY_FRESH_SECS old (the hub relays every ~30 s)
+hive_tm_relay_fresh() { [ -f "$HIVE_STATE/peer-ticks.txt" ] && [ "$(hive_file_age "$HIVE_STATE/peer-ticks.txt")" -lt "$TM_RELAY_FRESH_SECS" ]; }
+# hive_tm_hub_verdict: prints the hub's triagemaster for this repo (hub-tm.txt) while it is under TM_RELAY_FRESH_SECS old; else exit 1
+hive_tm_hub_verdict() {
+  local h=""; [ -f "$HIVE_STATE/hub-tm.txt" ] || return 1
+  [ "$(hive_file_age "$HIVE_STATE/hub-tm.txt")" -lt "$TM_RELAY_FRESH_SECS" ] || return 1
+  { read -r h; } < "$HIVE_STATE/hub-tm.txt"; h=${h//[[:space:]]/}
+  case $h in ''|-|*[!A-Za-z0-9_.-]*) return 1;; esac
+  echo "$h"
+}
+# hive_tm_takeover: "<handle> <expiry> <taken at>" of the newest unexpired #hive failover (hive-failover.sh takeover): TM "<h> until
+# failover <expiry>" in the inbox, or this account's own takeover file ("<h> <expiry> <taken at>"), ordered by when it was taken.
+# An expired or superseded local file is removed, so a stale file never outvotes a later takeover. Exit 1 when none is live.
+hive_tm_takeover() {
+  local fo fo_at fo_who fo_exp fo_src now; now=$(date +%s)
+  fo=$( { awk -F'|' '$3=="TM" && $4 ~ /^[^ ]+ until failover [0-9]+/ {split($4, w, " "); print int($1), w[1], w[4], "inbox"}' "$HIVE_INBOX" 2>/dev/null
+          [ -f "$HIVE_STATE/takeover" ] && awk '{print ($3 ? $3 : 0), $1, $2, "local"}' "$HIVE_STATE/takeover"; } | sort -n | tail -n 1)
+  [ -n "$fo" ] || return 1
+  read -r fo_at fo_who fo_exp fo_src <<EOT
+$fo
+EOT
+  if [ "$fo_src" = inbox ] || [ "$fo_exp" -le "$now" ]; then rm -f "$HIVE_STATE/takeover"; fi
+  [ "$fo_exp" -gt "$now" ] || return 1
+  echo "$fo_who $fo_exp $fo_at"
+}
+# hive_tm_stop <handle>: 0 when the account is at its 5h or weekly stop (hive_beacon, then hive_dev_throttled: the same stops as
+# taking tickets); v_free = when it lifts (-1 unknown). 1 when it is at none (v_free=0).
+hive_tm_stop() {
   hive_beacon "$1"
-  [ "$b_age" -lt $(( BEACON_FRESH_HOURS * 3600 )) ] || return 1
-  hive_peer_silent "$1" && return 1
-  hive_tm_unresponsive "$1" && return 1   # silent 2h+ with an unanswered ASK (issue #154)
-  hive_limits "$1"
-  if [ -n "$b_used" ] && [ -n "$b_reset" ] && r=$(hive_iso_to_epoch "$b_reset" 2>/dev/null) && [ "$r" -gt "$now" ]; then
-    if [ "$b_used" -ge 100 ]; then t=0; v_free=$r
-    elif hive_weekly_capped "$b_used" "$r" "$l_wmin"; then t=0; v_free=$(( r - ${RESET_GRACE_HOURS:-24} * 3600 )); fi
-  fi
-  if [ -n "$b_p5" ] && [ "$b_p5" -ge "$l_5h" ] && [ -n "$b_r5" ] && r=$(hive_iso_to_epoch "$b_r5") && [ "$r" -gt "$now" ]; then
-    t=0; [ "$r" -gt "$v_free" ] && v_free=$r
-  fi
-  [ "$t" = 1 ]
+  if hive_dev_throttled "$1"; then [ "${v_free:-0}" -gt 0 ] || v_free=-1; return 0; fi
+  v_free=0; return 1
+}
+# hive_tm_facts [except]: the facts hive-tm-liveness.sh decides on, one per line: now, the live takeover, then one "acct" line per
+# account that is in, queue order (hive_queue): heard (hive_tm_heard), tick (hive_tm_tick_of), stop (hive_tm_stop). An account
+# named in [except] is left out (hive-succession.sh's partition rule asks "who would hold it without me?"). Throttling is not a
+# fact here: a throttled machine (#179) stops ticking (hive-tm-tick.sh), and the hub cannot see a peer's throttle either.
+hive_tm_facts() {
+  local h hd tk to; echo "now $(date +%s)"
+  to=$(hive_tm_takeover) && { set -- "${1:-}" $to; echo "takeover $2 $4 $3"; }
+  for h in $(hive_queue); do
+    [ "$h" = "${1:-}" ] && continue
+    hd=$(hive_tm_heard "$h"); tk=$(hive_tm_tick_of "$h")
+    hive_tm_stop "$h"
+    echo "acct $h ${hd/#0/-} ${tk/#0/-} $v_free 0"
+  done
+}
+# hive_tm_eval [except]: runs the one rule; sets tm_holder (empty for none) and tm_reason (takeover|leased|eligible|soonest-free|queue-head|none)
+hive_tm_eval() {
+  local v; v=$(hive_tm_facts "${1:-}" | bash "$HIVE_DIR/hive-tm-liveness.sh")
+  tm_holder=${v%% *}; tm_reason=${v#* }; [ "$tm_holder" = - ] && tm_holder=""
+  return 0
+}
+# hive_viable <handle>: the account is ELIGIBLE for the role (hive.md "TM liveness"): heard (message or tick) within TM_HEARD_SECS
+# and not at its own 5h or weekly stop. Sets v_free like hive_tm_stop (0 = no stop). The role itself also needs a lease (hive_tm_eval).
+hive_viable() {
+  local hd tk now; now=$(date +%s)
+  hive_tm_stop "$1" && return 1
+  hd=$(hive_tm_heard "$1"); tk=$(hive_tm_tick_of "$1"); [ "$tk" -gt "$hd" ] && hd=$tk
+  [ "$hd" -gt 0 ] && [ $(( now - hd )) -le "$TM_HEARD_SECS" ]
 }
 
 # ---- in/out and the triagemaster queue (the hub's studio hive/accounts-active.conf, issue #58) ------------

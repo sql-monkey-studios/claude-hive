@@ -1,11 +1,12 @@
 // Derives a project's dashboard from its roster, open issues/PRs and channel messages. Pure: no I/O, `now` passed in.
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
-// (hive-msg.sh claimed), triagemaster = newest unexpired TM from an account that is in, else the first account in the
-// roster's order that is in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
-import { DECISION_RULES, STUDIO_SETTINGS_DEFAULTS, TM_SILENT_SEC, type DecidedItem, type DecisionRule, type StudioSettings } from "../shared/types.js";
+// (hive-msg.sh claimed), triagemaster = the one rule in shared/tmliveness.ts (issue #185) over the roster's order of accounts
+// that are in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
+import { DECISION_RULES, STUDIO_SETTINGS_DEFAULTS, type DecidedItem, type DecisionRule, type StudioSettings } from "../shared/types.js";
 import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
+import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -38,8 +39,8 @@ export interface StateInput {
   limits?: (handle: string) => AccountLimits;
   /** studio settings (reset_spend_hours, offline_hours); defaults without */
   settings?: StudioSettings;
-  /** handle -> epoch seconds its hub voice runner was last connected (now while connected); null = no reading */
-  live?: (handle: string) => number | null;
+  /** handle -> epoch seconds of its newest tick the hub recorded (hive-tm-tick.sh over its voice runner); null = none */
+  ticks?: (handle: string) => number | null;
   sources: { github: SourceStatus; channel: SourceStatus };
 }
 
@@ -52,56 +53,73 @@ export function triagemaster(
   active?: Map<string, boolean>,
   limits?: (handle: string) => AccountLimits,
   settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS,
-  live?: (handle: string) => number | null,
+  ticks?: (handle: string) => number | null,
 ): string | null {
-  const isIn = (h: string) => active?.get(h) ?? true;
-  const tms = latest
-    .filter((m) => m.type === "TM")
-    .map((m) => ({ m, tm: parseTm(m.text) }))
-    .filter((x) => x.tm && x.tm.until !== null && x.tm.until > now)
-    .sort((a, b) => b.m.time - a.m.time);
-  const known = new Set(accounts.filter((a) => isIn(a.handle)).map((a) => a.handle));
-  const held = tms.find((x) => known.has(x.tm!.holder) && viable(x.tm!.holder, latest, now, limits, settings, live));
-  if (held) return held.tm!.holder;
-  // the queue: the highest account that is in and viable; with nobody viable, the highest that is in
-  const queue = accounts.filter((a) => isIn(a.handle));
-  return (queue.find((a) => viable(a.handle, latest, now, limits, settings, live)) ?? queue[0])?.handle ?? null;
+  return tmHolder(tmFacts(accounts, latest, now, active, limits, settings, ticks)).holder;
 }
 
 /**
- * Can this account hold the triagemaster role right now? The hub's copy of the scripts' hive_viable: the role follows the
- * same stops as taking tickets. Its machine has checked in (HELLO, USAGE or a TM claim) within offline_hours, and its last
- * usage report shows none of these (a window whose reset has passed counts as fresh):
- * - 5-hour at or over its own 5h stop;
- * - weekly at or over its own weekly stop, with the reset more than reset_spend_hours away (that last stretch spends what is left);
- * - weekly at 100%.
- * It also has to be live: when the hub knows its voice runner's connection (`live`: now while connected, else when it
- * was last connected), a runner gone TM_SILENT_SEC (30 min) loses the role however fresh its HELLO or USAGE is. The
- * connection costs no ntfy message. With no reading (no runner, hub just restarted) the checks above decide alone.
+ * The facts the one triagemaster rule (shared/tmliveness.ts, issue #185) runs on, as the hub sees them. The scripts build
+ * the same facts from the same channel (hive-env.sh hive_tm_facts). Per account that is in, in queue order:
+ * - heard: its newest channel message of any type;
+ * - tick: its newest tick, the hub's own record (`ticks`, sent over its voice runner's socket) or a channel TICK, whichever is newer;
+ * - stopUntil: from its last usage report (see stopUntil).
+ * Plus the newest unexpired #hive failover takeover ("TM <h> until failover <exp>").
  */
-export function viable(
-  handle: string,
+export function tmFacts(
+  accounts: Account[],
   latest: ChannelMessage[],
   now: number,
+  active?: Map<string, boolean>,
   limits?: (handle: string) => AccountLimits,
   settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS,
-  live?: (handle: string) => number | null,
-): boolean {
-  const seen = live?.(handle) ?? null;
-  if (seen !== null && now - seen > TM_SILENT_SEC) return false;
-  const mine = latest.filter((m) => m.from === handle && (m.type === "HELLO" || m.type === "USAGE" || m.type === "TM"));
-  if (!mine.some((m) => now - m.time <= settings.offlineHours * HOUR)) return false;
-  const report = mine.filter((m) => m.type === "USAGE").sort((a, b) => b.time - a.time)[0];
-  if (!report) return true;
-  const u = parseUsage(report.text);
-  const own = limits?.(handle);
+  ticks?: (handle: string) => number | null,
+): TmFacts {
+  const isIn = (h: string) => active?.get(h) ?? true;
+  const lc = (h: string) => h.toLowerCase();
+  const queue = accounts.filter((a) => isIn(a.handle)).map((a) => {
+    const mine = latest.filter((m) => lc(m.from) === lc(a.handle));
+    const heard = mine.length ? Math.max(...mine.map((m) => m.time)) : null;
+    const chTick = mine.filter((m) => m.type === "TICK").map((m) => m.time);
+    const hubTick = ticks?.(a.handle) ?? null;
+    const all = [...chTick, ...(hubTick === null ? [] : [hubTick])];
+    const report = mine.filter((m) => m.type === "USAGE").sort((x, y) => y.time - x.time)[0];
+    return {
+      handle: a.handle,
+      heard,
+      tick: all.length ? Math.max(...all) : null,
+      stopUntil: report ? stopUntil(report.text, now, limits?.(a.handle), settings) : 0,
+    };
+  });
+  const takeover = latest
+    .filter((m) => m.type === "TM")
+    .map((m) => ({ m, tm: parseTm(m.text) }))
+    .filter((x) => x.tm?.failover && x.tm.until !== null && x.tm.until > now)
+    .sort((a, b) => b.m.time - a.m.time)[0];
+  return { now, queue, takeover: takeover ? { holder: takeover.tm!.holder, at: takeover.m.time, until: takeover.tm!.until! } : null };
+}
+
+/**
+ * When an account's stop lifts, from its last usage report: 0 when it is at none (a window whose reset has passed counts as
+ * fresh). The same stops as taking tickets, and as the scripts' hive_tm_stop:
+ * - 5-hour at or over its own 5h stop, until the 5h reset;
+ * - weekly at 100%, until the weekly reset;
+ * - weekly at or over its own weekly stop with the reset more than reset_spend_hours away, until reset_spend_hours before it.
+ * A stop with no reset time reads as -1 (stopped, lift unknown).
+ */
+export function stopUntil(text: string, now: number, own?: AccountLimits, settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS): number {
+  const u = parseUsage(text);
+  let until = 0;
   const r5 = isoToEpoch(u.fiveHourReset ?? undefined) ?? Infinity;
-  if (u.fiveHour !== null && u.fiveHour >= Math.min(own?.fiveHour ?? 100, 100) && r5 > now) return false;
-  if (u.weekly === null) return true;
-  const rw = isoToEpoch(u.weeklyReset ?? undefined) ?? Infinity;
-  if (rw <= now) return true;
-  if (u.weekly >= 100) return false;
-  return !(u.weekly >= (own?.weekly ?? 100) && rw - now > settings.resetSpendHours * HOUR);
+  if (u.fiveHour !== null && u.fiveHour >= Math.min(own?.fiveHour ?? 100, 100) && r5 > now) until = r5;
+  if (u.weekly !== null) {
+    const rw = isoToEpoch(u.weeklyReset ?? undefined) ?? Infinity;
+    if (rw > now) {
+      if (u.weekly >= 100) until = Math.max(until, rw);
+      else if (u.weekly >= (own?.weekly ?? 100) && rw - now > settings.resetSpendHours * HOUR) until = Math.max(until, rw - settings.resetSpendHours * HOUR);
+    }
+  }
+  return until === Infinity ? -1 : until;
 }
 
 /** issue number -> handle holding a CLAIM on it (newest claim wins; a RELEASE by the claimer clears it) */
@@ -288,7 +306,7 @@ export function progressOf(id: string, name: string, epics: Epic[]): ProjectProg
 }
 
 export function deriveState(s: StateInput): ProjectState {
-  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits, s.settings, s.live);
+  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits, s.settings, s.ticks);
   const accounts: AccountState[] = s.accounts.map((a) => {
     const mine = s.latest.filter((m) => m.from === a.handle);
     const seen = mine.filter((m) => m.type === "HELLO" || m.type === "USAGE").map((m) => m.time);
@@ -315,7 +333,7 @@ export function deriveState(s: StateInput): ProjectState {
     accounts,
     tickets: flight,
     fires: day.filter((m) => m.type === "FIRE"),
-    stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE").slice(-STREAM_MAX),
+    stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE" && m.type !== "TICK").slice(-STREAM_MAX),
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     suggestions: suggestions(s.issues),

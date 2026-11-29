@@ -141,8 +141,6 @@ export interface StoreDeps {
   topics: Record<string, string | undefined>;
   /** for tests: the fetch the channel stream uses */
   fetchImpl?: typeof fetch;
-  /** handle -> epoch seconds its voice runner was last connected (now while connected), null when unknown (see state.ts viable) */
-  live?: (handle: string) => number | null;
   /** for tests: the clock, epoch seconds */
   now?: () => number;
 }
@@ -155,6 +153,10 @@ export class HubStore {
   /** project id -> ntfy topic: from the hub's env, else reported by a member's voice runner (offerTopic) */
   private topics: Record<string, string | undefined>;
   private started = false;
+  /** lowercased handle -> epoch s of its newest tick (issue #185), kept in tm_ticks so a restart forgets nothing */
+  private tmTicks = new Map<string, number>();
+  /** project id -> the triagemaster last reported (verdicts), so a lease running out refreshes the dashboards */
+  private lastTm = new Map<string, string | null>();
   /** studio files the hub committed: path -> the text and blob sha it wrote, and when (see WRITE_HOLD_MS) */
   private written = new Map<string, { text: string; sha: string; at: number }>();
   private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
@@ -167,7 +169,9 @@ export class HubStore {
     CREATE TABLE IF NOT EXISTS decision_clock (
       project TEXT NOT NULL, key TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0, pinged_at INTEGER,
       PRIMARY KEY (project, key));
-    CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS tm_ticks (handle TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
+    for (const r of deps.db.raw.prepare("SELECT handle, at FROM tm_ticks").all() as { handle: string; at: number }[]) this.tmTicks.set(r.handle, r.at);
     // when the first answer was given: the 24h override window runs from it (0 on rows from before: use "at")
     const cols = deps.db.raw.prepare("PRAGMA table_info(owner_answers)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "first_at")) deps.db.raw.exec("ALTER TABLE owner_answers ADD COLUMN first_at INTEGER NOT NULL DEFAULT 0");
@@ -309,7 +313,7 @@ export class HubStore {
       latest: this.latestFor(id),
       limits: (h) => this.limitsOf(h),
       settings: this.settings(),
-      live: this.deps.live,
+      ticks: (h) => this.tmTicks.get(h.toLowerCase()) ?? null,
       sources: { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
       decisions: this.decisionsOf(id, d),
@@ -466,7 +470,7 @@ export class HubStore {
    * project heard the account last: one account works every project, so its pulse is studio-wide. The hive's own tab
    * also takes TM claims from every channel: the triagemaster is one studio-wide role, and the hive has none of its own. */
   private latestFor(id: string): ChannelMessage[] {
-    const wide = new Set(["USAGE", "HELLO", ...(this.isHive(id) ? ["TM"] : [])]);
+    const wide = new Set(["USAGE", "HELLO", "TICK", ...(this.isHive(id) ? ["TM"] : [])]);
     const own = this.deps.db.latestPerSenderType(id).filter((m) => !wide.has(m.type));
     const pulse = new Map<string, ChannelMessage>();
     for (const pid of this.data.keys())
@@ -608,6 +612,38 @@ export class HubStore {
     };
     this.detailCache.set(key, { at: Date.now(), value });
     return value;
+  }
+
+  /**
+   * A member's runner reported a healthy TM loop (hive-tm-tick.sh, issue #185). Stamped with the hub's clock, so a machine's
+   * clock never matters, and stored. Refreshes any project whose triagemaster it changes.
+   */
+  tick(handle: string): void {
+    const at = nowS(); // the clock state() judges by
+    this.tmTicks.set(handle.toLowerCase(), at);
+    this.deps.db.raw.prepare("INSERT INTO tm_ticks (handle, at) VALUES (?, ?) ON CONFLICT(handle) DO UPDATE SET at = excluded.at").run(handle.toLowerCase(), at);
+    this.verdicts();
+  }
+
+  /** every account's newest tick, lowercased handle -> epoch s (the presence frame relays it to each machine) */
+  ticks(): Record<string, number> {
+    return Object.fromEntries(this.tmTicks);
+  }
+
+  /**
+   * The hub's triagemaster verdict per repo (owner/name -> handle), relayed to every machine in the presence frame: while it
+   * is fresh, each machine adopts it (hive-succession.sh), so the hub and the machines cannot disagree. A changed verdict
+   * refreshes that project's dashboard.
+   */
+  verdicts(): Record<string, string | null> {
+    const out: Record<string, string | null> = {};
+    for (const p of this.deps.config.projects) {
+      const tm = this.state(p.id)?.triagemaster ?? null;
+      out[p.repo] = tm;
+      if (this.lastTm.has(p.id) && this.lastTm.get(p.id) !== tm) this.changed(p.id);
+      this.lastTm.set(p.id, tm);
+    }
+    return out;
   }
 
   /** the project's current triagemaster handle, or null */

@@ -276,7 +276,7 @@ snap 0 0 $W7; touch "$SNAP"
 printf '#!/bin/bash\nexit 0\n' > "$AG/hive-tm-fire.sh"
 printf '#!/bin/bash\nexit 0\n' > "$AG/hive-selftest.sh"   # daily self-test (#134)
 bash "$AG/hive-beacon.sh"
-check "beacon sent" "$(grep -c '^curl ' "$S/curl.log")" 1
+check "beacon sent" "$(grep -c "^curl .* -d " "$S/curl.log")" 1   # sends only (#185: the beacon's TM tick re-runs succession, whose usage backfill is a read)
 check "beacon text has pace=BEHIND" "$(grep -c 'USAGE .* pace=BEHIND' "$S/curl.log")" 1
 check "beacon without a closed window has no win5=" "$(grep -c 'win5=' "$S/curl.log")" 0
 check "beacon tick logged a pace row" "$(grep -c "^$now," "$S/pace-log.csv")" 1

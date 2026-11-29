@@ -72,6 +72,38 @@ describe("HubStore", () => {
     expect(s.merges.map((m) => m.number)).toEqual([9]);
   });
 
+  it("keeps TM ticks across a hub restart and relays the verdict per repo (issue #185)", async () => {
+    const two: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }, { handle: "sam", displayName: "Sam", rank: 2, reserve: false }];
+    const gh = { ...fakeGitHub, roster: async () => two } as unknown as GitHub;
+    const now = Math.floor(Date.now() / 1000);
+    const ev = (id: string, message: string, ago: number) => JSON.stringify({ id, time: now - ago, event: "message", message });
+    const dir = mkdtempSync(join(tmpdir(), "hub-ticks-"));
+    const config = { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "P", repo: "o/pf", topicEnv: "T" }] };
+    const lines = [JSON.stringify({ event: "open" }), ev("a", "tk HELLO", 60), ev("b", "sam HELLO", 60)];
+    const db = new HubDb(join(dir, "hub.db"));
+    const store = new HubStore({ config, db, github: gh, topics: { pf: "t-topic-1" }, fetchImpl: ntfyFetch(lines, []) });
+    stores.push(store);
+    await store.start();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(store.verdicts()).toEqual({ "o/pf": "tk" }); // nobody ticks: the first account heard
+    let changes = 0;
+    store.onChange("pf", () => changes++);
+    store.tick("Sam");
+    expect(store.ticks().sam).toBeGreaterThanOrEqual(now);
+    expect(store.verdicts()).toEqual({ "o/pf": "sam" }); // the only working TM loop
+    expect(changes).toBeGreaterThan(0); // the dashboard hears the handover
+    store.stop();
+    db.close();
+
+    const db2 = new HubDb(join(dir, "hub.db"));
+    const again = new HubStore({ config, db: db2, github: gh, topics: { pf: "t-topic-1" }, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []) });
+    stores.push(again);
+    await again.start();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(again.verdicts()).toEqual({ "o/pf": "sam" }); // the restart forgot nothing
+    expect(again.state("pf")!.stream.some((m) => m.type === "TICK")).toBe(false);
+  });
+
   it("reports a project with no topic instead of failing", async () => {
     const store = new HubStore({
       config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "P", repo: "o/pf", topicEnv: "HIVE_TOPIC_PF" }] },

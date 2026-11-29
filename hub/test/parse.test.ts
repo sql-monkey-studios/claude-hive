@@ -53,8 +53,8 @@ describe("parseUsage", () => {
 
 describe("parseTm", () => {
   it("reads succession and failover forms", () => {
-    expect(parseTm("carol until 2026-11-24T14:00:00Z")).toEqual({ holder: "carol", until: Date.parse("2026-11-24T14:00:00Z") / 1000 });
-    expect(parseTm("bob until failover 1790000000")).toEqual({ holder: "bob", until: 1790000000 });
+    expect(parseTm("carol until 2026-11-24T14:00:00Z")).toEqual({ holder: "carol", until: Date.parse("2026-11-24T14:00:00Z") / 1000, failover: false });
+    expect(parseTm("bob until failover 1790000000")).toEqual({ holder: "bob", until: 1790000000, failover: true });
     expect(parseTm("nonsense")).toBeNull();
   });
 });
