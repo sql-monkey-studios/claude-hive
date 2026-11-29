@@ -25,6 +25,9 @@ bash "$HIVE_DIR/hive-tm-fire.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 # TM state record (issue #149, zero tokens): the triagemaster assigns ready tickets nobody took after the nudge window and writes
 # $HIVE_STATE/tm-state.json, which the voice runner sends to the hub as the chat's context.tm. Never stops the beacon.
 bash "$HIVE_DIR/hive-tm-state.sh" tick >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
+# Stall pushes (issue #123, zero tokens): unreviewed PRs, unanswered ASKs, an idle TM with work, capped accounts holding work (on the
+# triagemaster) and this machine's stuck workers go to the hub chat once each (hive-stalls.sh). Never stops the beacon.
+bash "$HIVE_DIR/hive-stalls.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 # Daily self-test (issue #134): once per ET day at 09:00+, on the triagemaster only: FIRE on any failed check, digest to hub chat.
 bash "$HIVE_DIR/hive-selftest.sh" --daily >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
