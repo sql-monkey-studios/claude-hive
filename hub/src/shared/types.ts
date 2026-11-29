@@ -385,7 +385,9 @@ export type HostToHub =
   | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
-  | { type: "error"; id: string; error: string };
+  | { type: "error"; id: string; error: string }
+  /** the answer to a `summarize` (issue #178): text, or an error */
+  | { type: "summary"; id: string; text?: string; error?: string };
 
 export type HubToHost =
   | { type: "role"; active: boolean }
@@ -397,7 +399,9 @@ export type HubToHost =
    */
   | { type: "presence"; at: number; seen: Record<string, number>; ticks?: Record<string, number>; tm?: Record<string, string | null> }
   | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext }
-  | { type: "control"; id: string; repo: string; action: ControlAction; value: string };
+  | { type: "control"; id: string; repo: string; action: ControlAction; value: string }
+  /** one plain model run with no tools for the What's new headline (issue #178); answered with `summary` */
+  | { type: "summarize"; id: string; prompt: string };
 
 export interface PullRequest {
   number: number;

@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { existsSync, readFileSync } from "node:fs";
 import { createApp } from "./app.js";
-import { WhatsNew, anthropicSummarizer } from "./whatsnew.js";
+import { WhatsNew, anthropicSummarizer, voiceSummarizer } from "./whatsnew.js";
 import { loadConfig, loadEnv } from "./config.js";
 import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
@@ -163,6 +163,7 @@ store.onRefresh(() => {
 const whatsnew = new WhatsNew({
   github,
   projects: () => store.projects(),
+  voice: voiceSummarizer(voice),
   summarize: process.env.ANTHROPIC_API_KEY ? anthropicSummarizer(process.env.ANTHROPIC_API_KEY, process.env.WHATSNEW_MODEL || undefined) : null,
 });
 const app = createApp({ config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew });

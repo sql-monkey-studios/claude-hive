@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
 import type { GhIssue, GhMergedPull } from "../src/server/github.js";
-import { LONG_TTL_MS, SHORT_TTL_MS, SUMMARY_RETRY_MS, WhatsNew, classify, anthropicSummarizer } from "../src/server/whatsnew.js";
+import { LONG_TTL_MS, SHORT_TTL_MS, SUMMARY_RETRY_MS, WhatsNew, classify, anthropicSummarizer, cleanTitle, fallbackSummary, voiceSummarizer, type Summarizer } from "../src/server/whatsnew.js";
 import { RANGES, closedNumbers, inRange, sortNews, type RangeKey } from "../src/shared/whatsnew.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
@@ -68,7 +68,7 @@ describe("monumental", () => {
   });
 });
 
-function setup(opts: { summarize?: (() => Promise<string[]>) | null; pulls?: GhMergedPull[]; closed?: GhIssue[] } = {}) {
+function setup(opts: { voice?: Summarizer | null; summarize?: (() => Promise<string[]>) | null; pulls?: GhMergedPull[]; closed?: GhIssue[] } = {}) {
   let t = NOW;
   const calls = { pulls: [] as number[], summaries: 0 };
   const pulls = opts.pulls ?? [pull(1, 0.5), pull(2, 2, { body: "Closes #10" }), pull(3, 40), pull(4, 100)];
@@ -79,6 +79,7 @@ function setup(opts: { summarize?: (() => Promise<string[]>) | null; pulls?: GhM
     },
     projects: () => [{ id: "pf", name: "Pickfight", repo: "o/pf" }],
     summarize: opts.summarize === undefined ? async () => (calls.summaries++, ["Big thing landed"]) : opts.summarize && (async () => (calls.summaries++, opts.summarize!())),
+    voice: opts.voice,
     now: () => t,
   });
   return { wn, calls, pulls, advance: (ms: number) => (t += ms) };
@@ -125,18 +126,59 @@ describe("WhatsNew service", () => {
     await wn.project("pf", "week");
     expect(calls.summaries).toBe(3);
   });
-  it("shows no summary, and keeps the list, with no model or when the call fails", async () => {
+  it("never leaves the headline empty: with no model or voice, or when the call fails, it is built from the titles", async () => {
     const none = await setup({ summarize: null }).wn.project("pf", "week");
-    expect(none!.summary).toBeNull();
+    expect(none!.summary).toEqual(["Thing 10", "PR 2", "PR 1"]);
     expect(none!.items).toHaveLength(2);
     const bad = setup({ summarize: async () => { throw new Error("boom"); } });
     const r = await bad.wn.project("pf", "week");
-    expect(r!.summary).toBeNull();
+    expect(r!.summary).toEqual(["Thing 10", "PR 2", "PR 1"]);
     expect(r!.items).toHaveLength(2);
-    // a failure is not hammered on every poll, then it is retried
-    await bad.wn.project("pf", "week");
-    bad.advance(SUMMARY_RETRY_MS + 1);
-    await bad.wn.project("pf", "week");
+  });
+  it("retries a failed model after 10 minutes, and keeps a model answer until the set changes", async () => {
+    let n = 0;
+    const flaky = setup({ summarize: async () => { if (++n === 1) throw new Error("boom"); return ["Real headline"]; } });
+    expect((await flaky.wn.project("pf", "week"))!.summary).toEqual(["Thing 10", "PR 2", "PR 1"]);
+    await flaky.wn.project("pf", "week");
+    expect(n).toBe(1);
+    flaky.advance(SUMMARY_RETRY_MS + 1);
+    expect((await flaky.wn.project("pf", "week"))!.summary).toEqual(["Real headline"]);
+    flaky.advance(SUMMARY_RETRY_MS + 1);
+    await flaky.wn.project("pf", "week");
+    expect(n).toBe(2);
+  });
+  it("two concurrent first requests share one model call", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const { wn } = setup({ summarize: async () => { calls++; await gate; return ["One call"]; } });
+    const both = Promise.all([wn.project("pf", "week"), wn.project("pf", "week")]);
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    const [a, b] = await both;
+    expect(calls).toBe(1);
+    expect(a!.summary).toEqual(["One call"]);
+    expect(b!.summary).toEqual(["One call"]);
+  });
+  it("asks a voice host when there is no key, and the key's call wins when there is one", async () => {
+    const asked: string[] = [];
+    const voice = voiceSummarizer({ summarize: async (tab, prompt, ms) => { asked.push(`${tab}:${ms}:${prompt.includes("PR 2")}`); return "- From the TM\n- Second"; } });
+    const viaVoice = await setup({ summarize: null, voice }).wn.project("pf", "week");
+    expect(viaVoice!.summary).toEqual(["From the TM", "Second"]);
+    expect(asked).toEqual(["pf:60000:true"]);
+    const withKey = await setup({ voice }).wn.project("pf", "week");
+    expect(withKey!.summary).toEqual(["Big thing landed"]);
+    expect(asked).toHaveLength(1);
+  });
+  it("falls through to the fallback when no voice host is connected, then asks again after the retry wait", async () => {
+    let connected = false;
+    const voice = voiceSummarizer({ summarize: async () => { if (!connected) throw new Error("no voice host connected"); return "- Host is back"; } });
+    const s = setup({ summarize: null, voice });
+    expect((await s.wn.project("pf", "week"))!.summary).toEqual(["Thing 10", "PR 2", "PR 1"]);
+    connected = true;
+    expect((await s.wn.project("pf", "week"))!.summary).toEqual(["Thing 10", "PR 2", "PR 1"]);
+    s.advance(SUMMARY_RETRY_MS + 1);
+    expect((await s.wn.project("pf", "week"))!.summary).toEqual(["Host is back"]);
   });
   it("lists merges even when the closed-issue read fails", async () => {
     const wn = new WhatsNew({
@@ -157,6 +199,27 @@ describe("WhatsNew service", () => {
   });
 });
 
+describe("fallback headline", () => {
+  it("cleans conventional-commit prefixes and trailing PR numbers", () => {
+    expect(cleanTitle("feat(hub): What's new panel with ranges (#178)")).toBe("What's new panel with ranges");
+    expect(cleanTitle("fix!: save no longer corrupts (#3) (#4)")).toBe("Save no longer corrupts");
+    expect(cleanTitle("Plain title")).toBe("Plain title");
+    expect(cleanTitle("feat:")).toBe("feat:");
+  });
+  it("lists epics, then monumental merges, then the newest routine ones, at most 5, no duplicates", () => {
+    const items = [
+      { title: "chore: old routine", mergedAt: 1, monumental: null },
+      { title: "feat(game): Overworld map (#9)", mergedAt: 2, monumental: "closed epic #1" },
+      { title: "fix: newest routine", mergedAt: 90, monumental: null },
+      { title: "docs: grill decisions r12", mergedAt: 3, monumental: "hive rules or grill decisions" },
+      { title: "feat: second routine", mergedAt: 80, monumental: null },
+      { title: "feat: third routine", mergedAt: 70, monumental: null },
+    ];
+    expect(fallbackSummary(items, [{ title: "Overworld map" }])).toEqual(["Overworld map", "Grill decisions r12", "Newest routine", "Second routine", "Third routine"]);
+    expect(fallbackSummary([], [])).toEqual([]);
+  });
+});
+
 describe("anthropicSummarizer", () => {
   it("turns bullets into lines and throws on an error status", async () => {
     let sent: { headers: Record<string, string>; body: string } | null = null;
@@ -164,11 +227,11 @@ describe("anthropicSummarizer", () => {
       sent = init;
       return new Response(JSON.stringify({ content: [{ type: "text", text: "- Map is playable\n- Chat is faster\n" }] }), { status: 200 });
     }) as unknown as typeof fetch;
-    const out = await anthropicSummarizer("k", "m", ok)({ project: "P", range: "week", items: [{ title: "t", body: "b" }], epics: [] });
+    const out = await anthropicSummarizer("k", "m", ok)({ projectId: "p", project: "P", range: "week", items: [{ title: "t", body: "b" }], epics: [] });
     expect(out).toEqual(["Map is playable", "Chat is faster"]);
     expect(sent!.headers["x-api-key"]).toBe("k");
     const fail = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
-    await expect(anthropicSummarizer("k", "m", fail)({ project: "P", range: "week", items: [], epics: [] })).rejects.toThrow("401");
+    await expect(anthropicSummarizer("k", "m", fail)({ projectId: "p", project: "P", range: "week", items: [], epics: [] })).rejects.toThrow("401");
   });
 });
 
