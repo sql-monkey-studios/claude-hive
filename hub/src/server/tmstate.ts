@@ -96,6 +96,13 @@ export class TmStore {
     return true;
   }
 
+  /** the accounts the project's TM says are idle with ready work: stalls it is handling. Empty when its report is stale. */
+  stalls(project: string): { handle: string; reason: string | null }[] {
+    const held = this.cache.get(project);
+    if (!held || this.now() - held.rec.tickAt > TM_STATE_STALE_SEC) return [];
+    return held.rec.workers.filter((w) => w.idleWithWork).map((w) => ({ handle: w.handle, reason: w.reason }));
+  }
+
   /**
    * The chat's view of one project's report, with ages as of now and the worker rows merged with the hub's own beacon reading.
    * `current` is the project's triagemaster right now: a report from anyone else (the role moved since) is not served.

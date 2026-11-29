@@ -10,7 +10,9 @@ import { DECISION_WINDOW_S, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS
 import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
-import { decidedDecisions, deriveState, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
+import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health } from "../shared/health.js";
+import { tmHolder } from "../shared/tmliveness.js";
+import { decidedDecisions, deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
 /** GitHub's contents API may serve a file's old text for up to a minute after a commit: the hub's own write wins this long */
@@ -291,12 +293,18 @@ export class HubStore {
   }
 
   state(id: string): ProjectState | null {
+    const input = this.stateInput(id);
+    return input ? deriveState(input) : null;
+  }
+
+  /** what deriveState and the health light both read for one project */
+  private stateInput(id: string): StateInput | null {
     const d = this.data.get(id);
     if (!d) return null;
     const now = nowS();
     const roster = this.roster().accounts;
     const recent = [...this.deps.db.messagesSince(id, now - 24 * 3600), ...this.deps.db.messagesSince(STUDIO, now - 24 * 3600)];
-    return deriveState({
+    return {
       id,
       name: d.cfg.name,
       repo: d.cfg.repo,
@@ -317,7 +325,76 @@ export class HubStore {
       sources: { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
       decisions: this.decisionsOf(id, d),
+    };
+  }
+
+  /** stalls a project's TM reported and is handling (tmstate.ts), set once the TM store exists */
+  stallsFor: (id: string) => { handle: string; reason: string | null }[] = () => [];
+
+  /**
+   * The health light for one tab: a project id, or "studio" for the whole hive (issue #180). Machines are studio-wide (one
+   * account works every game), so every tab reads them; TM, FIRE, PR and stall signals are the project's own.
+   * null for an unknown tab.
+   */
+  healthFor(scope: string): Health | null {
+    const ids = scope === STUDIO || scope === "studio" ? this.deps.config.projects.map((p) => p.id) : this.data.has(scope) ? [scope] : [];
+    if (!ids.length) return null;
+    const now = this.now();
+    const inputs = ids.flatMap((id) => {
+      const input = this.stateInput(id);
+      return input ? [{ id, input, state: deriveState(input) }] : [];
     });
+    if (!inputs.length) return null;
+    const machines = inputs[0].state.accounts
+      .filter((a) => a.active !== false && a.role !== "reserve")
+      .map((a) => ({ handle: a.handle, lastSeen: a.lastSeen, usage: a.usage }));
+    return rollup({
+      now,
+      machines,
+      projects: inputs.map(({ id, input, state }) => ({
+        id,
+        name: state.name,
+        tm: tmHolder(tmFacts(input.accounts, input.latest, now, input.hasStudio ? input.active : undefined, input.limits, input.settings, input.ticks)),
+        fires: state.fires.map((f) => ({ id: f.id, time: f.time, from: f.from, text: f.text })),
+        prs: state.prs.map((p) => ({ number: p.number, title: p.title, state: p.state, draft: p.draft, updatedAt: p.updatedAt ?? null })),
+        stalls: this.stallsFor(id),
+      })),
+    });
+  }
+
+  private healthListeners: ((h: Health, since: number) => void)[] = [];
+
+  /** called once per red episode, when the red has outlasted RED_PING_AFTER_SEC with the TM not clearing it */
+  onHealthRed(fn: (h: Health, since: number) => void): void {
+    this.healthListeners.push(fn);
+  }
+
+  /** run on a timer: tracks the studio light's red episode and fires onHealthRed at most once per episode (survives a restart) */
+  checkHealthPing(): void {
+    const h = this.healthFor(STUDIO);
+    if (!h) return;
+    const raw = this.deps.db.raw;
+    raw.exec("CREATE TABLE IF NOT EXISTS health_episode (id INTEGER PRIMARY KEY CHECK (id = 1), red_since INTEGER, clear_since INTEGER, pinged INTEGER NOT NULL DEFAULT 0)");
+    const row = raw.prepare("SELECT red_since, clear_since, pinged FROM health_episode WHERE id = 1").get() as { red_since: number | null; clear_since: number | null; pinged: number } | undefined;
+    const prev: Episode = row ? { redSince: row.red_since, clearSince: row.clear_since, pinged: row.pinged === 1 } : NO_EPISODE;
+    const { episode, ping } = nextEpisode(prev, h.level, this.now());
+    let sent = !ping;
+    if (ping) {
+      try {
+        for (const fn of this.healthListeners) fn(h, episode.redSince!);
+        sent = true;
+      } catch {
+        /* the post failed: not marked pinged, so the next check retries */
+      }
+    }
+    const next = { ...episode, pinged: episode.pinged && sent };
+    raw.prepare("INSERT INTO health_episode (id, red_since, clear_since, pinged) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET red_since = excluded.red_since, clear_since = excluded.clear_since, pinged = excluded.pinged")
+      .run(next.redSince, next.clearSince, next.pinged ? 1 : 0);
+  }
+
+  /** the members a red ping mentions */
+  healthMembers(): string[] {
+    return this.pingMembers();
   }
 
   /** the open items with any hub answer still waiting for the triagemaster to apply */

@@ -443,4 +443,42 @@ describe("owner decisions", () => {
     await store.refreshGitHub("a", true);
     expect(pings).toHaveLength(2);
   });
+
+  it("health light: red for silent machines, one owner ping per episode that survives a restart, failed post retried", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hubhealth-"));
+    const file = join(dir, "hub.db");
+    const clock = { t: Math.floor(Date.now() / 1000) };
+    let store = make({ v: body }, [], clock, new HubDb(file));
+    await store.refreshGitHub("a", true);
+    const h = store.healthFor("a")!;
+    expect(h.level).toBe("red");
+    expect(h.reasons.map((r) => r.key)).toContain("machine-down:tk");
+    expect(store.healthFor("studio")!.level).toBe("red");
+    expect(store.healthFor("nope")).toBeNull();
+    const pings: string[] = [];
+    let fail = true;
+    store.onHealthRed((x) => {
+      if (fail) throw new Error("post failed");
+      pings.push(x.level);
+    });
+    store.checkHealthPing();
+    clock.t += 29 * 60;
+    store.checkHealthPing();
+    expect(pings).toEqual([]);
+    clock.t += 60;
+    store.checkHealthPing(); // threshold reached, but the post fails
+    expect(pings).toEqual([]);
+    fail = false;
+    store.checkHealthPing(); // retried
+    store.checkHealthPing();
+    clock.t += 3600;
+    store.checkHealthPing();
+    expect(pings).toEqual(["red"]);
+    store.stop();
+    store = make({ v: body }, [], clock, new HubDb(file));
+    store.onHealthRed((x) => pings.push("again " + x.level));
+    await store.refreshGitHub("a", true);
+    store.checkHealthPing();
+    expect(pings).toEqual(["red"]);
+  });
 });

@@ -29,6 +29,10 @@ export interface Usage {
   lastWindow: { used: number; idleMinutes: number } | null;
   /** the ticket-maker mode the machine runs (its beacon's tmaker=; an old "on" reads as full) */
   ticketMaker: TicketMakerMode | null;
+  /** thr=1 on the beacon: the machine is self-throttled (issue #179); absent from an older hub */
+  throttled?: boolean;
+  /** the beacon's thr_why= (comma-joined reasons such as load=5.1/8cpu), not why= */
+  throttleWhy?: string | null;
 }
 
 export interface AccountState {
@@ -420,6 +424,8 @@ export interface PullRequest {
   author: string | null;
   state: "review blocked" | "review passed" | "awaiting review";
   draft: boolean;
+  /** epoch s of its last change on GitHub (a label counts); absent from an older hub */
+  updatedAt?: number | null;
   /** issues it says it closes */
   issues: number[];
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DECISION_RULES } from "../shared/types";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
+import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
@@ -78,6 +79,7 @@ export function App() {
             Studio
           </button>
         </nav>
+        {active && <HealthLight scope={active} />}
         <RefreshButton />
         <div className="who">
           <img src={`https://github.com/${me.login}.png?size=64`} alt="" />
@@ -1092,6 +1094,51 @@ function StudioBusiness({ state }: { state: StudioState }) {
         </>
       )}
     </section>
+  );
+}
+
+/** The one health light (issue #180): a dot, plus one plain line when it is not green; tap for the reasons. The tab's scope: a project, or the whole hive on Studio. */
+function HealthLight({ scope }: { scope: string }) {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setHealth(null);
+    setOpen(false);
+    const load = () => getJson<Health>(`/api/health/${encodeURIComponent(scope)}`).then((h) => live && setHealth(h)).catch(() => {});
+    void load();
+    const t = setInterval(load, 30_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [scope]);
+  if (!health) return null;
+  const word = health.level === "green" ? "Healthy" : health.level === "amber" ? "Needs a look" : "Needs attention";
+  return (
+    <div className={`health ${health.level}`}>
+      <button className="health-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Hive health: ${word}${health.line ? `. ${health.line}` : ""}`} title={health.line ?? "Healthy"}>
+        <span className="health-dot" />
+        {health.line && <span className="health-line">{health.line}</span>}
+      </button>
+      {open && (
+        <div className="health-pop" role="status">
+          <b>{word}</b>
+          {health.reasons.length === 0 ? (
+            <p className="muted small">Nothing to report.</p>
+          ) : (
+            <ul>
+              {health.reasons.map((r) => (
+                <li key={r.key} className={r.level}>
+                  {r.scope ? `${r.scope}: ` : ""}
+                  {r.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

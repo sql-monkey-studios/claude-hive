@@ -16,6 +16,7 @@ export interface GhIssue {
   pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";
   closed_at?: string | null;
+  updated_at?: string;
   sub_issues_summary?: { total: number; completed: number; percent_completed: number };
   issue_dependencies_summary?: { blocked_by: number; total_blocked_by?: number };
 }
