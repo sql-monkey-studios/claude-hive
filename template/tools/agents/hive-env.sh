@@ -589,13 +589,16 @@ hive_pace_now() {
 hive_pass_fingerprint() { cat "$ROOT/docs/agents/hive.md" "$HIVE_DIR/hive-session-prompt.md" 2>/dev/null | cksum | tr -d '\r'; }
 # hive_kill_tree <pid> [signal]: the pid and everything below it (children are collected before any is killed)
 hive_tree_pids() {   # sets _kt_list to the pid and all its descendants; fork-free on Cygwin/MSYS: one /proc ppid snapshot (forks are slow on Git Bash, #384); pgrep -P elsewhere
-  local snap=" " c p; _kt_list=""
+  local snap=" " c p; _kt_list=""; _kt_n=0
   [ -n "${1:-}" ] || return 0
   if [ -e /proc/self/ppid ]; then for c in /proc/[0-9]*; do p=; read -r p 2>/dev/null < "$c/ppid"; snap="$snap${c#/proc/}:${p//[$'\r ']/} "; done; fi
   _kt_collect "$1" "$snap"; return 0
 }
 hive_kill_tree() { hive_tree_pids "${1:-}"; [ -n "$_kt_list" ] && kill -"${2:-TERM}" $_kt_list 2>/dev/null; return 0; }
-_kt_collect() { local e k; _kt_list="$_kt_list $1"
+# _kt_collect is depth-capped (#176): bash 3.2 has no FUNCNEST, and a process chain 100+ deep overflowed the 8 MB stack. _kt_n
+# counts the pids collected; past _KT_MAX the walk stops (a runaway chain is cut, the first _KT_MAX pids are still killed).
+_KT_MAX=${_KT_MAX:-200}
+_kt_collect() { local e k; [ "${_kt_n:-0}" -lt "$_KT_MAX" ] || return 0; _kt_n=$(( ${_kt_n:-0} + 1 )); _kt_list="$_kt_list $1"
   if [ -e /proc/self/ppid ]; then for e in $2; do [ "${e#*:}" = "$1" ] && _kt_collect "${e%:*}" "$2"; done
   else for k in $(pgrep -P "$1" 2>/dev/null); do _kt_collect "$k" "$2"; done; fi; return 0; }
 hive_usage_stale() {

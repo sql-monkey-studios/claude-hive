@@ -1,13 +1,15 @@
 #!/bin/bash
 # Daily end-to-end self-test of the hive (issue #134). Zero tokens, pure shell. The duty definitions are the ones
 # hive-tm-check.sh uses (hive-env.sh: hive_stack_repos, hive_automerger_up, hive_late_prs, hive_peer_beacon_state, hive_file_age);
-# this script adds the pass-age, channel and hub checks and the daily post. Six checks, one PASS / FAIL (or INFO: skipped) line each:
+# this script adds the pass-age, channel and hub checks and the daily post. Seven checks, one PASS / FAIL (or INFO: skipped) line each:
 #   automergers  every stacked repo has an automerger screen on this (the triagemaster's) machine
 #   tm-pass      the TM pass started under PASS_MAX_SECONDS (+5 min) ago ($HIVE_STATE/.tm-pass-start, written by hive-at-headless.sh);
 #                with no stamp (an interactive TM) the triage watcher's heartbeat must be under 2h old; a paused TM is skipped
 #   reviews      no open PR in a stacked repo waited 2h+ for a review (drafts, bots and hold labels exempt)
 #   channel      the hive channel answers a ping: PASSIVE, hive-msg.sh ping sends nothing and needs a message in the last 12h
 #   hub          HUB_URL/healthz returns HTTP 200
+#   bash-crashes fewer than 3 macOS bash crash reports (DiagnosticReports/bash-*.ips) in the last 24h (#176: a runaway bash recursion
+#                segfaulted 25+ times before the Mac froze); INFO where the directory does not exist (Linux, Windows)
 #   beacons      every in-studio, non-reserve account's USAGE beacon is fresh, or its staleness is explained (hive_idle_reason)
 # Configuration states are INFO, never FAIL: single-account or private mode, a non-GitHub tracker, no stacked repo, no HUB_URL, no
 # `screen` (Windows), a peer never heard from.
@@ -18,7 +20,7 @@
 #                               rule 9), then the one-line digest goes to hub chat (send INFO + outbox DIGEST). A send that
 #                               fails is retried on later ticks without re-running the checks. Done: $HIVE_STATE/.selftest-day.
 # Injectable (tests): HIVE_NOW, HIVE_SCREEN_CMD, HIVE_GH, HIVE_SELFTEST_CURL, HIVE_SELFTEST_PING_CMD, HIVE_SELFTEST_PASS_FILE,
-# HIVE_SELFTEST_PASS_MAX, HIVE_SELFTEST_HOUR, HIVE_PAUSE_FILE, HUB_URL.
+# HIVE_SELFTEST_PASS_MAX, HIVE_SELFTEST_CRASH_DIR, HIVE_SELFTEST_CRASH_MAX, HIVE_SELFTEST_HOUR, HIVE_PAUSE_FILE, HUB_URL.
 . "$(dirname "$0")/hive-env.sh" || exit 1
 NOW=${HIVE_NOW:-$(date +%s)}
 CURL=${HIVE_SELFTEST_CURL:-curl}
@@ -94,6 +96,14 @@ check_hub() {
   if [ "$code" = 200 ]; then record PASS hub "/healthz 200"; else record FAIL hub "/healthz returned ${code:-no response}"; fi
 }
 
+check_bash_crashes() {
+  local d=${HIVE_SELFTEST_CRASH_DIR:-$HOME/Library/Logs/DiagnosticReports} max=${HIVE_SELFTEST_CRASH_MAX:-3} n
+  if [ ! -d "$d" ]; then record INFO bash-crashes "skipped: no $d here"; return; fi
+  n=$(find "$d" -maxdepth 1 -name 'bash-*.ips' -mtime -1 2>/dev/null | grep -c .)
+  if [ "${n:-0}" -ge "$max" ]; then record FAIL bash-crashes "$n bash crash reports in $d in the last 24h (runaway recursion? see #176; macOS keeps only 25, so the real count may be higher)"
+  else record PASS bash-crashes "${n:-0} bash crash report(s) in the last 24h"; fi
+}
+
 check_beacons() {
   local h cnt=0 stale="" unseen=""
   if solo; then record INFO beacons "skipped: single-account or private install sends no beacons"; return; fi
@@ -113,7 +123,7 @@ check_beacons() {
   else record PASS beacons "$cnt account(s) fresh or explained${unseen:+; never heard from:$unseen}"; fi
 }
 
-run_checks() { check_automergers; check_tm_pass; check_reviews; check_channel; check_hub; check_beacons
+run_checks() { check_automergers; check_tm_pass; check_reviews; check_channel; check_hub; check_bash_crashes; check_beacons
   printf '%s' "$lines"
   local sk=""; [ "$skipped" -gt 0 ] && sk=", $skipped skipped"
   echo "selftest: $((total - fails))/$total PASS, $fails FAIL$sk"; }

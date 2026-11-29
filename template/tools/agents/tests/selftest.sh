@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline test for hive-selftest.sh (issue #134): each of the six checks passes and fails with injected inputs (screen, gh,
+# Offline test for hive-selftest.sh (issue #134): each of the seven checks passes and fails with injected inputs (screen, gh,
 # curl, ping, stack, pass stamp, beacons); hive-msg.sh ping; --daily posts once per ET day at 09:00+, only on the
 # triagemaster, and a FAIL raises a FIRE; the beacon tick runs it. No network: gh, curl, screen and hive-msg are stubs.
 #   bash tools/agents/tests/selftest.sh
@@ -7,9 +7,9 @@
 T=$(mktemp -d "${TMPDIR:-/tmp}/hive-selftest-test.XXXXXX") || exit 1
 hive_test_guard
 hive_fixture "$T" || exit 1
-mkdir -p "$T/state" "$T/bin"
+mkdir -p "$T/state" "$T/bin" "$T/crash"
 git init -q "$T/root"; git -C "$T/root" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-export HIVE_STATE_DIR=$T/state REPO_PATH=$T/root HIVE_ACCOUNT=alice
+export HIVE_SELFTEST_CRASH_DIR=$T/crash HIVE_STATE_DIR=$T/state REPO_PATH=$T/root HIVE_ACCOUNT=alice
 S=$T/state
 iso() { perl -e 'use POSIX; print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime($ARGV[0]))' "$1"; }
 RNOW=$(date +%s)
@@ -57,8 +57,8 @@ echo '{}' > "$S/usage-snapshot.json"
 { for p in bob carol dave; do echo "$RNOW|$p|USAGE|10% 20% 2030-01-01T00:00:00Z r5=2030-01-01T00:00:00Z agents=1"; done; } > "$S/msg-inbox.log"
 run
 check "all pass: exit 0" "$RC" 0
-check "all pass: summary" "$(printf '%s\n' "$OUT" | tail -n 1)" "selftest: 6/6 PASS, 0 FAIL"
-check "all pass: six PASS lines" "$(printf '%s\n' "$OUT" | grep -c '^PASS ')" 6
+check "all pass: summary" "$(printf '%s\n' "$OUT" | tail -n 1)" "selftest: 7/7 PASS, 0 FAIL"
+check "all pass: seven PASS lines" "$(printf '%s\n' "$OUT" | grep -c '^PASS ')" 7
 
 # 1 automergers
 printf 'There are screens on:\n\t111.hive-automerge-project-alice\t(Detached)\n\t222.hive-automerge-other-alicex\t(Detached)\n' > "$T/screen.out"
@@ -126,7 +126,7 @@ check "before 09:00 ET: nothing posted" "$(sent INFO)" 0
 check "before 09:00 ET: no stamp" "$([ -e "$S/.selftest-day" ] && echo yes || echo no)" no
 daily $ET9
 check "09:00 ET: digest posted" "$(sent INFO)" 1
-check "09:00 ET: digest text" "$(grep '^send INFO ' "$T/msg.log" | cut -c1-52)" "send INFO selftest 2026-11-27: 6/6 PASS, 0 FAIL"
+check "09:00 ET: digest text" "$(grep '^send INFO ' "$T/msg.log" | cut -c1-52)" "send INFO selftest 2026-11-27: 7/7 PASS, 0 FAIL"
 check "healthy: no FIRE" "$(sent FIRE)" 0
 check "stamp holds the ET day" "$(cat "$S/.selftest-day")" 2026-11-27
 check "outbox DIGEST" "$(grep -c '^\[DIGEST\] selftest 2026-11-27' "$S/outbox.log")" 1
@@ -140,7 +140,7 @@ echo "$ET9" > "$S/.tm-pass-start"; daily $ET9
 check "FAIL: one FIRE" "$(sent FIRE)" 1
 check "FAIL: FIRE text names the failed check first" "$(grep '^send FIRE ' "$T/msg.log" | cut -c1-45)" "send FIRE selftest FAIL 2026-11-27 [hub]: hub"
 check "FAIL: outbox FIRE" "$(grep -c '^\[FIRE\]' "$S/outbox.log")" 1
-check "FAIL: digest carries the FAIL" "$(grep -c '^send INFO .*5/6 PASS, 1 FAIL; FAIL \[hub\]: hub: ' "$T/msg.log")" 1
+check "FAIL: digest carries the FAIL" "$(grep -c '^send INFO .*6/7 PASS, 1 FAIL; FAIL \[hub\]: hub: ' "$T/msg.log")" 1
 check "FAIL: stamped" "$(cat "$S/.selftest-day")" 2026-11-27
 # a FIRE that cannot be sent retries on the next tick, without a digest or stamp
 rm -f "$S/.selftest-day"; : > "$T/msg.log"; touch "$T/msg.fail"; daily $ET9
