@@ -23,6 +23,13 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 status() {  # status <state> [line]
   jq -n --arg s "$1" --arg l "${2:-}" --arg t "$(now)" --arg a "$HIVE_ACCOUNT" '{account:$a,state:$s,line:$l,at:$t}' > "$HIVE_STATE/$KIND-status.json"
 }
+# backoff: a daemon is about to be restarted (issue #179). hive-throttle.sh crash records it and prints the wait: 0 normally, exponential
+# once it restarted more than K times in M minutes. The wait is logged (throttle.log) and shown as status "backoff" (the hub's amber).
+backoff() {
+  local d; d=$(bash "$HIVE_DIR/hive-throttle.sh" crash "$KIND" 2>/dev/null); case $d in ''|*[!0-9]*) d=0;; esac
+  [ "$d" -gt 0 ] || return 0
+  status backoff "$KIND restarting too fast; waiting ${d}s"; sleep "$d" & wait $!
+}
 KIND=${1:-}
 # one supervisor per kind per state dir (msg uses hive-msg.sh's own lock below). A second copy, e.g. one started under
 # an older screen name, exits at once instead of looping beside the first.
@@ -42,14 +49,14 @@ case $KIND in
         echo "$(now) $line" > "$HIVE_STATE/triage-wake.txt"; echo "$(now) $line" >> "$HIVE_STATE/triage-wake.log"
         status woke "$line"; sleep 300
       else
-        status exited-no-output; sleep 60
+        status exited-no-output; backoff; sleep 60
       fi
     done;;
   automerge)
     while true; do
       status running
       bash "$HIVE_DIR/hive-automerge.sh" >> "$HIVE_STATE/automerge.log" 2>&1
-      status exited; sleep 60
+      status exited; backoff; sleep 60
     done;;
   beacon)
     [ "$SINGLE_ACCOUNT" = 1 ] && { echo "single-account mode: no beacon" >&2; exit 0; }
@@ -70,7 +77,7 @@ case $KIND in
     trap 'stop_listener; hive_pidunlock "$LOCK"' EXIT
     while true; do
       if [ -z "$lp" ] || ! kill -0 "$lp" 2>/dev/null; then
-        [ -n "$lp" ] && kill -- -"$lp" 2>/dev/null   # sweep a half-dead pipeline before restarting
+        [ -n "$lp" ] && { kill -- -"$lp" 2>/dev/null; backoff; }   # sweep a half-dead pipeline before restarting; back off a crash loop (#179)
         set -m; bash "$HIVE_DIR/hive-msg.sh" listen >> "$HIVE_STATE/msg-listen.log" 2>&1 & lp=$!; set +m
       fi
       # HIVE_MSG_LISTEN_ONLY=1 (a stack repo's channel, started by hive-watchdog.sh): the listener alone, no HELLO/peer-silent heartbeat
@@ -96,7 +103,7 @@ case $KIND in
     trap 'stop_runner; hive_pidunlock "$SLOCK"' EXIT
     while true; do
       if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then
-        [ -n "$vp" ] && echo "$(now) runner exited; restarting" >> "$HIVE_STATE/voice-runner.log"
+        [ -n "$vp" ] && { echo "$(now) runner exited; restarting" >> "$HIVE_STATE/voice-runner.log"; backoff; }
         node "${flags[@]}" "$HIVE_DIR/hive-voice.mjs" >> "$HIVE_STATE/voice-runner.log" 2>&1 & vp=$!
       fi
       status running "runner pid $vp"
