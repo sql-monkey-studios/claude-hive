@@ -22,7 +22,8 @@
 # one exits 0 at once.
 # Send budget (issue #111; ntfy.sh's free tier allows about 250 messages a day per IP): send counts this account's sends per
 # UTC day in .msg-count. Once 70% of HIVE_MSG_DAILY_MAX (default 100) is used, USAGE, HELLO and INFO are dropped (exit 4,
-# logged to beacon.log); CLAIM, RELEASE, ASK, ANSWER, FIRE and TM always go out. On HTTP 429 sends stop until now +
+# logged to beacon.log once per 30 min per type with a suppressed count), except a HELLO (the liveness signal), which still goes out every
+# HIVE_HELLO_GATE_SECS (60 min) up to HIVE_MSG_HELLO_STOP_PCT (default 100) of the budget (issue #155), so a capped `send HELLO` can return 0; CLAIM, RELEASE, ASK, ANSWER, FIRE and TM always go out. On HTTP 429 sends stop until now +
 # retry-after (.msg-backoff-until, exit 3, logged once); other failures are logged with their HTTP code (exit 1).
 # Conf $HIVE_STATE/msg.conf: HIVE_MSG_TOPIC=..., optional HIVE_MSG_SERVER (default https://ntfy.sh), optional HIVE_MSG_TOKEN
 # (an ntfy access token, sent as Authorization: Bearer through the curl config on stdin, for a paid tier or a self-hosted
@@ -32,6 +33,10 @@
 _s=$0; case $_s in */*) _s=${_s%/*}; [ -n "$_s" ] || _s=/;; *) _s=.;; esac
 . "$_s/hive-env.sh" || exit 1
 CONF=$HIVE_STATE/msg.conf
+# Liveness knobs (issue #155): HELLO_GATE_SECS = the one HELLO cadence (heartbeat, hello, and the capped gate; must stay under the
+# peer-silent 2 h and HIVE_PEER_LIVE_SECS), HELLO_STOP_PCT = the budget percent where even HELLO stops (default 100),
+# DROP_LOG_SECS = how often one refused type is logged.
+HELLO_GATE_SECS=${HIVE_HELLO_GATE_SECS:-3600}; HELLO_STOP_PCT=${HIVE_MSG_HELLO_STOP_PCT:-100}; DROP_LOG_SECS=${HIVE_MSG_DROP_LOG_SECS:-1800}
 INBOX=$HIVE_STATE/msg-inbox.log
 WAKE=${HIVE_MSG_WAKE:-$HIVE_STATE/msg-wake.txt}   # HIVE_MSG_WAKE: a stack repo's listener (hive-watchdog.sh) wakes the TM watcher of the install that runs it
 ASK_OPEN=$HIVE_STATE/ask-open.txt
@@ -88,6 +93,16 @@ strip_sends() {
   [ "${2%.*}" -ge "$old" ] 2>/dev/null && echo "${2%.*} $n $mx" > "$f"
   return 0
 }
+# log_throttled <key> <secs> <msg>: log <msg> at most once per <secs> per key (.msg-throttle-<key> = "<epoch> <suppressed>"); the next
+# line says how many were suppressed. A clock that went backwards (now earlier than the stamp) counts as expired.
+log_throttled() {
+  local f=$HIVE_STATE/.msg-throttle-$1 dl=0 sup=0 t; t=$(now); { read -r dl sup; } 2>/dev/null < "$f"
+  case $dl in ''|*[!0-9]*) dl=0;; esac; case $sup in ''|*[!0-9]*) sup=0;; esac
+  if [ "$t" -lt "$dl" ] || [ $((t - dl)) -ge "$2" ]; then
+    if [ "$sup" -gt 0 ]; then log "$3 ($sup more suppressed)"; else log "$3"; fi
+    echo "$t 0" > "$f"
+  else echo "$dl $((sup + 1))" > "$f"; fi
+}
 send() {  # send <TYPE> <text...>   exit 0 sent, 1 failed or refused, 2 bad type, 3 quota backoff (429), 4 over the budget
   local type=$1 t day n code hdr ra u max=${HIVE_MSG_DAILY_MAX:-100}; shift
   case $type in CLAIM|RELEASE|USAGE|ASK|ANSWER|INFO|FIRE|HELLO|TM) ;; *) echo "hive-msg: bad type '$type'" >&2; return 2;; esac
@@ -101,7 +116,17 @@ send() {  # send <TYPE> <text...>   exit 0 sent, 1 failed or refused, 2 bad type
   n=$(cat "$HIVE_STATE/.msg-count" 2>/dev/null | tr -d '\r'); case $n in "$day "[0-9]*) n=${n#* };; *) n=0;; esac
   case $n in ''|*[!0-9]*) n=0;; esac
   case $type in USAGE|HELLO|INFO)
-    if [ $((n * 100)) -ge $((max * 70)) ]; then log "dropped $type: $n of $max daily sends used (USAGE/HELLO/INFO stop at 70%)"; return 4; fi;; esac
+    if [ $((n * 100)) -ge $((max * 70)) ]; then
+      # Capped (issue #155). A HELLO is the liveness signal peers read (peer-silent fires at 2 h, a peer counts as live for
+      # HIVE_PEER_LIVE_SECS): it keeps going at the normal cadence, one per HELLO_GATE_SECS, until HELLO_STOP_PCT of the budget
+      # (default 100: about 24 a day, the budget is reserved for it). Every other drop, and a HELLO held back, is logged once per
+      # DROP_LOG_SECS per type with a suppressed count (the callers retry every minute and learn nothing from the repeats).
+      if [ "$type" = HELLO ] && [ $((n * 100)) -lt $((max * HELLO_STOP_PCT)) ] && [ $((t - $(last_sent))) -ge "$HELLO_GATE_SECS" ]; then :
+      else
+        log_throttled "dropped-$type" "$DROP_LOG_SECS" "dropped $type: $n of $max daily sends used (USAGE/HELLO/INFO stop at 70%; HELLO goes on every ${HELLO_GATE_SECS}s to ${HELLO_STOP_PCT}%)"
+        return 4
+      fi
+    fi;; esac
   hdr=$HIVE_STATE/.msg-hdr.$$
   code=$(topic_url_conf | curl -s -m 5 -K - -D "$hdr" -o /dev/null -w '%{http_code}' -d "$HIVE_ACCOUNT $type $* [s$((n + 1))/$max]" 2>/dev/null)
   ra=$(tr -d '\r' 2>/dev/null < "$hdr" | sed -n 's/^[Rr][Ee][Tt][Rr][Yy]-[Aa][Ff][Tt][Ee][Rr]:[[:space:]]*//p' | tail -n 1); rm -f "$hdr"
