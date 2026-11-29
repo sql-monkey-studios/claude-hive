@@ -13,6 +13,7 @@ mkdir -p "$T/state" "$T/bin" "$T/proj/p"
 git init -q "$T/root"; git -C "$T/root" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 cat > "$T/bin/gh" <<'STUB'
 #!/bin/bash
+[ -e "$HIVE_TEST_DIR/gh.fail" ] && exit 1
 case "$*" in
   "pr list"*headRefName*) cat "$HIVE_TEST_DIR/heads.txt" 2>/dev/null;;
   "pr list"*) cat "$HIVE_TEST_DIR/prs.json" 2>/dev/null || echo '[]';;
@@ -99,6 +100,55 @@ check "worker: busy, in review or closed are not" "$(cat "$T/msg.log" | grep -cE
 check "worker: a non-triagemaster pushes nothing else" "$(sent)" 1
 echo y > "$T/wt12/f"; run
 check "worker: progress clears it" "$(cat "$T/state/stalls-sent.txt" | grep -c '^worker:bob:12|')" 0
+ACCT=alice
+
+# --- review findings on PR #170
+# bots and hold labels are exempt, like the self-test (shared HIVE_REVIEW_WAITING_JQ)
+rm -f "$T/state/stalls-sent.txt"; : > "$T/msg.log"; ACCT=alice
+jq '.asks = [] | .workers = [] | .unassigned = [] | .reviewQueue = []' "$T/state/tm-state.json" > "$T/x" && mv "$T/x" "$T/state/tm-state.json"
+echo '' > "$T/open.txt"
+cat > "$T/prs.json" <<J
+[{"number":21,"title":"Bot bump","createdAt":"$(iso $((now - 5 * 3600)))","isDraft":false,"labels":[],"author":{"login":"dependabot[bot]","is_bot":true}},
+ {"number":22,"title":"On hold","createdAt":"$(iso $((now - 5 * 3600)))","isDraft":false,"labels":[{"name":"hold"}],"author":{"login":"bob"}},
+ {"number":23,"title":"Human waiting","createdAt":"$(iso $((now - 5 * 3600)))","isDraft":false,"labels":[],"author":{"login":"bob"}},
+ {"number":23,"title":"Human waiting","createdAt":"$(iso $((now - 5 * 3600)))","isDraft":false,"labels":[],"author":{"login":"bob"}}]
+J
+run
+check "pr: a bot's PR is exempt" "$(has '#21 ')" 0
+check "pr: a hold-labelled PR is exempt" "$(has '#22 ')" 0
+check "pr: the same stall twice in one run is pushed once" "$(has '#23 ')" 1
+# a gh failure keeps the keys it owns; the next healthy run does not push them again
+touch "$T/gh.fail"; run; rm -f "$T/gh.fail"
+check "gh failed: the PR key is carried forward" "$(cat "$T/state/stalls-sent.txt" | grep -c '^pr:example/project#23|')" 1
+run; check "gh back: not pushed again" "$(has '#23 ')" 1
+# a bad tm-state.json keeps the ask keys
+jq '.asks = [{"from":"bob","text":"@alice [q55] x","ageSec":4000}]' "$T/state/tm-state.json" > "$T/x" && mv "$T/x" "$T/state/tm-state.json"; run
+check "ask pushed" "$(has q55)" 1
+cp "$T/state/tm-state.json" "$T/tms.keep"; echo 'not json' > "$T/state/tm-state.json"; run
+check "bad tm-state: the ask key is carried forward" "$(cat "$T/state/stalls-sent.txt" | grep -c '^ask:q55|')" 1
+mv "$T/tms.keep" "$T/state/tm-state.json"; run; check "tm-state back: not pushed again" "$(has q55)" 1
+# an ASK with no ageSec and STALL_ASK_MINUTES=0 does not break the other asks
+jq '.asks = [{"from":"bob","text":"@alice [q56] no age"},{"from":"carol","text":"@alice [q57] aged","ageSec":100}]' "$T/state/tm-state.json" > "$T/x" && mv "$T/x" "$T/state/tm-state.json"
+STALL_ASK_MINUTES=0 run; check "ask with no ageSec: the others still go out" "$(has q57)" 1
+# the send cap
+rm -f "$T/state/stalls-sent.txt"; : > "$T/msg.log"; echo '[]' > "$T/prs.json"
+jq '.asks = [range(0; 7) | {from: "bob", text: "@alice [q6\(.)] cap", ageSec: 4000}]' "$T/state/tm-state.json" > "$T/x" && mv "$T/x" "$T/state/tm-state.json"
+run; check "cap: at most 5 pushes per run" "$(sent)" 5
+run; check "cap: the rest go out next run" "$(sent)" 7
+jq '.asks = []' "$T/state/tm-state.json" > "$T/x" && mv "$T/x" "$T/state/tm-state.json"
+# worktrees: a path with spaces is read whole; a prunable one whose directory is gone is skipped; a gh failure keeps worker keys
+rm -f "$T/state/stalls-sent.txt"; : > "$T/msg.log"; echo '' > "$T/heads.txt"
+git -C "$T/root" worktree add -q -b feat/issue-16-spaced "$T/wt sp 16" 2>/dev/null; echo x > "$T/wt sp 16/f"
+git -C "$T/root" worktree add -q -b feat/issue-17-gone "$T/wt17" 2>/dev/null
+find "$T/wt sp 16" -type f -exec perl -e '$t = time - 7200; utime $t, $t, @ARGV' {} +; g=$(git -C "$T/wt sp 16" rev-parse --absolute-git-dir); old 120 "$g/index" "$g/HEAD"
+rm -rf "$T/wt17"
+printf '16\n17\n' > "$T/open.txt"
+ACCT=bob; run
+check "worker: a path with spaces is checked" "$(has "bob's worker on #16 ")" 1
+check "worker: a worktree whose directory is gone is skipped" "$(has '#17 ')" 0
+touch "$T/gh.fail"; run; rm -f "$T/gh.fail"
+check "gh failed: the worker key is carried forward" "$(cat "$T/state/stalls-sent.txt" | grep -c '^worker:bob:16|')" 1
+run; check "gh back: the worker is not pushed again" "$(has "#16 ")" 1
 ACCT=alice
 
 # --- off switch and throttle

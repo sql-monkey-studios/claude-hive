@@ -993,6 +993,11 @@ HIVE_REVIEW_LIMIT_SECS=7200
 # hive_late_prs <owner/repo>: the numbers of open PRs there that waited HIVE_REVIEW_LIMIT_SECS or more for a review. Exempt: drafts,
 # review-passed / review-blocked, hold-labelled (hold, on-hold, do-not-merge) and bot-authored PRs (dependabot, [bot] logins).
 # Exit 1 when the PR list could not be read. HIVE_GH overrides gh (tests).
+# HIVE_REVIEW_WAITING_JQ: the jq select for an open PR that is waiting for a review: not a draft, no review-passed/-blocked or hold
+# label, not a bot's. hive_late_prs (the self-test) and hive-stalls.sh share it (needs number, isDraft, labels, author).
+HIVE_REVIEW_WAITING_JQ='select((.isDraft | not)
+    and ([.labels[].name] | any(. == "review-passed" or . == "review-blocked" or . == "hold" or . == "on-hold" or . == "do-not-merge") | not)
+    and ((.author.is_bot // false) | not) and ((.author.login // "") | test("\\[bot\\]$|^dependabot") | not))'
 hive_late_prs() {
   local prs c n created now; now=$(date +%s)
   prs=$(${HIVE_GH:-gh} pr list --repo "$1" --state open -L 100 --json number,createdAt,isDraft,labels,author </dev/null 2>/dev/null) || return 1
@@ -1001,9 +1006,7 @@ hive_late_prs() {
     [ -n "$n" ] || continue; c=$(hive_iso_to_epoch "$created")
     [ -n "$c" ] && [ $((now - c)) -ge "$HIVE_REVIEW_LIMIT_SECS" ] && echo "$n"
   done <<EOT
-$(printf '%s\n' "$prs" | jq -r '.[] | select((.isDraft | not)
-    and ([.labels[].name] | any(. == "review-passed" or . == "review-blocked" or . == "hold" or . == "on-hold" or . == "do-not-merge") | not)
-    and ((.author.is_bot // false) | not) and ((.author.login // "") | test("\\[bot\\]$|^dependabot") | not)) | "\(.number)|\(.createdAt)"' 2>/dev/null)
+$(printf '%s\n' "$prs" | jq -r ".[] | $HIVE_REVIEW_WAITING_JQ"' | "\(.number)|\(.createdAt)"' 2>/dev/null)
 EOT
   return 0
 }
