@@ -23,3 +23,5 @@ ticket, not another patch (rule 31), and is added here citing every earlier row.
 | **Machine safety** | | | | |
 | 2026-11-28 | #176: 25 bash stack-overflow crashes, then the Mac froze and needed a reboot | runaway recursion in process-tree walkers | #187 | `tests/tree-depth.sh`, `tests/selftest.sh` |
 | 2026-11-29 | #175: daemon switched a shared checkout to `main` under a working session | daemons (automerge, `hive-stack.sh checkout`, watchdog) ran git in a checkout they did not own | #186 | `tests/checkout-safety.sh` |
+| **Hub** | | | | |
+| 2026-11-29 | #92: hub Hive settings (reset-day spend, offline hours, ready tickets) could not be edited by a studio member, while the triagemaster order could | settings, limits and auto-file were gated on one hardcoded studio owner, the order and stack on any member; fixed on main by #117 and #130 (every roster member), still no test on the web side | this PR | `hub/test/settings-web.test.ts`, `hub/test/studio.test.ts` |
