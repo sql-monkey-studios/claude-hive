@@ -52,6 +52,7 @@ export function parseUsage(text: string): Usage {
     lastWindow: /^\d+$/.test(kv.win5 ?? "") && /^\d+$/.test(kv.idle ?? "") ? { used: Number(kv.win5), idleMinutes: Number(kv.idle) } : null,
     ticketMaker: isTicketMakerMode(kv.tmaker) ? kv.tmaker : kv.tmaker === "on" ? "full" : null,
     throttled: kv.thr === "1",
+    drill: kv.drill === "fail" ? "fail" : null,
     throttleWhy: kv.thr === "1" && /^[A-Za-z0-9=,./%:_-]{1,120}$/.test(kv.thr_why ?? "") ? kv.thr_why : null,
   };
 }

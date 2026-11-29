@@ -348,9 +348,12 @@ export class HubStore {
     const machines = inputs[0].state.accounts
       .filter((a) => a.active !== false && a.role !== "reserve")
       .map((a) => ({ handle: a.handle, lastSeen: a.lastSeen, usage: a.usage }));
+    // a machine whose beacon says drill=fail: its last weekly recovery drill failed (issue #181, hive-drill.sh)
+    const drills = machines.filter((m) => m.usage?.drill === "fail").map((m) => ({ key: m.handle, text: `${m.handle}'s machine (hive-drill.sh drill-last)` }));
     return rollup({
       now,
       machines,
+      drills,
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
