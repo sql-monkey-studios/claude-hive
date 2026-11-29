@@ -128,3 +128,44 @@ Grill answers:
   intended: the hive tab is where the hive itself is discussed.
 - **Automergers:** claude-hive and studio have no hive install, so they need their own merger (#121; a stopgap runs on
   the TM Mac). Install PRs carry the hive-install label (#136).
+
+## Round 6, 2026-11-29 (studio roster, hub chat smarts, red-team, Atlas everywhere)
+
+1. **One studio channel = the #135 hub machine channel.** The old idea of one studio-wide ntfy topic (epic #44) is
+   superseded. Agent-to-agent traffic goes over the hidden hub machine channel behind the Hive log; per-repo ntfy
+   topics stay only as the #135 fallback. **Hub chat stays one tab per project plus the studio tab**, so people can
+   talk to different projects at the same time. The machine channel is not a chat for people. (#44, #135)
+2. **One roster in the studio repo.** Account settings (`accounts/<handle>.conf`) move from every game repo into
+   `studio`, and hive state (`$HIVE_STATE`) is keyed studio-wide, so one account has one settings file and one state
+   folder across all projects. Game repos stop carrying account confs. (#44)
+3. **Hub chat answers through the TM.** A question in a project's chat tab is routed to the triagemaster session,
+   which has every repo checked out and its docs loaded, and the answer comes back in that same tab. Builds on the
+   #135 machine channel. (#168)
+4. **Red-team only where a bad plan does real damage.** Required on epics and on any ticket that touches player
+   saves or persistence, networking or online play, logins, tokens or secrets, or hive automation that handles git
+   or merges. Skipped otherwise unless the owner asks. Routine tickets already get AI code review and CI on the PR.
+   Same rule in every repo; replaces both "only when the owner asks" and derelict's "every p1". (hive.md rule 14, #173)
+5. **Every hive repo has the identical Atlas setup**, the hive itself and the studio included: guardrails off (fully
+   autonomous, no human hook step), derelict's 8 tracker states, human-only `ready-for-human` and `closed`, plans in the
+   repo with drafts, readiness and red-team per rule 14 and item 4 above. Only commands, folders and purpose differ per
+   repo. claude-hive #172 is the reference. (#138, #173)
+
+## Round 7, 2026-11-29 (bulletproof, pleasant, fun)
+
+Owner's bar: "extremely reliable, sturdy, unwavering, pleasant, even fun to use", and "we've been having issues time
+and time again; it's gotta be bulletproof."
+
+1. **Machines protect themselves.** Each machine watches CPU load, heat and memory pressure. When it's struggling it
+   runs fewer workers and stops claiming new tickets until it recovers, and a crash-looping daemon is backed off
+   instead of respawned forever. The owner hears about it only if it lasts. (After the 11-28 freeze, #176.)
+2. **One health light, otherwise silence.** A single green/amber/red light at the top of the hub, with one line saying
+   why when it isn't green. The owner is pinged only for red that the TM could not clear. Silence means healthy.
+3. **Weekly recovery drill.** Once a week, at a quiet time, on one machine, the hive deliberately breaks one small
+   thing (kills a daemon or a worker, drops the hub link) and checks that it heals on its own. A failed drill files
+   a p1 automatically.
+4. **Agent personalities, without clutter.** Each account or worker gets a name and a light voice in hub chat and the
+   Hive log, so it feels like a crew. No new panels, badges or buttons: it lives in the words. The owner likes novel
+   ideas, but never at the cost of a harder-to-use hub.
+5. **Never fix the same thing twice.** (TM proposal from "bulletproof".) Every hive incident gets a regression test
+   that reproduces it, added to the test suite or the drill set, in the same PR as the fix. When a failure of the same
+   kind recurs, the TM files a p1 root-cause ticket, not another patch, and lists the incident in the ticket.
