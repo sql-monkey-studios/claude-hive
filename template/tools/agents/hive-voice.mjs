@@ -295,7 +295,7 @@ function runSummary(msg, send) {
   const env = { ...process.env };
   delete env.HUB_VOICE_TOKEN;
   let child;
-  try { child = spawn(claudeBin, ["-p", "--output-format", "text", "--model", model], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
+  try { child = spawn(claudeBin, ["-p", "--output-format", "text", "--tools", "", "--model", model], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
   catch (e) { return finish({ error: `could not start claude: ${e.message}` }); }
   timer = setTimeout(() => { log(`summary ${id}: timed out after ${SUMMARY_SEC}s`); finish({ error: `timed out after ${SUMMARY_SEC}s` }); child.kill("SIGKILL"); }, SUMMARY_SEC * 1000);
   child.stdout.setEncoding("utf8"); child.stdout.on("data", (d) => { out = (out + d).slice(0, 20000); });
