@@ -11,6 +11,9 @@
 #                      triagemaster assigned to this account count (rule 5). In a repo with no hive of its own (the hive's
 #                      own repo, claude-hive) any open ready-for-agent ticket counts that nobody is assigned to or claimed
 #                      in the last 24h.
+#   ready              "<repo> <n>" per stacked repo (this game's too): how many ready tickets this account may take there (the same
+#                      test as next); "<repo> ?" when GitHub could not be read. hive-status-refresh.sh caches the total in
+#                      $HIVE_STATE/ready-stack.txt for the pace governor's floor of one worker (issue #184); never run per beacon tick.
 #   triage             one triagemaster for the whole studio (rule 7): on its machine, "<repo> <n> <title>" for each open
 #                      issue in EVERY repo in the stack (self-serve and hive games alike, this game included) that is not
 #                      triaged yet (no ready-for-agent, ready-for-human, needs-info or wontfix label, so needs-triage and
@@ -58,7 +61,7 @@ has_hive() {
 ready_in() {
   local repo=$1 me; me=$(lc "$HIVE_ACCOUNT")
   local q='[.[] | {n: .number, t: .title, a: [.assignees[].login | ascii_downcase], p: ([.labels[].name] | if index("p1") then 1 elif index("p2") then 2 elif index("p3") then 3 else 4 end)}]'
-  local all; all=$(gh issue list -R "$repo" -s open -l ready-for-agent -L 100 --json number,title,assignees,labels -q "$q" 2>/dev/null) || return 0
+  local all; all=$(gh issue list -R "$repo" -s open -l ready-for-agent -L 100 --json number,title,assignees,labels -q "$q" 2>/dev/null) || return 1
   if has_hive "$repo"; then
     printf '%s' "$all" | jq -r --arg me "$me" '[.[] | select(.a | index($me))] | sort_by(.p, .n) | .[] | "\(.p)\t\(.n)\t\(.t)"'
   else
@@ -83,6 +86,16 @@ claimed_by_other() {
 
 case $cmd in
   list) hive_studio_sync; stack ;;
+  ready)
+    hive_studio_sync
+    while read -r repo; do
+      if out=$(ready_in "$repo" </dev/null); then
+        c=0; while IFS= read -r l; do [ -n "$l" ] && c=$((c + 1)); done <<EOT
+$out
+EOT
+        echo "$repo $c"
+      else echo "$repo ?"; fi
+    done < <(stack) ;;
   triage|review)
     hive_studio_sync
     hive_is_triagemaster || exit 1

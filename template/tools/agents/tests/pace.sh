@@ -67,7 +67,7 @@ setq bob QUIET_START $(( (b + 1) % 24 )) QUIET_END $(( (b + 2) % 24 ))
 check "Q7 peer not quiet" "$(ev 'hive_quiet bob && echo y || echo n')" "n"
 
 # --- hive-at-mode.sh: the pace governor's state
-snap 20 84 50 9000; check "M1 label on pace" "$(bash "$AG/hive-at-mode.sh")" "AT·on pace"
+snap 40 84 50 9000; check "M1 label on pace" "$(bash "$AG/hive-at-mode.sh")" "AT·on pace"
 snap 60 84 0;  check "M2 label ahead" "$(bash "$AG/hive-at-mode.sh")" "AT·ahead"
 snap 20 84 0;  check "M2b label behind" "$(bash "$AG/hive-at-mode.sh")" "AT·behind"
 echo $(( now + 3600 )) > "$T/state/day-until"; bash "$AG/hive-at-mode.sh" >/dev/null

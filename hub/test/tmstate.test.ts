@@ -17,7 +17,7 @@ const record = (over: Record<string, unknown> = {}) => ({
 });
 const acct = (handle: string, at: number | null, over: Partial<AccountState> = {}): AccountState => ({
   handle, displayName: handle, role: "dev", lastSeen: at, online: true, active: true,
-  usage: at === null ? null : { fiveHour: 10, fiveHourReset: null, weekly: 40, weeklyReset: null, agents: 2, at, mode: null, pace: null, lastWindow: null, ticketMaker: null },
+  usage: at === null ? null : { fiveHour: 10, fiveHourReset: null, weekly: 40, weeklyReset: null, agents: 2, at, mode: null, pace: null, paceWhy: null, lastWindow: null, ticketMaker: null },
   ...over,
 });
 

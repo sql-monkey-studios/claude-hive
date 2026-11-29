@@ -2,7 +2,7 @@
 # Sends this account's usage beacon, in the foreground, when it is due: a USAGE message on the private channel (hive-msg.sh),
 # the only usage beacon (nothing is posted on GitHub). Built from $HIVE_STATE/usage-snapshot.json (saved by statusline.sh or
 # hive-usage.sh). Format: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<snapshot ISO> [claude_at=<ISO>]".
-# pace=<AHEAD|ON_PACE|BEHIND|BURN> [win5=<last window's final 5h %> idle=<its idle minutes with ready work>] come from hive-pace.sh (issue #274).
+# pace=<AHEAD|ON_PACE|BEHIND|BURN|UNKNOWN> [why=<missing|unreadable|stale-3h|stale-20m|no-data>, UNKNOWN only] [win5=<last window's final 5h %> idle=<its idle minutes with ready work>] come from hive-pace.sh (issue #274).
 # tmaker=full|suggestions|off from hive_tm_mode (the hub shows it). The old mode=AT|MT field is retired (issue #58): whether an
 # account works on its own is the studio's in/out switch, which the hub reads itself.
 # claude_at = newest Claude transcript write on this account (hive_claude_at), omitted when unknown; the triagemaster wakes
@@ -74,9 +74,10 @@ fi
 sat=$(hive_mtime "$snap"); sat=${sat:-0}
 msg="$mh agents=$agents at=$(TZ=UTC hive_fmt "$sat" +%Y-%m-%dT%H:%M:%SZ)"
 # pace=<state> and the last closed window's final used5 and idle minutes (win5=, idle=): the triagemaster sees who paces well
-pace=$( exec 2>/dev/null; HIVE_PACE_LIB=1; HIVE_NOW=$t; . "$HIVE_DIR/hive-pace.sh" && cmd_statewin ) || pace=ON_PACE
+pace=$( exec 2>/dev/null; HIVE_PACE_LIB=1; HIVE_NOW=$t; . "$HIVE_DIR/hive-pace.sh" && cmd_statewin ) || pace=UNKNOWN
 ps=${pace%%$'\n'*}; lw=""; case $pace in *$'\n'*) lw=${pace#*$'\n'};; esac
-msg="$msg pace=${ps:-ON_PACE}"
+pw=""; case $ps in *" "*) pw=${ps#* }; ps=${ps%% *};; esac   # "UNKNOWN <why>": parameter expansion only, no extra process (issue #338)
+msg="$msg pace=${ps:-UNKNOWN}"; [ -n "$pw" ] && msg="$msg why=$pw"
 [ -n "$lw" ] && msg="$msg win5=${lw% *} idle=${lw#* }"
 ca=$(hive_claude_at)
 [ -n "$ca" ] && msg="$msg claude_at=$(TZ=UTC hive_fmt "$ca" +%Y-%m-%dT%H:%M:%SZ)"

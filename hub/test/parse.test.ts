@@ -25,12 +25,17 @@ describe("parseUsage", () => {
   it("reads hive-beacon.sh's fields", () => {
     expect(parseUsage(`${base} claude_at=2026-11-20T11:59:00Z pace=AHEAD win5=97 idle=12 mode=MT tmaker=off`)).toEqual({
       fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
-      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off",
+      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off",
     });
   });
   it("reads pace=BURN and drops unknown pace states", () => {
     const pace = (v: string) => parseUsage(`${base} pace=${v}`).pace;
     expect(["BURN", "BEHIND", "NOPE"].map(pace)).toEqual(["BURN", "BEHIND", null]);
+  });
+  it("reads pace=UNKNOWN with its why= token (issue #184), and ignores why= on other states", () => {
+    expect(parseUsage(`${base} pace=UNKNOWN why=stale-3h`)).toMatchObject({ pace: "UNKNOWN", paceWhy: "stale-3h" });
+    expect(parseUsage(`${base} pace=UNKNOWN`)).toMatchObject({ pace: "UNKNOWN", paceWhy: null });
+    expect(parseUsage(`${base} pace=ON_PACE why=stale-3h`).paceWhy).toBeNull();
   });
   it("reads the ticket-maker mode, mapping the old on/off", () => {
     const tm = (v: string) => parseUsage(`${base} tmaker=${v}`).ticketMaker;
