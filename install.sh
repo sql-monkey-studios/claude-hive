@@ -344,7 +344,8 @@ Done. Remaining manual steps:
    Put the issue number into hive.conf. (Also create the Atlas triage labels if you do not have them:
    needs-triage needs-info ready-for-agent ready-for-human wontfix enhancement p1 p2 p3.)
 3. Copy tools/agents/accounts/example-triagemaster.conf (one account), example-dev.conf (the others) and, for a spare
-   subscription, example-reserve.conf to tools/agents/accounts/<github-handle>.conf. Commit them with hive.conf,
+   subscription, example-reserve.conf to <github-handle>.conf: in the studio repo's accounts/ folder when hive.conf sets STUDIO_REPO (one roster
+   for every project), else in tools/agents/accounts/. Commit them with hive.conf,
    .claude/settings.json and docs/agents/*.md (fill in team-memory.md's per-dev lines).
 4. Private channel: HIVE_ACCOUNT=<handle> bash tools/agents/hive-msg.sh init on one machine; give the HIVE_MSG_TOPIC line
    to each teammate out of band for their own msg.conf. Optional Discord bot: hive.conf DISCORD_* keys plus
