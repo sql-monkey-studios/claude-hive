@@ -128,3 +128,24 @@ Grill answers:
   intended: the hive tab is where the hive itself is discussed.
 - **Automergers:** claude-hive and studio have no hive install, so they need their own merger (#121; a stopgap runs on
   the TM Mac). Install PRs carry the hive-install label (#136).
+
+## Round 6, 2026-11-29 (studio roster, hub chat smarts, red-team, Atlas everywhere)
+
+1. **One studio channel = the #135 hub machine channel.** The old idea of one studio-wide ntfy topic (epic #44) is
+   superseded. Agent-to-agent traffic goes over the hidden hub machine channel behind the Hive log; per-repo ntfy
+   topics stay only as the #135 fallback. **Hub chat stays one tab per project plus the studio tab**, so people can
+   talk to different projects at the same time. The machine channel is not a chat for people. (#44, #135)
+2. **One roster in the studio repo.** Account settings (`accounts/<handle>.conf`) move from every game repo into
+   `studio`, and hive state (`$HIVE_STATE`) is keyed studio-wide, so one account has one settings file and one state
+   folder across all projects. Game repos stop carrying account confs. (#44)
+3. **Hub chat answers through the TM.** A question in a project's chat tab is routed to the triagemaster session,
+   which has every repo checked out and its docs loaded, and the answer comes back in that same tab. Builds on the
+   #135 machine channel. (#168)
+4. **Red-team only where a bad plan does real damage.** Required on epics and on any ticket that touches player
+   saves or persistence, networking or online play, logins, tokens or secrets, or hive automation that handles git
+   or merges. Skipped otherwise unless the owner asks. Routine tickets already get AI code review and CI on the PR.
+   Same rule in every repo; replaces both "only when the owner asks" and derelict's "every p1". (hive.md rule 14, #173)
+5. **Every hive repo has the identical Atlas setup**, the hive itself and the studio included: guardrails off (fully
+   autonomous, no human hook step), derelict's 8 tracker states, human-only `ready-for-human` and `closed`, plans in the
+   repo with drafts, readiness and red-team per rule 14 and item 4 above. Only commands, folders and purpose differ per
+   repo. claude-hive #172 is the reference. (#138, #173)
