@@ -89,8 +89,10 @@ fi
 if [ "$TRACKER" != github ] || [ "$PRIVATE" = 1 ]; then
   [ "$fails" = 0 ] && { say INFO "tm-check: all duties covered"; exit 0; }; say INFO "tm-check: $fails FAIL(s)"; exit 1
 fi
-# 6. Untriaged backlog (the UNTRIAGED wake should keep this at zero).
-u=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null | jq -s 'add // [] | [.[] | select(.pull_request==null) | select(((.labels|map(.name)|map(test("^p[123]$"))|any)|not) or ((.assignees|length)==0))] | length' 2>/dev/null)
+# 6. Untriaged backlog (the UNTRIAGED wake should keep this at zero). The beacon, decisions and meta issues are never untriaged work
+# (the same skip list as hive-triage-watch.sh), so they never count here.
+skip=" ${BEACON_ISSUE:-} ${DECISIONS_ISSUE:-} ${META_TICKETS:-} "
+u=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100" 2>/dev/null | jq -s --arg skip "$skip" 'add // [] | [.[] | select(.pull_request==null) | select(. as $i | ($skip | contains(" \($i.number) ")) | not) | select(((.labels|map(.name)|map(test("^p[123]$"))|any)|not) or ((.assignees|length)==0))] | length' 2>/dev/null)
 if [ -z "$u" ]; then say WARN "could not count untriaged issues"
 elif [ "$u" = 0 ]; then say PASS "no untriaged issues"
 else say WARN "$u open issue(s) missing a p1/p2/p3 label or an assignee: triage them"; fi
