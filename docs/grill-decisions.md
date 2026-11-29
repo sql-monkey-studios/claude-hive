@@ -163,9 +163,9 @@ and time again; it's gotta be bulletproof."
 3. **Weekly recovery drill.** Once a week, at a quiet time, on one machine, the hive deliberately breaks one small
    thing (kills a daemon or a worker, drops the hub link) and checks that it heals on its own. A failed drill files
    a p1 automatically.
-4. **Agent personalities, without clutter.** Each account or worker gets a name and a light voice in hub chat and the
-   Hive log, so it feels like a crew. No new panels, badges or buttons: it lives in the words. The owner likes novel
-   ideas, but never at the cost of a harder-to-use hub.
+4. **~~Agent personalities~~ (reversed 2026-11-29): the hive is one being.** Whichever Claude account is driving, the
+   hive has the same memory and the same voice. Accounts never get their own names, personas or tones. #182 is closed
+   as not planned.
 5. **Never fix the same thing twice.** (TM proposal from "bulletproof".) Every hive incident gets a regression test
    that reproduces it, added to the test suite or the drill set, in the same PR as the fix. When a failure of the same
    kind recurs, the TM files a p1 root-cause ticket, not another patch, and lists the incident in the ticket.
