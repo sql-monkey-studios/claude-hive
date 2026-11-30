@@ -63,6 +63,11 @@ describe("rollup: red", () => {
     expect(red(pr("review blocked", false, 9 * 3600))).toEqual([]);
     expect(red({ ...pr("review passed", false, 0), updatedAt: null as unknown as number })).toEqual([]);
   });
+  it("a crash-looping headless session (tmcrash=, issue #215) is amber, named", () => {
+    const r = rollup(facts({ machines: [machine("ann", "tmcrash=3"), machine("bob")] }));
+    expect([r.level, r.reasons.map((x) => x.key)]).toEqual(["amber", ["tm-crash:ann"]]);
+    expect(keys(facts({ machines: [machine("ann"), machine("bob")] }))).toEqual([]);
+  });
   it("a failed drill (hook for #181) is red", () => {
     const r = rollup(facts({ drills: [{ key: "2026-w48", text: "daemon did not come back" }] }));
     expect([r.level, r.reasons[0].text]).toEqual(["red", "recovery drill failed: daemon did not come back"]);

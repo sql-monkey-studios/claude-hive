@@ -104,9 +104,12 @@ fi
 # BEACON_STALE_SECS). Ticks reach the hub over the voice runner's socket (free) and come back in peer-ticks.txt; the hub's own
 # verdict comes back in hub-tm.txt, which hive-succession.sh adopts while it is under TM_RELAY_FRESH_SECS (10 min) old.
 # Without a fresh relay a healthy account sends a channel TICK at most every TM_TICK_CHANNEL_SECS (20 min). See hive.md
-# "TM liveness". It replaces the runner-presence rule (#129: a connected runner is not a working TM loop) and the silent-holder
+# "TM liveness". #214: the holder also sends a channel TICK every TM_TICK_HOLDER_SECS (25 min) with a fresh relay, so a machine that lost
+# its hub relay still sees a live higher lease; and a machine whose relay went stale keeps the previous holder while it is eligible
+# (the "incumbent" fact). #215: TM_SHORT_PASS_MAX passes in a row under TM_SHORT_PASS_SECS (hive-at-headless.sh) drop the tick.
+# It replaces the runner-presence rule (#129: a connected runner is not a working TM loop) and the silent-holder
 # ASK rule (#154: ticks stop long before anyone ASKs).
-: "${TM_LEASE_SECS:=1800}" "${TM_HEARD_SECS:=$BEACON_STALE_SECS}" "${TM_RELAY_FRESH_SECS:=600}" "${TM_TICK_CHANNEL_SECS:=1200}"
+: "${TM_LEASE_SECS:=1800}" "${TM_HEARD_SECS:=$BEACON_STALE_SECS}" "${TM_RELAY_FRESH_SECS:=600}" "${TM_TICK_CHANNEL_SECS:=1200}" "${TM_TICK_HOLDER_SECS:=1500}" "${TM_SHORT_PASS_MAX:=3}" "${TM_SHORT_PASS_SECS:=60}" "${TM_CRASH_STALE_SECS:=3600}"
 # HIVE_HELLO_GATE_SECS (60 min) is the one HELLO cadence: hive-msg.sh heartbeat and hello, the headless wrapper and the keepalive
 # all send through it.
 : "${HIVE_HELLO_GATE_SECS:=3600}"
@@ -567,12 +570,13 @@ hive_tm_stop() {
   if hive_dev_throttled "$1"; then [ "${v_free:-0}" -gt 0 ] || v_free=-1; return 0; fi
   v_free=0; return 1
 }
-# hive_tm_facts [except]: the facts hive-tm-liveness.sh decides on, one per line: now, the live takeover, then one "acct" line per
+# hive_tm_facts [except]: (TM_INCUMBENT, when set, adds the incumbent fact, #214) the facts hive-tm-liveness.sh decides on, one per line: now, the live takeover, then one "acct" line per
 # account that is in, queue order (hive_queue): heard (hive_tm_heard), tick (hive_tm_tick_of), stop (hive_tm_stop). An account
 # named in [except] is left out (hive-succession.sh's partition rule asks "who would hold it without me?"). Throttling is not a
 # fact here: a throttled machine (#179) stops ticking (hive-tm-tick.sh), and the hub cannot see a peer's throttle either.
 hive_tm_facts() {
   local h hd tk to; echo "now $(date +%s)"
+  [ -n "${TM_INCUMBENT:-}" ] && echo "incumbent $TM_INCUMBENT"
   to=$(hive_tm_takeover) && { set -- "${1:-}" $to; echo "takeover $2 $4 $3"; }
   for h in $(hive_queue); do
     [ "$h" = "${1:-}" ] && continue
@@ -1227,6 +1231,17 @@ hive_ticket_in_progress() {
 hive_checkout_idle() {
   [ "$(git -C "$1" branch --show-current 2>/dev/null)" = "${2:-$MAIN_BRANCH}" ] || return 1
   [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null)" ]
+}
+# hive_tm_crashloop (#215): 0 while the headless wrapper reports TM_SHORT_PASS_MAX or more passes in a row that ended in under
+# TM_SHORT_PASS_SECS (.tm-pass-short, written by hive-at-headless.sh) and the record is under TM_CRASH_STALE_SECS old; sets tm_crash_n
+# (0 otherwise). A wrapper that is gone leaves a stale record, which stops counting after an hour.
+hive_tm_crashloop() {
+  local n=0; tm_crash_n=0
+  [ -f "$HIVE_STATE/.tm-pass-short" ] || return 1
+  { read -r n; } 2>/dev/null < "$HIVE_STATE/.tm-pass-short"; n=${n//[!0-9]/}
+  [ "${n:-0}" -ge "$TM_SHORT_PASS_MAX" ] || return 1
+  [ "$(hive_file_age "$HIVE_STATE/.tm-pass-short")" -lt "$TM_CRASH_STALE_SECS" ] || return 1
+  tm_crash_n=$n; return 0
 }
 # hive_tm_paused: the headless TM session is deliberately held (hive-at-headless.sh's at-headless.pause)
 hive_tm_paused() { [ -f "${HIVE_PAUSE_FILE:-$HOME/.claude/hive/at-headless.pause}" ]; }

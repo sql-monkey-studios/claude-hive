@@ -16,6 +16,7 @@
 # through this gate, so they only refresh the snapshot as often as they like.
 # thr=1 thr_why=<reasons, comma-joined> when this machine is self-throttled (issue #179: $HIVE_ACCT_STATE/throttled exists; thr=0 otherwise); a change
 # makes a beacon due, and the sixth field of .usage-last-sent holds the last sent thr. Not why=, which the pace state already uses.
+# tmcrash=<n> when the always-on headless session is crash-looping: n consecutive passes ended in under 60 s (issue #215); omitted otherwise.
 # drill=fail when the last weekly recovery drill failed (issue #181: $HIVE_ACCT_STATE/drill-last says result=fail); omitted otherwise. A change makes a
 # beacon due; the last sent value is in .usage-drill-sent.
 # bo=<kind>@<since>,... while a daemon's supervisor is crash-loop backing off for more than BACKOFF_SHOW_SECS (default 180; issue #219): the
@@ -79,6 +80,9 @@ case $lthr in 1) ;; *) lthr=0;; esac
 drill=""; ldrill=""
 if [ -r "$HIVE_ACCT_STATE/drill-last" ]; then while IFS= read -r _l; do [ "$_l" = result=fail ] && drill=fail; done < "$HIVE_ACCT_STATE/drill-last"; fi
 [ -r "$HIVE_STATE/.usage-drill-sent" ] && read -r ldrill < "$HIVE_STATE/.usage-drill-sent"
+# tmcrash=<n> while the headless session is crash-looping (issue #215, hive_tm_crashloop); omitted otherwise. A change makes a beacon due.
+tmc=""; ltmc=""; hive_tm_crashloop && tmc=$tm_crash_n
+[ -r "$HIVE_STATE/.usage-tmcrash-sent" ] && read -r ltmc < "$HIVE_STATE/.usage-tmcrash-sent"
 # backoff state (issue #219): daemons whose backoff marker is live (until + 2 min grace not passed) and began more than BACKOFF_SHOW_SECS ago
 bo=""; lbo=""
 for _f in "$HIVE_STATE"/backoff-*; do
@@ -101,6 +105,7 @@ due=0
 [ "$agents" != "$la" ] && due=1
 [ "$thr" != "$lthr" ] && due=1
 [ "$drill" != "$ldrill" ] && due=1
+[ "$tmc" != "$ltmc" ] && due=1
 [ "$bo" != "$lbo" ] && due=1
 if [ $due = 0 ]; then
   absdiff "$p5" "$l5"; [ "$D" -ge 5 ] && due=1
@@ -123,9 +128,11 @@ ca=$(hive_claude_at)
 hive_tm_mode; msg="$msg tmaker=$tm_mode"
 [ "$thr" = 1 ] && msg="$msg thr=1 thr_why=${thr_why:-unknown}"
 [ -n "$drill" ] && msg="$msg drill=$drill"
+[ -n "$tmc" ] && msg="$msg tmcrash=$tmc"
 [ -n "$bo" ] && msg="$msg bo=$bo"
 # hive-msg.sh logs its own failures (budget drop, 429 backoff, HTTP code) to beacon.log
 bash "$HIVE_DIR/hive-msg.sh" send USAGE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log" || exit 1
 echo "$t $p5 $p7 $r5 $agents $thr" > "$last"
 echo "$drill" > "$HIVE_STATE/.usage-drill-sent"
+echo "$tmc" > "$HIVE_STATE/.usage-tmcrash-sent"
 echo "$bo" > "$HIVE_STATE/.usage-bo-sent"

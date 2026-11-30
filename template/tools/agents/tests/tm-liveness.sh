@@ -23,6 +23,7 @@ i=0
 while [ "$i" -lt "$n" ]; do
   facts=$(jq -r --argjson i "$i" '.now as $now | .cases[$i] as $c |
     "now \($now)",
+    (if $c.incumbent then "incumbent \($c.incumbent)" else empty end),
     (if $c.takeover then "takeover \($c.takeover.holder) \($now - $c.takeover.atAgo) \($now + $c.takeover.untilIn)" else empty end),
     ($c.queue[] | "acct \(.handle) \(if .heardAgo == null then "-" else $now - .heardAgo end) \(if .tickAgo == null then "-" else $now - .tickAgo end) \(if .stopIn == 0 then 0 else $now + .stopIn end) \(if .throttled then 1 else 0 end)")' "$V")
   name=$(jq -r --argjson i "$i" '.cases[$i].name' "$V")
@@ -86,7 +87,11 @@ healthy; : > "$HIVE_TEST_LOG"; rm -f "$S/.msg-last-tick"
 { usage $((now - 60)) bob; usage $((now - 60)) carol; } > "$INBOX"; echo $((now - 10)) > "$S/.msg-last-sent"
 printf '# hub %s shift 0\nalice %s\nbob %s\n' "$now" $((now - 30)) $((now - 30)) > "$PT"
 HIVE_ACCOUNT=alice bash "$AG/hive-tm-tick.sh"
-check "fallback: a fresh hub relay sends nothing on the channel" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 0
+check "fallback: a fresh hub relay: only the holder sends, one heartbeat TICK (#214)" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 1
+: > "$HIVE_TEST_LOG"; rm -f "$S/.msg-last-tick"
+HIVE_ACCOUNT=bob bash "$AG/hive-tm-tick.sh"
+check "fallback: a fresh hub relay, not the holder: nothing on the channel" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 0
+rm -f "$S/.msg-last-tick"
 touch -t "$(env_do alice "hive_fmt $((now - 1200)) +%Y%m%d%H%M.%S")" "$PT"
 HIVE_ACCOUNT=alice bash "$AG/hive-tm-tick.sh"
 check "fallback: relay stale, alice is the holder: one channel TICK" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 1

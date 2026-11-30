@@ -7,7 +7,7 @@
 // It is LEASED when it is eligible and its newest tick (hive-tm-tick.sh: its TM loop is healthy) is at most TM_LEASE_SEC old.
 // An unexpired #hive failover takeover counts as a tick at the takeover's message time.
 // Holder: (1) an unexpired takeover whose taker is eligible and leased; (2) else the first eligible, leased account in the
-// queue; (3) else the first eligible account (nobody ticks: an older hive, or a bootstrap); (4) else the account whose stop
+// queue, unless an incumbent (#214, a machine with a stale hub relay) ranks above it and is eligible: then the incumbent; (3) else the first eligible account (nobody ticks: an older hive, or a bootstrap); (4) else the account whose stop
 // lifts soonest; (5) else the queue head.
 
 /** a tick older than this ends the lease: the TM loop has not run healthy for 30 min */
@@ -38,9 +38,12 @@ export interface TmFacts {
   /** the accounts that are in, best first (the studio queue) */
   queue: TmAccountFacts[];
   takeover?: TmTakeover | null;
+  /** (#214) only from a machine whose hub relay went stale: the previous holder. It stays while eligible against a LOWER-ranked
+   * leased pick, because a stale relay cannot show its lease. The hub never sets it. */
+  incumbent?: string | null;
 }
 
-export type TmReason = "takeover" | "leased" | "eligible" | "soonest-free" | "queue-head" | "none";
+export type TmReason = "takeover" | "leased" | "eligible" | "incumbent" | "soonest-free" | "queue-head" | "none";
 
 export interface TmVerdict {
   holder: string | null;
@@ -69,7 +72,11 @@ export function tmHolder(f: TmFacts): TmVerdict {
     if (a && leased(a)) return { holder: a.handle, reason: "takeover" };
   }
   const l = f.queue.find(leased);
-  if (l) return { holder: l.handle, reason: "leased" };
+  if (l) {
+    const inc = f.incumbent?.toLowerCase();
+    const i = inc ? f.queue.slice(0, f.queue.indexOf(l)).find((x) => x.handle.toLowerCase() === inc && eligible(x)) : undefined;
+    return i ? { holder: i.handle, reason: "incumbent" } : { holder: l.handle, reason: "leased" };
+  }
   const e = f.queue.find(eligible);
   if (e) return { holder: e.handle, reason: "eligible" };
   let best: TmAccountFacts | null = null;

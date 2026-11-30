@@ -58,6 +58,7 @@ export function parseUsage(text: string): Usage {
     ticketMaker: isTicketMakerMode(kv.tmaker) ? kv.tmaker : kv.tmaker === "on" ? "full" : null,
     throttled: kv.thr === "1",
     drill: kv.drill === "fail" ? "fail" : null,
+    tmCrash: /^\d{1,3}$/.test(kv.tmcrash ?? "") ? Number(kv.tmcrash) : null,
     backoff: (kv.bo ?? "").split(",").flatMap((x) => {
       const m = /^([a-z][a-z0-9-]{0,19})@(\d{9,11})$/.exec(x);
       return m ? [{ daemon: m[1], since: Number(m[2]) }] : [];

@@ -37,6 +37,8 @@ export interface Usage {
   throttleWhy?: string | null;
   /** drill=fail on the beacon: this machine's last weekly recovery drill failed (issue #181); absent or null otherwise */
   drill?: "fail" | null;
+  /** tmcrash=<n> on the beacon: the machine's headless claude session ended n passes in a row in under 60 s (issue #215); absent or null otherwise */
+  tmCrash?: number | null;
   /** bo=<kind>@<since epoch>,... on the beacon: daemons whose supervisor is crash-loop backing off (issue #219); absent or empty otherwise */
   backoff?: { daemon: string; since: number }[];
 }

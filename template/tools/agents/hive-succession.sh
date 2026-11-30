@@ -5,6 +5,8 @@
 #  1 the hub's verdict (hub-tm.txt, relayed by hive-voice.mjs) while it is fresh: the hub and the machines cannot disagree;
 #  2 else the same rule run here on the same facts (hive_tm_facts: channel messages, hub-relayed and channel ticks, the studio
 #    queue, usage stops). The holder is the first account in the queue that is eligible and holds a lease (ticked in 30 min);
+#    #214: with a stale relay (peer-ticks.txt exists, over TM_RELAY_FRESH_SECS old) the previous holder stays while eligible
+#    against a lower-ranked leased pick (reason "incumbent");
 #  3 partitioned (no fresh hub relay and no fresh peer beacon): no new decision. The current holder stays, except that a holder
 #    switched out hands the role to the top of the queue, and this account, if it holds the role, steps down to an eligible
 #    successor (a machine waking from sleep never resumes on a pre-sleep verdict).
@@ -44,7 +46,10 @@ elif ! hive_tm_relay_fresh && ! hive_channel_fresh; then
     case $tm_reason in takeover|leased|eligible) holder=$tm_holder;; esac
   fi
 else
-  hive_tm_eval; holder=${tm_holder:-$(hive_queue_top)}; src=local
+  # #214: the relay existed but went stale (this runner is down, or the hub is unreachable from here) while the channel is up: the
+  # holder from the last verdict stays while it is eligible, so this account never elects itself against a peer it cannot see
+  inc=""; [ -f "$HIVE_STATE/peer-ticks.txt" ] && ! hive_tm_relay_fresh && [ "$prev" != "$HIVE_ACCOUNT" ] && inq "$prev" && inc=$prev
+  TM_INCUMBENT=$inc hive_tm_eval; holder=${tm_holder:-$(hive_queue_top)}; src=local
 fi
 echo "$holder" > "$HIVE_STATE/triagemaster"
 echo "$src ${tm_reason:--} $now" > "$HIVE_STATE/.tm-verdict"   # hive-tm-check.sh reports where the verdict came from
