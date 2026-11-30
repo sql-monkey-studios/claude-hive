@@ -1,6 +1,6 @@
 #!/bin/bash
 # Self-throttle governor (issue #179), zero tokens: samples this machine's load, heat and memory and writes or removes
-# $HIVE_STATE/throttled (one line: the reason). That file is the whole contract: the pace floor (hive-pace.sh, #184) stops starting
+# $HIVE_ACCT_STATE/throttled (one line: the reason). That file is the whole contract: the pace floor (hive-pace.sh, #184) stops starting
 # workers, hive_worker_target goes to 0, and the TM tick (hive-tm-tick.sh, #185) hands the role over. Running workers finish.
 #   hive-throttle.sh [tick]   sample once and update the file (the beacon tick runs this, hive-beacon.sh); prints the reason or nothing
 #   hive-throttle.sh status   "thr=0" or "thr=1 why=<reason with commas>", for a look by hand
@@ -11,7 +11,7 @@
 #   heat  macOS CPU_Speed_Limit (pmset -g therm) < THROTTLE_CPU_SPEED_MIN (default 80) | Linux hottest thermal zone >= THROTTLE_TEMP_C (90)
 #   mem   free memory % < THROTTLE_MEM_FREE_PCT (default 10)                           macOS kern.memorystatus_level | MemAvailable
 # Hysteresis: throttle on at the first bad sample; off only after THROTTLE_CLEAR_MINS (default 15) of healthy samples in a row
-# ($HIVE_STATE/.throttle-healthy holds the epoch the healthy streak began). Past THROTTLE_PING_MINS (default 60) of throttling, one
+# ($HIVE_ACCT_STATE/.throttle-healthy holds the epoch the healthy streak began). Past THROTTLE_PING_MINS (default 60) of throttling, one
 # INFO goes to the channel (once per episode). Crash loop: more than CRASH_MAX_RESTARTS (K, default 5) restarts of one daemon in
 # CRASH_WINDOW_MINS (M, default 10) waits CRASH_BACKOFF_SECS (default 60) x 2^(over K - 1), at most CRASH_BACKOFF_MAX_SECS (1800).
 # Settings come from the environment or hive.conf. Tests: HIVE_THR_STUB=1 reads only HIVE_THR_LOAD5 (e.g. 3.5), HIVE_THR_NCPU,
@@ -22,7 +22,7 @@ _s=$0; case $_s in */*) _s=${_s%/*}; [ -n "$_s" ] || _s=/;; *) _s=.;; esac
 : "${THROTTLE_LOAD_PER_CORE:=2.0}" "${THROTTLE_CPU_SPEED_MIN:=80}" "${THROTTLE_TEMP_C:=90}" "${THROTTLE_MEM_FREE_PCT:=10}"
 : "${THROTTLE_CLEAR_MINS:=15}" "${THROTTLE_PING_MINS:=60}"
 : "${CRASH_MAX_RESTARTS:=5}" "${CRASH_WINDOW_MINS:=10}" "${CRASH_BACKOFF_SECS:=60}" "${CRASH_BACKOFF_MAX_SECS:=1800}"
-THR=$HIVE_STATE/throttled; THR_OK=$HIVE_STATE/.throttle-healthy; THR_LOG=$HIVE_STATE/throttle.log
+THR=$HIVE_ACCT_STATE/throttled; THR_OK=$HIVE_ACCT_STATE/.throttle-healthy; THR_LOG=$HIVE_ACCT_STATE/throttle.log
 isint() { case $1 in ''|*[!0-9]*) return 1;; esac; return 0; }
 # h100 <decimal>: sets H to the value x 100 as an integer (no subshell); junk becomes 0
 h100() { local v=${1:-0} f=""; case $v in *[!0-9.]*|'') H=0; return;; esac
@@ -72,24 +72,24 @@ cmd_tick() {
     rm -f "$THR_OK"
     [ -f "$THR" ] && { read -r cur < "$THR"; }
     if [ "$cur" != "$bad" ]; then
-      [ -f "$THR" ] || rm -f "$HIVE_STATE/.throttle-pinged"
+      [ -f "$THR" ] || rm -f "$HIVE_ACCT_STATE/.throttle-pinged"
       echo "$bad" > "$THR.tmp" && mv -f "$THR.tmp" "$THR"; thr_log "throttle on: $bad"
     fi
     # owner ping only when it lasts: the file's own mtime would move on a reason change, so the start epoch is kept apart
-    [ -f "$HIVE_STATE/.throttle-since" ] || echo "$t" > "$HIVE_STATE/.throttle-since"
-    read -r since < "$HIVE_STATE/.throttle-since"; isint "$since" || since=$t
+    [ -f "$HIVE_ACCT_STATE/.throttle-since" ] || echo "$t" > "$HIVE_ACCT_STATE/.throttle-since"
+    read -r since < "$HIVE_ACCT_STATE/.throttle-since"; isint "$since" || since=$t
     mins=$(( (t - since) / 60 ))
-    if [ "$mins" -ge "$THROTTLE_PING_MINS" ] && [ ! -f "$HIVE_STATE/.throttle-pinged" ] && [ -f "$HIVE_STATE/msg.conf" ]; then
-      : > "$HIVE_STATE/.throttle-pinged"
+    if [ "$mins" -ge "$THROTTLE_PING_MINS" ] && [ ! -f "$HIVE_ACCT_STATE/.throttle-pinged" ] && [ -f "$HIVE_STATE/msg.conf" ]; then
+      : > "$HIVE_ACCT_STATE/.throttle-pinged"
       bash "$HIVE_DIR/hive-msg.sh" send INFO "$HIVE_ACCOUNT throttled for ${mins}m: $bad" >/dev/null 2>&1 || true
     fi
     echo "$bad"; return 0
   fi
-  [ -f "$THR" ] || { rm -f "$THR_OK" "$HIVE_STATE/.throttle-since" "$HIVE_STATE/.throttle-pinged"; return 0; }
+  [ -f "$THR" ] || { rm -f "$THR_OK" "$HIVE_ACCT_STATE/.throttle-since" "$HIVE_ACCT_STATE/.throttle-pinged"; return 0; }
   [ -f "$THR_OK" ] && read -r hs < "$THR_OK"; isint "$hs" || hs=0
   if [ "$hs" -le 0 ]; then echo "$t" > "$THR_OK"; hs=$t; fi
   if [ $(( t - hs )) -ge $(( THROTTLE_CLEAR_MINS * 60 )) ]; then
-    rm -f "$THR" "$THR_OK" "$HIVE_STATE/.throttle-since" "$HIVE_STATE/.throttle-pinged"; thr_log "throttle off: healthy for ${THROTTLE_CLEAR_MINS}m"
+    rm -f "$THR" "$THR_OK" "$HIVE_ACCT_STATE/.throttle-since" "$HIVE_ACCT_STATE/.throttle-pinged"; thr_log "throttle off: healthy for ${THROTTLE_CLEAR_MINS}m"
     return 0
   fi
   read -r cur < "$THR"; echo "$cur"; return 0

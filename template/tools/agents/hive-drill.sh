@@ -15,7 +15,7 @@
 #   quiet       the owner is outside their active hours: inside DRILL_QUIET_START..DRILL_QUIET_END (hive.conf), else the QUIET_START..
 #               QUIET_END of the OWNER account (hive.conf OWNER, else this account), read in that account's TZ (the hive's ET)
 #   not busy    no live worker (hive_live_agents: a worktree on an open issue branch written to in the last 30 min) = nobody mid-PR
-#   not throttled  $HIVE_STATE/throttled absent (hive-throttle.sh, #179)
+#   not throttled  $HIVE_ACCT_STATE/throttled absent (hive-throttle.sh, #179)
 #   DRILL=0 in hive.conf or the environment turns the whole schedule off (manual `run` still works).
 # A drill is three parts, all in THIS FILE (rule 31: a new incident fix adds a drill by adding one block, see "THE DRILL SET"):
 #   inject   break the thing                       drill_<name>_inject
@@ -23,8 +23,8 @@
 #   cleanup  put it back; ALWAYS runs (EXIT/INT/TERM trap), even after a failed inject, a failed check or a kill   drill_<name>_cleanup
 #   plus drill_<name>_skip (set SKIP_WHY when the drill cannot run here: it is then recorded as a skip, never a failure),
 #   drill_<name>_deadline (seconds) and drill_<name>_what (one line).
-# Results: every result is a line in $HIVE_STATE/drill.log; a pass or a fail also goes to the Hive log (hive-msg.sh send INFO, hub chat);
-# skips stay local (they would be noise every week on a machine without the target). $HIVE_STATE/drill-last is key=value, one per line:
+# Results: every result is a line in $HIVE_ACCT_STATE/drill.log; a pass or a fail also goes to the Hive log (hive-msg.sh send INFO, hub chat);
+# skips stay local (they would be noise every week on a machine without the target). $HIVE_ACCT_STATE/drill-last is key=value, one per line:
 #   drill=<name> result=pass|fail|skip at=<epoch> iso=<ISO UTC> secs=<n> week=<n> account=<handle> detail=<text> ticket=<url|none|...>
 # (after a multi-drill run: the first failure, else the last result). The beacon carries drill=fail while it says result=fail, and the
 # hub health light's `drills` hook reads the same file. A fail files ONE ticket in TOOL_REPO labelled critical, else high, else p1 (the
@@ -36,7 +36,7 @@ _s=${BASH_SOURCE[0]:-$0}; case $_s in */*) _s=${_s%/*};; *) _s=.;; esac
 : "${TOOL_REPO:=tkneeland/claude-hive}" "${DRILL_POLL_SECS:=5}"
 NAME=${HIVE_SLUG#*__}
 SCREEN=${HIVE_DRILL_SCREEN:-screen}; PSC=${HIVE_DRILL_PS:-ps}; KILL=${HIVE_DRILL_KILL:-kill}
-DRILL_LAST=$HIVE_STATE/drill-last; DRILL_LOG=$HIVE_STATE/drill.log; DRILL_WEEKF=$HIVE_STATE/.drill-week
+DRILL_LAST=$HIVE_ACCT_STATE/drill-last; DRILL_LOG=$HIVE_ACCT_STATE/drill.log; DRILL_WEEKF=$HIVE_ACCT_STATE/.drill-week
 now() { echo "${HIVE_NOW:-$(date +%s)}"; }
 isint() { case ${1:-} in ''|*[!0-9]*) return 1;; esac; return 0; }
 dlog() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$DRILL_LOG" 2>/dev/null; }
@@ -197,7 +197,7 @@ schedule_check() {
   t=$(now); wk=$(week_of "$t") || { echo "not due: cannot read the date"; return 1; }
   [ -r "$DRILL_WEEKF" ] && read -r done_wk < "$DRILL_WEEKF"
   [ "$done_wk" = "$wk" ] && { echo "not due: already ran this week (week $wk)"; return 1; }
-  [ -f "$HIVE_STATE/throttled" ] && { echo "not due: this machine is throttled"; return 1; }
+  [ -f "$HIVE_ACCT_STATE/throttled" ] && { echo "not due: this machine is throttled"; return 1; }
   rotation_pos
   [ -n "$R_POS" ] && [ "$R_N" -gt 0 ] && [ $(( wk % R_N )) = "$R_POS" ] || { echo "not due: not this machine's turn (week $wk, turn of position $(( wk % ${R_N:-1} )) of ${R_N:-0})"; return 1; }
   quiet_now "$t" || { echo "not due: inside the owner's active hours"; return 1; }
@@ -340,7 +340,7 @@ retry_check() {
     echo "$t $st" > "$cf"
   fi
   [ "$st" = CLOSED ] || return 1
-  [ -f "$HIVE_STATE/throttled" ] && return 1
+  [ -f "$HIVE_ACCT_STATE/throttled" ] && return 1
   quiet_now "$t" || return 1
   [ -n "$(hive_live_agents)" ] && return 1
   echo "retry $d"

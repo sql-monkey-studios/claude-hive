@@ -21,15 +21,15 @@
 #   hive-pace.sh explain   one line with every number behind the state
 #   hive-pace.sh max       (max + 1, cap 4, during BURN) the effective max workers: this account's max_workers (hive/account-limits.conf, set in the hub; else the conf's
 #                          MAX_WORKERS, default 3) is the ceiling, and pace-tuning.conf may only lower it
-#   hive-pace.sh log       one beacon tick: appends a row to $HIVE_STATE/pace-log.csv (epoch,used5,elapsed5,used7,elapsed7,agents,
+#   hive-pace.sh log       one beacon tick: appends a row to $HIVE_ACCT_STATE/pace-log.csv (epoch,used5,elapsed5,used7,elapsed7,agents,
 #                          pace_state,ready_tickets; header row first; rows older than 60 days pruned on write; at most one row per
-#                          minute), and when the 5h window has rolled over closes it with one row in $HIVE_STATE/pace-windows.csv
+#                          minute), and when the 5h window has rolled over closes it with one row in $HIVE_ACCT_STATE/pace-windows.csv
 #                          (window_start,final_used5,minutes_to_100,idle_min_with_ready_work,margin,max_workers) and runs `tune`.
 #                          Args: <agents> [ready_tickets]; ready_tickets defaults to the status cache (no GitHub poll).
 #   hive-pace.sh tune      once per window close, from the last 10 windows (needs 3+): if most hit 100% before minute 270, tighten
 #                          one knob (max_workers -1, else margin -5); if most closed under 90% while ready work sat idle (idle_min > 0),
 #                          loosen one knob (max_workers +1, else margin +5). One change per window, margin 5..20, max_workers 1..ceiling,
-#                          written to $HIVE_STATE/pace-tuning.conf (local, never committed).
+#                          written to $HIVE_ACCT_STATE/pace-tuning.conf (local, never committed).
 #   hive-pace.sh lastwin   "<final_used5> <idle_min>" of the newest closed window (for the beacon); empty when none
 #   hive-pace.sh statewin  `state` then `lastwin` (one line each) from one process; hive-beacon.sh calls it to save two spawns
 #   hive-pace.sh report    per-account table (5h used, pace, last window final used5 and idle minutes, beacon age) from the newest
@@ -40,8 +40,8 @@ _s=$0; case $_s in */*) _s=${_s%/*}; [ -n "$_s" ] || _s=/;; *) _s=.;; esac
 # a beacon tick does not start two more bash processes (issue #338)
 [ -n "${HIVE_PACE_LIB:-}" ] || . "$_s/hive-env.sh" || exit 1
 now=${HIVE_NOW:-$(date -u +%s)}
-snap=$HIVE_STATE/usage-snapshot.json
-PLOG=$HIVE_STATE/pace-log.csv; PWIN=$HIVE_STATE/pace-windows.csv; PTUNE=$HIVE_STATE/pace-tuning.conf; PCUR=$HIVE_STATE/.pace-window
+snap=$HIVE_ACCT_STATE/usage-snapshot.json
+PLOG=$HIVE_ACCT_STATE/pace-log.csv; PWIN=$HIVE_ACCT_STATE/pace-windows.csv; PTUNE=$HIVE_ACCT_STATE/pace-tuning.conf; PCUR=$HIVE_ACCT_STATE/.pace-window
 WIN5=18000; WIN7=604800
 : "${PACE_MARGIN:=10}" "${PACE_BEHIND_MARGIN:=10}" "${PACE_STALE_SECS:=1800}"
 : "${MAX_WORKERS:=3}"
@@ -139,14 +139,14 @@ ready_cached() {
 }
 # floor_calc [ready]: sets floor (1 or 0; a numeric ready argument replaces the cached count: hive_pace_now passes 1 for the capacity): the machine keeps at least one worker running in EVERY state (AHEAD, ON_PACE, UNKNOWN too)
 # while ready work exists anywhere in the stack, and nothing stops it: not the hard weekly stop (hive_weekly_stopped, which holds
-# in the reset grace only at 100%), not the 5h stop (FIVE_H_STOP_USED, window open), not a throttle (#179: $HIVE_STATE/throttled
+# in the reset grace only at 100%), not the 5h stop (FIVE_H_STOP_USED, window open), not a throttle (#179: $HIVE_ACCT_STATE/throttled
 # exists). Call after compute. With unknown data the last numbers in the snapshot file still apply to the hard stops.
 floor_calc() {
   local rdy=${1:-} a b c
   floor=0
   [ -n "$rdy" ] || rdy=$(ready_cached)
   isnum "$rdy" && [ "$rdy" -gt 0 ] || return 0
-  [ -e "$HIVE_STATE/throttled" ] && return 0
+  [ -e "$HIVE_ACCT_STATE/throttled" ] && return 0
   if [ "${s_ok:-0}" = 1 ]; then a=$u7; b=$r7; c=$u5
   else a=$(hive_weekly_used); b=$(hive_weekly_reset); c=$(hive_five_h_used); r5=$(hive_five_h_reset); fi
   hive_weekly_stopped "$a" "$b" "${MIN_WEEKLY_REMAINING_FOR_TICKETS:-0}" && return 0
