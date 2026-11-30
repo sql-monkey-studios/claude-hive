@@ -57,8 +57,12 @@ describe("TmStore", () => {
     return { db, now, store: new TmStore(db, () => now.t) };
   };
 
-  it("has no context before the TM reports", () => {
-    expect(make().store.context("pf", [], "tom")).toBeNull();
+  it("has no context only when the game has no TM; before the TM reports, the hub's own view is served (issue #250)", () => {
+    const { store } = make();
+    expect(store.context("pf", [], null)).toBeNull();
+    const c = store.context("pf", [acct("tom", NOW - 60, { role: "triagemaster" }), acct("bob", NOW - 60)], "tom")!;
+    expect(c).toMatchObject({ holder: "tom", reported: false, tickAt: null, tickAgeSec: null, stale: true, unassigned: [], otherReporter: null });
+    expect(c.workers.map((w) => w.handle)).toEqual(["tom", "bob"]);
   });
 
   it("builds context.tm: ages move with the clock and workers carry the hub's own beacon reading", () => {
@@ -93,7 +97,8 @@ describe("TmStore", () => {
     store.put("pf", record());
     expect(store.context("pf", [], "tom")).not.toBeNull();
     expect(store.context("pf", [], "TOM")).not.toBeNull();
-    expect(store.context("pf", [], "bob")).toBeNull(); // the role moved: the old record is stale data
+    // the role moved: tom's record is not passed off as bob's; bob gets the hub's own view and the context says who did report
+    expect(store.context("pf", [], "bob")).toMatchObject({ holder: "bob", reported: false, otherReporter: "tom", unassigned: [] });
     expect(store.context("pf", [], null)).toBeNull();
   });
 
@@ -110,13 +115,36 @@ describe("TmStore", () => {
     expect(store.context("pf", [acct("tom", NOW - BEACON_STALE_SEC - 100)], "tom")!.workers[0].beaconStale).toBe(true);
   });
 
+  it("keeps a report from an account the hub does not call the TM, per holder, so a role flip never loses it (issue #250)", () => {
+    const { store, db } = make();
+    store.put("pf", record({ holder: "bob", tickAt: NOW - 30 }));
+    store.put("pf", record({ holder: "tom", tickAt: NOW - 100 }));
+    expect(store.context("pf", [], "tom")).toMatchObject({ holder: "tom", reported: true, tickAt: NOW - 100 });
+    expect(store.context("pf", [], "bob")).toMatchObject({ holder: "bob", reported: true, tickAt: NOW - 30 });
+    expect(new TmStore(db, () => NOW).context("pf", [], "bob")!.reported).toBe(true);
+  });
+
+  it("carries over a row of the old one-row-per-project table", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE tm_state (project TEXT PRIMARY KEY, json TEXT NOT NULL, received INTEGER NOT NULL)");
+    db.prepare("INSERT INTO tm_state VALUES (?, ?, ?)").run("pf", JSON.stringify(sanitizeTm(record(), NOW)), NOW);
+    expect(new TmStore(db, () => NOW).context("pf", [], "tom")).toMatchObject({ reported: true, holder: "tom" });
+  });
+
+  it("stalls come from the current TM's report only", () => {
+    const { store } = make();
+    store.put("pf", record({ workers: [{ handle: "bob", idleWithWork: true, reason: "x" }] }));
+    expect(store.stalls("pf", "tom")).toEqual([{ handle: "bob", reason: "x" }]);
+    expect(store.stalls("pf", "bob")).toEqual([]);
+  });
+
   it("keeps the newest tick from a holder and replaces on a new holder", () => {
     const { store } = make();
     expect(store.put("pf", record({ tickAt: NOW - 10 }))).toBe(true);
     expect(store.put("pf", record({ tickAt: NOW - 500 }))).toBe(false);
     expect(store.context("pf", [], "tom")!.tickAt).toBe(NOW - 10);
     expect(store.put("pf", record({ holder: "bob", tickAt: NOW - 500 }))).toBe(true);
-    expect(store.context("pf", [], "bob")!.holder).toBe("bob");
+    expect(store.context("pf", [], "bob")).toMatchObject({ holder: "bob", reported: true });
     expect(store.put("pf", { nonsense: true })).toBe(false);
   });
 

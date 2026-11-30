@@ -457,6 +457,34 @@ describe("voice: picking the host", () => {
     expect("tm" in sask).toBe(false);
   });
 
+  it("proves host == TM: the ask says so in its context and the hub logs it; a stand-in is named with its reason (issue #250)", async () => {
+    const lines: string[] = [];
+    const spent = new Set<string>();
+    weekly = new Map([["amy", 5], ["tom", 80]]);
+    await start({ tabs: () => ["studio", "derelict"], preferred: (tab) => (tab === "derelict" ? ["tom"] : []), spent: () => spent, log: (l) => lines.push(l) });
+    const amy = await host("amy");
+    await amy.next("role");
+    const tom = await host("tom");
+    await tom.next("role");
+    voice.rerank();
+    const a = voice.submit("amy", "why is tom the TM?", "derelict");
+    const ask = await tom.next("ask");
+    expect(ask.id).toBe(a.reply.id);
+    expect(ask.context.answeredBy).toEqual({ handle: "tom", tm: "tom", isTm: true, standInReason: null });
+    expect(db.chat.get(a.reply.id)!.host).toBe("tom");
+    expect(lines.some((l) => l.includes(`ask ${a.reply.id} on derelict answered by tom: host == TM`))).toBe(true);
+    // the TM runs out of usage: another account answers, and the context and log say why
+    tom.send({ type: "done", id: ask.id, text: "ok" });
+    await waitFor(() => reply(a.reply.id).status === "done", "done");
+    spent.add("tom");
+    voice.rerank();
+    const b = voice.submit("amy", "and now?", "derelict");
+    const ask2 = await amy.next("ask");
+    expect(ask2.id).toBe(b.reply.id);
+    expect(ask2.context.answeredBy).toEqual({ handle: "amy", tm: "tom", isTm: false, standInReason: "it is out of usage" });
+    expect(lines.some((l) => l.includes("stand-in for TM tom (it is out of usage)"))).toBe(true);
+  });
+
   it("with no TM connected a project ask falls back to another host, flagged tm: false (issue #168)", async () => {
     await start({ tabs: () => ["studio", "derelict"], preferred: () => ["tom"] });
     const amy = await host("amy");

@@ -278,12 +278,19 @@ export interface ChatState {
 
 /** what the triagemaster reports each tick (hive-tm-state.sh), as the chat voice sees it: context.tm (a game's tab) or context.tms (the studio tab) */
 export interface TmContext {
-  /** the account holding the triagemaster role that reported */
+  /** the account holding the triagemaster role (the hub's own reading); the account that reported when `reported` */
   holder: string;
-  /** epoch seconds of the TM's last tick; the age is how old the whole record is */
-  tickAt: number;
-  tickAgeSec: number;
-  /** the record is older than TM_STATE_STALE_SEC: the TM may be down or paused */
+  /**
+   * false when the hub knows a triagemaster but holds no report from it (it never reported, or only another account did):
+   * the record is then the hub's own view (holder, workers from the beacons) with empty ticket lists, never null (issue #250)
+   */
+  reported: boolean;
+  /** when not reported: the account whose report the hub holds for the game instead, if any */
+  otherReporter?: string | null;
+  /** epoch seconds of the TM's last tick; the age is how old the whole record is; null when it has not reported */
+  tickAt: number | null;
+  tickAgeSec: number | null;
+  /** the record is older than TM_STATE_STALE_SEC (or there is none): the TM may be down or paused */
   stale: boolean;
   ticketMaker: TicketMakerMode | null;
   nudgeMinutes: number | null;
@@ -326,6 +333,38 @@ export interface TmWorker {
 /** a TM record older than this is flagged stale (the beacon tick runs it about every 5 minutes) */
 export const TM_STATE_STALE_SEC = 20 * 60;
 
+/** one account's live session state in one project, from the beacons, the claims and the channel (issue #250) */
+export interface SessionRow {
+  handle: string;
+  role: "triagemaster" | "dev" | "reserve";
+  /** switched into the studio hive */
+  active: boolean | null;
+  /** a beacon or HELLO in the last hour */
+  online: boolean;
+  /** the account's voice runner is connected to the hub right now (null: not known) */
+  runnerConnected: boolean | null;
+  /** Claude Code sessions running on that account's machine (usage beacon agents=), null when no beacon */
+  running: number | null;
+  weeklyUsed: number | null;
+  fiveHourUsed: number | null;
+  lastSeenAgeSec: number | null;
+  /** tickets this account holds (claimed or assigned and not done), with where each stands */
+  working: { number: number; title: string; state: string; pr: number | null }[];
+  /** its newest channel message other than a heartbeat: what it last did */
+  lastAction: { type: string; text: string; ageSec: number } | null;
+}
+
+/** who answers this ask and why (issue #250): the triagemaster when it can, else a stand-in that says so */
+export interface AnsweredBy {
+  handle: string;
+  /** the tab's triagemaster as the hub sees it (null: none, or the studio tab) */
+  tm: string | null;
+  /** true when the answering host is the triagemaster */
+  isTm: boolean;
+  /** why a stand-in answers: the TM's runner is not connected, or it is out of usage */
+  standInReason: string | null;
+}
+
 export interface AskContext {
   hiveName: string;
   studioName: string;
@@ -336,8 +375,12 @@ export interface AskContext {
   studio: StudioState;
   /** a game's tab: the triagemaster's last report for it; null when it has not reported yet */
   tm?: TmContext | null;
-  /** the studio tab: the triagemaster's last report per project id */
+  /** the studio tab: the triagemaster's last report per project id (a game with a TM but no report gets the hub's own view, reported: false) */
   tms?: Record<string, TmContext>;
+  /** every project's accounts: running sessions, what each works on, last action, role (all tabs) */
+  sessions?: Record<string, SessionRow[]>;
+  /** the host answering this ask and whether it is the triagemaster (set by the voice hub as it sends the ask) */
+  answeredBy?: AnsweredBy;
   /** the open tab's conversation, oldest first */
   history: ChatMessage[];
 }
