@@ -255,6 +255,15 @@ hive_peers() {
 # hive_triagemaster: the holder hive-succession.sh last wrote, else the top of the queue (hive_queue_top)
 hive_triagemaster() { cat "$HIVE_STATE/triagemaster" 2>/dev/null || hive_queue_top; }
 # an account that is out never acts as the triagemaster, even before succession has moved the role on
+# One definition of "untriaged" (#205), shared by hive-triage-watch.sh (the UNTRIAGED wake) and hive-tm-check.sh (check 6), so the
+# two can never disagree and wake-loop again. An open issue (not a PR, not in the skip list) is untriaged when it has no priority
+# label (critical, high, medium, low, or the old p1/p2/p3 until #132 retires them) or no assignee (hive.md rules 4-5: every ticket
+# gets a priority and an owner from the triagemaster). HIVE_PRIORITY_ERE is the one place the label set lives.
+HIVE_PRIORITY_ERE='^(critical|high|medium|low|p[123])$'
+# hive_untriaged <issues-json-array> [skip-numbers, space separated]: the untriaged issue numbers, one per line.
+hive_untriaged() {
+  printf '%s' "$1" | jq -r --arg skip "${2:-}" --arg pre "$HIVE_PRIORITY_ERE" '($skip|split(" ")|map(select(length>0)|tonumber)) as $s | .[] | select(.pull_request==null and (.number|IN($s[])|not)) | select(((.labels|map(.name)|map(test($pre))|any)|not) or ((.assignees|length)==0)) | .number' 2>/dev/null
+}
 hive_is_triagemaster() { [ "$SINGLE_ACCOUNT" = 1 ] || { [ "$(hive_triagemaster)" = "$HIVE_ACCOUNT" ] && ! hive_is_out; }; }
 [ "$SINGLE_ACCOUNT" = 1 ] && { hive_peers() { :; }; hive_triagemaster() { echo "$HIVE_ACCOUNT"; }; }
 
