@@ -98,9 +98,15 @@ if grep -il 'derelict\|tkneeland' "$G"/tools/agents/hive-watchdog.sh "$G"/tools/
 # gh-only merger: merges a green review-passed PR, leaves a conflict-risk one to the triagemaster
 cat > "$X/bin/gh" <<'STUB'
 #!/bin/bash
+# the full gate reads (tests/automerge-gates.sh covers every refusal): PR 7 clean, PR 8 conflict-risk, both reviewed, green, ordinary files
 case "$1 $2" in
-  "pr list") echo "7 false"; echo "8 true";;
+  "pr list") echo 7; echo 8;;
   "pr merge") echo "merge $3" >> "$GHLOG";;
+  "pr view") case "$*" in *author*) echo alice;; *) echo '{"state":"OPEN","isDraft":false,"headRefOid":"abc","mergeable":"MERGEABLE","labels":[{"name":"review-passed"}],"statusCheckRollup":[{"conclusion":"SUCCESS"}]}';; esac;;
+  "api graphql") case "$*" in *n=8*) echo "true main";; *) echo "false main";; esac;;
+  "api repos/acme/hivetool/commits/abc") echo 2026-01-01T00:00:00Z;;
+  "api repos/acme/hivetool/issues/7/events"|"api repos/acme/hivetool/issues/8/events") case "$*" in *created_at*) echo 2026-01-02T00:00:00Z;; *) echo bob;; esac;;
+  "api repos/acme/hivetool/pulls/7/files"|"api repos/acme/hivetool/pulls/8/files") echo src/a.c;;
 esac
 STUB
 export GHLOG=$X/gh.log; : > "$GHLOG"

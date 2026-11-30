@@ -37,6 +37,8 @@ export interface Usage {
   throttleWhy?: string | null;
   /** drill=fail on the beacon: this machine's last weekly recovery drill failed (issue #181); absent or null otherwise */
   drill?: "fail" | null;
+  /** bo=<kind>@<since epoch>,... on the beacon: daemons whose supervisor is crash-loop backing off (issue #219); absent or empty otherwise */
+  backoff?: { daemon: string; since: number }[];
 }
 
 export interface AccountState {
@@ -423,7 +425,8 @@ export type HubToHost =
    * peer-ticks.txt and hub-tm.txt (issue #185)
    */
   | { type: "presence"; at: number; seen: Record<string, number>; ticks?: Record<string, number>; tm?: Record<string, string | null> }
-  | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext }
+  /** `tm`: on a project tab, whether this host holds the project's triagemaster role (false: a stand-in answers); absent on the studio tab */
+  | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext; tm?: boolean }
   /** the machine channel (issue #135): another machine's message (or a replay of the last 2 h at hello) for the runner to file in hub-inbox.log */
   | { type: "msg"; id: string; repo: string; from: string; mtype: string; text: string; at: number; replay?: true }
   /**

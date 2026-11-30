@@ -116,7 +116,7 @@ while true; do
   fi
   if [ -n "$issues" ]; then
     if hive_is_triagemaster; then
-      u=$(echo "$issues" | jq -r --arg skip "$SKIP_NUMS" '($skip|split(" ")|map(select(length>0)|tonumber)) as $s | .[] | select(.pull_request==null and (.number|IN($s[])|not)) | select(((.labels|map(.name)|map(test("^(critical|high|medium|low|p[123])$"))|any)|not) or ((.assignees|length)==0)) | .number' | tr '\n' ' ')
+      u=$(hive_untriaged "$issues" "$SKIP_NUMS" | tr '\n' ' ')
       [ -n "${u// /}" ] && { echo "UNTRIAGED $u"; exit 0; }
     fi
     # rule 6: one conflict-risk ticket in flight across all devs; while one is in progress, the others wait (no MYTICKET)
