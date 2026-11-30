@@ -48,4 +48,21 @@ case $out in *"PASS clean.sh"*) ok "runner passes a clean test" 0;; *) ok "runne
 # 3 fixtures never reach the real Windows launchers: hive_fixture puts no-op powershell/schtasks first on PATH, because the real
 # hive-start.ps1 / hive-install-task.ps1 register Task Scheduler tasks that relaunch supervisors from the fixture dir for good
 ( hive_fixture "$T/fx" && [ "$(command -v powershell.exe)" = "$T/fx/pwstub/powershell.exe" ] && [ "$(command -v schtasks)" = "$T/fx/pwstub/schtasks" ] ); ok "hive_fixture stubs powershell and schtasks" $?
+
+# 4 hive_sweep refuses a pattern that could hit unrelated processes, and kills nothing
+V=$T/victim; mkdir -p "$V"; mksup "$V"; nohup bash "$V/sup.sh" >/dev/null 2>&1 &
+disown $! 2>/dev/null; sleep 0.5
+hive_sweep "" ; [ $? != 0 ]; ok "hive_sweep refuses an empty pattern" $?
+hive_sweep "abc"; [ $? != 0 ]; ok "hive_sweep refuses a short pattern" $?
+hive_sweep "$T/"; [ $? != 0 ]; ok "hive_sweep refuses a bare directory path" $?
+alive "$V"; ok "...and the victim process is still running" $?
+
+# 5 the runner's leak check never touches another run's processes
+O=$T/otherrun/hive-otherrun-test.ZzZzZz; mkdir -p "$O"; mksup "$O"; nohup bash "$O/sup.sh" >/dev/null 2>&1 &
+disown $! 2>/dev/null; sleep 0.5
+R2=$T/runner2; mkdir -p "$R2"; cp "$(dirname "$0")/all.sh" "$(dirname "$0")/lib.sh" "$R2/"; printf '#!/bin/bash\necho "all passed"\n' > "$R2/clean.sh"
+out2=$(bash "$R2/all.sh" 2>&1); rc2=$?
+[ "$rc2" = 0 ]; ok "runner passes while another run's process is alive" $?
+alive "$O"; ok "runner leaves a process from another run's fixture dir alone" $?
+hive_sweep "$O"; hive_sweep "$V"
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
