@@ -92,6 +92,8 @@ if (Test-Path $pidFile) {
 Set-Content -Path $pidFile -Value "$PID $((Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks)"
 $claude = if ($ClaudePath) { $ClaudePath } else { Find-Claude }
 $keep = (Join-Path $here "..\hive-keepalive.sh").Replace("\", "/")
+$passSh = (Join-Path $here "..\hive-pass.sh").Replace("\", "/")
+$shortSecs = 60   # TM_SHORT_PASS_SECS default; hive-pass.sh end applies the configured value
 $promptFile = Join-Path $stateDir "keepalive-prompt.txt"
 Write-Log "keepalive started for $Account (pid $PID, claude $claude)"
 Set-Status "running" "starting"
@@ -118,6 +120,8 @@ while ($true) {
     if ($SkipPermissions) { $argList += "--dangerously-skip-permissions" }
     $started = Get-Date
     Write-Log "session starting"
+    & $bash --login $passSh start 2>$null | Out-Null   # .tm-pass-start (#227: same records as hive-at-headless.sh)
+    $alive = $false
     Set-Status "session" ("started " + $started.ToUniversalTime().ToString("HH:mm:ss") + "Z")
     # the prompt goes in on stdin (no quoting limits); the session runs hidden in the repo root
     $p = Start-Process -FilePath $claude -ArgumentList $argList -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru `
@@ -132,6 +136,7 @@ while ($true) {
     $fp0 = Get-PassFingerprint $repoRoot $here
     $why = ""
     while (-not $p.WaitForExit($CheckSec * 1000)) {
+      if (-not $alive -and ((Get-Date) - $started).TotalSeconds -ge $shortSecs) { $alive = $true; & $bash --login $passSh alive 2>$null | Out-Null }
       if (((Get-Date) - $started).TotalSeconds -ge $MaxPassSec) { $why = "pass reached the ${MaxPassSec}s cap" }
       else {
         Update-Repo $repoRoot
@@ -148,6 +153,13 @@ while ($true) {
     Write-Log "session ended after ${ran}s (exit $($p.ExitCode))"
     # a pass we ended on purpose (cap, changed rules) is not a crash or limit loop: no short-run backoff
     $wait = if ($ran -lt $ShortRunSec -and -not $why) { $BackoffSec } else { $PauseSec }
+    # crash-loop record (#227): hive_tm_crashloop reads it, so a claude that keeps exiting at once drops the TM lease
+    # ("-" = no reason: Windows PowerShell 5.1 drops an empty argument)
+    $startEpoch = [DateTimeOffset]::new($started.ToUniversalTime()).ToUnixTimeSeconds()
+    $whyArg = if ($why) { $why } else { "-" }
+    $backOut = ((& $bash --login $passSh end $startEpoch $whyArg ($log.Replace("\", "/")) 2>$null) -join "") -replace '[^0-9]', ''
+    $back = if ($backOut) { [int]$backOut } else { 0 }
+    if ($back -gt $wait) { $wait = $back }
   } catch {
     Write-Log "error: $($_.Exception.Message)"
     $wait = $BackoffSec
