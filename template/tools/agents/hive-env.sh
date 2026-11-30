@@ -1241,21 +1241,30 @@ hive_repo_access_read() {
 # blip) is not judged and keeps the last value. Empty without STUDIO_REPO or gh. Issue #242: the beacon publishes it (repo_access=) and
 # the one TM rule treats 0 as not eligible, so the role never rests on an account that fails tm-check.
 hive_repo_access() {
-  local now=${1:-} r out rc v=1 unk=0
+  local now=${1:-} r out rc lo stack v=1 unk=0
   ra_v=""; [ -n "$STUDIO_REPO" ] || return 0
   [ -n "$now" ] || now=$(date +%s)
   hive_repo_access_read
   [ -n "$ra_v" ] && [ $(( now - ra_t )) -lt "${HIVE_ACCESS_TTL_SECS:-3600}" ] && return 0
   command -v gh >/dev/null 2>&1 || return 0
+  # both calls run under hive_timeout (a half-open connection must not hang the beacon tick); a timeout (124) is a blip, not no-access
+  stack=$(hive_timeout "${HIVE_GH_TIMEOUT:-30}" bash "$HIVE_DIR/hive-stack.sh" list 2>/dev/null </dev/null | tr -d '\r'; exit "${PIPESTATUS[0]}"); rc=$?
+  [ "$rc" = 124 ] && { unk=1; stack=""; }
   while read -r r; do
     [ -z "$r" ] && continue
-    out=$(gh api "repos/$r" -q .permissions.push 2>&1); rc=$?
+    out=$(hive_timeout "${HIVE_GH_TIMEOUT:-30}" gh api "repos/$r" -q .permissions.push 2>&1 </dev/null); rc=$?
     if [ "$rc" != 0 ]; then
-      case $out in *"Not Found"*|*"HTTP 404"*|*"HTTP 403"*) v=0;; *) unk=1;; esac
+      # a rate-limit 403 (primary or secondary) says nothing about access: a blip
+      lo=$(printf '%s' "$out" | tr 'A-Z' 'a-z')
+      case $lo in
+        *"rate limit"*) unk=1;;
+        *"not found"*|*"http 404"*|*"http 403"*) v=0;;
+        *) unk=1;;
+      esac
     elif [ "$r" != "$STUDIO_REPO" ] && [ "$out" = false ]; then v=0; fi
   done <<EOT
 $STUDIO_REPO
-$(hive_stack_repos)
+$stack
 EOT
   # a blip with no no-access answer keeps the last value (and its age, so the next beacon tries again)
   if [ "$v" = 1 ] && [ "$unk" = 1 ]; then return 0; fi

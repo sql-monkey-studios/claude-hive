@@ -21,6 +21,10 @@ case $2 in
       missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
       forbidden) echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1;;
       blip) echo "dial tcp: connection reset" >&2; exit 1;;
+      ratelimit) echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1;;
+      secondary) echo "gh: You have exceeded a secondary rate limit. (HTTP 403)" >&2; exit 1;;
+      ratelimit-lc) echo "gh: HTTP 403: Rate Limit hit, retry later" >&2; exit 1;;
+      hang) exec sleep 20;;
     esac;;
   *) echo '[]';;
 esac
@@ -54,6 +58,22 @@ check "a network blip is not judged: unknown" "$(acc)" none
 echo "$(( $(date +%s) - 10 )) 0" > "$S/.repo-access"
 check "a blip keeps the last (stale) value" "$(env_do alice 'HIVE_ACCESS_TTL_SECS=1 hive_repo_access; echo "$ra_v"')" 0
 rm -f "$GHD/example__hive.access"
+# a rate-limit 403 (any wording) is a blip, not no-access: unknown with no cache, the last value kept with one, nothing cached
+for rl in ratelimit secondary ratelimit-lc; do
+  echo $rl > "$GHD/example__game2.access"
+  check "$rl 403 is not judged: unknown" "$(acc)" none
+  check "$rl 403 caches nothing" "$([ -f "$S/.repo-access" ] && echo cached || echo none)" none
+  echo "$(( $(date +%s) - 10 )) 1" > "$S/.repo-access"
+  check "$rl 403 keeps the last value (1)" "$(env_do alice 'HIVE_ACCESS_TTL_SECS=1 hive_repo_access; echo "$ra_v"')" 1
+  check "$rl 403 does not overwrite the cache" "$(cut -d' ' -f2 "$S/.repo-access")" 1
+done
+rm -f "$GHD/example__game2.access"
+# a gh that hangs is killed by hive_timeout and counts as a blip too
+echo hang > "$GHD/example__game2.access"
+check "a hung gh is a blip: unknown" "$(rm -f "$S/.repo-access"; env_do alice 'HIVE_GH_TIMEOUT=1 hive_repo_access; echo "${ra_v:-none}"')" none
+echo "$(( $(date +%s) - 10 )) 1" > "$S/.repo-access"
+check "a hung gh keeps the last value (1)" "$(env_do alice 'HIVE_GH_TIMEOUT=1 HIVE_ACCESS_TTL_SECS=1 hive_repo_access; echo "$ra_v"')" 1
+rm -f "$GHD/example__game2.access"
 # cache: fresh answer is reused with no gh call, stale one is recomputed
 : > "$GHD/calls.log"; echo "$(date +%s) 0" > "$S/.repo-access"
 check "a fresh cache is reused" "$(env_do alice 'hive_repo_access; echo "$ra_v"')" 0
