@@ -18,6 +18,9 @@
 # makes a beacon due, and the sixth field of .usage-last-sent holds the last sent thr. Not why=, which the pace state already uses.
 # drill=fail when the last weekly recovery drill failed (issue #181: $HIVE_ACCT_STATE/drill-last says result=fail); omitted otherwise. A change makes a
 # beacon due; the last sent value is in .usage-drill-sent.
+# bo=<kind>@<since>,... while a daemon's supervisor is crash-loop backing off for more than BACKOFF_SHOW_SECS (default 180; issue #219): the
+# kinds and the epoch each backoff began (windows/hive-supervise.sh writes $HIVE_STATE/backoff-<kind> "<since> <until>"); omitted otherwise.
+# The hub shows amber, and red once it has lasted 30 min. A change of the kind set makes a beacon due; the last sent value is in .usage-bo-sent.
 # Fork budget (issue #338): a process spawn costs 6-20 s per call on Git Bash, so this script avoids $(...) in the gate, parses
 # the snapshot with one jq call, and gets the pace state and last window from one hive-pace.sh process; its output is unchanged.
 _s=$0; case $_s in */*) _s=${_s%/*};; *) _s=.;; esac
@@ -40,6 +43,9 @@ bash "$HIVE_DIR/hive-selftest.sh" --daily >/dev/null 2>>"$HIVE_STATE/beacon.log"
 # Weekly recovery drill (issue #181, zero tokens): cheap gates (week, turn, quiet hours, not busy, not throttled); when due it starts the
 # drill DETACHED, so this tick never waits on it. Never stops the beacon. Result: $HIVE_ACCT_STATE/drill-last (hive-drill.sh).
 bash "$HIVE_DIR/hive-drill.sh" tick >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
+# Ready-count refresh (issue #216): the pace governor's floor reads ready-stack.txt, which only an interactive status line used to refresh.
+# Detached, and rate-limited by hive-ready-refresh.sh itself (one stack read per 10 min, GitHub only then); never stops the beacon.
+( bash "$HIVE_DIR/hive-ready-refresh.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" </dev/null & ) 2>/dev/null || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
 # TM liveness tick (issue #185, zero tokens): every account writes tm-tick while its TM loop is healthy (the voice runner sends it to
 # the hub, free), then re-decides the triagemaster (hive-succession.sh --post). Never stops the beacon.
@@ -73,6 +79,16 @@ case $lthr in 1) ;; *) lthr=0;; esac
 drill=""; ldrill=""
 if [ -r "$HIVE_ACCT_STATE/drill-last" ]; then while IFS= read -r _l; do [ "$_l" = result=fail ] && drill=fail; done < "$HIVE_ACCT_STATE/drill-last"; fi
 [ -r "$HIVE_STATE/.usage-drill-sent" ] && read -r ldrill < "$HIVE_STATE/.usage-drill-sent"
+# backoff state (issue #219): daemons whose backoff marker is live (until + 2 min grace not passed) and began more than BACKOFF_SHOW_SECS ago
+bo=""; lbo=""
+for _f in "$HIVE_STATE"/backoff-*; do
+  [ -f "$_f" ] || continue
+  read -r _bs _bu < "$_f" || true
+  case $_bs$_bu in ''|*[!0-9]*) continue;; esac
+  [ $(( t - _bu )) -le 120 ] && [ $(( t - _bs )) -ge "${BACKOFF_SHOW_SECS:-180}" ] || continue
+  _bk=${_f##*/backoff-}; bo="${bo:+$bo,}$_bk@$_bs"
+done
+[ -r "$HIVE_STATE/.usage-bo-sent" ] && read -r lbo < "$HIVE_STATE/.usage-bo-sent"
 # num <var>: a non-number becomes 0 (no subshell)
 num() { eval "case \${$1:-} in ''|*[!0-9]*) $1=0;; esac"; }
 num lt; num l5; num l7; num lr
@@ -85,6 +101,7 @@ due=0
 [ "$agents" != "$la" ] && due=1
 [ "$thr" != "$lthr" ] && due=1
 [ "$drill" != "$ldrill" ] && due=1
+[ "$bo" != "$lbo" ] && due=1
 if [ $due = 0 ]; then
   absdiff "$p5" "$l5"; [ "$D" -ge 5 ] && due=1
   absdiff "$p7" "$l7"; [ "$D" -ge 5 ] && due=1
@@ -106,7 +123,9 @@ ca=$(hive_claude_at)
 hive_tm_mode; msg="$msg tmaker=$tm_mode"
 [ "$thr" = 1 ] && msg="$msg thr=1 thr_why=${thr_why:-unknown}"
 [ -n "$drill" ] && msg="$msg drill=$drill"
+[ -n "$bo" ] && msg="$msg bo=$bo"
 # hive-msg.sh logs its own failures (budget drop, 429 backoff, HTTP code) to beacon.log
 bash "$HIVE_DIR/hive-msg.sh" send USAGE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log" || exit 1
 echo "$t $p5 $p7 $r5 $agents $thr" > "$last"
 echo "$drill" > "$HIVE_STATE/.usage-drill-sent"
+echo "$bo" > "$HIVE_STATE/.usage-bo-sent"

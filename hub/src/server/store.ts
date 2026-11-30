@@ -354,10 +354,14 @@ export class HubStore {
       .map((a) => ({ handle: a.handle, lastSeen: a.lastSeen, usage: a.usage }));
     // a machine whose beacon says drill=fail: its last weekly recovery drill failed (issue #181, hive-drill.sh)
     const drills = machines.filter((m) => m.usage?.drill === "fail").map((m) => ({ key: m.handle, text: `${m.handle}'s machine (hive-drill.sh drill-last)` }));
+    // a machine whose beacon says bo=: a daemon's supervisor is crash-loop backing off (issue #219, hive-supervise.sh). A machine already
+    // called offline is skipped by the rollup, so a stale beacon's backoff is not shown twice.
+    const backoff = machines.flatMap((m) => (m.usage?.backoff ?? []).map((b) => ({ handle: m.handle, daemon: b.daemon, since: b.since })));
     return rollup({
       now,
       machines,
       drills,
+      backoff,
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
