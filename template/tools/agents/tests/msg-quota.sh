@@ -192,8 +192,8 @@ check "lock: second supervisor exits at once" "$(quick bash "$AG/hive-msg.sh" ru
 check "lock: windows supervisor shares the run lock" "$(quick bash "$AG/windows/hive-supervise.sh" msg)" "rc=0"
 kill $holder; wait $holder 2>/dev/null
 bash "$AG/hive-msg.sh" listen 2>/dev/null </dev/null & lp=$!; HIVE_TEST_PIDS="$HIVE_TEST_PIDS $lp"
-i=0; while [ "$(cat "$S/msg-listen.pid" 2>/dev/null)" != "$lp" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-check "lock: stale pid taken over" "$(cat "$S/msg-listen.pid" 2>/dev/null)" "$lp"
+i=0; while [ "$(cut -d" " -f1 "$S/msg-listen.pid" 2>/dev/null)" != "$lp" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+check "lock: stale pid taken over" "$(cut -d" " -f1 "$S/msg-listen.pid" 2>/dev/null)" "$lp"
 hive_kill_tree $lp; wait $lp 2>/dev/null
 check "lock: released on exit" "$([ -f "$S/msg-listen.pid" ] && echo held || echo gone)" gone
 rm -f "$S/msg-run.pid"

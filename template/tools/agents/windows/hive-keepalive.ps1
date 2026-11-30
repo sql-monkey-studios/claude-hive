@@ -66,9 +66,14 @@ function Get-PassFingerprint([string]$root, [string]$agents) {
   }
   return ($h -join ":")
 }
-# git pull -q --ff-only in the repo root: errors tolerated, a hung pull is killed after 60 s
+# git pull -q --ff-only in the repo root (when idle, see below): errors tolerated, a hung pull is killed after 60 s
+# Only when hive_checkout_idle (hive-env.sh, via bash) says the checkout is on the main branch with no tracked changes: a
+# checkout a person or session is working in is never pulled (#175, #229). Not idle, or the check failing, skips the pull.
 function Update-Repo([string]$root) {
   try {
+    $envSh = (Join-Path $here "..\hive-env.sh").Replace("\", "/")
+    $idle = (& $bash --login -c ". '$envSh' >/dev/null 2>&1; hive_checkout_idle '$($root.Replace('\', '/'))' && echo idle" 2>$null) -join ""
+    if ($idle.Trim() -ne "idle") { return }
     $g = Start-Process -FilePath git -ArgumentList @("pull", "-q", "--ff-only") -WorkingDirectory $root -WindowStyle Hidden -PassThru
     if (-not $g.WaitForExit(60000)) { & taskkill.exe /PID $g.Id /T /F | Out-Null }
   } catch { }
