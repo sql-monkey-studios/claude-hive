@@ -51,7 +51,17 @@ holder=$(bash "$HIVE_DIR/hive-succession.sh" --post 2>/dev/null)
 now=$(date +%s); last=0; { read -r last; } 2>/dev/null < "$HIVE_STATE/.msg-last-tick"; last=${last//[!0-9]/}
 need=0
 if hive_tm_relay_fresh; then
-  [ "$holder" = "$HIVE_ACCOUNT" ] && [ $(( now - ${last:-0} )) -ge "$TM_TICK_HOLDER_SECS" ] && need=1
+  # ...and only while some queue peer is ntfy-only: stale on the hub relay (peer-ticks.txt) yet heard on the channel within
+  # TM_HEARD_SECS. Every peer fresh on the hub (it sees the lease there) or silent everywhere (offline): no ntfy message (quota).
+  if [ "$holder" = "$HIVE_ACCOUNT" ] && [ $(( now - ${last:-0} )) -ge "$TM_TICK_HOLDER_SECS" ]; then
+    for h in $(hive_queue); do
+      [ "$h" = "$HIVE_ACCOUNT" ] && continue
+      ht=$(awk -v h="$h" '$1 == h { print int($2) }' "$HIVE_STATE/peer-ticks.txt" 2>/dev/null | tail -n 1)
+      [ $(( now - ${ht:-0} )) -gt "$TM_RELAY_FRESH_SECS" ] || continue
+      ct=$(awk -F'|' -v h="$h" '$2 == h && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$HIVE_INBOX" 2>/dev/null)
+      [ $(( now - ${ct:-0} )) -lt "$TM_HEARD_SECS" ] && { need=1; break; }
+    done
+  fi
 else
   [ $(( now - ${last:-0} )) -ge "$TM_TICK_CHANNEL_SECS" ] || exit 0
   if [ "$holder" = "$HIVE_ACCOUNT" ]; then need=1

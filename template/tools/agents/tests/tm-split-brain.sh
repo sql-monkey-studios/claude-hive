@@ -59,9 +59,14 @@ rm -f "$S/.msg-last-tick"
 # (a) the fresh-relay holder's channel TICK, so an ntfy-only machine sees the lease
 healthy() { touch "$S/.triage-watch-alive" "$S/msg-status.json"; rm -f "$S/throttled"; }
 healthy; : > "$HIVE_TEST_LOG"; rm -f "$S/.msg-last-tick"
+# every peer fresh on the hub: it sees the lease there, so no ntfy message (quota, TM review)
 { usage $((now - 60)) alice; } > "$INBOX"; printf '# hub %s shift 0\nbob %s\nalice %s\n' "$now" $((now - 20)) $((now - 20)) > "$PT"; echo bob > "$HT"; echo bob > "$S/triagemaster"
 HIVE_ACCOUNT=bob bash "$AG/hive-tm-tick.sh"
-check "holder, fresh relay: one channel TICK" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 1
+check "holder, every peer fresh on the hub: no channel TICK" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 0
+# alice is ntfy-only: stale on the hub relay, heard on the channel a minute ago
+printf '# hub %s shift 0\nbob %s\nalice %s\n' "$now" $((now - 20)) $((now - 900)) > "$PT"
+HIVE_ACCOUNT=bob bash "$AG/hive-tm-tick.sh"
+check "holder, a peer ntfy-only: one channel TICK" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 1
 HIVE_ACCOUNT=bob bash "$AG/hive-tm-tick.sh"
 check "  not again within TM_TICK_HOLDER_SECS" "$(grep -c ' TICK ok' "$HIVE_TEST_LOG")" 1
 echo $(( $(date +%s) - 1600 )) > "$S/.msg-last-tick"
