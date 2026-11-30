@@ -25,3 +25,5 @@ ticket, not another patch (rule 31), and is added here citing every earlier row.
 | 2026-11-29 | #175: daemon switched a shared checkout to `main` under a working session | daemons (automerge, `hive-stack.sh checkout`, watchdog) ran git in a checkout they did not own | #186 | `tests/checkout-safety.sh` |
 | **Hub** | | | | |
 | 2026-11-29 | #92: hub Hive settings (reset-day spend, offline hours, ready tickets) could not be edited by a studio member, while the triagemaster order could | settings, limits and auto-file were gated on one hardcoded studio owner, the order and stack on any member; fixed on main by #117 and #130 (every roster member), still no test on the web side | #117, #130 (test #194) | `hub/test/settings-web.test.ts`, `hub/test/studio.test.ts` |
+| **Triage** | | | | |
+| 2026-11-29 | #205: wake loop on derelict, `UNTRIAGED` fired on every poll for ~14 issues labelled high/medium/low | the watcher and `hive-tm-check.sh` each kept their own copy of the priority-label list and the untriaged rule, so a label migration (#132, #197) could fix one and leave the other | PRPLACEHOLDER | `template/tools/agents/tests/untriaged.sh` |
