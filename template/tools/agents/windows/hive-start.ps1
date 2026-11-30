@@ -32,12 +32,10 @@ $env:HIVE_ACCOUNT = $Account
 foreach ($kind in @("triage", "automerge", "beacon", "msg", "voice")) {
   if ($Only -ne "both" -and $Only -ne $kind) { continue }
   $pidFile = Join-Path $stateDir "$kind.pid"
-  if (Test-Path $pidFile) {
-    $old = Get-Process -Id ([int](Get-Content $pidFile)) -ErrorAction SilentlyContinue
-    if ($old -and $old.ProcessName -eq "bash") { Write-Host "$kind already running (pid $($old.Id))"; continue }
-  }
+  $lock = if ($kind -eq "msg") { "msg-run.pid" } else { "supervise-$kind.pid" }
+  if (Test-HiveRunning $pidFile $lock $bash $here $stateDir "bash") { Write-Host "$kind already running"; continue }
   $p = Start-Process -FilePath $bash -ArgumentList @("--login", $sup, $kind) -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $stateDir "$kind-supervisor.out") -RedirectStandardError (Join-Path $stateDir "$kind-supervisor.err")
-  Set-Content -Path $pidFile -Value $p.Id
+  Write-HivePid $pidFile $p
   Write-Host "$kind started (pid $($p.Id)) for $Account; state in $stateDir"
 }
