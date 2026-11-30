@@ -2,7 +2,8 @@
 // ask, and the transcript: every finished message appended to one text file next to the database, for recovery and audit.
 import { appendFileSync, existsSync } from "node:fs";
 import type Database from "better-sqlite3";
-import type { AskContext, Attachment, ChatMessage, ProjectState, StudioState, TmContext } from "../shared/types.js";
+import type { AskContext, Attachment, ChatMessage, ProjectState, SessionRow, StudioState, TmContext } from "../shared/types.js";
+import { sessionRows } from "./sessions.js";
 
 interface Row {
   id: string;
@@ -171,7 +172,14 @@ export const STUDIO_STREAM = 20;
  */
 export function askContext(
   names: { hiveName: string; studioName: string },
-  store: { state(id: string): ProjectState | null; studioState(): StudioState; projectIds?(): string[]; tm?(id: string): TmContext | null },
+  store: {
+    state(id: string): ProjectState | null;
+    studioState(): StudioState;
+    projectIds?(): string[];
+    tm?(id: string): TmContext | null;
+    /** is this account's voice runner connected right now; null when not known */
+    runnerConnected?(handle: string): boolean | null;
+  },
   chat: ChatLog,
   tab: string,
   replyId: string,
@@ -187,6 +195,12 @@ export function askContext(
   const tms: Record<string, TmContext> = {};
   if (studio) for (const id of store.projectIds?.() ?? []) { const t = store.tm?.(id); if (t) tms[id] = t; }
   const tm = studio ? undefined : (store.tm?.(tab) ?? null);
+  // every project's accounts on every tab: "which machine is running ticket N" crosses projects
+  const sessions: Record<string, SessionRow[]> = {};
+  for (const id of new Set([...(store.projectIds?.() ?? []), ...(studio ? [] : [tab])])) {
+    const s = store.state(id);
+    if (s) sessions[id] = sessionRows(s, store.runnerConnected);
+  }
   return {
     hiveName: names.hiveName,
     studioName: names.studioName,
@@ -195,6 +209,7 @@ export function askContext(
     ...(projects ? { projects } : {}),
     studio: store.studioState(),
     ...(studio ? { tms } : { tm }),
+    sessions,
     history: chat
       .recentIn(tab, HISTORY + 1)
       .filter((m) => m.id !== replyId)
