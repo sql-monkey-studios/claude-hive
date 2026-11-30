@@ -980,20 +980,52 @@ hive_guard() {
   echo "hive: $1 refused: this is a control-panel session (the always-on session owns AT work). Pass it on with a ticket or PR comment, or by typing into the always-on screen session." >&2
   return 1
 }
-# hive_pidlock <pidfile>: takes a pidfile lock for this shell ($$; noclobber makes the create atomic). Exit 1 when a live
-# process holds it; a stale file (dead pid) is replaced. hive_pidunlock <pidfile> removes it only while it holds our pid.
+# hive_pid_stamp <pid>: a start-time string for the process (empty when unknown), so a recycled pid (a reboot restarts msys
+# pids low) is told apart from the process that wrote a lock. ps -o lstart (macOS, Linux), else /proc/<pid>/stat field 22
+# (Linux), else the STIME column of ps -W (Git Bash). Spaces become underscores.
+hive_pid_stamp() {
+  local s st pid=$1
+  s=$(ps -o lstart= -p "$pid" 2>/dev/null | head -n 1 | tr -s ' \t\r' '___')
+  if [ -z "${s//_/}" ]; then
+    s=; st=$(cat "/proc/$pid/stat" 2>/dev/null)
+    if [ -n "$st" ]; then st=${st##*) }; set -- $st; [ $# -ge 20 ] && s=${20}; fi
+  fi
+  if [ -z "${s//_/}" ]; then s=$(ps -W 2>/dev/null | awk -v p="$pid" '$1==p||$4==p{print $7; exit}' | tr -d '\r'); fi
+  [ -z "${s//_/}" ] && s=
+  printf %s "$s"
+}
+# hive_pidlock <pidfile>: takes a pidfile lock for this shell ($$; noclobber makes the create atomic). The file holds
+# "<pid> <start stamp>". Exit 1 when a live process with that pid AND that start stamp holds it; a stale file (dead pid, or a
+# live pid with another start stamp: a recycled pid, #229) is replaced. A file with no stamp (older format, or no way to read
+# one) is judged by the pid alone. hive_pidunlock <pidfile> removes it only while it holds our pid.
 hive_pidlock() {
-  local p i
+  local p i want
+  want=$(hive_pid_stamp "$$")
   for i in 1 2; do
-    ( set -C; echo "$$" > "$1" ) 2>/dev/null && return 0
-    p=$(tr -d '\r ' 2>/dev/null < "$1")
+    ( set -C; echo "$$ $want" > "$1" ) 2>/dev/null && return 0
+    p=; read -r p _ < "$1" 2>/dev/null; p=${p%$'\r'}
     [ "$p" = "$$" ] && return 0
-    case $p in ''|*[!0-9]*) ;; *) kill -0 "$p" 2>/dev/null && return 1;; esac
+    hive_pidlock_held "$1" && return 1
     rm -f "$1"
   done
   return 1
 }
-hive_pidunlock() { [ "$(tr -d '\r ' 2>/dev/null < "$1")" = "$$" ] && rm -f "$1"; return 0; }
+# hive_pidlock_held <pidfile>: exit 0 only when the lock is held by its verified owner: the pid is alive and, when the file
+# records a start stamp and one can be read now, the stamp matches. A bare-pid file (older format) counts as held while that
+# pid is alive. Missing, garbled, dead-pid or recycled-pid locks are not held.
+hive_pidlock_held() {
+  local p have cur; p=; have=; { read -r p have < "$1"; } 2>/dev/null; p=${p%$'\r'}; have=${have%$'\r'}
+  case $p in ''|*[!0-9]*) return 1;; esac
+  kill -0 "$p" 2>/dev/null || return 1
+  [ -n "$have" ] || return 0
+  cur=$(hive_pid_stamp "$p"); [ -z "$cur" ] || [ "$cur" = "$have" ]
+}
+# hive_pidlocks_held <dir> <glob>: prints the basename of every lock file in <dir> matching <glob> (e.g. 'supervise-*.pid')
+# that hive_pidlock_held says is held, one per line, in one call (one bash fork for a caller that is not bash).
+hive_pidlocks_held() {
+  local f; for f in "$1"/$2; do [ -f "$f" ] && hive_pidlock_held "$f" && echo "${f##*/}"; done; return 0
+}
+hive_pidunlock() { local p=; read -r p _ < "$1" 2>/dev/null; p=${p%$'\r'}; [ "$p" = "$$" ] && rm -f "$1"; return 0; }
 # hive_beacon <handle>: sets b_pace (AHEAD/ON_PACE/BEHIND/BURN/UNKNOWN from pace=, empty if absent) b_age (s, 999999 if none) b_p5 b_r5 b_used b_reset (7d) b_at (ISO stamp) from the handle's newest
 # USAGE line, or from this account's own usage-snapshot.json. Percent values are floored and empty when unknown ("?", or a
 # 1970 reset). The age is from at= (when the snapshot was taken) when present. Run hive_usage_backfill first so a machine

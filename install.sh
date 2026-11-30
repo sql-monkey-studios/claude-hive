@@ -63,6 +63,16 @@ echo "Installing claude-hive into $TARGET$([ $PRIV = 1 ] && echo " (private clie
 NOTES=""; note() { NOTES+="  - $*"$'\n'; }
 
 mkdir -p "$TARGET/tools/agents/accounts" "$TARGET/docs/agents"
+# Git for Windows checks out CRLF by default and a CRLF hive-env.sh breaks every daemon (#226): pin LF. Idempotent; merges
+# into an existing .gitattributes by appending only the lines it lacks. Not for --private (the workspace is no git repo).
+if [ $PRIV = 0 ]; then
+  GA=$TARGET/.gitattributes
+  for l in "tools/agents/** text eol=lf" "hive.conf text eol=lf"; do
+    grep -qxF "$l" "$GA" 2>/dev/null && continue
+    [ -s "$GA" ] && [ -n "$(tail -c 1 "$GA")" ] && echo >> "$GA"
+    echo "$l" >> "$GA"; note "Wrote '$l' to .gitattributes: commit it, then on Windows clones run: git add --renormalize . (CRLF scripts break the daemons)."
+  done
+fi
 A=$TARGET/tools/agents; X=$(mktemp -d "${TMPDIR:-/tmp}/hive-install.XXXXXX"); trap 'rm -rf "$X"' EXIT
 # The old pf-* hive (Pickfight, Match3): tools/agents/pf-env.sh marks it. What install needs from its scripts is read here,
 # before the prune below removes them: the per-account state layout (LEGACY_STATE in hive.conf; hive-env.sh imports that
@@ -375,9 +385,10 @@ Done. Remaining manual steps:
    Restart after usage limits (needed if AT ever runs outside the keepalive, e.g. in your own terminal):
      macOS: fill tools/agents/launchd/hive-resume.plist.template the same way, save, launchctl load it (every 10 min, zero tokens).
    Reserve account: HIVE_ACCOUNT=<handle> bash tools/agents/hive-reserve.sh --install on its machine.
-8. Windows teammates: add to .gitattributes so Git Bash never sees CRLF scripts:
+8. Windows teammates: install wrote these to .gitattributes (commit it) so Git Bash never sees CRLF scripts:
      tools/agents/** text eol=lf
      hive.conf text eol=lf
+   A Windows clone made before that: git add --renormalize . && git checkout -- tools/agents hive.conf
 9. Check: HIVE_ACCOUNT=<handle> bash tools/agents/hive-at-mode.sh   (prints AT·on pace or AT·ahead)
           bash tools/agents/hive.sh status                           (the whole hive)
           bash tools/agents/tests/all.sh                             (offline tests)
