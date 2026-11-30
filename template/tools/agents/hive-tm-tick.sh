@@ -9,7 +9,7 @@
 #   - the session is not parked on a limit (hive_limit_stalled), not logged out (hive_login_expired), not paused on purpose
 #     (hive_tm_paused), not switched out (hive_mt);
 #   - this account is not at its own 5h or weekly stop (its usage snapshot; hive_tm_stop);
-#   - this machine is not throttled ($HIVE_STATE/throttled, written by the #179 load governor).
+#   - this machine is not throttled ($HIVE_ACCT_STATE/throttled, written by the #179 load governor).
 #   hive-voice.mjs sends a fresh tm-tick to the hub over its socket (free); the hub stamps and stores it and relays every
 #   account's newest tick back in peer-ticks.txt, and its verdict in hub-tm.txt.
 # 2 Runs hive-succession.sh --post, so the role is re-decided every tick even on a headless machine with no status line.
@@ -24,7 +24,7 @@ why=""
 pass_max=$(( ${PASS_MAX_SECONDS:-7200} + 300 ))
 if hive_mt; then why="switched out"
 elif hive_tm_paused; then why="the TM session is paused on purpose"
-elif [ -f "$HIVE_STATE/throttled" ]; then why="this machine is throttled (#179)"
+elif [ -f "$HIVE_ACCT_STATE/throttled" ]; then why="this machine is throttled (#179)"
 elif [ "$(hive_file_age "$HIVE_STATE/.triage-watch-alive")" -ge "$TM_TICK_WATCH_SECS" ] && [ "$(hive_file_age "$HIVE_STATE/.tm-pass-start")" -ge "$pass_max" ]; then
   why="no triage watcher heartbeat in $(( TM_TICK_WATCH_SECS / 60 )) min and no headless pass running"
 elif [ "$(hive_file_age "$HIVE_STATE/msg-status.json")" -ge 300 ]; then why="the channel supervisor is not running (msg-status.json stale)"
