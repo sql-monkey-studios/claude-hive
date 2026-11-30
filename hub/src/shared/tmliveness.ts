@@ -3,7 +3,7 @@
 // (hub/test/tmliveness.test.ts and template/tools/agents/tests/tm-liveness.sh run the same vectors). Spec: hive.md "TM liveness".
 //
 // An account is ELIGIBLE when it is in (the caller passes only accounts that are in, in queue order), was heard (any
-// channel message or tick) within TM_HEARD_SEC, is not at its 5h or weekly stop, and is not throttled.
+// channel message or tick) within TM_HEARD_SEC, is not at its 5h or weekly stop, is not throttled, and (#242) its beacon does not say repo_access=0.
 // It is LEASED when it is eligible and its newest tick (hive-tm-tick.sh: its TM loop is healthy) is at most TM_LEASE_SEC old.
 // An unexpired #hive failover takeover counts as a tick at the takeover's message time.
 // Holder: (1) an unexpired takeover whose taker is eligible and leased; (2) else the first eligible, leased account in the
@@ -24,6 +24,9 @@ export interface TmAccountFacts {
   /** 0 = not at a stop; else the epoch s its 5h or weekly stop lifts (-1 = at a stop, lift unknown) */
   stopUntil: number;
   throttled?: boolean;
+  /** (#242) false when its beacon says repo_access=0 (it cannot read the studio repo or push to a stacked repo): not eligible.
+   * Undefined (no fact, an old install) stays eligible, so a rollout never strands the role. */
+  repoAccess?: boolean;
 }
 
 export interface TmTakeover {
@@ -61,7 +64,7 @@ export function tmHolder(f: TmFacts): TmVerdict {
   const eligible = (a: TmAccountFacts) => {
     const t = tickOf(a);
     const heard = Math.max(a.heard ?? -Infinity, t ?? -Infinity);
-    return heard !== -Infinity && now - heard <= TM_HEARD_SEC && a.stopUntil === 0 && !a.throttled;
+    return heard !== -Infinity && now - heard <= TM_HEARD_SEC && a.stopUntil === 0 && !a.throttled && a.repoAccess !== false;
   };
   const leased = (a: TmAccountFacts) => {
     const t = tickOf(a);

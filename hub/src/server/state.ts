@@ -63,7 +63,8 @@ export function triagemaster(
  * the same facts from the same channel (hive-env.sh hive_tm_facts). Per account that is in, in queue order:
  * - heard: its newest channel message of any type;
  * - tick: its newest tick, the hub's own record (`ticks`, sent over its voice runner's socket) or a channel TICK, whichever is newer;
- * - stopUntil: from its last usage report (see stopUntil).
+ * - stopUntil: from its last usage report (see stopUntil);
+ * - repoAccess: false when that report says repo_access=0 (#242).
  * Plus the newest unexpired #hive failover takeover ("TM <h> until failover <exp>").
  */
 export function tmFacts(
@@ -89,6 +90,8 @@ export function tmFacts(
       heard,
       tick: all.length ? Math.max(...all) : null,
       stopUntil: report ? stopUntil(report.text, now, limits?.(a.handle), settings) : 0,
+      // (#242) its newest beacon says repo_access=0: not eligible; no field (an old install) is no fact
+      ...(report && parseUsage(report.text).repoAccess === false ? { repoAccess: false } : {}),
     };
   });
   const takeover = latest
