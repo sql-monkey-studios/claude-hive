@@ -19,7 +19,14 @@ import { fileURLToPath } from "node:url";
 
 const VERSION = "1";
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ALLOWED_TOOLS = ["Bash(gh issue create:*)", "Bash(gh issue comment:*)", "Bash(gh issue list:*)", "Bash(gh issue view:*)", "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh search:*)"];
+// Writes go only through hive-voice-gh.sh (issue #256): `gh issue create/comment` accept --body-file / -F / --template / `-`
+// (stdin), which would publish any file the voice can name, and Read denies do not cover Bash. The wrapper whitelists
+// --repo/--title/--body/--label with separate values, so no flag spelling reaches gh; the raw write forms are denied.
+const VOICE_GH = realpathSync(join(HERE, "hive-voice-gh.sh")).split("\\").join("/");
+const ALLOWED_TOOLS = [`Bash(${VOICE_GH}:*)`, "Bash(gh issue list:*)", "Bash(gh issue view:*)", "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh search:*)"];
+// raw gh writes, plus command substitution and backticks anywhere in a Bash string (`--body "$(cat secret)"` expands before the wrapper sees it; stdin and `<` are harmless, the wrapper closes stdin)
+const DENIED_BASH = ["Bash(gh issue create:*)", "Bash(gh issue comment:*)", "Bash(gh issue edit:*)", "Bash(gh * --body-file*)", "Bash(gh * -F*)",
+  "Bash(*$(*)", "Bash(*`*)"];
 const STREAM_KEEP = 60;
 // A project tab's ask runs in that project's checkout with these read-only tools added (issue #168). No Bash beyond the gh
 // reads above: `git log/diff --output=<file>`, `--ext-diff` and textconv drivers can write or run programs, so read-only git
@@ -28,7 +35,7 @@ const STREAM_KEEP = 60;
 // Reads are never bare: --add-dir does not restrict them, so a bare Read/Grep/Glob would reach ~/.config/gh/hosts.yml, hub.conf
 // (the voice token) and the like. Each tool is allowed only under the roots an ask may read (the checkout, the hive dirs).
 const CODE_TOOLS = ["Read", "Grep", "Glob"];
-const DENIED_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash(git:*)", "Bash(rm:*)", "Bash(mv:*)", "Bash(cp:*)", "Bash(sed:*)", "Bash(tee:*)"];
+const DENIED_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash(git:*)", "Bash(rm:*)", "Bash(mv:*)", "Bash(cp:*)", "Bash(sed:*)", "Bash(tee:*)", ...DENIED_BASH];
 // Every ask, studio tab included, can also read the hive's own scripts and docs on this machine (issue #250): this runner's
 // folder (tools/agents), the install's docs/agents, and docs/hub only when the runner sits in the hive repo's own template/ (a hub/src folder beside it). Read only.
 const HIVE_READ_DIRS = [HERE, join(HERE, "..", "..", "docs", "agents"), ...(existsSync(join(HERE, "..", "..", "..", "hub", "src")) ? [join(HERE, "..", "..", "..", "docs", "hub")] : [])]
@@ -146,7 +153,7 @@ function voicePrompt(ctx, code) {
       "or `@relay` the question to the triagemaster, and say which you did. Do not guess.",
     'The open tab tells you which project "this game" or "this project" means: context.tab is a project id (the hive\'s ' +
       'own tab is a project too, its repo the one named "The hive"), or "studio".',
-    "You may file tickets with `gh issue create --label needs-triage` (and read issues and PRs with gh). A ticket goes to the open " +
+    "You may file tickets with `" + VOICE_GH + " create --repo <owner/name> --title <text> --body <text> --label needs-triage` (and read issues and PRs with gh; comment with `" + VOICE_GH + " comment --repo <owner/name> <number> --body <text>`). Those are the only forms that write: the body is always inline text in single quotes, never a file or stdin, never `$(...)` or backticks (those are refused), and no other flags are accepted. A ticket goes to the open " +
       "project's repo (context.project.repo; on the hive's tab that is the hive's own repo), or to the studio repo " +
       "(context.studio.repo) when the tab is studio. Always pass --repo explicitly; you are not in a checkout. Reply with " +
       "the new issue's link.",
@@ -194,7 +201,7 @@ function voicePrompt(ctx, code) {
       "context.studio.stack, so the next free worker on any member's machine takes its ready tickets before game work, " +
       "builds the change, and the triagemaster reviews and merges it; a change to the hub deploys itself once merged, and " +
       "each game picks up script changes when the hive is re-installed into it. When a member on the hive's tab asks for a " +
-      "change to how the hive works, file it there with `gh issue create --repo <the hive's repo> --label ready-for-agent " +
+      "change to how the hive works, file it there with `" + VOICE_GH + " create --repo <the hive's repo> --label ready-for-agent " +
       "--label high` (every ticket in the hive's repo is high, never lower, unless it is a true critical; a member's request is already approved, so it " +
       "skips needs-triage). " +
       "Write the body as the spec: what to change, why, and how to tell it works, quoting the member. Before filing, search " +
