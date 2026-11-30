@@ -584,7 +584,9 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       const m = this.opts.chat.update(next.id, { status: "answering", text: "", host: host.handle, redacted: false })!;
       host.asks.set(next.id, { tab: next.tab, raw: "", sent: "" });
       this.emit("message", m);
-      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context });
+      // a project tab's host is told whether it is the project's triagemaster; a stand-in says so in its reply (issue #168)
+      const tm = next.tab === STUDIO_TAB ? undefined : this.prefOf(host, this.opts.preferred?.(next.tab) ?? []) === 0;
+      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context, ...(tm === undefined ? {} : { tm }) });
     }
   }
 
