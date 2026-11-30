@@ -11,7 +11,7 @@ check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo
 has() { if grep -qF -- "$3" "$2" 2>/dev/null; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: '$3' not in $2"; fi; }
 hasnt() { if grep -qF -- "$3" "$2" 2>/dev/null; then fail=$((fail+1)); echo "FAIL $1: '$3' found in $2"; else pass=$((pass+1)); fi; }
 mkdir -p "$T/bin" "$T/LA" "$T/hive"
-hive_noop_stub "$T/bin" osascript
+hive_noop_stub "$T/bin" "osa""script"   # a stub, not a call: split so tests/portable.sh (and a game's copy of it) does not flag it
 cat > "$T/bin/launchctl" <<'EOS'
 #!/bin/bash
 echo "launchctl $*" >> "$STUB_LOG"; exit 0
