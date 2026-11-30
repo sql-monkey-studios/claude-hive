@@ -182,6 +182,48 @@ hive_legacy_import() {
 }
 if [ -z "${HIVE_STATE_DIR:-}" ] && [ ! -e "$HIVE_STATE" ] && [ -n "${LEGACY_STATE:-}" ]; then hive_legacy_import; fi
 [ -d "$HIVE_STATE" ] || mkdir -p "$HIVE_STATE"; export HIVE_STATE ROOT HIVE_SLUG
+# ---- account state, keyed studio-wide (issue #198) --------------------------------------------------------------------
+# $HIVE_STATE is per repo AND account. Files that describe the ACCOUNT or the MACHINE (the usage snapshot, pace tuning and
+# history, the AT/MT mode, the self-throttle flag and its timers, the weekly drill result) live once per account in
+# $HIVE_ACCT_STATE = ~/.claude/hive/_account/<handle>/, whatever repo's script reads them. Everything else (msg.conf,
+# discord.conf, outbox, ticketmaker, watcher cursors, hub inbox, id ledgers, pids) stays in $HIVE_STATE.
+# Tests: HIVE_STATE_DIR alone makes HIVE_ACCT_STATE the same dir (no split); HIVE_ACCT_STATE_DIR forces a separate one.
+# Copy-only migration (never a move, so a running old-version script, an in-flight claim or a cursor keeps working at the old
+# path): the first run copies, per file, the NEWEST copy across every repo of this account (~/.claude/hive/*/<handle>/) into the
+# new dir, then drops $HIVE_ACCT_STATE/.migrated. Every later run is the read-through: a file still missing in the new dir is
+# copied from this repo's old path, and the usage snapshot (one writer overwriting it) is re-copied when the old path is newer
+# (an old-version statusline). The throttle flag and timers are never read through after the migration: a stale old copy in
+# another repo must not re-throttle a machine that cleared. Files are written to the new path only. bash 3.2 / Git Bash safe
+# (builtins only on the hot path, no mv -n, no cp -n).
+HIVE_STATE_ROOT=${HIVE_STATE_ROOT:-$HOME/.claude/hive}
+HIVE_ACCT_STATE=${HIVE_ACCT_STATE_DIR:-${HIVE_STATE_DIR:-$HIVE_STATE_ROOT/_account/$HIVE_ACCOUNT}}
+HIVE_ACCT_FILES="usage-snapshot.json pace-tuning.conf pace-windows.csv pace-log.csv .pace-window at-mode drill-last drill.log .drill-week"
+HIVE_ACCT_FLAGS="throttled .throttle-since .throttle-pinged .throttle-healthy throttle.log"
+hive_acct_copy() { local t=$2.tmp.$$; cp -p "$1" "$t" 2>/dev/null && chmod 600 "$t" 2>/dev/null; mv -f "$t" "$2" 2>/dev/null || { rm -f "$t"; return 1; }; }
+hive_acct_sync() {
+  [ "$HIVE_ACCT_STATE" != "$HIVE_STATE" ] || return 0
+  [ -d "$HIVE_ACCT_STATE" ] || mkdir -p "$HIVE_ACCT_STATE" 2>/dev/null || return 0
+  local f o n best c=0
+  if [ ! -e "$HIVE_ACCT_STATE/.migrated" ]; then
+    for f in $HIVE_ACCT_FILES $HIVE_ACCT_FLAGS; do
+      n=$HIVE_ACCT_STATE/$f; [ -e "$n" ] && continue; best=""
+      for o in "$HIVE_STATE/$f" "$HIVE_STATE_ROOT"/*/"$HIVE_ACCOUNT/$f"; do
+        [ -f "$o" ] && [ "$o" != "$n" ] || continue
+        if [ -z "$best" ] || [ "$o" -nt "$best" ]; then best=$o; fi
+      done
+      [ -n "$best" ] && hive_acct_copy "$best" "$n" && c=$((c + 1))
+    done
+    : > "$HIVE_ACCT_STATE/.migrated" 2>/dev/null && [ $c -gt 0 ] && echo "hive-env: copied $c account state files (newest across repos; kept in place) -> $HIVE_ACCT_STATE" >&2
+    return 0
+  fi
+  for f in $HIVE_ACCT_FILES; do
+    o=$HIVE_STATE/$f; n=$HIVE_ACCT_STATE/$f
+    [ -f "$o" ] || continue
+    if [ ! -e "$n" ] || { [ "$f" = usage-snapshot.json ] && [ "$o" -nt "$n" ]; }; then hive_acct_copy "$o" "$n"; fi
+  done
+  return 0
+}
+hive_acct_sync; export HIVE_ACCT_STATE
 HIVE_OUTBOX=$HIVE_STATE/outbox.log
 
 # ---- accounts and the triagemaster role -----------------------------------------------------------------
@@ -587,7 +629,7 @@ hive_is_out() {
 # local at-mode file says MT (the pre-studio switch, kept for games without a studio).
 hive_mt() {
   if hive_studio_on; then hive_is_out; return; fi
-  local m=""; [ -f "$HIVE_STATE/at-mode" ] && read -r m < "$HIVE_STATE/at-mode"
+  local m=""; [ -f "$HIVE_ACCT_STATE/at-mode" ] && read -r m < "$HIVE_ACCT_STATE/at-mode"
   [ "${m%$'\r'}" = MT ]
 }
 # hive_queue: the triagemaster queue, one handle per line, best first. With a studio file: its listed accounts that are in
@@ -618,8 +660,8 @@ hive_limits "$HIVE_ACCOUNT"; FIVE_H_STOP_USED=$l_5h MIN_WEEKLY_REMAINING_FOR_TIC
 hive_studio_settings
 
 # ---- budget, pace ----------------------------------------------------------------------------------------
-hive_weekly_used()  { jq -r '.rate_limits.seven_day.used_percentage // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
-hive_weekly_reset() { jq -r '.rate_limits.seven_day.resets_at // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+hive_weekly_used()  { jq -r '.rate_limits.seven_day.used_percentage // 0 | floor' "$HIVE_ACCT_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+hive_weekly_reset() { jq -r '.rate_limits.seven_day.resets_at // 0 | floor' "$HIVE_ACCT_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
 # hive_budget_ok: 0 when this account may start work: under its own weekly stop (the hub's, MIN_WEEKLY_REMAINING_FOR_TICKETS)
 # or inside the last RESET_GRACE_HOURS before the weekly reset, and never at 100% before the reset (hive_weekly_stopped)
 hive_budget_ok() { ! hive_weekly_stopped "$(hive_weekly_used)" "$(hive_weekly_reset)" "$MIN_WEEKLY_REMAINING_FOR_TICKETS"; }
@@ -650,8 +692,8 @@ hive_live_agents() {   # optional $1: the open issue numbers (space separated) w
   esac
   return 0
 }
-hive_five_h_used() { jq -r '.rate_limits.five_hour.used_percentage // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
-hive_five_h_reset() { jq -r '.rate_limits.five_hour.resets_at // 0 | floor' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+hive_five_h_used() { jq -r '.rate_limits.five_hour.used_percentage // 0 | floor' "$HIVE_ACCT_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
+hive_five_h_reset() { jq -r '.rate_limits.five_hour.resets_at // 0 | floor' "$HIVE_ACCT_STATE/usage-snapshot.json" 2>/dev/null || echo 0; }
 # hive_pace_now: sets p_state (AHEAD | ON_PACE | BEHIND | BURN | UNKNOWN, hive-pace.sh state), p_max (the effective max workers,
 # hive-pace.sh max) and p_floor (the capacity of the floor of one: 1 when no hard stop or throttle applies, whether or not work is
 # ready, so the triagemaster still sees idle slots and files tickets; hive-pace.sh floor adds the ready-work test) from the pace governor, loaded as a library in a subshell (no second bash). Anything unreadable:
@@ -687,7 +729,7 @@ _kt_collect() { local e k; [ "${_kt_n:-0}" -lt "$_KT_MAX" ] || return 0; _kt_n=$
   if [ -e /proc/self/ppid ]; then for e in $2; do [ "${e#*:}" = "$1" ] && _kt_collect "${e%:*}" "$2"; done
   else for k in $(pgrep -P "$1" 2>/dev/null); do _kt_collect "$k" "$2"; done; fi; return 0; }
 hive_usage_stale() {
-  local m; m=$(hive_mtime "$HIVE_STATE/usage-snapshot.json") || return 1
+  local m; m=$(hive_mtime "$HIVE_ACCT_STATE/usage-snapshot.json") || return 1
   [ $(( $(date +%s) - m )) -gt $(( USAGE_STALE_HOURS * 3600 )) ]
 }
 # hive_worker_target: how many workers this account may run now. 0 while it is switched out in the hub (hive_is_out), at its
@@ -881,7 +923,7 @@ hive_pidunlock() { [ "$(tr -d '\r ' 2>/dev/null < "$1")" = "$$" ] && rm -f "$1";
 hive_beacon() {
   local line rest ts e w p7 r7; b_pace=""; b_age=999999; b_p5=""; b_r5=""; b_used=""; b_reset=""; b_at=""
   if [ "$1" = "$HIVE_ACCOUNT" ]; then
-    local snap=$HIVE_STATE/usage-snapshot.json; [ -s "$snap" ] || return 0
+    local snap=$HIVE_ACCT_STATE/usage-snapshot.json; [ -s "$snap" ] || return 0
     e=$(hive_mtime "$snap") || return 0
     rest=$(jq -r '"\(.rate_limits.five_hour.used_percentage // "?"|if type=="number" then floor else . end)% \(.rate_limits.seven_day.used_percentage // "?"|if type=="number" then floor else . end)% \(.rate_limits.seven_day.resets_at // 0|floor|todate) r5=\(.rate_limits.five_hour.resets_at // 0|floor|todate)"' "$snap" 2>/dev/null) || return 0
   else
@@ -997,7 +1039,7 @@ hive_channel_fresh() {
 # transcript_path (Windows backslashes normalised). Empty when unknown.
 hive_claude_at() {
   local tp pd f m best=0
-  tp=$(jq -r '.transcript_path // empty' "$HIVE_STATE/usage-snapshot.json" 2>/dev/null | tr '\\' / | tr -d '\r'); [ -n "$tp" ] || return 0
+  tp=$(jq -r '.transcript_path // empty' "$HIVE_ACCT_STATE/usage-snapshot.json" 2>/dev/null | tr '\\' / | tr -d '\r'); [ -n "$tp" ] || return 0
   pd=$(dirname "$(dirname "$tp")"); [ -d "$pd" ] || return 0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
