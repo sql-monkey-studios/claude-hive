@@ -9,7 +9,7 @@ interface Vec {
   name: string;
   incumbent?: string;
   takeover?: { holder: string; atAgo: number; untilIn: number };
-  queue: { handle: string; heardAgo: number | null; tickAgo: number | null; stopIn: number; throttled?: boolean }[];
+  queue: { handle: string; heardAgo: number | null; tickAgo: number | null; stopIn: number; throttled?: boolean; noAccess?: boolean }[];
   want: { holder: string | null; reason: string };
 }
 const file = fileURLToPath(new URL("../../template/tools/agents/tests/tm-liveness-vectors.json", import.meta.url));
@@ -29,12 +29,13 @@ describe("tmHolder: the shared vectors", () => {
           tick: a.tickAgo === null ? null : now - a.tickAgo,
           stopUntil: a.stopIn === 0 ? 0 : now + a.stopIn,
           throttled: !!a.throttled,
+          ...(a.noAccess ? { repoAccess: false } : {}),
         })),
       };
       expect(tmHolder(facts)).toEqual(c.want);
     });
   it("has a vector for every incident it replays", () => {
     const issues = new Set(vectors.cases.map((c) => (c as unknown as { issue: number }).issue));
-    for (const n of [58, 77, 129, 154, 155, 185, 214]) expect(issues.has(n)).toBe(true);
+    for (const n of [58, 77, 129, 154, 155, 185, 214, 242]) expect(issues.has(n)).toBe(true);
   });
 });

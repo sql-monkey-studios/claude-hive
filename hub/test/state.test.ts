@@ -41,6 +41,13 @@ describe("triagemaster", () => {
     // nobody viable: the top of the queue
     expect(triagemaster(accounts, [], NOW)).toBe("tk");
   });
+  it("passes over an account whose beacon says repo_access=0 (#242); no field stays eligible", () => {
+    const later = new Date((NOW + 3600) * 1000).toISOString();
+    const usage = (h: string, extra: string) => msg(h, "USAGE", `10% 10% ${later} r5=${later} ${extra}`);
+    expect(triagemaster(accounts, [usage("tk", "repo_access=0"), usage("sam", "repo_access=1")], NOW)).toBe("sam");
+    expect(triagemaster(accounts, [usage("tk", "repo_access=1"), usage("sam", "repo_access=1")], NOW)).toBe("tk");
+    expect(triagemaster(accounts, [usage("tk", ""), usage("sam", "")], NOW)).toBe("tk");
+  });
   it("follows the same stops as taking tickets: own weekly stop, the reset-day spend, 100% always", () => {
     const inDays = (d: number) => new Date((NOW + d * 86400) * 1000).toISOString();
     const hello = (h: string) => msg(h, "HELLO", "up");

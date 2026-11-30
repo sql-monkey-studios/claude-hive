@@ -57,6 +57,12 @@ describe("parseUsage", () => {
     expect(parseUsage(`${base} tmcrash=x`).tmCrash).toBeNull();
     expect(parseUsage(base).tmCrash).toBeNull();
   });
+  it("reads repo_access=1|0 (issue #242); no field or anything else is no fact", () => {
+    expect(parseUsage(`${base} repo_access=0`).repoAccess).toBe(false);
+    expect(parseUsage(`${base} repo_access=1`).repoAccess).toBe(true);
+    expect(parseUsage(`${base} repo_access=x`).repoAccess).toBeNull();
+    expect(parseUsage(base).repoAccess).toBeNull();
+  });
   it("reads drill=fail (issue #181), nothing else counts", () => {
     expect(parseUsage(`${base} drill=fail`).drill).toBe("fail");
     expect(parseUsage(`${base} drill=pass`).drill).toBeNull();
