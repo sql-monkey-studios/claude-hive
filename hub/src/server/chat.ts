@@ -2,7 +2,7 @@
 // ask, and the transcript: every finished message appended to one text file next to the database, for recovery and audit.
 import { appendFileSync, existsSync } from "node:fs";
 import type Database from "better-sqlite3";
-import type { AskContext, ChatMessage, ProjectState, StudioState, TmContext } from "../shared/types.js";
+import type { AskContext, Attachment, ChatMessage, ProjectState, StudioState, TmContext } from "../shared/types.js";
 
 interface Row {
   id: string;
@@ -14,21 +14,34 @@ interface Row {
   reply_to: string | null;
   host: string | null;
   redacted: number;
+  attachment: string | null;
 }
 
-const toMessage = (r: Row): ChatMessage => ({
-  id: r.id,
-  time: r.time,
-  author: r.author,
-  text: r.text,
-  tab: r.tab,
-  status: r.status,
-  replyTo: r.reply_to,
-  host: r.host,
-  redacted: r.redacted === 1,
-});
+const parseAttachment = (s: string | null): Attachment | null => {
+  try {
+    return s ? (JSON.parse(s) as Attachment) : null;
+  } catch {
+    return null;
+  }
+};
 
-const COLS = "id, time, author, text, tab, status, reply_to, host, redacted";
+const toMessage = (r: Row): ChatMessage => {
+  const attachment = parseAttachment(r.attachment);
+  return {
+    id: r.id,
+    time: r.time,
+    author: r.author,
+    text: r.text,
+    tab: r.tab,
+    status: r.status,
+    replyTo: r.reply_to,
+    host: r.host,
+    redacted: r.redacted === 1,
+    ...(attachment ? { attachment } : {}),
+  };
+};
+
+const COLS = "id, time, author, text, tab, status, reply_to, host, redacted, attachment";
 
 const STAMP = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
@@ -42,7 +55,8 @@ export function transcriptEntry(m: ChatMessage, edited = false): string {
   const who = m.author === "hive" ? `hive${m.host ? ` via ${m.host}` : ""}` : m.author;
   const tags = [m.status === "error" ? "ERROR" : null, edited ? "edited" : null, m.redacted ? "a number was removed" : null].filter(Boolean);
   const head = `=== ${when} | ${m.tab} | ${who}${tags.length ? ` | ${tags.join(", ")}` : ""} | id ${m.id}${m.replyTo ? ` re ${m.replyTo}` : ""}`;
-  return `${head}\n${m.text.replace(/\r\n?/g, "\n").trimEnd()}\n\n`;
+  const file = m.attachment ? `\n[attachment: ${m.attachment.name} (${m.attachment.type}, ${m.attachment.size} bytes), id ${m.attachment.id}]` : "";
+  return `${head}\n${m.text.replace(/\r\n?/g, "\n").trimEnd()}${file}\n\n`;
 }
 
 const FINAL = new Set<ChatMessage["status"]>(["done", "error"]);
@@ -59,6 +73,9 @@ export class ChatLog {
       reply_to TEXT, host TEXT, redacted INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS chat_status ON chat (status, seq);
     CREATE INDEX IF NOT EXISTS chat_tab ON chat (tab, seq);`);
+    // an attachment reference (JSON) was added later: older databases get the column
+    if (!(db.prepare("PRAGMA table_info(chat)").all() as { name: string }[]).some((c) => c.name === "attachment"))
+      db.exec("ALTER TABLE chat ADD COLUMN attachment TEXT");
     if (transcript && !existsSync(transcript)) {
       const all = (this.db.prepare(`SELECT ${COLS} FROM chat ORDER BY seq`).all() as Row[]).map(toMessage);
       this.write(
@@ -79,8 +96,8 @@ export class ChatLog {
 
   add(m: ChatMessage): void {
     this.db
-      .prepare(`INSERT INTO chat (${COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(m.id, m.time, m.author, m.text, m.tab, m.status, m.replyTo, m.host, m.redacted ? 1 : 0);
+      .prepare(`INSERT INTO chat (${COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(m.id, m.time, m.author, m.text, m.tab, m.status, m.replyTo, m.host, m.redacted ? 1 : 0, m.attachment ? JSON.stringify(m.attachment) : null);
     if (FINAL.has(m.status)) this.write(transcriptEntry(m));
   }
 
@@ -100,6 +117,12 @@ export class ChatLog {
   get(id: string): ChatMessage | null {
     const r = this.db.prepare(`SELECT ${COLS} FROM chat WHERE id = ?`).get(id) as Row | undefined;
     return r ? toMessage(r) : null;
+  }
+
+  /** the attachment with this id, or null: only files a stored message refers to can be fetched */
+  attachment(id: string): Attachment | null {
+    const r = this.db.prepare("SELECT attachment FROM chat WHERE json_extract(attachment, '$.id') = ?").get(id) as { attachment: string } | undefined;
+    return r ? parseAttachment(r.attachment) : null;
   }
 
   /** the last `n` messages, oldest first */

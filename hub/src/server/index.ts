@@ -181,7 +181,7 @@ store.onHealthRed((h, since) => {
   voice.post({ author: "hive", text: `${who ? `${who}: ` : ""}the hive has been red for ${mins} minutes and the triagemaster hasn't cleared it: ${h.line}`, tab: "studio", status: "done", replyTo: null, host: null, redacted: false });
 });
 setInterval(() => store.checkHealthPing(), 60_000).unref();
-const app = createApp({ config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew });
+const app = createApp({ config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew, attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined });
 
 const web = "dist/web";
 if (existsSync(web)) {

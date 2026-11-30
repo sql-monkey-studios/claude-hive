@@ -10,7 +10,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AskContext, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
+import type { AskContext, Attachment, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
 import type { ChatLog } from "./chat.js";
 import { scrub } from "./scrub.js";
 
@@ -182,10 +182,10 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   }
 
   /** store a member's message (scrubbed) and its hive reply, queued or sent to that tab's speaker */
-  submit(author: string, text: string, tab: string): { message: ChatMessage; reply: ChatMessage } {
+  submit(author: string, text: string, tab: string, attachment?: Attachment): { message: ChatMessage; reply: ChatMessage } {
     const time = Math.floor(this.now() / 1000);
     const s = scrub(text.trim());
-    const message: ChatMessage = { id: this.newId(), time, author, text: s.text, tab, status: "done", replyTo: null, host: null, redacted: s.redacted };
+    const message: ChatMessage = { id: this.newId(), time, author, text: s.text, tab, status: "done", replyTo: null, host: null, redacted: s.redacted, ...(attachment ? { attachment } : {}) };
     const queued: ChatMessage = { id: this.newId(), time, author: "hive", text: "", tab, status: "queued", replyTo: message.id, host: null, redacted: false };
     this.opts.chat.add(message);
     this.opts.chat.add(queued);

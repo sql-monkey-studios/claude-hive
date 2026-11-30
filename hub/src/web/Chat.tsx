@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage, Me, ProjectSummary, VoiceStatus } from "../shared/types";
-import { clock, sendChat, useChat } from "./api";
+import { clock, sendChat, sendChatImage, useChat } from "./api";
+import { IMAGE_TYPES, imageProblem } from "./chat-attach";
 import { type Block, type Inline, parseMarkdown } from "./chat-logic";
 import { Hex } from "./Hex";
 
@@ -113,16 +114,34 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [text]);
 
+  // an image waiting to be sent with the next message (picked, pasted or dropped), and its local preview
+  const [picked, setPicked] = useState<{ file: File; url: string } | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  useEffect(() => () => { if (picked) URL.revokeObjectURL(picked.url); }, [picked]);
+
+  const pick = (file: File | undefined) => {
+    if (!file) return;
+    const problem = imageProblem(file);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    setPicked({ file, url: URL.createObjectURL(file) });
+  };
+
   const send = async () => {
     const t = text.trim();
-    if (!t || sending || !tab) return;
+    if ((!t && !picked) || sending || !tab) return;
     setSending(true);
     setError(null);
     try {
-      const r = await sendChat(t, tab);
+      const r = picked ? await sendChatImage(picked.file, t, tab) : await sendChat(t, tab);
       dispatch({ type: "message", message: r.message });
       dispatch({ type: "message", message: r.reply });
       setText("");
+      setPicked(null);
       stick.current = true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -211,10 +230,23 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
           ))}
         </ol>
         <form
-          className="chat-input"
+          className={`chat-input${dropping ? " dropping" : ""}`}
           onSubmit={(e) => {
             e.preventDefault();
             void send();
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              setDropping(true);
+            }
+          }}
+          onDragLeave={() => setDropping(false)}
+          onDrop={(e) => {
+            setDropping(false);
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            pick(e.dataTransfer.files[0]);
           }}
         >
           {error && (
@@ -222,7 +254,29 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
               Couldn't send: {error}
             </div>
           )}
+          {picked && (
+            <div className="chat-pending">
+              <img src={picked.url} alt="" />
+              <span className="name">{picked.file.name || "pasted image"}</span>
+              <button type="button" className="icon" onClick={() => setPicked(null)} aria-label="Remove image">
+                ✕
+              </button>
+            </div>
+          )}
           <div className="chat-row">
+            <input
+              ref={fileInput}
+              type="file"
+              accept={IMAGE_TYPES.join(",")}
+              hidden
+              onChange={(e) => {
+                pick(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <button type="button" className="chat-attach" disabled={sending} onClick={() => fileInput.current?.click()} aria-label="Attach an image" title="Attach an image (png, jpg, gif or webp, up to 5 MB)">
+              📎
+            </button>
             <textarea
               ref={input}
               rows={1}
@@ -231,6 +285,13 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
               placeholder={`Ask ${me.hiveName} about ${here === STUDIO_TAB ? "the studio" : tabName(here)}…`}
               aria-label={`Message ${me.hiveName} on the ${tabName(here)} tab`}
               onChange={(e) => setText(e.target.value)}
+              onPaste={(e) => {
+                const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/"));
+                if (f) {
+                  e.preventDefault();
+                  pick(f);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -238,7 +299,7 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
                 }
               }}
             />
-            <button className="chat-send" type="submit" disabled={sending || !text.trim() || !tab}>
+            <button className="chat-send" type="submit" disabled={sending || (!text.trim() && !picked) || !tab}>
               {sending ? "Sending…" : "Send"}
             </button>
           </div>
@@ -289,7 +350,14 @@ function Bubble({ m, me }: { m: ChatMessage; me: Me }) {
       )}
       <div className="msg-body">
         {meta}
-        <div className="bubble">{hive ? <HiveText m={m} /> : <p className="plain">{m.text}</p>}</div>
+        <div className="bubble">
+          {hive ? <HiveText m={m} /> : <p className="plain">{m.text}</p>}
+          {m.attachment && (
+            <a className="msg-img" href={`/api/chat/attachments/${m.attachment.id}`} target="_blank" rel="noreferrer" title={m.attachment.name}>
+              <img src={`/api/chat/attachments/${m.attachment.id}`} alt={m.attachment.name} loading="lazy" />
+            </a>
+          )}
+        </div>
         {m.redacted && <div className="msg-note">a sensitive number was removed</div>}
       </div>
     </li>
