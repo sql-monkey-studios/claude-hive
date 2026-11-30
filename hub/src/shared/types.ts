@@ -37,6 +37,8 @@ export interface Usage {
   throttleWhy?: string | null;
   /** drill=fail on the beacon: this machine's last weekly recovery drill failed (issue #181); absent or null otherwise */
   drill?: "fail" | null;
+  /** bo=<kind>@<since epoch>,... on the beacon: daemons whose supervisor is crash-loop backing off (issue #219); absent or empty otherwise */
+  backoff?: { daemon: string; since: number }[];
 }
 
 export interface AccountState {

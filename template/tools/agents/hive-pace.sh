@@ -15,7 +15,7 @@
 #       Weekly BEHIND (issue #184): ON_PACE becomes BEHIND when used7 < elapsed7 x stop - 15, at any point of the week.
 #       UNKNOWN Missing, unreadable or stale (> PACE_STALE_SECS, default 1800) snapshot (never a burst on bad data; the floor of one still holds).
 #   hive-pace.sh floor     1 when the floor of one worker applies (ready work anywhere in the stack, no hard weekly stop, no 5h stop, no throttle), else 0
-#   hive-pace.sh need <n>  1 when a worker should start now with <n> running: BEHIND/BURN below the max, any other state below the floor
+#   hive-pace.sh need <n>  (refreshes a stale ready count itself, hive-ready-refresh.sh, issue #216) 1 when a worker should start now with <n> running: BEHIND/BURN below the max, any other state below the floor
 #   hive-pace.sh start     same output as state, but refused (exit 1) in a control-panel session (issue #300): run it before every worker start
 #   hive-pace.sh target    the 5h target percent now (elapsed5 x 100, rounded), empty when there is no window or no fresh snapshot
 #   hive-pace.sh explain   one line with every number behind the state
@@ -122,7 +122,7 @@ EOT
   return 0
 }
 
-# ready tickets: the whole stack this machine serves (rule 28), from $HIVE_STATE/ready-stack.txt, which hive-status-refresh.sh writes
+# ready tickets: the whole stack this machine serves (rule 28), from $HIVE_STATE/ready-stack.txt, which hive-ready-refresh.sh writes (the status line, the beacon tick and `need` all run it)
 # (first line "<epoch> <total>", then "<repo> <n>" lines; never a GitHub call here). Older than READY_STACK_MAX_AGE_SECS (default
 # 3 h) or missing: the home repo's number from the status line's cache ("ready me N" or "ready N").
 ready_cached() {
@@ -156,7 +156,11 @@ floor_calc() {
 # need <running agents>: how many workers to start right now (0 or 1; the session loops): BEHIND and BURN start another while
 # running < the effective max; every other state (ON_PACE, AHEAD, UNKNOWN) starts one only to reach the floor of one
 cmd_need() {
-  local ag=${1:-0}; isnum "$ag" || ag=0
+  local ag=${1:-0} l="" e=""; isnum "$ag" || ag=0
+  # a stale or missing ready count is refreshed here, not left to a status line a headless machine never renders (issue #216);
+  # hive-ready-refresh.sh rate-limits itself (TTL and try stamp), so this is at most one stack read per few minutes. No spawn when fresh.
+  { read -r l; } 2>/dev/null < "$HIVE_STATE/ready-stack.txt"; e=${l%% *}
+  if ! isnum "$e" || [ $(( $(date +%s) - e )) -ge "${READY_REFRESH_TTL_SECS:-600}" ]; then bash "$_s/hive-ready-refresh.sh" >/dev/null 2>&1 </dev/null; fi
   compute; floor_calc
   case $state in
     BEHIND|BURN) [ "$ag" -lt "$eff_max" ] && [ "$floor" = 1 ] && { echo 1; return 0; };;

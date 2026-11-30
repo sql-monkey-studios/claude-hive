@@ -58,6 +58,10 @@ export function parseUsage(text: string): Usage {
     ticketMaker: isTicketMakerMode(kv.tmaker) ? kv.tmaker : kv.tmaker === "on" ? "full" : null,
     throttled: kv.thr === "1",
     drill: kv.drill === "fail" ? "fail" : null,
+    backoff: (kv.bo ?? "").split(",").flatMap((x) => {
+      const m = /^([a-z][a-z0-9-]{0,19})@(\d{9,11})$/.exec(x);
+      return m ? [{ daemon: m[1], since: Number(m[2]) }] : [];
+    }),
     throttleWhy: kv.thr === "1" && /^[A-Za-z0-9=,./%:_-]{1,120}$/.test(kv.thr_why ?? "") ? kv.thr_why : null,
   };
 }

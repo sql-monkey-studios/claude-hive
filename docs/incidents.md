@@ -20,8 +20,10 @@ ticket, not another patch (rule 31), and is added here citing every earlier row.
 | **Stalls and idle machines** | | | | |
 | 2026-11-27 | #123: stalled PRs, ASKs and workers found only when the owner asked | stalls were reported nowhere unprompted | #170 | `tests/stalls.sh` |
 | 2026-11-29 | #184: machines idled: stale data read ON_PACE, no weekly BEHIND, 0 workers when AHEAD, ready count ignored the stack | pace governor had no UNKNOWN state, no weekly BEHIND, no worker floor, per-repo ready count | #189 | `tests/pace-governor.sh`, `tests/pace.sh`, `hub/test/pace.test.ts` |
+| 2026-11-29 | #216: a headless-only machine sat at 0 workers with ready tickets (red-team #191) | the pace floor's ready count was refreshed only by an interactive status line; the beacon, supervisor and watchdog never ran the refresh, so it aged out to 0 | this PR | `tests/pace-ready-headless.sh` |
 | **Machine safety** | | | | |
 | 2026-11-28 | #176: 25 bash stack-overflow crashes, then the Mac froze and needed a reboot | runaway recursion in process-tree walkers | #187 | `tests/tree-depth.sh`, `tests/selftest.sh` |
 | 2026-11-29 | #175: daemon switched a shared checkout to `main` under a working session | daemons (automerge, `hive-stack.sh checkout`, watchdog) ran git in a checkout they did not own | #186 | `tests/checkout-safety.sh` |
 | **Hub** | | | | |
+| 2026-11-29 | #219: a crash-looping daemon (merger, voice runner) backed off up to 30 min with the hub light green (red-team #191) | `HealthFacts.backoff` was typed but nothing filled it: the supervisor wrote only a status file and the beacon did not carry it | this PR | `hub/test/health.test.ts`, `hub/test/parse.test.ts`, `tests/beacon-backoff.sh` |
 | 2026-11-29 | #92: hub Hive settings (reset-day spend, offline hours, ready tickets) could not be edited by a studio member, while the triagemaster order could | settings, limits and auto-file were gated on one hardcoded studio owner, the order and stack on any member; fixed on main by #117 and #130 (every roster member), still no test on the web side | #117, #130 (test #194) | `hub/test/settings-web.test.ts`, `hub/test/studio.test.ts` |
