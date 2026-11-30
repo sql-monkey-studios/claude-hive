@@ -45,6 +45,27 @@ if [ "$SINGLE_ACCOUNT" != 1 ]; then
   fi
 fi
 
+# 1c. Stale sibling checkouts (issue #239). Every game checkout of this account on this machine runs its own supervisors, and
+#     ONE of them runs the account's hub runner for all of them; a checkout whose hive tooling differs from this one (an older
+#     hive-voice.mjs with no tick relay, a supervisor without the one-runner lock) can hold the hub slot and lose the TM tick.
+#     Each state dir's `checkout` file (hive-join.sh) names its tools/agents folder; the state dirs are this one's siblings
+#     (<hive>/<owner__repo>/<handle>, as hive-voice.mjs's projectDirs). Line endings are ignored. WARN only.
+same_text() { [ "$(printf '%s' "$1" | tr -d '\r')" = "$(printf '%s' "$2" | tr -d '\r')" ]; }
+same_file() { [ ! -e "$1" ] && [ ! -e "$2" ] && return 0; [ -f "$1" ] && [ -f "$2" ] && same_text "$(cat "$1")" "$(cat "$2")"; }
+mf_ver() { sed -n 's/^# claude-hive //p' "$1/MANIFEST" 2>/dev/null | head -n 1; }
+sroot=${HIVE_STATE%/*}; sroot=${sroot%/*}
+for cf in "$sroot"/*__*/"$HIVE_ACCOUNT"/checkout; do
+  [ -f "$cf" ] || continue
+  co=$(head -n 1 "$cf" 2>/dev/null); co=${co%$'\r'}
+  [ -d "$co" ] && [ ! "$co" -ef "$HIVE_DIR" ] || continue
+  diff=""
+  for f in hive-voice.mjs windows/hive-supervise.sh; do same_file "$HIVE_DIR/$f" "$co/$f" || diff="$diff $f"; done
+  [ -f "$HIVE_DIR/MANIFEST" ] && [ -f "$co/MANIFEST" ] && ! same_text "$(grep -v '^#' "$HIVE_DIR/MANIFEST")" "$(grep -v '^#' "$co/MANIFEST")" && diff="$diff MANIFEST"
+  [ -n "$diff" ] || continue
+  v=$(mf_ver "$co"); vh=$(mf_ver "$HIVE_DIR")
+  say WARN "sibling checkout ${co%/tools/agents} runs different hive tooling than this one (differs: ${diff# }${v:+; there claude-hive $v}${vh:+, here $vh}): update it (git -C ${co%/tools/agents} pull, or re-install the hive) and restart its supervisors, or its stale hub runner can hold this account's hub slot and drop the TM tick"
+done
+
 # 2. AT mode (rule 1), ticket-maker mode (rule 11), worker target (rule 2).
 mode=$(bash "$HIVE_DIR/hive-at-mode.sh" 2>/dev/null)
 case $mode in AT*) say PASS "mode $mode";;
