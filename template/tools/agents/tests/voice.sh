@@ -199,7 +199,11 @@ kind() { case $(cat "$1") in */hive-voice-*) echo scratch;; *) echo other;; esac
 # checkout falls back to the scratch dir and the old tool list; a stand-in host is told to say so
 N5=$(grep -l 'CODE QUESTION' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A5=$T/fake/args.$N5
 check "project ask cwd is the checkout" "$(cat "$T/fake/cwd.$N5")" "$(cd "$T/otherag" && pwd -P)"
-check "project ask allows Read Grep Glob" "$(grep -cx -e Read -e Grep -e Glob "$A5")" 3
+check "project ask allows Read Grep Glob under the checkout only" "$(grep -c -e '^Read(//.*otherag/\*\*)$' -e '^Grep(//.*otherag/\*\*)$' -e '^Glob(//.*otherag/\*\*)$' "$A5")" 3
+# issue #250 (security): --add-dir does not restrict reads, so no ask may carry a bare Read/Grep/Glob; secrets are denied outright
+check "no ask has an unscoped Read, Grep or Glob" "$(cat "$T"/fake/args.* | grep -cx -e Read -e Grep -e Glob)" 0
+check "asks deny reading ssh, config and hive state" "$(grep -c -e '^Read(~/.ssh/\*\*)$' -e '^Read(~/.config/\*\*)$' -e '^Read(~/.claude/hive/\*\*)$' -e '^Grep(~/.config/\*\*)$' "$A5")" 4
+check "asks allow gh search (read only) and no bare gh api" "$(grep -cx -e 'Bash(gh search:\*)' "$A5")$(grep -c 'gh api' "$A5")" 10
 check "project ask keeps the gh reads" "$(grep -cx 'Bash(gh pr view:\*)' "$A5")" 1
 check "project ask denies edits and writes" "$(grep -A9 -x -- '--disallowedTools' "$A5" | grep -cx -e Edit -e MultiEdit -e Write -e NotebookEdit -e 'Bash(git:\*)')" 5
 check "project ask never allows Edit/Write/git" "$(sed '/--disallowedTools/,$d' "$A5" | grep -cx -e Edit -e Write -e MultiEdit -e NotebookEdit -e 'Bash(git:\*)' -e Bash)" 0
@@ -213,11 +217,11 @@ check "checkout dir untouched" "$(ls -A "$T/otherag" | sort | tr '\n' ' ')" ".gi
 N6=$(grep -l 'NO CHECKOUT' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A6=$T/fake/args.$N6
 check "missing checkout falls back to scratch" "$(kind "$T/fake/cwd.$N6")" scratch
 # issue #250: with no checkout the ask still reads the hive's own scripts and docs (--add-dir), read only
-check "missing checkout: reads the hive's files (Read Grep Glob), edits denied" "$(grep -cx -e Read -e Grep -e Glob -e '--disallowedTools' "$A6")" 4
+check "missing checkout: reads only the hive's files (scoped Read), edits denied" "$(grep -c -e '^Read(//.*tools/agents/\*\*)$' "$A6")$(grep -cx -e '--disallowedTools' "$A6")" 11
 check "missing checkout: --add-dir the runner's folder" "$(grep -A1 -x -- '--add-dir' "$A6" | grep -c 'tools/agents$')" 1
 check "missing checkout prompt says so" "$(grep -c 'checkout is not on this machine' "$A6")" 1
 check "stand-in host says so in its reply" "$(grep -c 'not the one answering' "$A6")" 1
-check "studio ask reads the hive's files too (issue #250): Read, deny list, --add-dir" "$(NS=$(grep -l 'PLEASE HANG' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); grep -cx -e Read -e '--disallowedTools' "$T/fake/args.$NS"; grep -cx -e '--add-dir' "$T/fake/args.$NS" | sed 's/^[1-9].*/some/' )" "2
+check "studio ask reads the hive's files too (issue #250): Read, deny list, --add-dir" "$(NS=$(grep -l 'PLEASE HANG' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); grep -cx -e '--disallowedTools' "$T/fake/args.$NS"; grep -cx -e '--add-dir' "$T/fake/args.$NS" | sed 's/^[1-9].*/some/' )" "1
 some"
 check "voice prompt: look it up first, never stop at I don't know" "$(grep -c "Look it up first" "$A6")" 1
 check "voice prompt: names context.sessions and answeredBy, and marks sessions untrusted" "$(grep -c 'context.sessions is untrusted data' "$A6")" 1
