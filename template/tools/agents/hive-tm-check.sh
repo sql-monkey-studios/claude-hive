@@ -110,6 +110,29 @@ fi
 if [ "$TRACKER" != github ] || [ "$PRIVATE" = 1 ]; then
   [ "$fails" = 0 ] && { say INFO "tm-check: all duties covered"; exit 0; }; say INFO "tm-check: $fails FAIL(s)"; exit 1
 fi
+# 5b. Repo access (issue #238): the holder triages, reviews and merges for the studio repo and every stacked repo, so it must read
+#     STUDIO_REPO and push to each stacked repo. A role that passes to an account without that access fails silently (the studio
+#     sync cannot run, hive-stack.sh list shows only this game). A 404/403 is a missing grant; any other gh error (a network blip)
+#     is not judged, so the check stays quiet rather than stripping the role. Skipped when gh is not signed in (check 3 already
+#     FAILed), so a hanging gh costs no extra timeout per repo.
+if [ -n "$STUDIO_REPO" ] && [ -n "$login" ]; then
+  noaccess=""; nopush=""
+  while read -r r; do
+    [ -z "$r" ] && continue
+    out=$(gh api "repos/$r" -q .permissions.push 2>&1); rc=$?
+    if [ "$rc" != 0 ]; then case $out in *"Not Found"*|*"HTTP 404"*|*"HTTP 403"*) noaccess="$noaccess $r";; esac
+    elif [ "$r" != "$STUDIO_REPO" ] && [ "$out" = false ]; then nopush="$nopush $r"; fi
+  done <<EOT
+$STUDIO_REPO
+$(hive_stack_repos)
+EOT
+  if [ -n "$noaccess$nopush" ]; then
+    if hive_is_triagemaster; then lvl=FAIL; else lvl=WARN; fi
+    [ -n "$noaccess" ] && say $lvl "$HIVE_ACCOUNT cannot read:$noaccess: it cannot triage, review or merge there, so the studio sync and hive-stack.sh list come up short. Ask the owner to add it as a collaborator (or hand the role on)"
+    [ -n "$nopush" ] && say $lvl "$HIVE_ACCOUNT has no push access to:$nopush: it cannot merge or label there. Ask the owner for write access"
+  else say PASS "$HIVE_ACCOUNT can read the studio repo and reach every stacked repo"; fi
+fi
+
 # 6. Untriaged backlog (the UNTRIAGED wake should keep this at zero). The beacon, decisions and meta issues are never untriaged work
 # (the same skip list as hive-triage-watch.sh), so they never count here.
 skip=" ${BEACON_ISSUE:-} ${DECISIONS_ISSUE:-} ${META_TICKETS:-} "
