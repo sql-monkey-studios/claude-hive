@@ -955,7 +955,7 @@ hive_in_session_screen() {
 # Bash `ps` cannot walk Windows-native parents, so ask Windows for the ancestry. No-op without powershell.exe (Linux/macOS).
 hive_in_keepalive_claude() {
   local c start anc
-  c=$(head -n 1 "$HIVE_STATE/keepalive-claude.pid" 2>/dev/null | tr -d '\r[:space:]')
+  c=$(head -n 1 "$HIVE_STATE/keepalive-claude.pid" 2>/dev/null | tr -d '\r' | awk '{print $1}')   # "<pid> <ticks>" since #228
   case $c in ''|*[!0-9]*) return 1;; esac
   command -v powershell.exe >/dev/null 2>&1 || return 1
   hive_pid_alive "$c" || return 1
