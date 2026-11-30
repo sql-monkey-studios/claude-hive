@@ -70,7 +70,7 @@ function Get-PassFingerprint([string]$root, [string]$agents) {
 function Update-Repo([string]$root) {
   try {
     $g = Start-Process -FilePath git -ArgumentList @("pull", "-q", "--ff-only") -WorkingDirectory $root -WindowStyle Hidden -PassThru
-    if (-not $g.WaitForExit(60000)) { & taskkill.exe /PID $g.Id /T /F | Out-Null }
+    if (-not $g.WaitForExit(60000)) { Stop-HiveTree $g.Id }
   } catch { }
 }
 function Find-Claude {
@@ -84,11 +84,9 @@ function Find-Claude {
 
 # one keepalive per account per machine. The pid file is "<pid> <start time ticks>": a live process with another start
 # time is a recycled pid, not a running keepalive.
-if (Test-Path $pidFile) {
-  $parts = ((Get-Content $pidFile) | Select-Object -First 1) -split ' '
-  $old = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
-  if ($old -and $old.Id -ne $PID -and $old.ProcessName -like "powershell*" -and $parts.Count -gt 1 -and [string]$old.StartTime.ToUniversalTime().Ticks -eq $parts[1]) { Write-Host "keepalive already running (pid $($old.Id))"; exit 0 }
-}
+$old = Get-HivePidProc $pidFile "powershell"
+if (-not $old) { $old = Get-HivePidProc $pidFile "pwsh" }
+if ($old -and $old.Id -ne $PID) { Write-Host "keepalive already running (pid $($old.Id))"; exit 0 }
 Set-Content -Path $pidFile -Value "$PID $((Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks)"
 $claude = if ($ClaudePath) { $ClaudePath } else { Find-Claude }
 $keep = (Join-Path $here "..\hive-keepalive.sh").Replace("\", "/")
@@ -123,7 +121,7 @@ while ($true) {
     $p = Start-Process -FilePath $claude -ArgumentList $argList -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru `
       -RedirectStandardInput $promptFile `
       -RedirectStandardOutput (Join-Path $stateDir "keepalive-session.out") -RedirectStandardError (Join-Path $stateDir "keepalive-session.err")
-    Set-Content -Path (Join-Path $stateDir "keepalive-claude.pid") -Value $p.Id
+    Write-HivePid (Join-Path $stateDir "keepalive-claude.pid") $p
     # Pass cap (issue #124): end the session after MaxPassSec, or when hive.md / the session prompt changed (checked every
     # CheckSec; a zero-token file hash, no model turn), so a long pass never keeps running on stale rules. The next session
     # then starts as usual. Before each re-hash the repo is pulled (git pull -q --ff-only, errors tolerated, 60 s bound),
@@ -139,7 +137,7 @@ while ($true) {
       }
       if ($why) {
         Write-Log "ending pass: $why; starting a fresh one"
-        & taskkill.exe /PID $p.Id /T /F | Out-Null
+        Stop-HiveTree $p.Id
         $p.WaitForExit()
         break
       }
