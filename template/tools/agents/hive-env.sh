@@ -1348,3 +1348,31 @@ hive_tm_crashloop() {
 }
 # hive_tm_paused: the headless TM session is deliberately held (hive-at-headless.sh's at-headless.pause)
 hive_tm_paused() { [ -f "${HIVE_PAUSE_FILE:-$HOME/.claude/hive/at-headless.pause}" ]; }
+# hive_can_assign <owner/repo> <handle> (#225): can GitHub assign this handle on that repo? `gh issue edit --add-assignee` exits 0 and
+# silently drops an assignee without repo access, so ask the collaborators API first (204 yes, 404 no). Returns 0 yes, 1 no (a
+# definite 404), 2 unknown (network or API error, no permission to ask: never read as "no access"; hive_assign's post-check
+# still catches a dropped assignee). Definite answers are cached HIVE_ASSIGN_CACHE_SECS (default 300) in $HIVE_STATE.
+hive_can_assign() {
+  local r=$1 h=$2 f v out
+  f="$HIVE_STATE/.can-assign.$(printf '%s.%s' "${r/\//__}" "$h" | tr '[:upper:]' '[:lower:]')"
+  if [ -f "$f" ] && [ "$(hive_file_age "$f")" -lt "${HIVE_ASSIGN_CACHE_SECS:-300}" ] && read -r v < "$f" 2>/dev/null; then
+    case $v in yes) return 0;; no) return 1;; esac
+  fi
+  if out=$(gh api "repos/$r/collaborators/$h" 2>&1 </dev/null); then v=yes
+  else case $out in *"HTTP 404"*|*"Not Found"*) v=no;; *) return 2;; esac; fi
+  echo "$v" > "$f" 2>/dev/null
+  [ "$v" = yes ]
+}
+# hive_assign <owner/repo> <n> <handle> [remove-handle] (#225): assign, then verify the handle is among the issue's assignees.
+# Returns 0 assigned; 1 gh refused; 2 gh said OK but the assignee was dropped (no repo access); 3 known to have no repo access
+# (nothing was changed). Prints the reason on stderr.
+hive_assign() {
+  local r=$1 n=$2 h=$3 rm=${4:-} rc
+  rc=0; hive_can_assign "$r" "$h" || rc=$?
+  [ $rc = 1 ] && { echo "$h has no repo access to $r, so #$n cannot be assigned to it" >&2; return 3; }
+  if [ -n "$rm" ]; then gh issue edit "$n" -R "$r" --remove-assignee "$rm" --add-assignee "$h" >/dev/null 2>&1
+  else gh issue edit "$n" -R "$r" --add-assignee "$h" >/dev/null 2>&1; fi || { echo "GitHub would not assign #$n to $h" >&2; return 1; }
+  gh api "repos/$r/issues/$n" 2>/dev/null </dev/null | jq -e --arg h "$h" 'any(.assignees[]?; .login | ascii_downcase == ($h | ascii_downcase))' >/dev/null 2>&1 ||
+    { echo "assigning #$n to $h did not take effect (GitHub dropped the assignee silently: no repo access?)" >&2; return 2; }
+  return 0
+}
