@@ -211,6 +211,11 @@ check "project ask prompt: cite path:line, from the code" "$(grep -c 'path:line'
 check "project ask from the TM host: no stand-in note" "$(grep -c 'not the one answering' "$A5")" 0
 check "checkout dir untouched" "$(ls -A "$T/otherag" | sort | tr '\n' ' ')" ".git hive-control.sh "
 N6=$(grep -l 'NO CHECKOUT' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A6=$T/fake/args.$N6
+[ -n "$N6" ] || { echo "DIAG no NO CHECKOUT run; ls fake: $(ls "$T/fake" | tr '
+' ' ')"; echo "DIAG voice.log: $(grep -n 'a6' "$ST/voice.log" | tr '
+' '|')"; echo "DIAG hub: $(grep -n 'a6' "$HL" | cut -c1-300 | tr '
+' '|')"; echo "DIAG err: $(tail -n 5 "$T/runner.err" | tr '
+' '|')"; }
 check "missing checkout falls back to scratch" "$(kind "$T/fake/cwd.$N6")" scratch
 # issue #250: with no checkout the ask still reads the hive's own scripts and docs (--add-dir), read only
 check "missing checkout: reads the hive's files (Read Grep Glob), edits denied" "$(grep -cx -e Read -e Grep -e Glob -e '--disallowedTools' "$A6")" 4
