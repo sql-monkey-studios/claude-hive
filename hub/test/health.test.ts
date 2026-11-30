@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseUsage } from "../src/server/parse.js";
-import { MERGE_STUCK_SEC, NO_EPISODE, RED_CLEAR_SEC, RED_PING_AFTER_SEC, nextEpisode, rollup, type HealthFacts, type HealthProject } from "../src/shared/health.js";
+import { BACKOFF_AMBER_SEC, BACKOFF_RED_SEC, MERGE_STUCK_SEC, NO_EPISODE, RED_CLEAR_SEC, RED_PING_AFTER_SEC, nextEpisode, rollup, type HealthFacts, type HealthProject } from "../src/shared/health.js";
 
 const NOW = Date.parse("2026-11-29T20:00:00Z") / 1000;
 const iso = (e: number) => new Date(e * 1000).toISOString().replace(/\.\d+Z$/, "Z");
@@ -140,5 +140,28 @@ describe("nextEpisode: one ping per red episode", () => {
   it("a new red after the old one cleared for good is a new episode and pings again", () => {
     const t = S + 60;
     expect(run([[0, "red"], [S, "red"], [t, "green"], [t + RED_CLEAR_SEC, "green"], [t + RED_CLEAR_SEC + 100, "red"], [t + RED_CLEAR_SEC + 100 + S, "red"]])).toEqual([S, t + RED_CLEAR_SEC + 100 + S]);
+  });
+});
+
+describe("rollup: crash-loop backoff (issue #219)", () => {
+  const bo = (_h: string, ageSec: number) => `bo=automerge@${NOW - ageSec}`;
+  it("a beacon carrying bo= for 3 min is amber 'backoff:<handle>:automerge'", () => {
+    const f = facts({ machines: [machine("ann"), machine("bob", bo("bob", BACKOFF_AMBER_SEC))] });
+    f.backoff = f.machines.flatMap((m) => (m.usage?.backoff ?? []).map((b) => ({ handle: m.handle, ...b })));
+    const r = rollup(f);
+    expect([r.level, r.reasons.map((x) => x.key)]).toEqual(["amber", ["backoff:bob:automerge"]]);
+    expect(r.line).toContain("bob's automerge keeps crashing");
+  });
+  it("under the amber age it shows nothing; no age given is amber", () => {
+    expect(rollup(facts({ backoff: [{ handle: "bob", daemon: "voice", since: NOW - (BACKOFF_AMBER_SEC - 1) }] })).level).toBe("green");
+    expect(rollup(facts({ backoff: [{ handle: "bob", daemon: "voice" }] })).level).toBe("amber");
+  });
+  it("past the red threshold the one light is red", () => {
+    const r = rollup(facts({ backoff: [{ handle: "bob", daemon: "voice", since: NOW - BACKOFF_RED_SEC }] }));
+    expect([r.level, r.reasons[0].key]).toEqual(["red", "backoff:bob:voice"]);
+  });
+  it("an offline machine's old backoff is not reported on top of machine-down", () => {
+    const f = facts({ machines: [machine("ann"), machine("bob", "", 7 * 3600)], backoff: [{ handle: "bob", daemon: "voice", since: NOW - 9000 }] });
+    expect(keys(f)).toEqual(["machine-down:bob"]);
   });
 });

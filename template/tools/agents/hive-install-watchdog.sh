@@ -39,7 +39,7 @@ cat > "$S" <<START
 export HIVE_ACCOUNT=$(q "$acct") PATH="\$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:\$PATH"
 screen -ls | grep -Eq "[0-9]\.hive-watchdog-$name-$acct[[:space:]]" || screen -dmS hive-watchdog-$name-$acct bash $(q "$W")
 echo "\$(date '+%m-%d %I:%M %p') login start" >> "\$HOME/.claude/hive/login-start.log"
-[ "\$(uname -s)" = Darwin ] && osascript -e 'tell application "Terminal" to close (every window whose name contains "hive-start-$name-$acct")' >/dev/null 2>&1 &
+[ "\$(uname -s)" = Darwin ] && command -v osascript >/dev/null 2>&1 && osascript -e 'tell application "Terminal" to close (every window whose name contains "hive-start-$name-$acct")' >/dev/null 2>&1 &
 exit 0
 START
 chmod +x "$W" "$S"

@@ -28,6 +28,14 @@ status() {  # status <state> [line]
 backoff() {
   local d; d=$(bash "$HIVE_DIR/hive-throttle.sh" crash "$KIND" 2>/dev/null); case $d in ''|*[!0-9]*) d=0;; esac
   [ "$d" -gt 0 ] || return 0
+  # issue #219: $HIVE_STATE/backoff-<kind> = "<since> <until>" (epoch s) for hive-beacon.sh (bo=), which the hub turns into amber/red.
+  # `since` carries over from the previous wait while this one starts within 2 min of its end, so a crash loop reads as ONE episode;
+  # the marker lapses by itself 2 min after `until` (no cleanup, nothing to leave behind when a supervisor is killed).
+  local n since os="" ou=""; n=$(date +%s); since=$n
+  [ -r "$HIVE_STATE/backoff-$KIND" ] && read -r os ou < "$HIVE_STATE/backoff-$KIND"
+  case $os$ou in *[!0-9]*) os=""; ou="";; esac
+  [ -n "$os" ] && [ -n "$ou" ] && [ $(( n - ou )) -le 120 ] && since=$os
+  echo "$since $(( n + d ))" > "$HIVE_STATE/backoff-$KIND"
   status backoff "$KIND restarting too fast; waiting ${d}s"; sleep "$d" & wait $!
 }
 KIND=${1:-}

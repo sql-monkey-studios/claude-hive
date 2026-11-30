@@ -25,8 +25,16 @@ describe("parseUsage", () => {
   it("reads hive-beacon.sh's fields", () => {
     expect(parseUsage(`${base} claude_at=2026-11-20T11:59:00Z pace=AHEAD win5=97 idle=12 mode=MT tmaker=off`)).toEqual({
       fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
-      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null, tmCrash: null,
+      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null, tmCrash: null, backoff: [],
     });
+  });
+  it("reads bo=<kind>@<since> (issue #219) and drops malformed entries", () => {
+    expect(parseUsage(`${base} bo=voice@1794663000,automerge@1794663100,x`).backoff).toEqual([
+      { daemon: "voice", since: 1794663000 },
+      { daemon: "automerge", since: 1794663100 },
+    ]);
+    expect(parseUsage(`${base} bo=;rm@1`).backoff).toEqual([]);
+    expect(parseUsage(base).backoff).toEqual([]);
   });
   it("reads pace=BURN and drops unknown pace states", () => {
     const pace = (v: string) => parseUsage(`${base} pace=${v}`).pace;

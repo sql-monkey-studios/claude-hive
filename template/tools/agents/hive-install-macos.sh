@@ -75,7 +75,7 @@ for v in \$(env | grep -o '^CLAUDE[A-Z_]*'); do unset "\$v"; done
 export HIVE_ACCOUNT=$(q "$acct") PATH="\$PATH:\$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 screen -ls 2>/dev/null | grep -Eq "[0-9]\.$BOOT[[:space:]]" || screen -dmS $BOOT bash $(q "$SUP")
 echo "\$(date '+%m-%d %I:%M %p') boot start" >> "\$HOME/.claude/hive/login-start.log"
-osascript -e 'tell application "Terminal" to close (every window whose name contains "hive-boot-$name-$acct")' >/dev/null 2>&1 &
+command -v osascript >/dev/null 2>&1 && osascript -e 'tell application "Terminal" to close (every window whose name contains "hive-boot-$name-$acct")' >/dev/null 2>&1 &
 exit 0
 START
 chmod +x "$SUP" "$CMD"

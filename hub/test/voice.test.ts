@@ -439,6 +439,32 @@ describe("voice: picking the host", () => {
     expect(reply(m.reply.id).status).toBe("answering");
   });
 
+  it("a project ask goes to the TM host and says so (tm: true); the studio ask carries no tm flag (issue #168)", async () => {
+    weekly = new Map([["amy", 5], ["tom", 80]]);
+    await start({ tabs: () => ["studio", "derelict"], preferred: (tab) => (tab === "derelict" ? ["tom"] : ["tom"]) });
+    const amy = await host("amy");
+    await amy.next("role");
+    const tom = await host("tom");
+    await tom.next("role");
+    voice.rerank();
+    const d = voice.submit("amy", "where is the spawn code?", "derelict");
+    const ask = await tom.next("ask");
+    expect(ask).toMatchObject({ id: d.reply.id, tab: "derelict", tm: true });
+    await amy.none("ask");
+    const s = voice.submit("amy", "studio question", "studio");
+    const sask = await tom.next("ask");
+    expect(sask.id).toBe(s.reply.id);
+    expect("tm" in sask).toBe(false);
+  });
+
+  it("with no TM connected a project ask falls back to another host, flagged tm: false (issue #168)", async () => {
+    await start({ tabs: () => ["studio", "derelict"], preferred: () => ["tom"] });
+    const amy = await host("amy");
+    await amy.next("role");
+    voice.submit("amy", "where is the spawn code?", "derelict");
+    expect(await amy.next("ask")).toMatchObject({ tab: "derelict", tm: false });
+  });
+
   it("the role follows the triagemaster when the role moves", async () => {
     let pref = ["amy"];
     await start({ preferred: () => pref });

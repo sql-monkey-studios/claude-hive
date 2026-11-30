@@ -48,8 +48,9 @@ export interface HealthFacts {
   now: number;
   machines: HealthMachine[];
   projects: HealthProject[];
-  /** a daemon the supervisor is backing off (amber). The beacon does not carry this yet: the hook is typed, nothing fills it. */
-  backoff?: { handle: string; daemon: string }[];
+  /** a daemon whose supervisor is crash-loop backing off (issue #219: the beacon's bo=, filled by the store). Amber once it has lasted
+   *  BACKOFF_AMBER_SEC, red past BACKOFF_RED_SEC; `since` (epoch s) absent counts as the amber age. */
+  backoff?: { handle: string; daemon: string; since?: number }[];
   /** failed weekly recovery drills (red): one per machine whose beacon carries drill=fail (issue #181), filled by the store */
   drills?: { key: string; text: string }[];
 }
@@ -58,6 +59,10 @@ export interface HealthFacts {
 export const FIRE_RED_SEC = 6 * 3600;
 /** a review-passed, non-draft PR that has sat this long unmerged is a stuck merge */
 export const MERGE_STUCK_SEC = 2 * 3600;
+/** a daemon backing off this long is a crash loop, not a blip: amber (the beacon already waits 3 min before it reports one) */
+export const BACKOFF_AMBER_SEC = 3 * 60;
+/** backing off this long (the supervisor's longest wait is 30 min) means the daemon is down: red, like any red that lasts */
+export const BACKOFF_RED_SEC = 30 * 60;
 /** a window this full (% used, before its reset) is near its cap */
 export const QUOTA_NEAR_PCT = 90;
 
@@ -73,10 +78,12 @@ export function rollup(f: HealthFacts): Health {
   // a live TM ticks before it beacons (hourly), so its own beacon is not called stale
   const liveTm = new Set(f.projects.filter((p) => p.tm.reason === "leased" || p.tm.reason === "takeover").map((p) => p.tm.holder?.toLowerCase()));
 
+  const down = new Set<string>();
   for (const m of f.machines) {
     const seen = m.usage ? beaconSeen(m.usage, m.lastSeen) : m.lastSeen;
     if (beaconIsStale(seen, now) && !liveTm.has(m.handle.toLowerCase())) {
       add("red", `machine-down:${m.handle}`, seen === null ? `${m.handle}'s machine has never reported` : `${m.handle}'s machine is offline (silent since ${etStamp(seen, now)})`);
+      down.add(m.handle.toLowerCase());
       continue;
     }
     const u = m.usage;
@@ -90,7 +97,14 @@ export function rollup(f: HealthFacts): Health {
       else if (near(u.fiveHour, u.fiveHourReset)) add("amber", `quota:${m.handle}:5h`, `${m.handle} has used ${u.fiveHour}% of the 5-hour quota`);
     }
   }
-  for (const b of f.backoff ?? []) add("amber", `backoff:${b.handle}:${b.daemon}`, `${b.handle}'s ${b.daemon} keeps crashing and is backing off`);
+  for (const b of f.backoff ?? []) {
+    if (down.has(b.handle.toLowerCase())) continue; // an offline machine's last beacon says nothing about now
+    const age = b.since === undefined ? BACKOFF_AMBER_SEC : now - b.since;
+    if (age < BACKOFF_AMBER_SEC) continue;
+    const key = `backoff:${b.handle}:${b.daemon}`, mins = Math.floor(age / 60);
+    if (age >= BACKOFF_RED_SEC) add("red", key, `${b.handle}'s ${b.daemon} has been crash-looping for ${mins} min and is stopped`);
+    else add("amber", key, `${b.handle}'s ${b.daemon} keeps crashing and is backing off (${mins} min)`);
+  }
 
   for (const p of f.projects) {
     if (p.tm.reason === "leased" || p.tm.reason === "takeover") {

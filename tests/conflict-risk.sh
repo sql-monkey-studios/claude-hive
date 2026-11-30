@@ -89,6 +89,6 @@ expect "private mode: no events lookup, counts" "$(prov 'true main' $'alice\n' 1
 hive_is_triagemaster() { return 1; }
 : > "$X/ev"; expect "non-TM returns at once (gate already excluded conflict-risk)" "$(prov 'true main' $'alice\n')" 0
 expect "non-TM makes no events call" "$(wc -l < "$X/ev" | tr -d ' ')" 0
-grep -q 'hive_review_pass_ok' "$HERE/template/tools/agents/hive-automerge.sh" && ok "automerge calls the provenance check" || bad "automerge does not call hive_review_pass_ok"
+sed -n '/^hive_pr_gate() {/,/^}$/p' "$HERE/template/tools/agents/hive-env.sh" | grep -q 'hive_review_pass_ok' && grep -q 'hive_pr_gate' "$HERE/template/tools/agents/hive-automerge.sh" && ok "automerge calls the provenance check (via hive_pr_gate)" || bad "automerge does not reach hive_review_pass_ok"
 grep -q 'hive_review_pass_ok' "$HERE/template/tools/agents/hive-ship.sh" && ok "ship calls the provenance check" || bad "ship does not call hive_review_pass_ok"
 [ $fail = 0 ] && echo "conflict-risk: all passed" || { echo "conflict-risk: FAILED"; exit 1; }

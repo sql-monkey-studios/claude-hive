@@ -258,6 +258,15 @@ hive_peers() {
 # hive_triagemaster: the holder hive-succession.sh last wrote, else the top of the queue (hive_queue_top)
 hive_triagemaster() { cat "$HIVE_STATE/triagemaster" 2>/dev/null || hive_queue_top; }
 # an account that is out never acts as the triagemaster, even before succession has moved the role on
+# One definition of "untriaged" (#205), shared by hive-triage-watch.sh (the UNTRIAGED wake) and hive-tm-check.sh (check 6), so the
+# two can never disagree and wake-loop again. An open issue (not a PR, not in the skip list) is untriaged when it has no priority
+# label (critical, high, medium, low, or the old p1/p2/p3 until #132 retires them) or no assignee (hive.md rules 4-5: every ticket
+# gets a priority and an owner from the triagemaster). HIVE_PRIORITY_ERE is the one place the label set lives.
+HIVE_PRIORITY_ERE='^(critical|high|medium|low|p[123])$'
+# hive_untriaged <issues-json-array> [skip-numbers, space separated]: the untriaged issue numbers, one per line.
+hive_untriaged() {
+  printf '%s' "$1" | jq -r --arg skip "${2:-}" --arg pre "$HIVE_PRIORITY_ERE" '($skip|split(" ")|map(select(length>0)|tonumber)) as $s | .[] | select(.pull_request==null and (.number|IN($s[])|not)) | select(((.labels|map(.name)|map(test($pre))|any)|not) or ((.assignees|length)==0)) | .number' 2>/dev/null
+}
 hive_is_triagemaster() { [ "$SINGLE_ACCOUNT" = 1 ] || { [ "$(hive_triagemaster)" = "$HIVE_ACCOUNT" ] && ! hive_is_out; }; }
 [ "$SINGLE_ACCOUNT" = 1 ] && { hive_peers() { :; }; hive_triagemaster() { echo "$HIVE_ACCOUNT"; }; }
 
@@ -808,6 +817,59 @@ hive_review_pass_ok() {
   by=$(gh api "repos/$1/issues/$2/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "review-passed") | .actor.login' 2>/dev/null | tail -1)
   [ -n "$author" ] && [ -n "$by" ] || return 1
   [ "$by" != "$author" ] || { [ "$author" = "${HIVE_ACCOUNT:-}" ] && hive_review_findings_posted "$1" "$2"; }
+}
+# hive_review_fresh <slug> <pr> <head-sha>: rule 12, the review covers the head being merged. 0 only when the latest
+# review-passed label event is not older than the head commit's committer date (the TM order path's rule, hive-tm-state.sh
+# `order merge`). Fails closed: either read failing or coming back empty is 1. Private mode (local marker) and
+# REQUIRE_REVIEW_PASS=0 have nothing to compare. A push after the review makes the head newer, so it needs a fresh review.
+hive_review_fresh() {
+  [ "$PRIVATE" != 1 ] && [ "${REQUIRE_REVIEW_PASS:-1}" = 1 ] || return 0
+  local cd_ lab
+  cd_=$(gh api "repos/$1/commits/$3" --jq .commit.committer.date 2>/dev/null)
+  lab=$(gh api "repos/$1/issues/$2/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "review-passed") | .created_at' 2>/dev/null | tail -n 1)
+  [ -n "$cd_" ] && [ -n "$lab" ] || return 1
+  [[ $lab > $cd_ || $lab == "$cd_" ]]
+}
+# hive_pr_gate <slug> <pr> [ticket]: the one merge gate of hive-automerge.sh and hive-automerge-stack.sh. 0 = merge it.
+# Otherwise 1 with HIVE_GATE_KIND (skip | held) and HIVE_GATE_WHY set. On success HIVE_GATE_SHA is the head the gates
+# judged: pass it to hive_merge_pr. Every read fails closed (an error, an empty answer or an unreadable list is a skip,
+# never a pass). Gates, in order: open and mergeable; review-blocked; review-passed and fresh for the head (rule 12);
+# conflict-risk of the PR or its ticket (rule 6) and review-pass provenance; hive files edited without hive-install
+# (held; not in private mode); CI (an empty check list passes only with REQUIRE_CI=0). Labels come from the one PR read
+# (private mode keeps its local markers).
+hive_pr_gate() {
+  local pj files states
+  HIVE_GATE_SHA=; HIVE_GATE_KIND=skip; HIVE_GATE_WHY=
+  pj=$(gh pr view "$2" -R "$1" --json state,isDraft,headRefOid,mergeable,labels,statusCheckRollup 2>/dev/null) \
+    && printf '%s' "$pj" | jq -e 'type == "object" and (.headRefOid | type == "string" and length > 0) and has("labels")' >/dev/null 2>&1 \
+    || { HIVE_GATE_WHY="cannot read the PR"; return 1; }
+  printf '%s' "$pj" | jq -e '.state == "OPEN" and (.isDraft | not) and .mergeable == "MERGEABLE"' >/dev/null || { HIVE_GATE_WHY="not open, ready and mergeable"; return 1; }
+  HIVE_GATE_SHA=$(printf '%s' "$pj" | jq -r .headRefOid)
+  if [ "$PRIVATE" = 1 ]; then
+    if hive_review_blocked "$1" "$2"; then HIVE_GATE_WHY="review-blocked"; return 1; fi
+  else
+    printf '%s' "$pj" | jq -e '[.labels[].name] | index("review-blocked") == null' >/dev/null || { HIVE_GATE_WHY="review-blocked"; return 1; }
+    [ "${REQUIRE_REVIEW_PASS:-1}" != 1 ] || printf '%s' "$pj" | jq -e '[.labels[].name] | index("review-passed") != null' >/dev/null || { HIVE_GATE_WHY="no review-passed"; return 1; }
+  fi
+  if [ "$PRIVATE" = 1 ] && ! hive_review_passed "$1" "$2"; then HIVE_GATE_WHY="no review-passed"; return 1; fi
+  if ! hive_review_fresh "$1" "$2" "$HIVE_GATE_SHA"; then HIVE_GATE_WHY="review-passed does not cover head ${HIVE_GATE_SHA:0:8} (pushed after review, or unreadable)"; return 1; fi
+  if hive_merge_gated "$1" "$2" ${3:+"$3"}; then HIVE_GATE_WHY="conflict-risk: the triagemaster merges it"; return 1; fi
+  if ! hive_review_pass_ok "$1" "$2" ${3:+"$3"}; then HIVE_GATE_WHY="review-passed has no valid provenance"; return 1; fi
+  if [ "$PRIVATE" != 1 ] && ! printf '%s' "$pj" | jq -e '[.labels[].name] | index("hive-install") != null' >/dev/null; then
+    files=$(gh api "repos/$1/pulls/$2/files" --paginate --jq '.[].filename' 2>/dev/null) && [ -n "$files" ] || { HIVE_GATE_WHY="cannot read the PR's files"; return 1; }
+    if printf '%s\n' "$files" | grep -Ev '^tools/agents/accounts/' | grep -Eq '^(tools/agents/|docs/agents/(hive|hive-debrief|discord)\.md$)'; then
+      HIVE_GATE_KIND=held; HIVE_GATE_WHY="edits hive files (make the change in claude-hive and re-install)"; return 1
+    fi
+  fi
+  states=$(printf '%s' "$pj" | jq -r '.statusCheckRollup[]? | (.conclusion // .state // "") | if . == "" then "none" else . end')
+  if [ -z "$states" ]; then [ "${REQUIRE_CI:-1}" = 0 ] || { HIVE_GATE_WHY="no CI checks"; return 1; }
+  elif printf '%s\n' "$states" | grep -qv '^\(SUCCESS\|SKIPPED\|NEUTRAL\)$'; then HIVE_GATE_WHY="CI not green"; return 1; fi
+  return 0
+}
+# hive_merge_pr <slug> <pr>: merge the head hive_pr_gate judged; GitHub refuses it when a push landed since.
+hive_merge_pr() {
+  [ -n "${HIVE_GATE_SHA:-}" ] || return 1
+  gh pr merge "$2" -R "$1" "$(hive_merge_flag)" --match-head-commit "$HIVE_GATE_SHA" --delete-branch >/dev/null 2>&1
 }
 # hive_review_findings_posted <slug> <pr>: 0 when the PR has a comment whose first line is HIVE_REVIEW_MARKER (the audit trail).
 hive_review_findings_posted() {

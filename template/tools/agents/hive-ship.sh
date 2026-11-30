@@ -143,10 +143,12 @@ until s=$(gh pr checks "$n" -R "$slug" 2>&1); ! echo "$s" | grep -qE "pending|no
 done
 if echo "$s" | grep -qE "[[:space:]]fail[[:space:]]"; then echo "CI FAILED $n"; echo "$s" | grep -E "[[:space:]]fail[[:space:]]"; exit 1; fi
 echo "$s" | grep -v pass
+sha=$(gh pr view "$n" -R "$slug" --json headRefOid -q .headRefOid 2>/dev/null); [ -n "$sha" ] || { echo "AWAITING REVIEW $n: cannot read the PR head (GitHub failed); not merging."; exit 0; }   # the head every gate below judges; the merge is bound to it
 if hive_review_blocked "$slug" "$n"; then echo "REVIEW-BLOCKED $n: a confirmed reviewer finding must be fixed first. Not merging."; exit 1; fi
 if ! hive_review_passed "$slug" "$n"; then echo "AWAITING REVIEW $n: CI green; hive-automerge.sh merges it once the reviewer marks it review-passed."; exit 0; fi
 if ! hive_review_pass_ok "$slug" "$n" "$i"; then echo "AWAITING REVIEW $n: conflict-risk PR whose review-passed was added by its own author, or the [HIVE-REVIEW] findings comment is missing; another account must review it, or the triagemaster's reviewer must post its findings."; exit 0; fi
-gh pr merge "$n" -R "$slug" "$(hive_merge_flag)" --delete-branch 2>&1 | tail -1; st=$(gh pr view "$n" -R "$slug" --json state -q .state); echo "$n $st"; [ "$st" = MERGED ] || { echo "MERGE FAILED $n"; exit 1; }
+if ! hive_review_fresh "$slug" "$n" "$sha"; then echo "AWAITING REVIEW $n: review-passed does not cover the head ${sha:0:8} (pushed after the review, or unreadable); a fresh review is needed. Not merging."; exit 0; fi
+gh pr merge "$n" -R "$slug" "$(hive_merge_flag)" --match-head-commit "$sha" --delete-branch 2>&1 | tail -1; st=$(gh pr view "$n" -R "$slug" --json state -q .state); echo "$n $st"; [ "$st" = MERGED ] || { echo "MERGE FAILED $n"; exit 1; }
 # Never move a human's checkout: fast-forward and install only when it is already on MAIN_BRANCH.
 if hive_checkout_idle "$checkout"; then
   { git -C "$checkout" fetch -q origin && git -C "$checkout" merge -q --ff-only "origin/$MAIN_BRANCH"; } || echo "WARN: $checkout not fast-forwarded"

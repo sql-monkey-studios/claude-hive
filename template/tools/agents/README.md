@@ -48,6 +48,7 @@ Per-account state and secrets live in `$HIVE_STATE` = `~/.claude/hive/<repo>/<ha
 - `hive-pace.sh [state|start|target|explain|max|floor|need|log|tune|lastwin|report]`: the pace governor (`start` = `state`, but refused in a control-panel session; run it before every worker start) (issue #274, zero tokens, no `claude` call): prints AHEAD / ON_PACE / BEHIND / BURN / UNKNOWN (bad data) from the usage snapshot, with a floor of one worker while ready work exists in the stack (issue #184) so each machine uses its 5h window in exactly 5 hours (weekly pace, on a line scaled to the account's weekly stop, wins); the beacon tick logs `pace-log.csv`, closes each window into `pace-windows.csv` and self-tunes `pace-tuning.conf`; `report` shows every account's pace from the inbox. See hive.md, Pace governor.
 - `statusline.sh`: Claude Code statusLine command (line 1 shows `5h N% (r time) / T% pace`); saves the usage snapshot, runs the beacon gate every 5 min, and shows `msg:quota til HH:MM` while ntfy's quota blocks the channel.
 - `hive-status-refresh.sh`: background cache for status-line lines 2+; run by `statusline.sh`.
+- `hive-ready-refresh.sh`: refreshes the stack-wide ready count (`ready-stack.txt`) behind the pace floor; run by the beacon tick, `hive-pace.sh need` and the status refresh (TTL-bounded GitHub use).
 - `hive-rate.sh`: source it to set `HIVE_RATE` / `HIVE_WEEK` for PR bodies.
 
 ## Discord (optional, `DISCORD=1`; never in private mode)

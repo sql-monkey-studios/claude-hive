@@ -54,7 +54,10 @@ for _ in $(seq 1 50); do [ -f "$S/hub-link" ] && break; sleep 0.1; done
 send() { bash "$AG/hive-msg.sh" send "$@" 2>/dev/null; }
 ntfy_n() { grep -c "^SEND " "$HIVE_TEST_LOG"; }
 hub_n() { [ -f "$T/hub.log" ] && wc -l < "$T/hub.log" | tr -d ' ' || echo 0; }
-reset() { : > "$HIVE_TEST_LOG"; rm -f "$T/hub.log" "$T/hub.ids" "$T/mode" "$T/nolink" "$S"/.msg-* "$S/msg.log"; echo 0 > "$T/legacy"; rm -rf "$BOX"; mkdir -p "$BOX"; }
+reset() { : > "$HIVE_TEST_LOG"; rm -f "$T/hub.log" "$T/hub.ids" "$T/mode" "$T/nolink" "$S"/.msg-* "$S/msg.log"; echo 0 > "$T/legacy"; rm -rf "$BOX"; mkdir -p "$BOX"
+  # a fresh link at once: after a nolink case left a stale hub-link, the fake runner may not rewrite it before the next send on a
+  # slow CI box, and the send would take the link-down path instead of the one under test (CI flake on #209/#210)
+  echo "up $(date +%s)" > "$S/hub-link"; }
 
 # 1 hub accepted, nobody on ntfy-only (legacy 0): a beacon goes hub-only, no ntfy message (the quota win)
 reset
@@ -123,6 +126,19 @@ reset; touch "$T/nolink"; sleep 0.3; echo "down $(date +%s)" > "$S/hub-link"; HI
 rm -f "$T/nolink"; sleep 0.4
 # 5d the budget: a capped beacon is not capped on the hub
 reset; echo "$(TZ=UTC date +%Y-%m-%d) 95" > "$S/.msg-count"; send HELLO a; check "capped budget: hub still takes the beacon" "$? $(hub_n) $(ntfy_n)" "0 1 0"
+# 5d2 the recovery drill's marker (#181): hub-blocked sends the message over ntfy, never the hub; a stale marker is swept and ignored
+reset; send ASK a; check "no marker: the hub takes it, and .msg-hub-ok names it" "$(hub_n) $([ -s "$S/.msg-hub-ok" ] && echo ok)" "1 ok"
+reset; echo 1 > "$S/hub-blocked"; send ASK a; rc=$?
+check "marker: ntfy carries it, the hub sees nothing" "$rc $(ntfy_n) $(hub_n)" "0 1 0"
+check "marker: the skip is counted" "$(wc -l < "$S/.msg-hub-blocked-hits" | tr -d ' ')" 1; check "marker: .msg-hub-ok untouched" "$([ -e "$S/.msg-hub-ok" ] && echo 1 || echo 0)" 0
+check "marker: a fresh marker is left in place" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 1
+reset; echo 1 > "$S/hub-blocked"; send HELLO a; check "marker: a beacon goes over ntfy too (not hub-only)" "$(ntfy_n) $(hub_n)" "1 0"
+rm -f "$S/hub-blocked"; send ASK a; check "marker removed: the next send goes via the hub again" "$(hub_n)" 1
+reset; echo 1 > "$S/hub-blocked"; touch -t 202001010000 "$S/hub-blocked"; send ASK a
+check "stale marker (10+ min): ignored, the hub takes it" "$(hub_n) $(ntfy_n)" "1 1"; check "stale marker: swept by the send" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
+reset; echo 1 > "$S/hub-blocked"; HIVE_TEST_CODE=500 send ASK a; check "marker, ntfy failing: plain failure rc 1 (not 5: the hub never had it)" "$?" 1
+rm -f "$S/hub-blocked"
+
 # 5e text with control characters and tabs stays one line on the wire
 reset; send ASK "$(printf 'a\tb\nc')"; check "one line on the wire" "$(wc -l < "$T/hub.log" | tr -d ' ')" 1
 
