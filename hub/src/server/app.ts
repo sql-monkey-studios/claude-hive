@@ -5,7 +5,9 @@ import { Readable } from "node:stream";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import type { ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, VoiceStatus } from "../shared/types.js";
+import { bodyLimit } from "hono/body-limit";
+import { ATTACHMENT_ID, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from "./attachments.js";
+import type { Attachment, ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -57,7 +59,7 @@ export interface StoreView {
 /** what the chat routes need from the voice (voice.ts's VoiceHub) */
 export interface VoiceView {
   chatState(n?: number): ChatState;
-  submit(author: string, text: string, tab: string): { message: ChatMessage; reply: ChatMessage };
+  submit(author: string, text: string, tab: string, attachment?: Attachment): { message: ChatMessage; reply: ChatMessage };
   /** add a chat message outside an ask (a hive reply, or a member's command line) and tell the browsers */
   post(fields: Omit<ChatMessage, "id" | "time">): ChatMessage;
   on(event: "message", fn: (m: ChatMessage) => void): unknown;
@@ -89,6 +91,8 @@ export interface AppDeps {
   transcript?: string | null;
   /** the What's new panel's data (whatsnew.ts); missing: its routes answer 404 */
   whatsnew?: WhatsNew;
+  /** where chat attachments live and how a stored message's attachment is found by id (chat.ts); missing: uploads answer 404 */
+  attachments?: { dir: string; find(id: string): Attachment | null };
 }
 
 type Vars = { Variables: { login: string } };
@@ -394,6 +398,51 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       "Content-Length": String(statSync(path).size),
       "Content-Disposition": 'attachment; filename="hive-chat-transcript.txt"',
       "Cache-Control": "no-store",
+    });
+  });
+
+  /**
+   * a chat message with an image: multipart fields `file`, `tab` and an optional `text`. The size cap is enforced on the
+   * stream (413) and again on the bytes; the type comes from the file's magic bytes, not its name.
+   */
+  app.post(
+    "/api/chat/attachments",
+    bodyLimit({
+      maxSize: MAX_ATTACHMENT_BYTES + 64 * 1024,
+      onError: (c) => c.json({ error: `the file is too large: ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB at most` }, 413),
+    }),
+    async (c) => {
+      const files = deps.attachments;
+      if (!files) return c.json({ error: "attachments are off" }, 404);
+      const form = await c.req.formData().catch(() => null);
+      if (!form) return c.json({ error: "body must be multipart form data" }, 400);
+      const tab = form.get("tab");
+      if (typeof tab !== "string" || (tab !== "studio" && !store.projects().some((p) => p.id === tab)))
+        return c.json({ error: 'tab must be "studio" or a project id' }, 400);
+      const file = form.get("file");
+      if (!(file instanceof File)) return c.json({ error: "a file is required" }, 400);
+      const rawText = form.get("text");
+      const text = typeof rawText === "string" ? rawText.trim() : "";
+      if (text.length > MAX_CHAT_CHARS) return c.json({ error: `text must be at most ${MAX_CHAT_CHARS} characters` }, 400);
+      const saved = saveAttachment(files.dir, new Uint8Array(await file.arrayBuffer()), file.name);
+      if (!saved.ok) return c.json({ error: saved.error }, saved.status);
+      return c.json(voice.submit(c.get("login"), text || `Attached ${saved.attachment.name}`, tab, saved.attachment));
+    },
+  );
+
+  /** an attachment's bytes: the same member login as the chat history, and only for a file a stored message refers to */
+  app.get("/api/chat/attachments/:id", (c) => {
+    const id = c.req.param("id");
+    const a = deps.attachments && ATTACHMENT_ID.test(id) ? deps.attachments.find(id) : null;
+    const bytes = a && deps.attachments ? readAttachment(deps.attachments.dir, a) : null;
+    if (!a || !bytes) return c.json({ error: "no such attachment" }, 404);
+    return c.body(bytes, 200, {
+      "Content-Type": a.type,
+      "Content-Length": String(bytes.length),
+      "Content-Disposition": "inline",
+      "Cache-Control": "private, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
     });
   });
 

@@ -246,6 +246,18 @@ export interface ChatMessage {
   host: string | null;
   /** true when the scrubber removed a sensitive identifier */
   redacted: boolean;
+  /** an image sent with the message; fetched through GET /api/chat/attachments/:id (members only) */
+  attachment?: Attachment;
+}
+
+export type AttachmentType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+/** a stored chat attachment: `id` is the server-made file name stem, `name` the sender's file name (display only) */
+export interface Attachment {
+  id: string;
+  name: string;
+  type: AttachmentType;
+  size: number;
 }
 
 export interface VoiceStatus {

@@ -101,6 +101,19 @@ export function useChat(): { state: ChatState | null; connected: boolean; dispat
   return { state, connected, dispatch };
 }
 
+/** send a chat message with an image (multipart); throws with the server's error text, e.g. when the file is too large */
+export async function sendChatImage(file: File, text: string, tab: string): Promise<{ message: ChatMessage; reply: ChatMessage }> {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("tab", tab);
+  form.set("text", text);
+  const res = await fetch("/api/chat/attachments", { method: "POST", credentials: "same-origin", body: form });
+  const j = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new LoginRequired();
+  if (!res.ok) throw new Error((j as { error?: string }).error ?? `${res.status}`);
+  return j as { message: ChatMessage; reply: ChatMessage };
+}
+
 export function sendChat(text: string, tab: string) {
   return postJson<{ message: ChatMessage; reply: ChatMessage }>("/api/chat", { text, tab });
 }

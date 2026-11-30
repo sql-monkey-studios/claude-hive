@@ -9,7 +9,7 @@ export class HubDb {
   private db: Database.Database;
   readonly chat: ChatLog;
 
-  constructor(path: string) {
+  constructor(private path: string) {
     this.db = new Database(path);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(`CREATE TABLE IF NOT EXISTS messages (
@@ -24,6 +24,11 @@ export class HubDb {
     CREATE TABLE IF NOT EXISTS machine_capable (handle TEXT NOT NULL, repo TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (handle, repo));`);
     // the chat transcript lives next to the database (on Fly, the /data volume); an in-memory database keeps none
     this.chat = new ChatLog(this.db, path === ":memory:" ? null : join(dirname(path), "chat-transcript.txt"));
+  }
+
+  /** where chat attachments are stored: next to the database (the /data volume on Fly), so they survive restarts; null for an in-memory database */
+  get attachmentsDir(): string | null {
+    return this.path === ":memory:" ? null : join(dirname(this.path), "chat-attachments");
   }
 
   /** the connection, for modules that keep their own tables (relay.ts) */
