@@ -39,6 +39,8 @@ export interface Usage {
   drill?: "fail" | null;
   /** tmcrash=<n> on the beacon: the machine's headless claude session ended n passes in a row in under 60 s (issue #215); absent or null otherwise */
   tmCrash?: number | null;
+  /** repo_access=1|0 on the beacon (issue #242): false = the account cannot read the studio repo or push to a stacked repo, so it is not eligible for TM; null or absent = no fact (an old install) */
+  repoAccess?: boolean | null;
   /** bo=<kind>@<since epoch>,... on the beacon: daemons whose supervisor is crash-loop backing off (issue #219); absent or empty otherwise */
   backoff?: { daemon: string; since: number }[];
 }
