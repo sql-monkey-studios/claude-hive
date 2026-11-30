@@ -58,6 +58,7 @@ export function parseUsage(text: string): Usage {
     ticketMaker: isTicketMakerMode(kv.tmaker) ? kv.tmaker : kv.tmaker === "on" ? "full" : null,
     throttled: kv.thr === "1",
     drill: kv.drill === "fail" ? "fail" : null,
+    tmCrash: /^\d{1,3}$/.test(kv.tmcrash ?? "") ? Number(kv.tmcrash) : null,
     throttleWhy: kv.thr === "1" && /^[A-Za-z0-9=,./%:_-]{1,120}$/.test(kv.thr_why ?? "") ? kv.thr_why : null,
   };
 }

@@ -81,6 +81,7 @@ export function rollup(f: HealthFacts): Health {
     }
     const u = m.usage;
     if (!u) continue;
+    if (u.tmCrash) add("amber", `tm-crash:${m.handle}`, `${m.handle}'s headless claude session is crash-looping (${u.tmCrash} short passes in a row); it holds no triagemaster lease`);
     if (u.throttled) add("amber", `machine-throttled:${m.handle}`, `${m.handle}'s machine is throttled${u.throttleWhy ? ` (${u.throttleWhy.replace(/,/g, ", ")})` : ""}`);
     else if (u.pace === "UNKNOWN") add("amber", `pace-unknown:${m.handle}`, `${m.handle}: pace unknown (${paceWhy(u.paceWhy)})`);
     else {

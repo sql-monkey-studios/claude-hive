@@ -7,6 +7,7 @@ import { tmHolder, type TmFacts } from "../src/shared/tmliveness.js";
 
 interface Vec {
   name: string;
+  incumbent?: string;
   takeover?: { holder: string; atAgo: number; untilIn: number };
   queue: { handle: string; heardAgo: number | null; tickAgo: number | null; stopIn: number; throttled?: boolean }[];
   want: { holder: string | null; reason: string };
@@ -21,6 +22,7 @@ describe("tmHolder: the shared vectors", () => {
       const facts: TmFacts = {
         now,
         takeover: c.takeover ? { holder: c.takeover.holder, at: now - c.takeover.atAgo, until: now + c.takeover.untilIn } : null,
+        incumbent: c.incumbent ?? null,
         queue: c.queue.map((a) => ({
           handle: a.handle,
           heard: a.heardAgo === null ? null : now - a.heardAgo,
@@ -33,6 +35,6 @@ describe("tmHolder: the shared vectors", () => {
     });
   it("has a vector for every incident it replays", () => {
     const issues = new Set(vectors.cases.map((c) => (c as unknown as { issue: number }).issue));
-    for (const n of [58, 77, 129, 154, 155, 185]) expect(issues.has(n)).toBe(true);
+    for (const n of [58, 77, 129, 154, 155, 185, 214]) expect(issues.has(n)).toBe(true);
   });
 });
