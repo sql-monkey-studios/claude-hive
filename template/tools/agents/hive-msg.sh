@@ -133,6 +133,13 @@ hub_send() {
   HUB_LEGACY=""
   [ "$TRANSPORT" = ntfy ] && return 1
   local type=$1 id=$2 text=$3 box ack st="" leg="" i=0 w=${HIVE_MSG_HUB_WAIT_DS:-40}
+  # hub-blocked: the marker of the recovery drill (hive-drill.sh hubblock, #181) and nothing else writes it. While it exists the hub is
+  # skipped, so the send goes over ntfy; each skipped send is counted in .msg-hub-blocked-hits (the drill's proof). A marker older than
+  # 10 min is a crashed drill's: removed here and never honoured, so a leftover marker cannot keep the hub off.
+  if [ -f "$HIVE_STATE/hub-blocked" ]; then
+    if [ -n "$(find "$HIVE_STATE/hub-blocked" -mmin +10 2>/dev/null)" ]; then rm -f "$HIVE_STATE/hub-blocked"
+    else echo "$id" >> "$HIVE_STATE/.msg-hub-blocked-hits"; return 1; fi
+  fi
   [ -f "$HIVE_STATE/hub-link" ] || return 1   # no runner ever ran for this state folder: plain ntfy, silently
   hub_link_up || { log_throttled hub-down 1800 "hub link is down: $type goes over ntfy"; return 1; }
   box=$HIVE_STATE/hub-outbox
@@ -145,7 +152,7 @@ hub_send() {
     { read -r st leg; } 2>/dev/null < "$ack"; rm -f "$ack" "$box/$id.msg"
     [ "$st" = ok ] || { log_throttled hub-refused 1800 "hub refused $type ($leg): using ntfy"; return 1; }
     case $leg in ''|*[!0-9]*) leg=1;; esac
-    HUB_LEGACY=$leg; echo "$leg" > "$HIVE_STATE/.msg-hub-legacy"; return 0
+    HUB_LEGACY=$leg; echo "$leg" > "$HIVE_STATE/.msg-hub-legacy"; echo "$id" > "$HIVE_STATE/.msg-hub-ok"; return 0   # .msg-hub-ok: the last id the hub took (the drill's proof)
   fi
   rm -f "$box/$id.msg"
   log_throttled hub-silent 1800 "hub did not answer a $type in $((w / 10)) s: using ntfy"

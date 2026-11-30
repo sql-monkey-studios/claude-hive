@@ -45,17 +45,24 @@ case $1:$2 in
 esac
 exit 0
 STUB
-# hive-msg.sh stub (carries the hub-transport marker when $T/hubmarker exists) and hive-watchdog.sh stub
+# hive-msg.sh stub (carries the hub-blocked switch the drill looks for) and hive-watchdog.sh stub. It plays the two halves hub_send and ntfy:
+# while $S/hub-blocked exists a send skips the hub (one line in .msg-hub-blocked-hits) and "goes over ntfy" (exit 0; 1 when $SC.nofallback,
+# 3 when $SC.quota, and it ignores the marker when $SC.ignoremarker); otherwise the hub takes it (.msg-hub-ok = a fresh id) unless $SC.hubdead.
 cat > "$AG/hive-msg.sh" <<'STUB'
 #!/bin/bash
 echo "msg $*" >> "$HIVE_TEST_LOG"
-[ "$1" = send ] && [ "$2" = INFO ] && case $3 in "drill: hub link"*) [ -f "$HIVE_STATE/hub-blocked" ] && [ -f "$HIVE_TEST_SC.nofallback" ] && exit 1;; esac
+if [ "$1" = send ] && [ "$2" = INFO ]; then case $3 in "drill: hub link"*)
+  if [ -f "$HIVE_STATE/hub-blocked" ] && [ ! -f "$HIVE_TEST_SC.ignoremarker" ]; then
+    echo "id$$" >> "$HIVE_STATE/.msg-hub-blocked-hits"
+    [ -f "$HIVE_TEST_SC.nofallback" ] && exit 1; [ -f "$HIVE_TEST_SC.quota" ] && exit 3; exit 0
+  fi
+  [ -f "$HIVE_TEST_SC.hubdead" ] || echo "id$$.$RANDOM" > "$HIVE_STATE/.msg-hub-ok";; esac; fi
 exit 0
-# HIVE_MSG_HUB_TRANSPORT
+# hub-blocked
 STUB
 printf '#!/bin/bash\necho "watchdog $*" >> "$HIVE_TEST_SL"\nexit 0\n' > "$AG/hive-watchdog.sh"
 chmod +x "$B"/*; hive_stub_jq "$B"
-echo "HIVE_MSG_TOPIC=t" > "$S/msg.conf"
+echo "HIVE_MSG_TOPIC=t" > "$S/msg.conf"; echo "up $(date -u +%s)" > "$S/hub-link"
 export PATH="$B:$PATH" HIVE_STATE_DIR=$S REPO_PATH=$T/repo HIVE_ACCOUNT=alice HIVE_TEST_LOG=$T/calls.log HIVE_TEST_GH=$GL HIVE_TEST_SL=$SL HIVE_TEST_SC=$SC
 export HIVE_DRILL_KILL=$B/killstub DRILL_POLL_SECS=0.1 DRILL_DEADLINE_WATCHDOG=2 DRILL_DEADLINE_WORKER=2 DRILL_DEADLINE_AUTOMERGE=2 DRILL_DEADLINE_HUBBLOCK=2 DRILL_DEADLINE_LOCK=2
 hive_require_stub "$B" screen ps gh
@@ -65,7 +72,7 @@ check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo
 has() { grep -q -- "$2" "$3"; check "$1" "$?" 0; }
 hasnt() { grep -q -- "$2" "$3"; check "$1" "$?" 1; }
 last() { sed -n "s/^$1=//p" "$S/drill-last" 2>/dev/null | head -n 1; }
-reset() { : > "$SC"; : > "$SL"; : > "$GL"; rm -f "$SC".* "$GL".* "$S"/drill-last "$S"/drill.log "$S"/.drill-week "$S"/drill.pid "$S"/throttled "$S"/hub-blocked; }
+reset() { : > "$SC"; : > "$SL"; : > "$GL"; rm -f "$SC".* "$GL".* "$S"/drill-last "$S"/drill.log "$S"/.drill-week "$S"/drill.pid "$S"/throttled "$S"/hub-blocked "$S"/.msg-hub-blocked-hits "$S"/.msg-hub-ok; echo "up $(date -u +%s)" > "$S/hub-link"; }
 NM=project; AC=alice
 git init -q "$T/repo" && git -C "$T/repo" add -A >/dev/null 2>&1 && git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm init >/dev/null 2>&1
 
@@ -81,8 +88,8 @@ case $out in *"inject:  drill_watchdog_inject"*"cleanup: drill_watchdog_cleanup 
 case $out in *"skipped: needs #135"*) fail=$((fail+1)); echo "FAIL 2 hub marker present but skipped";; *) pass=$((pass+1));; esac
 hasnt "2 dry-run quit nothing" "quit" "$SL"; check "2 no drill-last" "$([ -f "$S/drill-last" ] && echo 1 || echo 0)" 0
 check "2 no drill log" "$([ -f "$S/drill.log" ] && echo 1 || echo 0)" 0; hasnt "2 no ticket" "issue create" "$GL"
-# 2b hubblock skips cleanly without a hub transport
-cp "$AG/hive-msg.sh" "$T/msg-with"; grep -v HIVE_MSG_HUB_TRANSPORT "$T/msg-with" > "$AG/hive-msg.sh"
+# 2b hubblock skips cleanly: no hub-blocked switch in hive-msg.sh
+cp "$AG/hive-msg.sh" "$T/msg-with"; grep -v hub-blocked "$T/msg-with" > "$AG/hive-msg.sh"
 out=$(bash "$D" run --dry-run hubblock); case $out in *"skipped: needs #135"*) pass=$((pass+1));; *) fail=$((fail+1)); echo "FAIL 2b hubblock skip text: $out";; esac
 cp "$T/msg-with" "$AG/hive-msg.sh"
 
@@ -156,13 +163,40 @@ check "5 lock fail: cleanup removed the pidfile" "$([ -f "$S/drill-fake.pid" ] &
 reset; echo 999000 > "$SC.alive"; echo 999001 >> "$SC.alive"
 bash "$D" run lock >/dev/null 2>&1; check "5 live pids are skipped when choosing a dead one" "$(last result)" pass
 
-# 6 hub block
-reset; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: ntfy fallback delivers" "$(last result)" pass
-check "6 hubblock cleanup removed the flag" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
-reset; touch "$SC.nofallback"; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: no fallback fails" "$(last result)" fail
-check "6 hubblock fail: flag removed anyway" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
-reset; grep -v HIVE_MSG_HUB_TRANSPORT "$T/msg-with" > "$AG/hive-msg.sh"; bash "$D" run hubblock >/dev/null 2>&1
-check "6 no hub transport: skipped" "$(last result)" skip; has "6 skip says needs #135" "skipped: needs #135" "$S/drill-last"; cp "$T/msg-with" "$AG/hive-msg.sh"
+# 6 hub-link drill: the marker routes the send to ntfy, the marker is always removed, the next send goes via the hub
+reset; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: ntfy fallback delivers, hub takes the next send" "$(last result)" pass
+check "6 hubblock cleanup removed the marker" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
+check "6 hubblock: the blocked send skipped the hub" "$(wc -l < "$S/.msg-hub-blocked-hits" | tr -d ' ')" 1
+has "6 hubblock: probe tagged as a drill" "send INFO drill: hub link blocked" "$T/calls.log"; has "6 hubblock: recovery probe sent" "send INFO drill: hub link restored" "$T/calls.log"
+reset; touch "$SC.quota"; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: ntfy quota backoff is not a failure" "$(last result)" pass; rm -f "$SC.quota"
+reset; touch "$SC.nofallback"; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: ntfy fallback lost the message: fail" "$(last result)" fail
+check "6 hubblock fail: marker removed anyway" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0; has "6 fail says why" "ntfy did not carry" "$S/drill-last"
+reset; touch "$SC.ignoremarker"; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: a send that ignores the marker fails" "$(last result)" fail; has "6 says the marker was ignored" "ignored the hub-blocked marker" "$S/drill-last"
+check "6 ignored marker: removed anyway" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0; rm -f "$SC.ignoremarker"
+reset; touch "$SC.hubdead"; bash "$D" run hubblock >/dev/null 2>&1; check "6 hubblock: hub does not come back: fail" "$(last result)" fail; has "6 says the hub path did not recover" "did not go through the hub" "$S/drill-last"; rm -f "$SC.hubdead"
+# the marker is removed even when the drill is killed mid-check
+reset
+( HIVE_DRILL_LIB=1; . "$D"; drill_hubblock_check() { return 1; }; cmd_run hubblock >/dev/null 2>&1 ) & rp=$!
+i=0; while [ $i -lt 50 ] && [ ! -f "$S/hub-blocked" ]; do sleep 0.1; i=$((i+1)); done
+kill -TERM "$rp" 2>/dev/null; wait "$rp" 2>/dev/null
+check "6 hubblock killed mid-check: marker removed" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
+# the hub is already down: the drill skips (never a failure, no marker, no ticket)
+reset; echo "down $(date -u +%s)" > "$S/hub-link"; bash "$D" run hubblock >/dev/null 2>&1
+check "6 hub down: skipped" "$(last result)" skip; has "6 skip says the link is down" "hub link is already down" "$S/drill-last"; check "6 hub down: no marker" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0; hasnt "6 hub down: no ticket" "issue create" "$GL"
+reset; echo "up $(( $(date -u +%s) - 120 ))" > "$S/hub-link"; bash "$D" run hubblock >/dev/null 2>&1; check "6 stale hub-link (dead runner): skipped" "$(last result)" skip
+reset; rm -f "$S/hub-link"; bash "$D" run hubblock >/dev/null 2>&1; check "6 no hub runner here: skipped" "$(last result)" skip; has "6 skip says no runner" "no hub runner" "$S/drill-last"
+reset; HIVE_MSG_TRANSPORT=ntfy bash "$D" run hubblock >/dev/null 2>&1; check "6 transport ntfy: skipped" "$(last result)" skip
+# a stale marker (a crashed drill's) is swept: by the skip check and by the beacon's tick; a fresh one is left alone
+reset; echo 1 > "$S/hub-blocked"; touch -t 202001010000 "$S/hub-blocked"; bash "$D" run --dry-run hubblock >/dev/null 2>&1
+check "6 stale marker swept by the drill" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
+reset; echo 1 > "$S/hub-blocked"; touch -t 202001010000 "$S/hub-blocked"; DRILL=0 bash "$D" tick; check "6 stale marker swept by tick" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 0
+reset; echo 1 > "$S/hub-blocked"; DRILL=0 bash "$D" tick; check "6 a fresh marker is left alone" "$([ -f "$S/hub-blocked" ] && echo 1 || echo 0)" 1
+# a failed hub drill files ONE ticket, deduped on the open one
+reset; printf '[]' > "$GL.open"; printf 'p1\n' > "$GL.labels"; touch "$SC.nofallback"; bash "$D" run hubblock >/dev/null 2>&1
+has "6 failed hubblock files a ticket" "issue create .*Hive drill failed: hubblock" "$GL"
+reset; printf '[{"number":9,"title":"Hive drill failed: hubblock","url":"https://x/9"}]' > "$GL.open"; printf 'p1\n' > "$GL.labels"; touch "$SC.nofallback"; bash "$D" run hubblock >/dev/null 2>&1
+hasnt "6 open hubblock ticket: not refiled" "issue create" "$GL"; check "6 deduped hubblock result is a fail" "$(last result)" fail
+rm -f "$SC.nofallback"; reset
 
 # 7 auto-filing: label order, dedupe, no refile while open
 fail_lock() { reset; printf '%s' "$1" > "$GL.open"; printf '%b' "$2" > "$GL.labels"; : > "$T/calls.log"
