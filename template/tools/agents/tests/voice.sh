@@ -63,6 +63,9 @@ server.on("upgrade", (req, sock) => {
       send({ type: "ask", id: "a2", from: "bob", tab: "game1", text: "PLEASE FAIL", context: context() });
       send({ type: "ask", id: "a3", from: "bob", tab: "studio", text: "PLEASE HANG", context: context() });
       send({ type: "ask", id: "a4", from: "bob", tab: "studio", text: "HOOK FAILS", context: context() });
+      // issue #168: a project ask whose repo has a checkout here (TM host), and one whose checkout is missing (stand-in host)
+      send({ type: "ask", id: "a5", from: "bob", tab: "game2", text: "CODE QUESTION", tm: true, context: { ...context(), tab: "game2", project: { id: "game2", name: "Game Two", repo: "example/other", stream: [] } } });
+      send({ type: "ask", id: "a6", from: "bob", tab: "game3", text: "NO CHECKOUT", tm: false, context: { ...context(), tab: "game3", project: { id: "game3", name: "Game Three", repo: "example/missing", stream: [] } } });
     }
     if (m.type === "hello" && n === 2) {
       send({ type: "presence", at: 1800000200, seen: { alice: 1800000000, tester: 1800000200, "bad handle": 5 } });
@@ -81,7 +84,7 @@ server.on("upgrade", (req, sock) => {
       send({ type: "control", id: "c4", repo: "example/other", action: "__proto__", value: "x" });
     }
     if (m.type === "done" || m.type === "error") answered.add(m.id);
-    if (n === 1 && answered.size === 4) { log("CLOSING 1"); sock.end(frame(8, Buffer.from([0x03, 0xe8]))); }
+    if (n === 1 && answered.size === 6) { log("CLOSING 1"); sock.end(frame(8, Buffer.from([0x03, 0xe8]))); }
   };
   sock.on("data", (d) => {
     buf = Buffer.concat([buf, d]);
@@ -132,7 +135,7 @@ printf 'HUB_URL=http://127.0.0.1:%s/\nHUB_VOICE_TOKEN=s3cret-voice-token\n' "$(c
 
 # another project's checkout, recorded the way hive-join.sh does, with a fake hive-control.sh
 mkdir -p "$T/hive/example__other/tester" "$T/otherag"
-echo "$T/otherag" > "$T/hive/example__other/tester/checkout"
+mkdir -p "$T/otherag/.git"; echo "$T/otherag" > "$T/hive/example__other/tester/checkout"
 printf '#!/bin/bash\necho "$HIVE_ACCOUNT $* token=${HUB_VOICE_TOKEN:-none}" >> "%s/control.log"\necho "{\\"ticketmaker\\":\\"$2\\"}"\n' "$T/fake" > "$T/otherag/hive-control.sh"
 # the triagemaster's state record (issue #149): this account's own record is sent; one held by someone else is not
 printf '{"v":1,"repo":"example/game1","holder":"tester","tickAt":1800000000,"unassigned":[]}\n' > "$ST/tm-state.json"
@@ -191,6 +194,29 @@ check "stream trimmed to 60" "$(grep -o 'STREAM-ENTRY-[0-9]*\.' "$S" | wc -l | t
 check "oldest dropped" "$(grep -c 'STREAM-ENTRY-9\.' "$S")" 0
 check "newest kept" "$(grep -c 'STREAM-ENTRY-69\.' "$S")" 1
 check "token not in claude env" "$(cat "$T/fake/tokenenv.$N")" 0
+kind() { case $(cat "$1") in */hive-voice-*) echo scratch;; *) echo other;; esac; }
+# 6b issue #168: a project ask with a checkout here runs in it with read-only tools; the studio ask is unchanged; a missing
+# checkout falls back to the scratch dir and the old tool list; a stand-in host is told to say so
+N5=$(grep -l 'CODE QUESTION' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A5=$T/fake/args.$N5
+check "project ask cwd is the checkout" "$(cat "$T/fake/cwd.$N5")" "$(cd "$T/otherag" && pwd -P)"
+check "project ask allows Read Grep Glob" "$(grep -cx -e Read -e Grep -e Glob "$A5")" 3
+check "project ask keeps the gh reads" "$(grep -cx 'Bash(gh pr view:\*)' "$A5")" 1
+check "project ask denies edits and writes" "$(grep -A9 -x -- '--disallowedTools' "$A5" | grep -cx -e Edit -e MultiEdit -e Write -e NotebookEdit -e 'Bash(git:\*)')" 5
+check "project ask never allows Edit/Write/git" "$(sed '/--disallowedTools/,$d' "$A5" | grep -cx -e Edit -e Write -e MultiEdit -e NotebookEdit -e 'Bash(git:\*)' -e Bash)" 0
+check "project ask ignores the checkout's own settings" "$(grep -A1 -x -- '--setting-sources' "$A5" | tail -n 1)" user
+# a user-level bypassPermissions must not lift the allow list: every ask pins the permission mode (TM review of #168)
+check "project ask pins --permission-mode default" "$(grep -A1 -x -- '--permission-mode' "$A5" | tail -n 1)" default
+check "studio ask pins --permission-mode default" "$(NS=$(grep -l 'PLEASE HANG' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); grep -A1 -x -- '--permission-mode' "$T/fake/args.$NS" | tail -n 1)" default
+check "project ask prompt: cite path:line, from the code" "$(grep -c 'path:line' "$A5")" 1
+check "project ask from the TM host: no stand-in note" "$(grep -c 'not the one answering' "$A5")" 0
+check "checkout dir untouched" "$(ls -A "$T/otherag" | sort | tr '\n' ' ')" ".git hive-control.sh "
+N6=$(grep -l 'NO CHECKOUT' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A6=$T/fake/args.$N6
+check "missing checkout falls back to scratch" "$(kind "$T/fake/cwd.$N6")" scratch
+check "missing checkout: old tool list, no Read, no deny list" "$(grep -cx -e Read -e Grep -e Glob -e '--disallowedTools' "$A6")" 0
+check "missing checkout prompt says so" "$(grep -c 'checkout is not on this machine' "$A6")" 1
+check "stand-in host says so in its reply" "$(grep -c 'not the one answering' "$A6")" 1
+check "studio ask unchanged: no Read, no deny list, scratch cwd" "$(NS=$(grep -l 'PLEASE HANG' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); grep -cx -e Read -e '--disallowedTools' -e '--setting-sources' "$T/fake/args.$NS")" 0
+check "game1 ask (no checkout of example/game1 recorded) is scratch too" "$(kind "$T/fake/cwd.$N")" scratch
 # 7 the token never reaches the log; the log exists and records the role
 check "voice.log written" "$(grep -c 'role: active' "$ST/voice.log")" 1
 check "token not logged" "$(grep -c 's3cret-voice-token' "$ST/voice.log" "$T/runner.err" | awk -F: '{s+=$2} END {print s}')" 0

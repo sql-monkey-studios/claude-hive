@@ -108,6 +108,7 @@ Every account owner in the hive's roster (`accounts/<handle>.conf` in any hive r
   out. There is no AT/MT button: an account that is in works on its own, one that is out does not and gets no work.
 - The toggles are files in each machine's `$HIVE_STATE`, so the hub cannot flip them itself.
   - The **voice runner** on each machine (kept alive by `hive-supervise.sh voice`) takes allowlisted commands from the hub over its authenticated socket. It runs `hive-control.sh`, which calls the matching `hive-*.sh` script, and posts the result back.
+  - A project tab's chat question is answered on the project's triagemaster host, with that project's checkout as the working directory and read-only tools (Read, Grep, Glob), so it answers about the code and docs from the files; with no checkout it falls back to the hub state and says so (issue #168).
   - The scripts stay the single source of truth.
   - This replaced the earlier plan of signed commands over the private channel: the socket is already authenticated, so there is no second secret to share.
   - Wire details are in [voice-protocol.md](voice-protocol.md#controls-slice-4-the-hubs-buttons).
