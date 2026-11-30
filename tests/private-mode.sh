@@ -14,7 +14,7 @@ case "$1 $2" in
   "api user") echo tester;;
   "pr create") while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s' "$2" > "$GH_LOG.body"; shift; done; echo "https://github.com/acme/app/pull/7";;
   "pr checks") echo "no checks reported on the 'x' branch";;
-  "pr view") case "$*" in *state*) echo MERGED;; *mergeable*) echo MERGEABLE;; esac;;
+  "pr view") case "$*" in *state*) echo MERGED;; *headRefOid*) echo abc123;; *mergeable*) echo MERGEABLE;; esac;;
   "pr list") case "$*" in *--head*) ;; *length*) echo 0;; *) echo 7;; esac;;   # --head: no open PR for the branch yet
 esac; exit 0
 GH
