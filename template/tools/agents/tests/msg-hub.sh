@@ -54,7 +54,10 @@ for _ in $(seq 1 50); do [ -f "$S/hub-link" ] && break; sleep 0.1; done
 send() { bash "$AG/hive-msg.sh" send "$@" 2>/dev/null; }
 ntfy_n() { grep -c "^SEND " "$HIVE_TEST_LOG"; }
 hub_n() { [ -f "$T/hub.log" ] && wc -l < "$T/hub.log" | tr -d ' ' || echo 0; }
-reset() { : > "$HIVE_TEST_LOG"; rm -f "$T/hub.log" "$T/hub.ids" "$T/mode" "$T/nolink" "$S"/.msg-* "$S/msg.log"; echo 0 > "$T/legacy"; rm -rf "$BOX"; mkdir -p "$BOX"; }
+reset() { : > "$HIVE_TEST_LOG"; rm -f "$T/hub.log" "$T/hub.ids" "$T/mode" "$T/nolink" "$S"/.msg-* "$S/msg.log"; echo 0 > "$T/legacy"; rm -rf "$BOX"; mkdir -p "$BOX"
+  # a fresh link at once: after a nolink case left a stale hub-link, the fake runner may not rewrite it before the next send on a
+  # slow CI box, and the send would take the link-down path instead of the one under test (CI flake on #209/#210)
+  echo "up $(date +%s)" > "$S/hub-link"; }
 
 # 1 hub accepted, nobody on ntfy-only (legacy 0): a beacon goes hub-only, no ntfy message (the quota win)
 reset
