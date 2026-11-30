@@ -81,7 +81,7 @@ start_session() {
 usage_pid=""; usage_try=0
 refresh_usage() {
   [ -n "$usage_pid" ] && kill -0 "$usage_pid" 2>/dev/null && return 0
-  local now m; now=$(date +%s); m=$(hive_mtime "$HIVE_STATE/usage-snapshot.json" || echo 0)
+  local now m; now=$(date +%s); m=$(hive_mtime "$HIVE_ACCT_STATE/usage-snapshot.json" || echo 0)
   [ $(( now - m )) -ge $(( USAGE_REFRESH_MINUTES * 60 )) ] && [ $(( now - usage_try )) -ge 300 ] || return 0
   usage_try=$now
   ( bash "$HIVE_DIR/hive-usage.sh" >/dev/null 2>&1 || echo "$(date '+%F %T %Z') hive-usage.sh failed (see beacon.log)" ) &

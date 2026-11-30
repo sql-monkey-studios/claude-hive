@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sends this account's usage beacon, in the foreground, when it is due: a USAGE message on the private channel (hive-msg.sh),
-# the only usage beacon (nothing is posted on GitHub). Built from $HIVE_STATE/usage-snapshot.json (saved by statusline.sh or
+# the only usage beacon (nothing is posted on GitHub). Built from $HIVE_ACCT_STATE/usage-snapshot.json (saved by statusline.sh or
 # hive-usage.sh). Format: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<snapshot ISO> [claude_at=<ISO>]".
 # pace=<AHEAD|ON_PACE|BEHIND|BURN|UNKNOWN> [why=<missing|unreadable|stale-3h|stale-20m|no-data>, UNKNOWN only] [win5=<last window's final 5h %> idle=<its idle minutes with ready work>] come from hive-pace.sh (issue #274).
 # tmaker=full|suggestions|off from hive_tm_mode (the hub shows it). The old mode=AT|MT field is retired (issue #58): whether an
@@ -14,9 +14,9 @@
 # Errors go to $HIVE_STATE/beacon.log; exit 1 when a due beacon was not sent. A no-op in SINGLE_ACCOUNT (and PRIVATE) mode.
 # Run by statusline.sh, hive-usage.sh, and `windows/hive-supervise.sh beacon`, which outlives the status line: all go
 # through this gate, so they only refresh the snapshot as often as they like.
-# thr=1 thr_why=<reasons, comma-joined> when this machine is self-throttled (issue #179: $HIVE_STATE/throttled exists; thr=0 otherwise); a change
+# thr=1 thr_why=<reasons, comma-joined> when this machine is self-throttled (issue #179: $HIVE_ACCT_STATE/throttled exists; thr=0 otherwise); a change
 # makes a beacon due, and the sixth field of .usage-last-sent holds the last sent thr. Not why=, which the pace state already uses.
-# drill=fail when the last weekly recovery drill failed (issue #181: $HIVE_STATE/drill-last says result=fail); omitted otherwise. A change makes a
+# drill=fail when the last weekly recovery drill failed (issue #181: $HIVE_ACCT_STATE/drill-last says result=fail); omitted otherwise. A change makes a
 # beacon due; the last sent value is in .usage-drill-sent.
 # Fork budget (issue #338): a process spawn costs 6-20 s per call on Git Bash, so this script avoids $(...) in the gate, parses
 # the snapshot with one jq call, and gets the pace state and last window from one hive-pace.sh process; its output is unchanged.
@@ -34,18 +34,18 @@ bash "$HIVE_DIR/hive-tm-state.sh" tick >/dev/null 2>>"$HIVE_STATE/beacon.log" ||
 bash "$HIVE_DIR/hive-stalls.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 # Daily self-test (issue #134): once per ET day at 09:00+, on the triagemaster only: FIRE on any failed check, digest to hub chat.
 bash "$HIVE_DIR/hive-selftest.sh" --daily >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
-# Self-throttle sample (issue #179, zero tokens): load, heat and memory -> $HIVE_STATE/throttled (hive-throttle.sh). Before the
+# Self-throttle sample (issue #179, zero tokens): load, heat and memory -> $HIVE_ACCT_STATE/throttled (hive-throttle.sh). Before the
 # SINGLE_ACCOUNT exit (a lone machine overheats too) and before the TM tick, which obeys the file. Never stops the beacon.
 ( HIVE_THROTTLE_LIB=1; . "$HIVE_DIR/hive-throttle.sh" && cmd_tick ) >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 # Weekly recovery drill (issue #181, zero tokens): cheap gates (week, turn, quiet hours, not busy, not throttled); when due it starts the
-# drill DETACHED, so this tick never waits on it. Never stops the beacon. Result: $HIVE_STATE/drill-last (hive-drill.sh).
+# drill DETACHED, so this tick never waits on it. Never stops the beacon. Result: $HIVE_ACCT_STATE/drill-last (hive-drill.sh).
 bash "$HIVE_DIR/hive-drill.sh" tick >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 [ "$SINGLE_ACCOUNT" = 1 ] && exit 0
 # TM liveness tick (issue #185, zero tokens): every account writes tm-tick while its TM loop is healthy (the voice runner sends it to
 # the hub, free), then re-decides the triagemaster (hive-succession.sh --post). Never stops the beacon.
 bash "$HIVE_DIR/hive-tm-tick.sh" >/dev/null 2>>"$HIVE_STATE/beacon.log" || true
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$HIVE_STATE/beacon.log"; }
-snap=$HIVE_STATE/usage-snapshot.json
+snap=$HIVE_ACCT_STATE/usage-snapshot.json
 [ -s "$snap" ] || { log "no usage snapshot yet (status line not run?)"; exit 1; }
 t=${HIVE_NOW:-}; [ -n "$t" ] || t=$(date -u +%s)
 # running worker agents = live worktrees on an issue branch (hive_live_agents; the status line counts them the same way)
@@ -67,11 +67,11 @@ last=$HIVE_STATE/.usage-last-sent
 lt=0; l5=0; l7=0; lr=0; la=""; lthr=0
 [ -r "$last" ] && read -r lt l5 l7 lr la lthr < "$last"
 # throttle state (issue #179): builtins only, no process
-thr=0; thr_why=""; if [ -f "$HIVE_STATE/throttled" ]; then thr=1; read -r thr_why < "$HIVE_STATE/throttled"; thr_why=${thr_why// /,}; fi
+thr=0; thr_why=""; if [ -f "$HIVE_ACCT_STATE/throttled" ]; then thr=1; read -r thr_why < "$HIVE_ACCT_STATE/throttled"; thr_why=${thr_why// /,}; fi
 case $lthr in 1) ;; *) lthr=0;; esac
 # drill state (issue #181): drill=fail while the last weekly recovery drill failed; a change makes a beacon due (.usage-drill-sent holds the last sent)
 drill=""; ldrill=""
-if [ -r "$HIVE_STATE/drill-last" ]; then while IFS= read -r _l; do [ "$_l" = result=fail ] && drill=fail; done < "$HIVE_STATE/drill-last"; fi
+if [ -r "$HIVE_ACCT_STATE/drill-last" ]; then while IFS= read -r _l; do [ "$_l" = result=fail ] && drill=fail; done < "$HIVE_ACCT_STATE/drill-last"; fi
 [ -r "$HIVE_STATE/.usage-drill-sent" ] && read -r ldrill < "$HIVE_STATE/.usage-drill-sent"
 # num <var>: a non-number becomes 0 (no subshell)
 num() { eval "case \${$1:-} in ''|*[!0-9]*) $1=0;; esac"; }
