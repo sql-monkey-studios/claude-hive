@@ -10,7 +10,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AskContext, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
+import type { AnsweredBy, AskContext, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
 import type { ChatLog } from "./chat.js";
 import { scrub } from "./scrub.js";
 
@@ -566,6 +566,25 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.refresh();
   }
 
+  /** is this member's voice runner connected right now */
+  connected(handle: string): boolean {
+    const key = handle.toLowerCase();
+    for (const h of this.hosts) if (h.handle?.toLowerCase() === key && h.ws.readyState === WebSocket.OPEN) return true;
+    return false;
+  }
+
+  /** the answering host against the tab's triagemaster (the first of its preferred list); the studio tab has no single TM */
+  private answeredBy(host: Host, tab: string, pref: string[]): AnsweredBy {
+    const tm = tab === STUDIO_TAB ? null : (pref[0] ?? null);
+    const isTm = !!tm && host.handle!.toLowerCase() === tm;
+    let standInReason: string | null = null;
+    if (tm && !isTm) {
+      const them = [...this.hosts].find((h) => h.handle?.toLowerCase() === tm);
+      standInReason = !them ? "its runner is not connected" : this.spentNow(them) ? "it is out of usage" : them.sickUntil > this.now() ? "its last answer failed" : "another host ranked ahead of it";
+    }
+    return { handle: host.handle!, tm, isTm, standInReason };
+  }
+
   /** send each tab's oldest queued ask to that tab's speaker, if the tab has nothing in flight */
   private pump() {
     for (const next of this.opts.chat.queued()) {
@@ -585,8 +604,12 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       host.asks.set(next.id, { tab: next.tab, raw: "", sent: "" });
       this.emit("message", m);
       // a project tab's host is told whether it is the project's triagemaster; a stand-in says so in its reply (issue #168)
-      const tm = next.tab === STUDIO_TAB ? undefined : this.prefOf(host, this.opts.preferred?.(next.tab) ?? []) === 0;
-      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context, ...(tm === undefined ? {} : { tm }) });
+      const pref = this.opts.preferred?.(next.tab) ?? [];
+      const tm = next.tab === STUDIO_TAB ? undefined : this.prefOf(host, pref) === 0;
+      // (issue #250) who answers and why: the TM whenever it is live and has usage; else a stand-in that must say so
+      const answeredBy = this.answeredBy(host, next.tab, pref);
+      this.opts.log?.(`voice: ask ${next.id} on ${next.tab} answered by ${host.handle}: ${answeredBy.isTm ? "host == TM" : answeredBy.tm ? `stand-in for TM ${answeredBy.tm} (${answeredBy.standInReason})` : "no single TM for this tab"}`);
+      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context: { ...context, answeredBy }, ...(tm === undefined ? {} : { tm }) });
     }
   }
 

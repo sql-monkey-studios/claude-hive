@@ -36,10 +36,18 @@ const voice: VoiceHub = new VoiceHub({
     for (const [repo, topic] of Object.entries(topics))
       if (store.offerTopic(repo, topic, handle)) console.log(`hub: ${repo} channel connected (topic from ${handle}'s machine)`);
   },
-  // the triagemaster's state record (issue #149): kept only from the account that holds the role for that game
+  // the triagemaster's state record (issues #149, #250): kept from any studio member that reports as itself, per game and
+  // account. It used to be dropped, silently, unless the hub's own reading of the role named the reporter at that instant
+  // (a reading that can differ from the machine's, or be unset after a restart), which left context.tm null for good.
+  // context.tm serves the report of whoever the hub calls the TM; a mismatch is logged, never silent.
   onTmState: (handle, msg) => {
     const p = config.projects.find((x) => x.repo.toLowerCase() === msg.repo.toLowerCase());
-    if (!p || store.triagemaster(p.id)?.toLowerCase() !== handle.toLowerCase()) return;
+    if (!p) return console.log(`hub: tm-state from ${handle} for ${msg.repo}: no such project, dropped`);
+    if (!store.allowedHandles().has(handle.toLowerCase())) return console.log(`hub: tm-state from ${handle} for ${p.id}: not a member, dropped`);
+    const holder = (msg.state as { holder?: unknown } | null)?.holder;
+    if (typeof holder !== "string" || holder.toLowerCase() !== handle.toLowerCase()) return console.log(`hub: tm-state from ${handle} for ${p.id}: holder ${String(holder)} is not the sender, dropped`);
+    const tm = store.triagemaster(p.id);
+    if (tm?.toLowerCase() !== handle.toLowerCase()) console.log(`hub: tm-state from ${handle} for ${p.id} kept, but the hub's triagemaster is ${tm ?? "nobody"}`);
     if (tmStore.put(p.id, msg.state)) store.touch(p.id);
   },
   // the TM liveness tick (issue #185): stored with the hub's clock; the presence frame relays all of them and the verdicts
@@ -82,6 +90,7 @@ const voice: VoiceHub = new VoiceHub({
         studioState: () => store.studioState(),
         projectIds: () => config.projects.map((p) => p.id),
         tm: (id) => tmStore.context(id, store.state(id)?.accounts ?? [], store.triagemaster(id)),
+        runnerConnected: (handle) => voice.connected(handle),
       },
       db.chat,
       tab,
@@ -174,7 +183,7 @@ const whatsnew = new WhatsNew({
   voice: voiceSummarizer(voice),
   summarize: process.env.ANTHROPIC_API_KEY ? anthropicSummarizer(process.env.ANTHROPIC_API_KEY, process.env.WHATSNEW_MODEL || undefined) : null,
 });
-store.stallsFor = (id) => tmStore.stalls(id);
+store.stallsFor = (id) => tmStore.stalls(id, store.triagemaster(id));
 store.onHealthRed((h, since) => {
   const mins = Math.floor((Date.now() / 1000 - since) / 60);
   const who = store.healthMembers().map((m) => `@${m}`).join(" ");

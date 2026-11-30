@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { askContext, ChatLog, STUDIO_STREAM } from "../src/server/chat.js";
+import { TmStore } from "../src/server/tmstate.js";
 import type { ChatMessage, ProjectState, StudioState, TmContext } from "../src/shared/types.js";
 
 let dir: string | null = null;
@@ -91,5 +92,51 @@ describe("chat: tabs", () => {
     const studio = askContext(names, store, chat, "studio", "x");
     expect(Object.keys(studio.tms!)).toEqual(["derelict"]);
     expect(studio.tm).toBeUndefined();
+  });
+
+  it("puts every project's live session state in the context: running sessions, work, last action, role (issue #250)", () => {
+    const chat = new ChatLog(new Database(":memory:"));
+    const NOW = 1_800_000_000;
+    const usage = (agents: number) => ({ fiveHour: 10, fiveHourReset: null, weekly: 40, weeklyReset: null, agents, at: NOW - 60 });
+    const proj = {
+      id: "derelict", name: "Derelict", repo: "o/derelict", now: NOW, triagemaster: "tom",
+      accounts: [
+        { handle: "tom", displayName: "tom", role: "triagemaster", lastSeen: NOW - 30, online: true, active: true, usage: usage(2) },
+        { handle: "bob", displayName: "bob", role: "dev", lastSeen: NOW - 7200, online: false, active: true, usage: null },
+      ],
+      tickets: [
+        { number: 12, title: "Fix  the spawn", url: "", priority: null, assignee: "bob", claimedBy: "bob", state: "working", pr: null, conflictRisk: false },
+        { number: 13, title: "Other", url: "", priority: null, assignee: "tom", claimedBy: null, state: "in review", pr: { number: 40, url: "" }, conflictRisk: false },
+      ],
+      stream: [
+        { id: "1", time: NOW - 900, from: "bob", type: "CLAIM", text: "#12 starting" },
+        { id: "2", time: NOW - 100, from: "bob", type: "USAGE", text: "5h=1" },
+      ],
+    } as unknown as ProjectState;
+    const store = { state: () => proj, studioState: () => ({}) as StudioState, projectIds: () => ["derelict"], runnerConnected: (h: string) => h === "tom" };
+    const names = { hiveName: "the hive", studioName: "S" };
+    for (const tab of ["derelict", "studio"]) {
+      const rows = askContext(names, store, chat, tab, "x").sessions!.derelict;
+      expect(rows.map((r) => r.handle)).toEqual(["tom", "bob"]);
+      expect(rows[0]).toMatchObject({ role: "triagemaster", running: 2, runnerConnected: true, lastSeenAgeSec: 30, working: [{ number: 13, state: "in review", pr: 40 }] });
+      expect(rows[1]).toMatchObject({ role: "dev", online: false, running: null, runnerConnected: false, working: [{ number: 12, title: "Fix the spawn", state: "working" }] });
+      expect(rows[1].lastAction).toEqual({ type: "CLAIM", text: "#12 starting", ageSec: 900 }); // the USAGE heartbeat is not an action
+    }
+  });
+
+  it("the context's tm is non-null while a TM exists, from a real TmStore with and without a report (issue #250)", () => {
+    const db = new Database(":memory:");
+    const tms = new TmStore(db, () => 1_800_000_000);
+    const chat = new ChatLog(db);
+    const proj = (id: string) => ({ id, name: id, stream: [], accounts: [{ handle: "tom", role: "triagemaster", usage: null, lastSeen: null, online: false, active: true, displayName: "tom" }] }) as unknown as ProjectState;
+    const store = {
+      state: proj, studioState: () => ({}) as StudioState, projectIds: () => ["derelict", "match3"],
+      tm: (id: string) => tms.context(id, proj(id).accounts, id === "nogame" ? null : "tom"),
+    };
+    const names = { hiveName: "the hive", studioName: "S" };
+    expect(askContext(names, store, chat, "derelict", "x").tm).toMatchObject({ holder: "tom", reported: false }); // never reported, still not null
+    tms.put("derelict", { holder: "tom", tickAt: 1_800_000_000 - 60, repo: "o/derelict" });
+    expect(askContext(names, store, chat, "derelict", "x").tm).toMatchObject({ holder: "tom", reported: true, tickAgeSec: 60 });
+    expect(Object.keys(askContext(names, store, chat, "studio", "x").tms!)).toEqual(["derelict", "match3"]);
   });
 });
