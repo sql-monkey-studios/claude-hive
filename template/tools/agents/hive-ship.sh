@@ -59,7 +59,7 @@ if [ "$PRIVATE" = 1 ]; then
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 else
-  S=$HIVE_STATE/usage-snapshot.json
+  S=$HIVE_ACCT_STATE/usage-snapshot.json
   p5=$(jq -r '.rate_limits.five_hour.used_percentage // "?"' "$S" 2>/dev/null); p7=$(jq -r '.rate_limits.seven_day.used_percentage // "?"' "$S" 2>/dev/null)
   r5=$(hive_fmt "$(jq -r '.rate_limits.five_hour.resets_at // 0' "$S" 2>/dev/null)" "+%a %b %-d, %-I:%M %p $TZ_LABEL")
   r7=$(hive_fmt "$(jq -r '.rate_limits.seven_day.resets_at // 0' "$S" 2>/dev/null)" "+%a %b %-d, %-I:%M %p $TZ_LABEL")
