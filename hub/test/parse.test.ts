@@ -25,7 +25,7 @@ describe("parseUsage", () => {
   it("reads hive-beacon.sh's fields", () => {
     expect(parseUsage(`${base} claude_at=2026-11-20T11:59:00Z pace=AHEAD win5=97 idle=12 mode=MT tmaker=off`)).toEqual({
       fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
-      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null, tmCrash: null, backoff: [],
+      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null, tmCrash: null, repoAccess: null, backoff: [],
     });
   });
   it("reads bo=<kind>@<since> (issue #219) and drops malformed entries", () => {
