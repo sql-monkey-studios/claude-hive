@@ -197,14 +197,25 @@ EOT
 fi
 
 # 8. Main green (rule 9: main red 30 min+ is a fire): the latest finished run of each workflow on MAIN_BRANCH.
-red=$(gh run list --repo "$REPO" --branch "$MAIN_BRANCH" -L 30 --json conclusion,status,createdAt,workflowName 2>/dev/null |
+red=$(gh run list --repo "$REPO" --branch "$MAIN_BRANCH" -L 30 --json conclusion,status,createdAt,workflowName,databaseId 2>/dev/null |
   jq -r '[.[] | select(.status == "completed")] | group_by(.workflowName) | map(max_by(.createdAt)) |
-    .[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.createdAt)|\(.workflowName)"' 2>/dev/null)
+    .[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.createdAt)|\(.workflowName)|\(.databaseId)"' 2>/dev/null)
+# A run that failed only because GitHub refused to start the job (billing / spending limit, #244): the job has no steps and
+# its annotation names the payment problem. Agents cannot fix or revert that: an owner action, never a "fire".
+run_billing_blocked() {
+  local jobs j
+  jobs=$(gh run view "$1" --repo "$REPO" --json jobs 2>/dev/null | jq -r '.jobs[]? | select((.steps | length) == 0) | .databaseId' 2>/dev/null)
+  for j in $jobs; do
+    gh api "repos/$REPO/check-runs/$j/annotations" 2>/dev/null | grep -qi 'payments have failed\|spending limit' && return 0
+  done
+  return 1
+}
 if [ -z "$red" ]; then say PASS "$MAIN_BRANCH green (latest run of every workflow)"
 else
-  while IFS='|' read -r rt rw; do
+  while IFS='|' read -r rt rw rid; do
     t=$(hive_iso_to_epoch "$rt")
-    if [ -n "$t" ] && [ $(( $(date +%s) - t )) -ge 1800 ]; then say FAIL "$MAIN_BRANCH is red for 30 min+ ($rw): fire (rule 9), fix or revert"
+    if [ -n "$rid" ] && run_billing_blocked "$rid"; then say WARN "BILLING $MAIN_BRANCH CI blocked by GitHub billing ($rw): owner must fix Billing & plans (not a code fire, nothing to roll back)"
+    elif [ -n "$t" ] && [ $(( $(date +%s) - t )) -ge 1800 ]; then say FAIL "$MAIN_BRANCH is red for 30 min+ ($rw): fire (rule 9), fix or revert"
     else say WARN "$MAIN_BRANCH just went red ($rw): watch it"; fi
   done <<EOT
 $red
