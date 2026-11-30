@@ -200,6 +200,9 @@ if [ -z "${HIVE_STATE_DIR:-}" ] && [ ! -e "$HIVE_STATE" ] && [ -n "${LEGACY_STAT
 # (builtins only on the hot path, no mv -n, no cp -n).
 HIVE_STATE_ROOT=${HIVE_STATE_ROOT:-$HOME/.claude/hive}
 HIVE_ACCT_STATE=${HIVE_ACCT_STATE_DIR:-${HIVE_STATE_DIR:-$HIVE_STATE_ROOT/_account/$HIVE_ACCOUNT}}
+# The ntfy send counter is one per machine (issue #230; ntfy's free quota is per IP, not per repo or account): HIVE_MSG_COUNT_DIR, by
+# default the state root (HIVE_STATE_DIR when a test sets one, so tests never touch the real root). hive-msg.sh appends to .msg-count-<UTC day>.
+HIVE_MSG_COUNT_DIR=${HIVE_MSG_COUNT_DIR:-${HIVE_STATE_DIR:-$HIVE_STATE_ROOT}}
 HIVE_ACCT_FILES="usage-snapshot.json pace-tuning.conf pace-windows.csv pace-log.csv .pace-window at-mode drill-last drill.log .drill-week"
 HIVE_ACCT_FLAGS="throttled .throttle-since .throttle-pinged .throttle-healthy throttle.log"
 hive_acct_copy() { local t=$2.tmp.$$; cp -p "$1" "$t" 2>/dev/null && chmod 600 "$t" 2>/dev/null; mv -f "$t" "$2" 2>/dev/null || { rm -f "$t"; return 1; }; }
@@ -893,6 +896,24 @@ HIVE_INBOX=$HIVE_STATE/msg-inbox.log
 : "${HIVE_PEER_LIVE_SECS:=5400}"
 # hive_peer_heard <handle>: epoch of the newest inbox line of any type from <handle>; 0 when none.
 hive_peer_heard() { awk -F'|' -v p="$1" '$2 == p && $1 + 0 > m { m = $1 + 0 } END { print int(m) }' "$HIVE_INBOX" 2>/dev/null || echo 0; }
+# hive_timeout <secs> <cmd...>: runs a command (an executable path or name, not a shell function) with a time limit; exit 124 when it
+# was killed. timeout, then gtimeout, else a bash fallback (macOS ships neither): the command runs in the background, a watcher kills
+# it and its children after <secs>. The watcher's output goes to /dev/null so a $(...) around the call never waits on it. Daemon-path
+# gh calls use it (issue #230): a half-open connection after sleep otherwise hangs the beacon tick forever.
+# HIVE_TIMEOUT_FALLBACK=1 forces the bash path (tests).
+hive_timeout() {
+  local s=$1 t p w rc k; shift
+  if [ "${HIVE_TIMEOUT_FALLBACK:-0}" != 1 ]; then
+    t=$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null)
+    if [ -n "$t" ]; then "$t" "$s" "$@"; return $?; fi
+  fi
+  "$@" & p=$!
+  ( sleep "$s"; command -v pkill >/dev/null 2>&1 && pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; : > "${TMPDIR:-/tmp}/.hive-timeout.$p" ) >/dev/null 2>&1 </dev/null & w=$!
+  wait "$p" 2>/dev/null; rc=$?
+  command -v pkill >/dev/null 2>&1 && pkill -P "$w" 2>/dev/null; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  k="${TMPDIR:-/tmp}/.hive-timeout.$p"; if [ -e "$k" ]; then rm -f "$k"; return 124; fi
+  return $rc
+}
 # hive_msg_quota_until: prints the epoch an ntfy 429 backoff ends ($HIVE_STATE/.msg-backoff-until, written by hive-msg.sh
 # send) while it is still ahead of now (HIVE_NOW overrides now); else exit 1.
 hive_msg_quota_until() {
@@ -1002,14 +1023,15 @@ EOT
   case $r7 in 1970-01-01*|'') p7=""; r7="";; esac
   b_used=$p7; b_reset=$r7
 }
-# hive_send_count <handle>: "<n> <max>", the newest daily send count of the account (issue #34). This account: .msg-count (UTC
-# day) and HIVE_MSG_DAILY_MAX; a peer: the suffix its last message carried (hive-msg.sh strip_sends, .msg-sends-<handle>).
+# hive_send_count <handle>: "<n> <max>", the newest daily send count of the account (issue #34). This account: the machine's .msg-count-<UTC
+# day> and HIVE_MSG_DAILY_MAX; a peer: the suffix its last message carried (hive-msg.sh strip_sends, .msg-sends-<handle>).
 # Empty when unknown or recorded on an earlier UTC day (the count restarts every day).
 hive_send_count() {
   local t n mx day today; today=$(TZ=UTC hive_fmt "$(date -u +%s)" +%Y-%m-%d)
   if [ "$1" = "$HIVE_ACCOUNT" ]; then
-    { read -r day n; } 2>/dev/null < "$HIVE_STATE/.msg-count"; mx=${HIVE_MSG_DAILY_MAX:-100}
-    [ "${day//$'\r'/}" = "$today" ] || return 0
+    n=0; mx=${HIVE_MSG_DAILY_MAX:-100}
+    while read -r day; do n=$((n + 1)); done 2>/dev/null < "$HIVE_MSG_COUNT_DIR/.msg-count-$today"
+    [ "$n" -gt 0 ] || return 0   # the machine-wide count (issue #230), every account and repo
   else
     { read -r t n mx; } 2>/dev/null < "$HIVE_STATE/.msg-sends-$1"; t=${t//$'\r'/}
     case $t in ''|*[!0-9]*) return 0;; esac
