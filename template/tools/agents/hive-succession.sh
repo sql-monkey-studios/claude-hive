@@ -3,9 +3,9 @@
 # ONE rule decides it everywhere (issue #185, hive.md "TM liveness"): hive-tm-liveness.sh here, hub/src/shared/tmliveness.ts
 # on the hub, both bound by tests/tm-liveness-vectors.json. In order:
 #  1 the hub's verdict (hub-tm.txt, relayed by hive-voice.mjs) while it is fresh: the hub and the machines cannot disagree;
-#  1b the hub is the one source of truth (owner 2026-12-01): once this install has had a hub verdict (hub-tm.txt exists), a stale one
-#    never leads to a local election; the last holder stays and this account steps down if it was the holder. Steps 2 and 3 below
-#    remain only for an install with no hub (private mode, no HUB_URL) or HIVE_TM_LOCAL_RULE=1;
+#  1b the hub is the one source of truth (owner 2026-12-01): on a hub-connected install a stale verdict never leads to a local
+#    election; the last holder stays and this account steps down (to an eligible successor) if it was the holder (hub_authority).
+#    Steps 2 and 3 run only with no hub, when the hub itself has been unreachable 30 min, or with HIVE_TM_LOCAL_RULE=1;
 #  2 else the same rule run here on the same facts (hive_tm_facts: channel messages, hub-relayed and channel ticks, the studio
 #    queue, usage stops). The holder is the first account in the queue that is eligible and holds a lease (ticked in 30 min);
 #    #214: with a stale relay (peer-ticks.txt exists, over TM_RELAY_FRESH_SECS old) the previous holder stays while eligible
@@ -36,20 +36,37 @@ queue=$(hive_queue)
 inq() { case " $(echo $queue) " in *" $1 "*) return 0;; esac; return 1; }
 prev=$(cat "$HIVE_STATE/triagemaster" 2>/dev/null)
 holder=""; src=""; tm_reason=""
+# hub_authority: the hub decides (hive.md "TM liveness", owner 2026-12-01) when this install is hub-connected (HUB_URL in hive.conf or
+# hub.conf, and its runner has relayed a verdict: hub-tm.txt) and the verdict is stale, unless the hub itself has been unreachable for
+# HUB_DOWN_FALLBACK_SECS (30 min): then every machine falls back to the local rule below until it is back, so a hub outage never leaves
+# the hive without a triagemaster. HIVE_TM_LOCAL_RULE=1 forces the local rule (an emergency switch).
+hub_authority() {
+  local url age
+  [ "${HIVE_TM_LOCAL_RULE:-0}" != 1 ] && [ -f "$HIVE_STATE/hub-tm.txt" ] || return 1
+  hive_tm_hub_verdict >/dev/null && return 1   # fresh, but naming nobody in this queue: the local rule, as before
+  url=${HUB_URL:-$(sed -n 's/^HUB_URL=//p' "$HIVE_STATE/hub.conf" 2>/dev/null | head -n 1 | tr -d '"\r')}
+  [ -n "$url" ] || return 1
+  age=$(hive_file_age "$HIVE_STATE/hub-tm.txt")
+  [ "$age" -lt "${HUB_DOWN_FALLBACK_SECS:-1800}" ] && return 0
+  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "${url%/}/healthz" 2>/dev/null)" = 200 ]   # up: this runner is the problem
+}
 if hv=$(hive_tm_hub_verdict) && inq "$hv"; then
   holder=$hv; src=hub
   hive_tm_eval; [ "$tm_holder" = "$holder" ] || tm_reason=""   # the local reason, only for the notices below
-elif [ -f "$HIVE_STATE/hub-tm.txt" ] && [ "${HIVE_TM_LOCAL_RULE:-0}" != 1 ]; then
-  # The hub is the one source of truth (owner 2026-12-01): an install whose runner has ever relayed a hub verdict never elects a
-  # triagemaster itself. The verdict is stale (this machine's runner or the hub is down), so the last holder stays, and if that is
-  # this account it steps down: the hub only counts ticks that reach it over a runner, so it cannot see this one and has moved the
-  # role (or will). Nothing here can make two triagemasters. HIVE_TM_LOCAL_RULE=1 brings back the old local rule (an emergency).
+elif hub_authority; then
+  # The hub is the one source of truth (owner 2026-12-01): a hub-connected install never elects a triagemaster itself. The verdict is
+  # stale while the hub is up, so this machine's own runner is the problem: the last holder stays, and if that is this account it
+  # steps down to the successor the rule names without it (the hub cannot see this account's ticks and moves the role). Nothing here
+  # can make two triagemasters.
   src=hub-stale
   holder=$prev
   if [ -z "$holder" ] || [ "$holder" = "$HIVE_ACCOUNT" ] || ! inq "$holder"; then
-    holder=""; for h in $queue; do [ "$h" = "$HIVE_ACCOUNT" ] || { holder=$h; break; }; done
+    hive_tm_eval "$HIVE_ACCOUNT"
+    case $tm_reason in takeover|leased|eligible) holder=$tm_holder;; *) holder="";; esac
+    if [ -z "$holder" ]; then for h in $queue; do [ "$h" = "$HIVE_ACCOUNT" ] || { holder=$h; break; }; done; fi
     holder=${holder:-$HIVE_ACCOUNT}   # a queue of one: nobody else can hold it
   fi
+  tm_reason=""
 elif ! hive_tm_relay_fresh && ! hive_channel_fresh; then
   src=partition
   holder=${prev:-$(hive_queue_top)}

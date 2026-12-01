@@ -11,11 +11,11 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/hive-splitbrain-test.XXXXXX") || exit 1
 hive_test_guard
 hive_fixture "$T" "STUDIO_REPO=example/studio" || exit 1
 mkdir -p "$T/bin" "$T/state" "$T/studio"
-printf '#!/bin/bash\ncase " $* " in *" -K "*) cat >/dev/null;; esac; echo "curl $*" >> "$HIVE_TEST_LOG"; for a in "$@"; do [ "$a" = -w ] && printf 200; done; exit 0\n' > "$T/bin/curl"
+printf '#!/bin/bash\ncase " $* " in *" -K "*) cat >/dev/null;; esac; echo "curl $*" >> "$HIVE_TEST_LOG"; case " $* " in *healthz*) printf "%%s" "${HUB_HEALTH:-200}"; exit 0;; esac; for a in "$@"; do [ "$a" = -w ] && printf 200; done; exit 0\n' > "$T/bin/curl"
 printf '#!/bin/bash\ncase "$*" in "pr list"*) echo "[]";; *) exit 1;; esac\n' > "$T/bin/gh"
 chmod +x "$T/bin/gh" "$T/bin/curl"; hive_stub_jq "$T/bin"
 git init -q "$T/root"; git -C "$T/root" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
-export PATH="$T/bin:$PATH" HIVE_STATE_DIR=$T/state HIVE_STUDIO_CACHE=$T/studio REPO_PATH=$T/root HIVE_TEST_LOG=$T/calls.log HIVE_PAUSE_FILE=$T/no-pause
+export HUB_URL=http://hub.test PATH="$T/bin:$PATH" HIVE_STATE_DIR=$T/state HIVE_STUDIO_CACHE=$T/studio REPO_PATH=$T/root HIVE_TEST_LOG=$T/calls.log HIVE_PAUSE_FILE=$T/no-pause
 hive_require_stub "$T/bin" gh curl
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
@@ -50,6 +50,15 @@ check "bob unheard 83 min, stale hub verdict: alice still does not take the role
 # the holder whose own relay went stale steps down (the hub cannot see its ticks and moves the role)
 setup; echo alice > "$S/triagemaster"
 check "alice held the role and its relay is stale: it steps down" "$(succ alice)" bob
+# stepping down picks an eligible successor: bob at its weekly stop is skipped for carol
+setup; echo alice > "$S/triagemaster"; { echo "$((now - 60))|bob|USAGE|10% 100% $far r5=$r5 agents=1"; usage $((now - 60)) carol; } > "$INBOX"
+check "the holder steps down past an account at its stop" "$(succ alice)" carol
+# the hub itself unreachable 30+ min (setup ages the verdict 40 min): every machine falls back to the local rule
+setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
+check "hub down 40 min: the local rule (alice takes it)" "$(HUB_HEALTH=000 succ alice)" alice
+# no HUB_URL (not hub-connected, e.g. private mode) with a leftover hub-tm.txt: the local rule
+setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
+check "leftover hub-tm.txt without HUB_URL: the local rule" "$(HUB_URL= succ alice)" alice
 # the emergency switch brings back the local rule
 setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
 check "HIVE_TM_LOCAL_RULE=1: the old local rule (alice takes it)" "$(HIVE_TM_LOCAL_RULE=1 succ alice)" alice
