@@ -397,6 +397,11 @@ export interface AskContext {
   sessions?: Record<string, SessionRow[]>;
   /** the host answering this ask and whether it is the triagemaster (set by the voice hub as it sends the ask) */
   answeredBy?: AnsweredBy;
+  /** the hive's health light, studio-wide (all tabs): every red and amber reason, e.g. a machine down or on old hive code, no live
+   *  triagemaster, a FIRE, a hive fix that failed */
+  health?: { level: "green" | "amber" | "red"; reasons: { level: "amber" | "red"; key: string; text: string; scope?: string }[] };
+  /** hive fixes from the last week (verify.ts): merged, then deploying to every machine, watching their live check, verified or failed */
+  fixes?: { issue: number; pr: number; title: string; status: "deploying" | "watching" | "verified" | "failed"; liveKey: string | null; mergedAt: number; deployedAt: number | null; doneAt: number | null }[];
   /** the open tab's conversation, oldest first */
   history: ChatMessage[];
 }

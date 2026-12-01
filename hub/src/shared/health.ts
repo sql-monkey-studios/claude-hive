@@ -53,6 +53,8 @@ export interface HealthFacts {
   backoff?: { handle: string; daemon: string; since?: number }[];
   /** failed weekly recovery drills (red): one per machine whose beacon carries drill=fail (issue #181), filled by the store */
   drills?: { key: string; text: string }[];
+  /** reasons computed elsewhere (fix verification: verify.ts), added as they are */
+  extra?: HealthReason[];
   /** machines not running the hive code on their game's main (filled by the store from the beacon's hive= and each game's MANIFEST):
    *  modified = hand-edited hive files (red at once: such a checkout cannot fast-forward); old = another version; unreported = a beacon
    *  with no version (code older than version reporting). old and unreported are amber for CODE_RED_SEC from `since`, then red. */
@@ -143,6 +145,7 @@ export function rollup(f: HealthFacts): Health {
     for (const s of p.stalls) add("amber", `stall:${p.id}:${s.handle}`, `${s.handle} is idle with ready work${s.reason ? ` (${short(s.reason, 80)})` : ""}; the TM is on it`, p.name);
   }
   for (const d of f.drills ?? []) add("red", `drill:${d.key}`, `recovery drill failed: ${d.text}`);
+  for (const x of f.extra ?? []) add(x.level, x.key, x.text, x.scope);
 
   const reasons = [...out.filter((r) => r.level === "red"), ...out.filter((r) => r.level === "amber")];
   if (!reasons.length) return { level: "green", line: null, reasons };

@@ -179,6 +179,10 @@ export function askContext(
     tm?(id: string): TmContext | null;
     /** is this account's voice runner connected right now; null when not known */
     runnerConnected?(handle: string): boolean | null;
+    /** the studio-wide health light */
+    health?(): AskContext["health"] | null;
+    /** hive fixes from the last week and how their verification stands */
+    fixes?(): NonNullable<AskContext["fixes"]>;
   },
   chat: ChatLog,
   tab: string,
@@ -203,6 +207,7 @@ export function askContext(
     const s = store.state(id);
     if (s) sessions[id] = sessionRows(s, store.runnerConnected);
   }
+  const health = store.health?.() ?? null;
   return {
     hiveName: names.hiveName,
     studioName: names.studioName,
@@ -212,6 +217,8 @@ export function askContext(
     studio: store.studioState(),
     ...(studio ? { tms } : { tm }),
     sessions,
+    ...(health ? { health } : {}),
+    ...(store.fixes ? { fixes: store.fixes() } : {}),
     history: chat
       .recentIn(tab, HISTORY + 1)
       .filter((m) => m.id !== replyId)

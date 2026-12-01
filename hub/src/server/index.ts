@@ -9,7 +9,7 @@ import { loadConfig, loadEnv } from "./config.js";
 import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
-import { HubStore } from "./store.js";
+import { HubStore, isHiveRepo } from "./store.js";
 import { answerAsk, decisionNote, Relay } from "./relay.js";
 import { VoiceHub } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
@@ -18,6 +18,7 @@ import { Followups } from "./followups.js";
 import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
 import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
+import { FixVerifier } from "./verify.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -94,6 +95,11 @@ const voice: VoiceHub = new VoiceHub({
         projectIds: () => config.projects.map((p) => p.id),
         tm: (id) => tmStore.context(id, store.state(id)?.accounts ?? [], store.triagemaster(id)),
         runnerConnected: (handle) => voice.connected(handle),
+        health: () => {
+          const h = store.healthFor("studio");
+          return h ? { level: h.level, reasons: h.reasons } : null;
+        },
+        fixes: () => verifier.recent().map(({ issue, pr, title, status, liveKey, mergedAt, deployedAt, doneAt }) => ({ issue, pr, title, status, liveKey, mergedAt, deployedAt, doneAt })),
       },
       db.chat,
       tab,
@@ -182,6 +188,24 @@ store.onRefresh(() => {
   if (Date.now() - followedAt < 20_000) return;
   followedAt = Date.now();
   void followups.check();
+});
+// fix verification (verify.ts): a merged hive fix is tracked until it runs on every machine and its live check stays quiet
+const hiveProject = config.projects.find((p) => isHiveRepo(p.repo)) ?? null;
+const verifier = new FixVerifier({
+  db: db.raw,
+  hiveRepo: () => hiveProject?.repo ?? null,
+  github,
+  checkouts: () => store.liveCheckouts(),
+  reasons: () => (store.healthFor("studio")?.reasons ?? []).filter((r) => !r.key.startsWith("fix-")),
+  post: (m) => void voice.post(m),
+  tab: hiveProject?.id ?? "studio",
+});
+store.extraReasons = () => verifier.reasons();
+let verifiedAt = 0;
+store.onRefresh(() => {
+  if (Date.now() - verifiedAt < 60_000) return;
+  verifiedAt = Date.now();
+  void verifier.check();
 });
 const whatsnew = new WhatsNew({
   github,
