@@ -763,8 +763,14 @@ hive_screen_stop() {
     sleep 0.25; i=$((i + 1))
   done
   if [ -n "$alive" ]; then for p in $alive; do kill -KILL -- "$p" 2>/dev/null; done; fi
-  # still listed (a screen that would not quit): not stopped
-  ! screen -ls 2>/dev/null | grep -Eq "^[[:space:]]*[0-9]+\.$1[[:space:]]"
+  # still listed (a screen that would not quit): not stopped. Linux screen takes a moment after `quit` to drop the session from
+  # the listing (the CI runner read it back still listed), so poll briefly before calling it stuck.
+  i=0
+  while screen -ls 2>/dev/null | grep -Eq "^[[:space:]]*[0-9]+\.$1[[:space:]]"; do
+    [ "$i" -lt 20 ] || return 1
+    sleep 0.25; i=$((i + 1))
+  done
+  return 0
 }
 hive_kill_tree() { hive_tree_pids "${1:-}"; [ -n "$_kt_list" ] && kill -"${2:-TERM}" $_kt_list 2>/dev/null; return 0; }
 # _kt_collect is depth-capped (#176): bash 3.2 has no FUNCNEST, and a process chain 100+ deep overflowed the 8 MB stack. _kt_n
