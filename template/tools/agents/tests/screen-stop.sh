@@ -27,11 +27,18 @@ check "the screen is gone" "$(up ${tag}a)" down
 check "the command in it is gone too" "$(alive hss-marker-$$-a)" gone
 
 # a command that ignores TERM is killed after the wait
-screen -dmS ${tag}b bash -c "trap '' TERM; exec -a hss-marker-$$-b bash -c 'trap \"\" TERM; while :; do sleep 1; done'"
+screen -dmS ${tag}b bash -c "trap '' TERM HUP; exec -a hss-marker-$$-b bash -c 'trap \"\" TERM HUP; while :; do sleep 1; done'"
 for i in $(seq 1 20); do [ "$(alive hss-marker-$$-b)" = alive ] && break; sleep 0.1; done
 HIVE_SCREEN_STOP_SECS=1 hive_screen_stop ${tag}b
 sleep 0.5
 check "a command ignoring TERM is killed" "$(alive hss-marker-$$-b)" gone
 
+# two screens with one name (an orphaned duplicate): both go
+screen -dmS ${tag}a bash -c "exec -a hss-marker-$$-c sleep 300"; screen -dmS ${tag}a bash -c "exec -a hss-marker-$$-d sleep 300"
+for i in $(seq 1 20); do [ "$(pgrep -f hss-marker-$$-[cd] | wc -l | tr -d ' ')" = 2 ] && break; sleep 0.1; done
+hive_screen_stop ${tag}a; check "returns 0 when every duplicate stopped" "$?" 0
+sleep 0.5
+check "both duplicate screens are gone" "$(up ${tag}a)" down
+check "both duplicates' commands are gone" "$(alive "hss-marker-$$-[cd]")" gone
 hive_screen_stop ${tag}none; check "returns 1 when no such screen runs" "$?" 1
 echo "screen-stop: $pass passed, $fail failed"; [ "$fail" = 0 ]

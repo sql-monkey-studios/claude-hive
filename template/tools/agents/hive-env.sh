@@ -736,20 +736,35 @@ hive_tree_pids() {   # sets _kt_list to the pid and all its descendants; fork-fr
 # window's process tree is collected, TERMed first (their traps release locks), the screen is quit, and whatever is still alive after
 # HIVE_SCREEN_STOP_SECS (5) is KILLed. Returns 1 when no such screen runs.
 hive_screen_stop() {
-  local sp kl p i alive
-  sp=$(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$1[[:space:]].*/\1/p" | head -n 1)
-  [ -n "$sp" ] || return 1
-  hive_tree_pids "$sp"; kl=""
-  for p in $_kt_list; do [ "$p" = "$sp" ] || kl="$kl $p"; done
-  [ -n "$kl" ] && kill -TERM $kl 2>/dev/null
-  screen -S "$1" -X quit >/dev/null 2>&1
-  for i in $(seq 1 $(( ${HIVE_SCREEN_STOP_SECS:-5} * 4 ))); do
-    alive=""; for p in $kl; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
-    [ -n "$alive" ] || return 0
-    sleep 0.25
+  local sps sp pg pgs="" kl="" p i n alive mine
+  sps=$(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$1[[:space:]].*/\1/p")
+  [ -n "$sps" ] || return 1
+  n=${HIVE_SCREEN_STOP_SECS:-5}; case $n in ''|*[!0-9]*) n=5;; esac
+  mine=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+  # every screen of that name (an orphaned duplicate too): its window's whole tree, and the process groups in it (a supervisor that
+  # respawns its child while it handles TERM puts the new child in the same group, which the group signal still reaches)
+  for sp in $sps; do
+    hive_tree_pids "$sp"
+    for p in $_kt_list; do
+      [ "$p" = "$sp" ] && continue
+      kl="$kl $p"
+      pg=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+      case " $pgs " in *" $pg "*) ;; *) [ -n "$pg" ] && [ "$pg" != "$mine" ] && [ "$pg" != "$sp" ] && pgs="$pgs $pg";; esac
+    done
   done
-  kill -KILL $alive 2>/dev/null
-  return 0
+  [ -n "$kl" ] && kill -TERM $kl 2>/dev/null
+  for pg in $pgs; do kill -TERM -- "-$pg" 2>/dev/null; done
+  for sp in $sps; do screen -S "$sp.$1" -X quit >/dev/null 2>&1; done
+  i=0
+  while [ "$i" -lt $(( n * 4 )) ]; do
+    alive=""; for p in $kl; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+    for pg in $pgs; do kill -0 -- "-$pg" 2>/dev/null && alive="$alive -$pg"; done
+    [ -n "$alive" ] || break
+    sleep 0.25; i=$((i + 1))
+  done
+  if [ -n "$alive" ]; then for p in $alive; do kill -KILL -- "$p" 2>/dev/null; done; fi
+  # still listed (a screen that would not quit): not stopped
+  ! screen -ls 2>/dev/null | grep -Eq "^[[:space:]]*[0-9]+\.$1[[:space:]]"
 }
 hive_kill_tree() { hive_tree_pids "${1:-}"; [ -n "$_kt_list" ] && kill -"${2:-TERM}" $_kt_list 2>/dev/null; return 0; }
 # _kt_collect is depth-capped (#176): bash 3.2 has no FUNCNEST, and a process chain 100+ deep overflowed the 8 MB stack. _kt_n

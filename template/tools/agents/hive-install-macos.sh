@@ -31,12 +31,24 @@ q() { printf %q "$1"; }
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 unload() {  # unload <label> <plist>: bootout, falling back to the old unload; never fails
   launchctl bootout "gui/$uid/$1" >/dev/null 2>&1 || launchctl unload "$2" >/dev/null 2>&1; return 0; }
-# quit_screen: the screen and the command in its window (on macOS a quit screen leaves that running under `login`)
+# quit_screen: the screen and every process in its window (on macOS a quit screen leaves its command running under `login`): TERM the
+# window's process groups, quit, KILL what is left after 5 s. A pid that is not a real screen process (a test stub listing a made-up
+# pid) is never signalled.
 quit_screen() {
-  local sp k
-  sp=$(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$1[[:space:]].*/\1/p" | head -n 1)
-  if [ -n "$sp" ]; then for k in $(pgrep -P "$sp" 2>/dev/null); do pkill -TERM -P "$k" 2>/dev/null; kill -TERM "$k" 2>/dev/null; done; fi
-  screen -S "$1" -X quit >/dev/null 2>&1; return 0
+  local sp pg pgs="" i
+  for sp in $(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$1[[:space:]].*/\1/p"); do
+    case $(ps -o comm= -p "$sp" 2>/dev/null) in *[Ss][Cc][Rr][Ee][Ee][Nn]*) ;; *) continue;; esac
+    for pg in $(pgrep -P "$sp" 2>/dev/null | while read -r c; do ps -o pgid= -p "$c" 2>/dev/null; done | tr -d ' ' | sort -u); do
+      [ "$pg" = "$sp" ] || { pgs="$pgs $pg"; kill -TERM -- "-$pg" 2>/dev/null; }
+    done
+  done
+  screen -S "$1" -X quit >/dev/null 2>&1
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    local left=""; for pg in $pgs; do kill -0 -- "-$pg" 2>/dev/null && left="$left $pg"; done
+    [ -n "$left" ] || return 0; sleep 0.5
+  done
+  for pg in $pgs; do kill -KILL -- "-$pg" 2>/dev/null; done
+  return 0
 }
 
 if [ "$un" = 1 ]; then
