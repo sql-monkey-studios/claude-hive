@@ -34,6 +34,15 @@ export const ATTACHMENT_ID = /^[a-f0-9]{32}$/;
 
 export type SaveResult = { ok: true; attachment: Attachment } | { ok: false; status: 400 | 413; error: string };
 
+/**
+ * The link a ticket or a relay carries for an attachment (issue #249): the hub's own address plus the member-only route. It is
+ * a plain URL with no token or signature, so opening it takes a member's hub login (an unauthenticated request gets 401);
+ * pasting it into a ticket or a relay shares nothing a non-member could use.
+ */
+export function attachmentLink(baseUrl: string, id: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/api/chat/attachments/${id}`;
+}
+
 /** validate and store one upload under `dir`; the stored name is `<random id>.<ext from the detected type>` */
 export function saveAttachment(dir: string, bytes: Uint8Array, name: string): SaveResult {
   if (bytes.length === 0) return { ok: false, status: 400, error: "the file is empty" };

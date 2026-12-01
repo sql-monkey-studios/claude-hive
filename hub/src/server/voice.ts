@@ -10,7 +10,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AnsweredBy, AskContext, Attachment, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
+import type { AnsweredBy, AskAttachment, AskContext, Attachment, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
 import type { ChatLog } from "./chat.js";
 import { scrub } from "./scrub.js";
 
@@ -43,6 +43,8 @@ export interface VoiceOptions {
   spent?: () => Set<string>;
   /** the context sent with an ask, built when the ask goes out */
   context: (tab: string, replyId: string) => AskContext;
+  /** the member-only hub link for an attachment (issue #249); missing: an ask carries no attachment reference */
+  attachmentUrl?: (a: Attachment) => string;
   /** epoch ms */
   now?: () => number;
   /** liveness check: a host that answers nothing (pong or frame) for one interval is dropped */
@@ -609,8 +611,15 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       // (issue #250) who answers and why: the TM whenever it is live and has usage; else a stand-in that must say so
       const answeredBy = this.answeredBy(host, next.tab, pref);
       this.opts.log?.(`voice: ask ${next.id} on ${next.tab} answered by ${host.handle}: ${answeredBy.isTm ? "host == TM" : answeredBy.tm ? `stand-in for TM ${answeredBy.tm} (${answeredBy.standInReason})` : "no single TM for this tab"}`);
-      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, context: { ...context, answeredBy }, ...(tm === undefined ? {} : { tm }) });
+      this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, ...this.askAttachment(question!), context: { ...context, answeredBy }, ...(tm === undefined ? {} : { tm }) });
     }
+  }
+
+  /** the question's attachment as the ask carries it: name, type, size and member-only link; the voice cannot view images (issue #249) */
+  private askAttachment(q: ChatMessage): { attachment?: AskAttachment } {
+    const a = q.attachment;
+    if (!a || !this.opts.attachmentUrl) return {};
+    return { attachment: { name: a.name, type: a.type, size: a.size, url: this.opts.attachmentUrl(a), viewable: false } };
   }
 
   private delta(host: Host, id: string, text: string) {

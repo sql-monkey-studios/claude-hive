@@ -87,4 +87,7 @@ Chat attachments (#248): members can attach an image (png, jpg, gif or webp, up 
 button, by pasting, or by dropping a file on the input. The type is checked by the file's bytes and the size on the server;
 files are stored under random names in `chat-attachments/` next to the database (`/data` on Fly, so they survive restarts)
 and are served only at `/api/chat/attachments/:id` behind the same member login as the chat, never as static files. The
-message keeps the reference (`attachment` on the chat message). Passing attachments on to tickets and sessions is not built yet.
+message keeps the reference (`attachment` on the chat message). Attachments reach tickets and sessions too (#249): the hive's reply context and an `@relay` to a session carry
+`<hub>/api/chat/attachments/<id>`, and a ticket the hive files from the message links it. The link is plain, with no token or
+signature in it, so it only opens for a signed-in member; the hive cannot view the image and says so rather than guessing.
+See `docs/hub/voice-protocol.md`.

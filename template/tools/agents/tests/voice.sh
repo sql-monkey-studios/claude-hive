@@ -59,7 +59,7 @@ server.on("upgrade", (req, sock) => {
     if (m.type === "hello" && n === 1) {
       send({ type: "role", active: true });
       sock.write(frame(9, "are-you-there"));
-      send({ type: "ask", id: "a1", from: "alice", tab: "game1", text: "how is this game going?", context: context() });
+      send({ type: "ask", id: "a1", from: "alice", tab: "game1", text: "how is this game going?", attachment: { name: "shot.png", type: "image/png", size: 10, url: "https://hub.example/api/chat/attachments/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", viewable: false }, context: context() });
       send({ type: "ask", id: "a2", from: "bob", tab: "game1", text: "PLEASE FAIL", context: context() });
       send({ type: "ask", id: "a3", from: "bob", tab: "studio", text: "PLEASE HANG", context: context() });
       send({ type: "ask", id: "a4", from: "bob", tab: "studio", text: "HOOK FAILS", context: context() });
@@ -195,7 +195,11 @@ check "scratch dir removed" "$([ -d "$(cat "$T/fake/cwd.$N")" ] && echo kept || 
 S=$T/fake/stdin.$N
 check "prompt who and tab" "$(grep -c '^alice asked this with the Game One tab (project id game1, repo example/game1) open\.$' "$S")" 1
 check "prompt question" "$(grep -c '^how is this game going?$' "$S")" 1
-check "stream trimmed to 60" "$(grep -o 'STREAM-ENTRY-[0-9]*\.' "$S" | wc -l | tr -d ' ')" 60
+check "attachment (#249): the prompt names the file and its member-only link" "$(grep -c '^Attachment link (hub members only; opening it needs a hub login): https://hub.example/api/chat/attachments/a*$' "$S")" 1
+check "attachment (#249): the voice is told it cannot view the image, and not to guess" "$(grep -c '^You cannot view this image\..*never guess' "$S")" 1
+check "attachment (#249): the ticket body line carries the link" "$(grep -cF 'Attachment: [shot.png](https://hub.example/api/chat/attachments/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)' "$S")" 1
+check "attachment (#249): no token in the prompt" "$(grep -ciE 'token=|Bearer|ghp_' "$S")" 0
+check "stream trimmed to 60""$(grep -o 'STREAM-ENTRY-[0-9]*\.' "$S" | wc -l | tr -d ' ')" 60
 check "oldest dropped" "$(grep -c 'STREAM-ENTRY-9\.' "$S")" 0
 check "newest kept" "$(grep -c 'STREAM-ENTRY-69\.' "$S")" 1
 check "token not in claude env" "$(cat "$T/fake/tokenenv.$N")" 0

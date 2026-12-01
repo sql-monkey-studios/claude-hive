@@ -4,7 +4,7 @@
 // `ANSWER [q<id>] ...` the answer joins the chat thread.
 import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { ChannelMessage, ChatMessage } from "../shared/types.js";
+import type { Attachment, ChannelMessage, ChatMessage } from "../shared/types.js";
 import { scrub } from "./scrub.js";
 
 /** the machines' listener keeps 300 characters of a message; the prefix and the attribution need the rest */
@@ -51,7 +51,9 @@ export interface RelayDeps {
   /** is this chat author a studio member (the isStudioOwner seam)? Orders to the triagemaster need it; unset = nobody may order */
   isMember?: (login: string) => boolean;
   /** the chat message that triggered a reply (its id is the reply's replyTo): an order is relayed only when that message literally asks for it */
-  trigger?: (id: string) => { author: string; text: string } | null;
+  trigger?: (id: string) => { author: string; text: string; attachment?: Attachment } | null;
+  /** the member-only hub link for an attachment (issue #249): a plain URL, no token; missing: relays carry no attachment link */
+  attachmentUrl?: (a: Attachment) => string;
   /** post on a project's channel; rejects when the project has no channel or ntfy refuses */
   publish: (project: string, text: string) => Promise<void>;
   /** add a chat message and tell the browsers */
@@ -123,8 +125,14 @@ export class Relay {
       if (!ok.ok) return { note: `_Couldn't relay the order: ${ok.why}._`, qid: null };
       r = { ...r, text: ok.body };
     }
+    // a member's message that came with an attachment: the session gets its member-only link (issue #249), never an order's
+    // strict text, and only the plain link (no token); it comes out of the same RELAY_MAX budget so the "(from ...)" tail survives
+    const file = order || !reply.replyTo ? undefined : this.deps.trigger?.(reply.replyTo)?.attachment;
+    const link = file && this.deps.attachmentUrl ? ` [attachment: ${this.deps.attachmentUrl(file)}]` : "";
     const clean = scrub(r.text.replace(/\s+/g, " ").trim()).text;
-    const body = clean.length > RELAY_MAX ? `${clean.slice(0, RELAY_MAX - 1)}…` : clean;
+    const max = Math.max(60, RELAY_MAX - link.length);
+    const text = clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+    const body = `${text}${link}`;
     const qid = `q${this.now()}${randomBytes(2).readUInt16BE(0)}`;
     this.deps.db
       .prepare("INSERT INTO relays (qid, project, handle, reply_id, asker, time) VALUES (?, ?, ?, ?, ?, ?)")
@@ -140,7 +148,8 @@ export class Relay {
       });
     const what = order ? "**Order sent to" : "**Sent to";
     const tail = order ? " The triagemaster will report the result here (it never merges a PR that failed the review gate)." : " Their answer will show up here.";
-    return { note: `→ ${what} ${known}'s session** on ${project.name}: “${body}”${tail}`, qid };
+    const shown = link ? `${text}” (with the attachment link)` : `${body}”`;
+    return { note: `→ ${what} ${known}'s session** on ${project.name}: “${shown}${tail}`, qid };
   }
 
   /** a channel message: an ANSWER carrying an open relay's tag joins the chat */

@@ -258,6 +258,18 @@ export interface Attachment {
   name: string;
   type: AttachmentType;
   size: number;
+  /** only in an ask's context (never stored): the hub link to open it, which needs a member's hub login (issue #249) */
+  url?: string;
+}
+
+/** the attachment of the question an `ask` answers (issue #249): the voice cannot see the image, so `viewable` is false and it must say so, never guess */
+export interface AskAttachment {
+  name: string;
+  type: AttachmentType;
+  size: number;
+  /** the member-only hub link; no token or signature in it */
+  url: string;
+  viewable: false;
 }
 
 export interface VoiceStatus {
@@ -485,7 +497,7 @@ export type HubToHost =
    */
   | { type: "presence"; at: number; seen: Record<string, number>; ticks?: Record<string, number>; tm?: Record<string, string | null> }
   /** `tm`: on a project tab, whether this host holds the project's triagemaster role (false: a stand-in answers); absent on the studio tab */
-  | { type: "ask"; id: string; from: string; tab: string; text: string; context: AskContext; tm?: boolean }
+  | { type: "ask"; id: string; from: string; tab: string; text: string; attachment?: AskAttachment; context: AskContext; tm?: boolean }
   /** the machine channel (issue #135): another machine's message (or a replay of the last 2 h at hello) for the runner to file in hub-inbox.log */
   | { type: "msg"; id: string; repo: string; from: string; mtype: string; text: string; at: number; replay?: true }
   /**
