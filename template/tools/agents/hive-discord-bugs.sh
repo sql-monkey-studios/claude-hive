@@ -82,6 +82,9 @@ case "${1:-}" in
     exit 0 ;;
   reply)
     [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "usage: hive-discord-bugs.sh reply <message id> <text>" >&2; exit 2; }
+    # issue #273: hive posts nothing to Discord. The report is still marked handled (so it does not wake the TM again); the answer
+    # goes where the work is, on the GitHub ticket or PR.
+    hive_discord_post_ok || { echo "discord reply NOT posted (hive Discord posting is off, issue #273): answer on the GitHub ticket"; mark "$2" "$K reply (not posted): ${3:0:200}"; exit 0; }
     body=$(jq -n --arg t "${3:0:1900}" --arg id "$2" --argjson am "$( [ "$K" = dev ] && hive_discord_mentions "${3:0:1900}" || echo '{"parse":[],"users":[]}')" '{content: $t, message_reference: {message_id: $id}, allowed_mentions: $am}')
     code=$(dcurl "/channels/$CH/messages" -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: application/json" -d "$body")
     echo "discord reply: $code"; [ "$code" = 200 ] || exit 2

@@ -191,14 +191,14 @@ export function decisionNote(d: {
   if (d.verdict === "approve") {
     return {
       chat: `✅ **${d.login} approved** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}`,
-      ask: `#${s.number} approved in the hub: set ready-for-agent, priority and assignee, then reply to the Discord poster.`,
+      ask: `#${s.number} approved in the hub: set ready-for-agent, priority and assignee; do NOT reply on Discord (issue #273), comment on the ticket.`,
     };
   }
   return {
     chat: `🚫 **${d.login} declined** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}${d.reason ? `\n\nReason: ${d.reason}` : ""}`,
     ask: d.reason
-      ? `#${s.number} declined in the hub and closed. Reply kindly to the Discord poster with the reason on the ticket.`
-      : `#${s.number} declined in the hub and closed. Reply kindly to the Discord poster: not planned for now.`,
+      ? `#${s.number} declined in the hub and closed. The reason is on the ticket; do NOT reply on Discord (issue #273).`
+      : `#${s.number} declined in the hub and closed. Say "not planned for now" on the ticket; do NOT reply on Discord (issue #273).`,
   };
 }
 

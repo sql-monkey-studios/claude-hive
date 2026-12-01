@@ -25,7 +25,7 @@ post() { [ "$HIVE_ARG" = --post ] && [ -z "${HIVE_DRY_RUN:-}" ]; }; HIVE_ARG=${1
 post_dev() {
   if [ "${DISCORD:-0}" = 1 ] && [ "$PRIVATE" != 1 ]; then
     . "$HIVE_DIR/hive-discord-env.sh"
-    if [ -n "$HIVE_DISCORD_TOKEN" ] && [ -n "$HIVE_DISCORD_DEV" ]; then
+    if hive_discord_post_ok && [ -n "$HIVE_DISCORD_TOKEN" ] && [ -n "$HIVE_DISCORD_DEV" ]; then
       bash "${HIVE_DISCORD_SH:-$HIVE_DIR/hive-discord.sh}" post "$HIVE_DISCORD_DEV" "$1" >/dev/null 2>&1; return
     fi
   fi
