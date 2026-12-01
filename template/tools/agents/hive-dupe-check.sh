@@ -7,7 +7,8 @@
 # dropped; tooling, config, asset and licence paths (.atlas .claude .github assets, CLAUDE.md, AGENTS.md, LICENSE*, at any
 # depth) are never CODE hits; and a file, FEATURE_DOC line or local issue counts only when it matches 2 distinct keywords (1
 # when only one is left), or one distinctive identifier (CamelCase or snake_case, e.g. ShipPrices, ship_prices; brand names
-# such as GitHub or JavaScript are not identifiers).
+# such as GitHub or JavaScript are not identifiers). An identifier also matches by word parts (#264): DockFees finds
+# docking_fees.gd / DockingFees (each part as a prefix, in order, at most one extra part between), in file names and contents.
 [ $# -gt 0 ] || { echo "usage: hive-dupe-check.sh \"<keywords...>\"" >&2; exit 2; }
 . "$(dirname "$0")/hive-env.sh" || exit 2
 STOP=" the and for with from into onto that this these those then than when what where which while are was were has have
@@ -24,14 +25,23 @@ BRANDS=" $(echo $BRANDS) "
 raw=$(printf '%s' "$*" | tr -cs '[:alnum:]_' ' ')
 low=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
 read -r -a RAW <<< "$raw"; read -r -a LOW <<< "$low"
-kws=(); dist=""; seen=" "
+kws=(); dist=""; seen=" "; vrx=()
 for i in "${!LOW[@]}"; do
   w=${LOW[$i]//_/}
   [ ${#w} -ge 3 ] || continue
   case $STOP in *" $w "*) continue;; esac
   case $seen in *" $w "*) continue;; esac; seen="$seen$w "
   case $BRANDS in *" $w "*) ;; *)
-    [[ ${RAW[$i]} =~ [a-z][A-Z] || ${RAW[$i]} == *[[:alnum:]]_[[:alnum:]]* ]] && dist="$dist ${#kws[@]}";; esac
+    if [[ ${RAW[$i]} =~ [a-z][A-Z] || ${RAW[$i]} == *[[:alnum:]]_[[:alnum:]]* ]]; then
+      dist="$dist ${#kws[@]}"
+      # word-part variant (#264): DockFees -> dock,fees -> "dock*" then at most one extra part then "fee*" (docking_fees.gd)
+      parts=($(echo "${RAW[$i]}" | sed 's/\([a-z0-9]\)\([A-Z]\)/\1 \2/g; s/_/ /g' | tr '[:upper:]' '[:lower:]')); vr=""; ok=1
+      for p in "${parts[@]}"; do
+        [ ${#p} -ge 3 ] || ok=0; [ ${#p} -gt 3 ] && p=${p%s}
+        vr="$vr${vr:+[a-z]*([-_ ]?[a-z]+)?[-_ ]?}$p"
+      done
+      [ $ok -eq 1 ] && [ ${#parts[@]} -ge 2 ] && vrx+=("(^|[^a-z])$vr")
+    fi;; esac
   kws+=("$(echo "$w" | sed 's/./&[-_ ]?/g; s/\[-_ \]?$//')")
 done
 [ ${#kws[@]} -gt 0 ] || { echo "no usable keywords" >&2; exit 2; }
@@ -45,11 +55,17 @@ hit=0; out=""
 if [ -n "${DUPE_PATHS:-}" ]; then specs=($DUPE_PATHS); else specs=(.); fi
 files=$(for rp in $REPO_PATHS; do
   (cd "$rp" 2>/dev/null || exit 0
-   for i in "${!kws[@]}"; do
-     git grep -ilE "${kws[$i]}" -- "${specs[@]}" ':!tools/agents' ':!docs/agents' ':!hive.conf' ':(exclude,glob)**/.atlas/**' \
+   EXC=(':!tools/agents' ':!docs/agents' ':!hive.conf' ':(exclude,glob)**/.atlas/**' \
        ':(exclude,glob)**/.claude/**' ':(exclude,glob)**/.github/**' ':(exclude,glob)**/assets/**' ':(exclude,glob)**/CLAUDE.md' \
-       ':(exclude,glob)**/AGENTS.md' ':(exclude,glob,icase)**/licen[cs]e*' 2>/dev/null | sed "s#^#$i $(basename "$rp")/#"
-   done | score)
+       ':(exclude,glob)**/AGENTS.md' ':(exclude,glob,icase)**/licen[cs]e*')
+   { for i in "${!kws[@]}"; do
+     git grep -ilE "${kws[$i]}" -- "${specs[@]}" "${EXC[@]}" 2>/dev/null | sed "s#^#$i $(basename "$rp")/#"
+   done | score
+   # identifier word-part variants, in file names and contents (a file name counts too)
+   for v in "${vrx[@]}"; do
+     { git grep -ilE "$v" -- "${specs[@]}" "${EXC[@]}"; git ls-files -- "${specs[@]}" "${EXC[@]}" | grep -iE "$v"; } 2>/dev/null \
+       | sed "s#^#$(basename "$rp")/#"
+   done; } | awk '!s[$0]++')
 done | head -6)
 cd "$ROOT" 2>/dev/null || exit 2
 if [ -n "$files" ]; then hit=1; out+="CODE: $(echo $files | tr ' ' ',')"$'\n'; fi

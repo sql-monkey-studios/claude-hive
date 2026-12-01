@@ -35,6 +35,8 @@ put scripts/misc.gd 'var credits := 0'
 put scripts/shop.gd 'func purchase(item) -> bool: return credits >= item.price'
 put scripts/ship_prices.gd 'class_name ShipPrices'
 put scripts/fx.gd 'func hit_stop(): pass'
+put scripts/meta/docking_fees.gd 'class_name DockingFees'
+put scripts/meta/regional_goods.gd 'class_name RegionalGoods'
 put docs/features.md $'- Shop: purchase a ship with credits\n- HUD shows credits\n- Hit-stop on heavy hits'
 git -C "$R" init -q -b main && git -C "$R" -c core.autocrlf=false add -A && git -C "$R" -c user.email=t@t -c user.name=t commit -qm fixture || { echo "dupe-check: git fixture failed" >&2; exit 1; }
 pass=0; fail=0
@@ -79,5 +81,15 @@ out=$(HIVE_TEST_ISS="Lighting overhaul" run "lighting overhaul"); rc=$?
 check "issue hit exit" $rc 1
 has "issue hit listed" "$out" "#9 OPEN Lighting overhaul"
 hasnt "issue-only hit has no CODE" "$out" "CODE:"
+
+# a renamed class with an extra word part still matches by word parts (#264: DockFees vs docking_fees.gd)
+out=$(run "DockFees: pure rules for dock fees"); rc=$?
+check "word-part variant exit" $rc 1
+has "DockFees finds docking_fees.gd" "$(printf '%s\n' "$out" | grep '^CODE:')" "repo/scripts/meta/docking_fees.gd"
+out=$(run "RegionalGoods table"); rc=$?
+check "RegionalGoods exit" $rc 1
+has "RegionalGoods finds regional_goods.gd" "$(printf '%s\n' "$out" | grep '^CODE:')" "repo/scripts/meta/regional_goods.gd"
+out=$(run "DockLights"); rc=$?
+hasnt "one shared part is not a hit" "$out" "docking_fees.gd"
 
 echo "dupe-check: $pass passed, $fail failed"; [ $fail -eq 0 ]
