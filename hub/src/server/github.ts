@@ -30,6 +30,8 @@ export interface GhMergedPull {
   merged_at: string;
   /** the commit the merge made on the base branch (the REST pull list carries it) */
   merge_commit_sha?: string | null;
+  /** the branch it merged into, and the repo's default branch */
+  base?: { ref: string; repo?: { default_branch?: string } | null };
 }
 
 export interface Account {
@@ -173,6 +175,18 @@ export class GitHub {
     const made = await this.call(`/repos/${repo}/labels`, { method: "POST", body: { name, color, description } });
     if (!made.ok && made.status !== 422) throw new GitHubError(made.status, `GitHub ${made.status} creating label ${name}`);
     await this.write(`/repos/${repo}/issues/${n}/labels`, "POST", { labels: [name] });
+  }
+
+  /** the paths a PR changed (up to 300) */
+  async pullFiles(repo: string, n: number): Promise<string[]> {
+    const out: string[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const res = await this.get(`/repos/${repo}/pulls/${n}/files?per_page=100&page=${page}`);
+      const batch = (await res.json()) as { filename: string }[];
+      out.push(...batch.map((f) => f.filename));
+      if (batch.length < 100) break;
+    }
+    return out;
   }
 
   async reopen(repo: string, n: number): Promise<void> {

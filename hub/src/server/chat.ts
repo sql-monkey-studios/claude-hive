@@ -207,6 +207,7 @@ export function askContext(
     const s = store.state(id);
     if (s) sessions[id] = sessionRows(s, store.runnerConnected);
   }
+  const health = store.health?.() ?? null;
   return {
     hiveName: names.hiveName,
     studioName: names.studioName,
@@ -216,7 +217,7 @@ export function askContext(
     studio: store.studioState(),
     ...(studio ? { tms } : { tm }),
     sessions,
-    ...(store.health?.() ? { health: store.health!()! } : {}),
+    ...(health ? { health } : {}),
     ...(store.fixes ? { fixes: store.fixes() } : {}),
     history: chat
       .recentIn(tab, HISTORY + 1)

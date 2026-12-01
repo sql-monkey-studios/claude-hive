@@ -154,7 +154,7 @@ function voicePrompt(ctx, code) {
       "live check being watched), verified, or failed (it came back after reaching every machine, so it was reopened). Answer " +
       "\"why is the hive red\", \"is #N fixed\" and \"did that fix work\" from them; a merged PR alone does not mean fixed. " +
       "When you file a hive bug that shows on the health light, end its body with a line `Live check: <the reason's key prefix>` " +
-      "(e.g. tm-quiet, old-code, machine-down:<handle>), so the hub can tell whether the fix worked (hive.md rule 33).",
+      "(e.g. tm-quiet, machine-down:<handle>, backoff; never old-code), so the hub can tell whether the fix worked (hive.md rule 33).",
     "Never stop at \"I don't know\" or \"the context does not say\". When you cannot find something, say what you checked " +
       "(the context fields, the files, GitHub) and what is missing, then close the gap yourself: file a ticket for it (below) " +
       "or `@relay` the question to the triagemaster, and say which you did. Do not guess.",
