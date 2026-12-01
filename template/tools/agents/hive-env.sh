@@ -739,11 +739,13 @@ hive_screen_stop() {
   local sps sp pg pgs="" kl="" p i n alive mine
   sps=$(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$1[[:space:]].*/\1/p")
   [ -n "$sps" ] || return 1
-  n=${HIVE_SCREEN_STOP_SECS:-5}; case $n in ''|*[!0-9]*) n=5;; esac
+  n=${HIVE_SCREEN_STOP_SECS:-5}; case $n in ''|*[!0-9]*) n=5;; esac; [ "$n" -ge 1 ] || n=1
   mine=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
   # every screen of that name (an orphaned duplicate too): its window's whole tree, and the process groups in it (a supervisor that
   # respawns its child while it handles TERM puts the new child in the same group, which the group signal still reaches)
   for sp in $sps; do
+    # only a real screen process: a test stub may list a made-up pid, whose real children must never be signalled
+    case $(ps -o comm= -p "$sp" 2>/dev/null) in *[Ss][Cc][Rr][Ee][Ee][Nn]*) ;; *) continue;; esac
     hive_tree_pids "$sp"
     for p in $_kt_list; do
       [ "$p" = "$sp" ] && continue
