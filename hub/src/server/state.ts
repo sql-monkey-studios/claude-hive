@@ -81,9 +81,12 @@ export function tmFacts(
   const queue = accounts.filter((a) => isIn(a.handle)).map((a) => {
     const mine = latest.filter((m) => lc(m.from) === lc(a.handle));
     const heard = mine.length ? Math.max(...mine.map((m) => m.time)) : null;
-    const chTick = mine.filter((m) => m.type === "TICK").map((m) => m.time);
-    const hubTick = ticks?.(a.handle) ?? null;
-    const all = [...chTick, ...(hubTick === null ? [] : [hubTick])];
+    // the hub is the one source of truth (owner 2026-12-01): a lease is a tick that reached the hub over the account's own runner.
+    // A channel TICK (ntfy) no longer counts: a machine whose runner is down steps down (hive-succession.sh), so the hub must not
+    // keep the role there. With no hub tick record at all (a hub test or an old caller), channel TICKs still count.
+    const hubTick = ticks ? ticks(a.handle) : undefined;
+    const chTick = ticks ? [] : mine.filter((m) => m.type === "TICK").map((m) => m.time);
+    const all = [...chTick, ...(hubTick === null || hubTick === undefined ? [] : [hubTick])];
     const report = mine.filter((m) => m.type === "USAGE").sort((x, y) => y.time - x.time)[0];
     return {
       handle: a.handle,

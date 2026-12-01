@@ -1,5 +1,6 @@
 #!/bin/bash
-# Offline test for issue #214: a lower account that lost its hub relay (peer-ticks.txt and hub-tm.txt aged past TM_RELAY_FRESH_SECS) but
+# Offline test for issue #214 and the hub as the one source of truth (2026-12-01: a machine with a stale hub verdict never elects;
+# it keeps the last holder and steps down if that was itself). Original #214 notes: a lower account that lost its hub relay (peer-ticks.txt and hub-tm.txt aged past TM_RELAY_FRESH_SECS) but
 # still has the channel must not elect itself while a higher account holds the role (its beacons are hub-only, so the channel
 # shows it only through an old tick). Two fixes: the stale-relay machine keeps the previous holder while it is eligible (the
 # "incumbent" fact of the shared rule), and a fresh-relay holder sends a channel TICK every TM_TICK_HOLDER_SECS so ntfy-only
@@ -41,11 +42,17 @@ setup() {
 }
 setup
 check "stale relay, bob eligible: alice does not elect itself" "$(succ alice)" bob
-check "  .tm-verdict is local, reason incumbent" "$(cut -d' ' -f1,2 "$S/.tm-verdict")" "local incumbent"
+check "  .tm-verdict says the hub verdict is stale (no local election)" "$(cut -d' ' -f1 "$S/.tm-verdict")" "hub-stale"
 check "  carol (alice's twin) does not either" "$(succ carol)" bob
-# the guard ends when bob is unheard on both paths for over 75 min
+# the hub is the one source of truth (2026-12-01): even with bob unheard 83 min, alice never elects itself; the hub moves the role
 setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
-check "bob unheard 83 min and its tick 83 min old: alice takes the role" "$(succ alice)" alice
+check "bob unheard 83 min, stale hub verdict: alice still does not take the role" "$(succ alice)" bob
+# the holder whose own relay went stale steps down (the hub cannot see its ticks and moves the role)
+setup; echo alice > "$S/triagemaster"
+check "alice held the role and its relay is stale: it steps down" "$(succ alice)" bob
+# the emergency switch brings back the local rule
+setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
+check "HIVE_TM_LOCAL_RULE=1: the old local rule (alice takes it)" "$(HIVE_TM_LOCAL_RULE=1 succ alice)" alice
 # a fresh relay keeps the old behaviour: the hub verdict (bob) is adopted, and with no verdict the leased account wins
 setup; touch "$PT"; touch "$HT"
 check "fresh relay: the hub verdict is adopted" "$(succ alice)" bob

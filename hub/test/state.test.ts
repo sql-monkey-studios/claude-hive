@@ -86,8 +86,10 @@ describe("triagemaster", () => {
     expect(tm(ticks(NOW))).toBe("tk"); // ticking again: back at the top
     expect(tm(ticks(null))).toBe("sam"); // a fresh HELLO is not a working TM loop
     expect(tm(undefined)).toBe("tk"); // nobody ticks (an older hive): the first account heard
-    // a channel TICK (the fallback while a machine cannot reach the hub) counts the same
-    expect(tm(ticks(null), [msg("tk", "TICK", "ok", 300)])).toBe("tk");
+    // the hub is the one source of truth (2026-12-01): a channel TICK from a machine whose runner cannot reach the hub no longer
+    // holds the role (that machine steps down itself); with no hub tick record at all (an older caller) it still counts
+    expect(tm(ticks(null), [msg("tk", "TICK", "ok", 300)])).toBe("sam");
+    expect(tm(undefined, [msg("sam", "TICK", "ok", 300)])).toBe("sam");
     // a stand-in claim from a silent account does not hold either
     expect(tm(ticks(NOW - 1900), [msg("tk", "TM", `tk until failover ${NOW - 1900 + 21600}`, 1900)])).toBe("sam");
     // nobody ticking: the first account heard

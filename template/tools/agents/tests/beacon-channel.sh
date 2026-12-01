@@ -166,7 +166,10 @@ check "verdict source recorded" "$(cut -d' ' -f1 "$T/state/.tm-verdict")" hub
 echo zed > "$T/state/hub-tm.txt"
 check "hub verdict naming no account here: local rule" "$(tm dave)" alice
 echo carol > "$T/state/hub-tm.txt"; touch -t 202001010000 "$T/state/hub-tm.txt"
-check "stale hub verdict: local rule" "$(tm dave)" alice
+echo alice > "$T/state/triagemaster"
+check "stale hub verdict: no local election, the last holder stays (hub is the one source of truth)" "$(tm dave)" alice
+check "stale source recorded" "$(cut -d' ' -f1 "$T/state/.tm-verdict")" "hub-stale"
+check "HIVE_TM_LOCAL_RULE=1: the local rule" "$(HIVE_TM_LOCAL_RULE=1 tm dave)" alice
 check "local source recorded" "$(cut -d' ' -f1-2 "$T/state/.tm-verdict")" "local leased"
 rm -f "$T/state/hub-tm.txt"
 # partition (no fresh relay, no channel): no new decision, but a holder that is this account steps down to a successor it can

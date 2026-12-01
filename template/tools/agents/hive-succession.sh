@@ -3,6 +3,9 @@
 # ONE rule decides it everywhere (issue #185, hive.md "TM liveness"): hive-tm-liveness.sh here, hub/src/shared/tmliveness.ts
 # on the hub, both bound by tests/tm-liveness-vectors.json. In order:
 #  1 the hub's verdict (hub-tm.txt, relayed by hive-voice.mjs) while it is fresh: the hub and the machines cannot disagree;
+#  1b the hub is the one source of truth (owner 2026-12-01): once this install has had a hub verdict (hub-tm.txt exists), a stale one
+#    never leads to a local election; the last holder stays and this account steps down if it was the holder. Steps 2 and 3 below
+#    remain only for an install with no hub (private mode, no HUB_URL) or HIVE_TM_LOCAL_RULE=1;
 #  2 else the same rule run here on the same facts (hive_tm_facts: channel messages, hub-relayed and channel ticks, the studio
 #    queue, usage stops). The holder is the first account in the queue that is eligible and holds a lease (ticked in 30 min);
 #    #214: with a stale relay (peer-ticks.txt exists, over TM_RELAY_FRESH_SECS old) the previous holder stays while eligible
@@ -36,6 +39,17 @@ holder=""; src=""; tm_reason=""
 if hv=$(hive_tm_hub_verdict) && inq "$hv"; then
   holder=$hv; src=hub
   hive_tm_eval; [ "$tm_holder" = "$holder" ] || tm_reason=""   # the local reason, only for the notices below
+elif [ -f "$HIVE_STATE/hub-tm.txt" ] && [ "${HIVE_TM_LOCAL_RULE:-0}" != 1 ]; then
+  # The hub is the one source of truth (owner 2026-12-01): an install whose runner has ever relayed a hub verdict never elects a
+  # triagemaster itself. The verdict is stale (this machine's runner or the hub is down), so the last holder stays, and if that is
+  # this account it steps down: the hub only counts ticks that reach it over a runner, so it cannot see this one and has moved the
+  # role (or will). Nothing here can make two triagemasters. HIVE_TM_LOCAL_RULE=1 brings back the old local rule (an emergency).
+  src=hub-stale
+  holder=$prev
+  if [ -z "$holder" ] || [ "$holder" = "$HIVE_ACCOUNT" ] || ! inq "$holder"; then
+    holder=""; for h in $queue; do [ "$h" = "$HIVE_ACCOUNT" ] || { holder=$h; break; }; done
+    holder=${holder:-$HIVE_ACCOUNT}   # a queue of one: nobody else can hold it
+  fi
 elif ! hive_tm_relay_fresh && ! hive_channel_fresh; then
   src=partition
   holder=${prev:-$(hive_queue_top)}
