@@ -43,6 +43,10 @@ export interface Usage {
   repoAccess?: boolean | null;
   /** bo=<kind>@<since epoch>,... on the beacon: daemons whose supervisor is crash-loop backing off (issue #219); absent or empty otherwise */
   backoff?: { daemon: string; since: number }[];
+  /** hive=<sha>[-modified] on the beacon: the claude-hive version the machine runs (its checkout's tools/agents/MANIFEST), modified when
+   *  a tracked hive file is hand-edited; version null for hive=none or unknown (no usable MANIFEST). checkout=<owner/repo>: the game
+   *  checkout it came from. Absent or null: the beacon carries no hive= (older code). */
+  hive?: { version: string | null; modified: boolean; checkout: string | null } | null;
 }
 
 export interface AccountState {

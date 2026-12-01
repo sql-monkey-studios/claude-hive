@@ -37,7 +37,7 @@ echo zoe > "$X/state/triagemaster"
 tick() { bash "$W" --once; }
 tick
 has() { grep -qx "$1" "$X/screens"; }
-for s in hive-at-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-game-zoe hive-automerge-hivetool-zoe hive-automerge-studio-zoe; do
+for s in hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-game-zoe hive-automerge-hivetool-zoe hive-automerge-studio-zoe; do
   has "$s" && ok "started $s" || bad "$s not started: $(tr '\n' ' ' < "$X/screens")"
 done
 grep -q 'hive-automerge-hivetool-zoe .*hive-automerge-stack.sh acme/hivetool' "$X/screen.log" && ok "repo without a hive runs the gh-only merger" || bad "no gh-only merger for acme/hivetool"

@@ -53,6 +53,10 @@ export interface HealthFacts {
   backoff?: { handle: string; daemon: string; since?: number }[];
   /** failed weekly recovery drills (red): one per machine whose beacon carries drill=fail (issue #181), filled by the store */
   drills?: { key: string; text: string }[];
+  /** machines not running the hive code on their game's main (filled by the store from the beacon's hive= and each game's MANIFEST):
+   *  modified = hand-edited hive files (red at once: such a checkout cannot fast-forward); old = another version; unreported = a beacon
+   *  with no version (code older than version reporting). old and unreported are amber for CODE_RED_SEC from `since`, then red. */
+  code?: { handle: string; game?: string; state: "old" | "modified" | "unreported" | "nomanifest"; version: string | null; since: number }[];
 }
 
 /** a FIRE stays red this long (the hive log shows 24 h; a day-old fire is history) */
@@ -63,6 +67,8 @@ export const MERGE_STUCK_SEC = 2 * 3600;
 export const BACKOFF_AMBER_SEC = 3 * 60;
 /** backing off this long (the supervisor's longest wait is 30 min) means the daemon is down: red, like any red that lasts */
 export const BACKOFF_RED_SEC = 30 * 60;
+/** a machine off its game's main hive code this long is not updating itself: red (the watchdog pulls every few minutes) */
+export const CODE_RED_SEC = 30 * 60;
 /** a window this full (% used, before its reset) is near its cap */
 export const QUOTA_NEAR_PCT = 90;
 
@@ -104,6 +110,22 @@ export function rollup(f: HealthFacts): Health {
     const key = `backoff:${b.handle}:${b.daemon}`, mins = Math.floor(age / 60);
     if (age >= BACKOFF_RED_SEC) add("red", key, `${b.handle}'s ${b.daemon} has been crash-looping for ${mins} min and is stopped`);
     else add("amber", key, `${b.handle}'s ${b.daemon} keeps crashing and is backing off (${mins} min)`);
+  }
+
+  for (const c of f.code ?? []) {
+    if (down.has(c.handle.toLowerCase())) continue; // an offline machine is already red
+    const key = `old-code:${c.handle}${c.game ? `:${c.game}` : ""}`, age = now - c.since, mins = Math.floor(age / 60);
+    const where = c.game ? `${c.handle}'s ${c.game} checkout` : `${c.handle}'s machine`;
+    if (c.state === "modified")
+      add("red", key, `${where} runs hand-edited hive files (${c.version ?? "?"}), so it cannot update itself: move the edit into claude-hive and reset the checkout`);
+    else if (age >= CODE_RED_SEC)
+      add("red", key, c.state === "unreported"
+        ? `${where} runs hive code too old to report its version (${mins} min): it is not updating`
+        : c.state === "nomanifest"
+          ? `${where} has no usable hive MANIFEST (${mins} min): re-run claude-hive's install.sh there`
+          : `${where} has run old hive code (${c.version}) for ${mins} min: it is not updating`);
+    else if (c.state === "nomanifest") add("amber", key, `${where} has no usable hive MANIFEST: re-run claude-hive's install.sh there`);
+    else add("amber", key, `${where} is not on its game's hive code yet (${c.version ?? "no version"}); it updates within minutes`);
   }
 
   for (const p of f.projects) {

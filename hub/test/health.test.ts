@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseUsage } from "../src/server/parse.js";
-import { BACKOFF_AMBER_SEC, BACKOFF_RED_SEC, MERGE_STUCK_SEC, NO_EPISODE, RED_CLEAR_SEC, RED_PING_AFTER_SEC, nextEpisode, rollup, type HealthFacts, type HealthProject } from "../src/shared/health.js";
+import { BACKOFF_AMBER_SEC, CODE_RED_SEC, BACKOFF_RED_SEC, MERGE_STUCK_SEC, NO_EPISODE, RED_CLEAR_SEC, RED_PING_AFTER_SEC, nextEpisode, rollup, type HealthFacts, type HealthProject } from "../src/shared/health.js";
 
 const NOW = Date.parse("2026-11-29T20:00:00Z") / 1000;
 const iso = (e: number) => new Date(e * 1000).toISOString().replace(/\.\d+Z$/, "Z");
@@ -165,3 +165,26 @@ describe("rollup: crash-loop backoff (issue #219)", () => {
     expect(keys(f)).toEqual(["machine-down:bob"]);
   });
 });
+
+describe("rollup: hive code version", () => {
+  it("hand-edited hive files are red at once", () => {
+    const r = rollup(facts({ code: [{ handle: "bob", state: "modified", version: "f172dce", since: NOW }] }));
+    expect(r.level).toBe("red");
+    expect(r.reasons[0].key).toBe("old-code:bob");
+    expect(rollup(facts({ code: [{ handle: "bob", game: "Derelict", state: "modified", version: "f172dce", since: NOW }] })).reasons[0].text).toContain("bob's Derelict checkout");
+    expect(r.reasons[0].text).toContain("hand-edited");
+  });
+  it("old or unreported code is amber while it is fresh, red once it lasts", () => {
+    expect(rollup(facts({ code: [{ handle: "bob", state: "old", version: "abc1234", since: NOW - 60 }] })).level).toBe("amber");
+    const red = rollup(facts({ code: [{ handle: "bob", state: "old", version: "abc1234", since: NOW - CODE_RED_SEC }] }));
+    expect(red.level).toBe("red");
+    expect(red.reasons[0].text).toContain("abc1234");
+    expect(rollup(facts({ code: [{ handle: "bob", state: "unreported", version: null, since: NOW - CODE_RED_SEC }] })).reasons[0].text).toContain("too old to report");
+    expect(rollup(facts({ code: [{ handle: "bob", state: "nomanifest", version: null, since: NOW - CODE_RED_SEC }] })).reasons[0].text).toContain("install.sh");
+  });
+  it("an offline machine is reported once, as down", () => {
+    const f = facts({ machines: [machine("ann"), machine("bob", "", 7 * 3600)], code: [{ handle: "bob", game: "Game", state: "old", version: "abc1234", since: NOW - CODE_RED_SEC }] });
+    expect(keys(f)).toEqual(["machine-down:bob"]);
+  });
+});
+

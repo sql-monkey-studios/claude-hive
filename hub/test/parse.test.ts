@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { handleFromConfName, linkedIssues, parseConf, parseNtfyEvent, parseTm, parseUsage } from "../src/server/parse.js";
+import { handleFromConfName, linkedIssues, parseConf, parseManifestVersion, parseNtfyEvent, parseTm, parseUsage } from "../src/server/parse.js";
 
 describe("parseNtfyEvent", () => {
   it("reads hive-msg.sh's '<handle> <TYPE> <text>'", () => {
@@ -20,12 +20,29 @@ describe("parseNtfyEvent", () => {
   });
 });
 
+describe("hive code version", () => {
+  const base = "42% 61% 2026-11-24T14:00:00Z r5=2026-11-20T15:10:00Z agents=2 at=2026-11-20T12:00:00Z";
+  it("reads hive=<sha>, -modified, none/unknown and checkout=", () => {
+    expect(parseUsage(`${base} hive=f172dce checkout=tkneeland/derelict`).hive).toEqual({ version: "f172dce", modified: false, checkout: "tkneeland/derelict" });
+    expect(parseUsage(`${base} hive=f172dce-modified`).hive).toEqual({ version: "f172dce", modified: true, checkout: null });
+    expect(parseUsage(`${base} hive=none`).hive).toEqual({ version: null, modified: false, checkout: null });
+    expect(parseUsage(`${base} hive=unknown-modified`).hive).toEqual({ version: null, modified: true, checkout: null });
+    expect(parseUsage(`${base} hive=$(rm) checkout=../x`).hive).toBeNull();
+    expect(parseUsage(`${base} hive=f172dce checkout=../x`).hive?.checkout).toBeNull();
+    expect(parseUsage(base).hive).toBeNull();
+  });
+  it("reads the version a MANIFEST names", () => {
+    expect(parseManifestVersion("# Installed by claude-hive's install.sh.\n# claude-hive f172dce\nabc tools/agents/x.sh\n")).toBe("f172dce");
+    expect(parseManifestVersion("# Roadmap")).toBeNull();
+  });
+});
+
 describe("parseUsage", () => {
   const base = "42% 61% 2026-11-24T14:00:00Z r5=2026-11-20T15:10:00Z agents=2 at=2026-11-20T12:00:00Z";
   it("reads hive-beacon.sh's fields", () => {
     expect(parseUsage(`${base} claude_at=2026-11-20T11:59:00Z pace=AHEAD win5=97 idle=12 mode=MT tmaker=off`)).toEqual({
       fiveHour: 42, fiveHourReset: "2026-11-20T15:10:00Z", weekly: 61, weeklyReset: "2026-11-24T14:00:00Z",
-      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null, tmCrash: null, repoAccess: null, backoff: [],
+      agents: 2, at: Date.parse("2026-11-20T12:00:00Z") / 1000, mode: "MT", pace: "AHEAD", paceWhy: null, lastWindow: { used: 97, idleMinutes: 12 }, ticketMaker: "off", throttled: false, throttleWhy: null, drill: null, tmCrash: null, repoAccess: null, backoff: [], hive: null,
     });
   });
   it("reads bo=<kind>@<since> (issue #219) and drops malformed entries", () => {

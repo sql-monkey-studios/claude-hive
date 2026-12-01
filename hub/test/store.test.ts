@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "../src/server/github.js";
 import { HubStore } from "../src/server/store.js";
+import { parseUsage } from "../src/server/parse.js";
 
 const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }];
 const issues: GhIssue[] = [
@@ -480,5 +481,49 @@ describe("owner decisions", () => {
     await store.refreshGitHub("a", true);
     store.checkHealthPing();
     expect(pings).toEqual(["red"]);
+  });
+});
+
+describe("HubStore.codeFacts (hive code version)", () => {
+  const NOW = Date.parse("2026-12-01T12:00:00Z") / 1000;
+  const usage = (hive: string, at = "2026-12-01T11:55:00Z") => parseUsage(`10% 20% 2026-12-03T14:00:00Z r5=2026-12-01T15:00:00Z agents=0 at=${at}${hive ? ` ${hive}` : ""}`);
+  const m = (handle: string, hive: string, at?: string) => ({ handle, lastSeen: NOW - 300, usage: usage(hive, at) });
+  const games = [
+    { id: "d", name: "Derelict", repo: "o/derelict", main: "f172dce" },
+    { id: "m", name: "Match3", repo: "o/match3", main: "fc758c8" },
+  ];
+  const store = () => {
+    const s = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] }, db: new HubDb(":memory:"), github: fakeGitHub, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []) });
+    stores.push(s);
+    return s;
+  };
+  it("compares a checkout with its own game's main (short or long sha), never another game's", () => {
+    const ms = [m("a", "hive=f172dce checkout=o/derelict"), m("b", "hive=f172dce0123 checkout=o/Derelict"), m("c", "hive=fc758c8 checkout=o/derelict"), m("d", "hive=fc758c8 checkout=o/match3")];
+    expect(store().codeFacts(ms, games, NOW)).toEqual([{ handle: "c", game: "Derelict", gameId: "d", state: "old", version: "fc758c8", since: NOW }]);
+  });
+  it("with no checkout= (older beacon or unknown game) a checkout matching any game's main is current", () => {
+    expect(store().codeFacts([m("a", "hive=fc758c8"), m("b", "hive=fc758c8 checkout=o/unknown"), m("c", "hive=abc1234")], games, NOW)).toEqual([{ handle: "c", state: "old", version: "abc1234", since: NOW }]);
+  });
+  it("flags modified, no-MANIFEST and (once someone reports) unreported machines, and keeps when it started", () => {
+    const s = store();
+    const ms = [m("a", "hive=f172dce checkout=o/derelict"), m("b", "hive=abc1234 checkout=o/derelict"), m("c", "hive=f172dce-modified checkout=o/derelict"), m("d", ""), m("e", "hive=none checkout=o/derelict")];
+    expect(s.codeFacts(ms, games, NOW).map((c) => [c.handle, c.state])).toEqual([["b", "old"], ["c", "modified"], ["d", "unreported"], ["e", "nomanifest"]]);
+    expect(s.codeFacts(ms, games, NOW + 60).map((c) => c.since)).toEqual([NOW, NOW, NOW, NOW]);
+    expect(s.codeFacts([m("b", "hive=f172dce checkout=o/derelict")], games, NOW + 120)).toEqual([]);
+    expect(s.codeFacts([m("b", "hive=abc1234 checkout=o/derelict")], games, NOW + 180)[0].since).toBe(NOW + 180);
+  });
+  it("judges nothing without a MANIFEST, no unreported machine before anyone reports, and no stale beacon", () => {
+    expect(store().codeFacts([m("b", "hive=abc1234")], games.map((g) => ({ ...g, main: null })), NOW)).toEqual([]);
+    expect(store().codeFacts([m("b", "hive=abc1234 checkout=o/derelict")], [{ ...games[0], main: null }, games[1]], NOW)).toEqual([]);
+    expect(store().codeFacts([m("d", "")], games, NOW)).toEqual([]);
+    expect(store().codeFacts([{ handle: "b", lastSeen: NOW - 9 * 3600, usage: usage("hive=abc1234", "2026-12-01T03:00:00Z") }], games, NOW)).toEqual([]);
+  });
+  it("reads the MANIFEST version on each game's main", async () => {
+    const gh = { ...fakeGitHub, file: async (_r: string, path: string) => (path === "tools/agents/MANIFEST" ? { text: "# Installed by claude-hive's install.sh.\n# claude-hive f172dce\n", sha: "m" } : { text: "# Roadmap", sha: "1" }) } as unknown as GitHub;
+    const s = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] }, db: new HubDb(":memory:"), github: gh, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []) });
+    stores.push(s);
+    await s.refreshGitHub("pf", true);
+    expect(s.games()).toEqual([{ id: "pf", name: "Pickfight", repo: "o/pf", main: "f172dce" }]);
+    expect(s.healthFor("pf")).not.toBeNull();
   });
 });
