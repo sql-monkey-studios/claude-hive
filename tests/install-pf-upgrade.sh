@@ -6,7 +6,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-pf.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
-export HOME="$X/home"; mkdir -p "$HOME"; unset HIVE_STATE_DIR HIVE_ACCOUNT HIVE_CONF HIVE_ROOT_CACHE
+export HOME="$X/home" HIVE_INSTALL_NO_WATCHDOG=1; mkdir -p "$HOME"; unset HIVE_STATE_DIR HIVE_ACCOUNT HIVE_CONF HIVE_ROOT_CACHE
 G=$X/game; git init -q -b main "$G"; git -C "$G" remote add origin https://github.com/acme/game.git
 A=$G/tools/agents; mkdir -p "$A/accounts" "$A/tests" "$G/.claude"
 # the old hive, as Pickfight has it (the lines install.sh reads, verbatim)

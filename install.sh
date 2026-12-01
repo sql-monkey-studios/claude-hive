@@ -277,9 +277,34 @@ fi
 chmod +x "$TARGET"/tools/agents/*.sh "$TARGET"/tools/agents/tests/*.sh "$TARGET"/tools/agents/windows/*.sh 2>/dev/null || true
 
 # This machine's watchdog (claude-hive #121): launchers generated under ~/.claude/hive/, started by you (step 7). The stack
-# decides what it runs, so a repo added to projects.conf later needs no re-install. HIVE_INSTALL_NO_WATCHDOG=1 skips it.
-if [ $PRIV = 0 ] && [ "${HIVE_INSTALL_NO_WATCHDOG:-0}" != 1 ]; then
+# decides what it runs, so a repo added to projects.conf later needs no re-install. On Windows that registers the account's
+# real scheduled tasks pointed at TARGET, so (#262) it only happens for a main checkout outside the temp dir: a linked
+# worktree or a test fixture would re-point the live tasks at a path that is later deleted. HIVE_INSTALL_NO_WATCHDOG=1
+# always skips it; HIVE_INSTALL_FORCE_WATCHDOG=1 always runs it.
+wd_skip=""
+if [ $PRIV != 0 ]; then wd_skip=private
+elif [ "${HIVE_INSTALL_NO_WATCHDOG:-0}" = 1 ]; then
+  wd_skip=HIVE_INSTALL_NO_WATCHDOG=1
+elif [ "${HIVE_INSTALL_FORCE_WATCHDOG:-0}" != 1 ]; then
+  gd=$(git -C "$TARGET" rev-parse --absolute-git-dir 2>/dev/null) && gc=$(git -C "$TARGET" rev-parse --git-common-dir 2>/dev/null)
+  if [ -n "${gd:-}" ] && [ -n "${gc:-}" ]; then
+    gc=$(cd "$TARGET" && cd "$gc" 2>/dev/null && pwd -P); gd=$(cd "$gd" 2>/dev/null && pwd -P)
+    [ -n "$gc" ] && [ "$gd" != "$gc" ] && wd_skip="the target is a linked git worktree"
+  fi
+  if [ -z "$wd_skip" ]; then
+    real=$(cd "$TARGET" && pwd -P)
+    for tmpd in "${TMPDIR:-}" "${TEMP:-}" "${TMP:-}" /tmp /var/tmp; do
+      [ -n "$tmpd" ] || continue
+      tmpd=$(cd "$(cygpath -u "$tmpd" 2>/dev/null || echo "$tmpd")" 2>/dev/null && pwd -P) || continue
+      [ "$tmpd" = / ] && continue
+      case $real/ in "$tmpd"/*) wd_skip="the target is under the temp dir ($tmpd)"; break;; esac
+    done
+  fi
+fi
+if [ -z "$wd_skip" ]; then
   bash "$A/hive-install-watchdog.sh" || note "The watchdog launchers were not generated (no account: set HIVE_ACCOUNT or log in with gh, then run: bash tools/agents/hive-install-watchdog.sh)."
+elif [ "$wd_skip" != private ]; then
+  echo "  skipped the watchdog launchers/tasks: $wd_skip. To register them for this checkout: bash $TARGET/tools/agents/hive-install-watchdog.sh (or re-run with HIVE_INSTALL_FORCE_WATCHDOG=1)"
 fi
 
 # SessionStart hook: every session on every machine joins the hive (hive-join.sh)
