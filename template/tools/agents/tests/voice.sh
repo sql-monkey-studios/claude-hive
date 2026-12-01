@@ -181,7 +181,10 @@ A=$T/fake/args.$N
 check "model flag" "$(grep -A1 -x -- '--model' "$A" | tail -n 1)" sonnet
 check "stream-json" "$(grep -A1 -x -- '--output-format' "$A" | tail -n 1)" stream-json
 check "partial msgs" "$(grep -cx -- '--include-partial-messages' "$A")" 1
-check "allowed tools" "$(grep -cx 'Bash(gh issue create:\*)' "$A")" 1
+check "writes go through the wrapper only" "$(grep -c -x -e 'Bash(.*/hive-voice-gh\.sh:\*)' "$A")" 1
+check "raw gh issue create/comment is not allowed" "$(grep -cxF -e 'Bash(gh issue create:*)' -e 'Bash(gh issue comment:*)' "$A")" 2
+check "allow list has no raw create/comment (only the deny)" "$(sed -n '/--allowedTools/,/--disallowedTools/p' "$A" | grep -cxF -e 'Bash(gh issue create:*)' -e 'Bash(gh issue comment:*)')" 0
+check "voice prompt names the wrapper" "$(grep -q "hive-voice-gh.sh create --repo" "$A" && echo yes)" yes
 check "voice prompt names the hive" "$(grep -c 'You are Hivey, the one voice of the Test Studio hive' "$A")" 1
 check "voice prompt open tab" "$(grep -c 'open tab tells you which project' "$A")" 1
 check "voice prompt hive tab files hive changes" "$(grep -c "Changing the hive itself happens from the hive's own tab" "$A")" 1
