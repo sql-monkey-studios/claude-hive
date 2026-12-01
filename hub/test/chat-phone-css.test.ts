@@ -34,3 +34,24 @@ describe("phone chat overlay (#160)", () => {
     expect(chatRules("min-width: 861px").join(";")).toMatch(/position:\s*fixed/);
   });
 });
+
+describe("chat input width (#269)", () => {
+  const rule = (sel: string) => new RegExp(`(?:^|\\n)${sel.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+
+  it("the form is a definite full-width single track that cannot shrink-wrap its content", () => {
+    const body = rule(".chat-input");
+    expect(body).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(body).toMatch(/width:\s*100%/);
+    expect(body).toMatch(/min-width:\s*0/);
+  });
+
+  it("the row spans the form and the textarea takes all remaining space, not its cols-based intrinsic width", () => {
+    const row = rule(".chat-row");
+    expect(row).toMatch(/width:\s*100%/);
+    expect(row).toMatch(/min-width:\s*0/);
+    const ta = rule(".chat-row textarea");
+    expect(ta).toMatch(/flex:\s*1 1 0/);
+    expect(ta).toMatch(/width:\s*0/);
+    expect(ta).toMatch(/min-width:\s*0/);
+  });
+});
