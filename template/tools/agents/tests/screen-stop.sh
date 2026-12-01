@@ -15,7 +15,7 @@ export HIVE_ACCOUNT=bob; . "$AG/hive-env.sh" >/dev/null 2>&1
 tag=hss$$
 up() { screen -ls 2>/dev/null | grep -Eq "[0-9]\.$1[[:space:]]" && echo up || echo down; }
 alive() { pgrep -f "$1" >/dev/null 2>&1 && echo alive || echo gone; }
-trap 'screen -S ${tag}a -X quit; screen -S ${tag}b -X quit; pkill -f "hss-marker-$$" 2>/dev/null; hive_test_cleanup' EXIT
+trap 'screen -S ${tag}a -X quit >/dev/null 2>&1; screen -S ${tag}b -X quit >/dev/null 2>&1; pkill -f "hss-marker-$$" 2>/dev/null; hive_test_cleanup' EXIT
 
 # a nested command (bash -c "bash -c sleep"), as the watchdog's daemons are started
 screen -dmS ${tag}a bash -c "bash -c 'exec -a hss-marker-$$-a sleep 300'"
