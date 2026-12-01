@@ -102,6 +102,13 @@ The voice can pass a message to the dev sessions.
 - **Waking the session:** the ASK wakes the addressed session the usual way (rule 17). It answers `ANSWER [q<id>] ...`.
 - **The answer:** when the hub reads that ANSWER from the addressed handle, the answer joins the chat as a hive message. It is threaded to the reply, and `host` is set to the session's handle.
 - **Storage:** open relays live in the `relays` table. Each one is answered once.
+- **Attachments (issue #249):** when the member's message the reply answers has a chat attachment, the hub appends ` [attachment: <link>]` to the relayed text (not to an order, whose shape is strict), after the scrubbed message and before `(from <member> via the hub)`. The link takes its characters from the same 180-character budget, so the whole ASK stays inside the machines' 300-character cap. The chat note says "(with the attachment link)".
+
+## Chat attachments in asks and tickets (issue #249)
+
+- **The link** is `<HUB baseUrl>/api/chat/attachments/<id>` (`attachmentLink` in `hub/src/server/attachments.ts`): a plain URL behind the same member login as the chat. It is never public and carries no token, key, query string or signature, so a relay or a ticket body holds nothing a non-member could use; opening it needs a signed-in hub member (anyone else gets 401). That is the whole auth model: no signed or expiring URLs, because a signed link pasted into a ticket or a relay would be a bearer secret.
+- **The ask** carries `attachment {name, type, size, url, viewable: false}` for the question's attachment, and each `context.history` message with one carries `attachment.url`. `viewable: false` is a fact, not a hint: the voice runs read-only with no hub login, so it cannot see the image.
+- **The voice prompt** (`hive-voice.mjs`) then says: the attachment's name, type, size and link; that it cannot view the image and must say so plainly when the answer depends on it, never guess or describe its contents; to put `Attachment: [name](url)` in the body of any ticket it files from that message (a member sees it on GitHub after signing in to the hub; a private repo's image proxy cannot fetch a login-gated URL, so it is a link, not an embedded image); and that the hub adds the link to an `@relay` itself.
 
 ## The triagemaster's state and orders (issue #149: the hub chat is the TM)
 

@@ -164,6 +164,11 @@ function voicePrompt(ctx, code) {
       "tab's project id; for the hive itself that is the hive's own project id, never a game's. Keep the message under 180 " +
       "characters, self-contained, and name the issue or PR number. The hub strips the line, posts it on the project's " +
       "channel and shows the session's answer in this chat. Say in your reply that you passed it on. Never relay secrets.",
+    "A message may come with an image attachment (the ask then names it and gives a hub link; earlier messages in " +
+      "context.history carry `attachment.url`). You cannot view images: say so plainly when an answer depends on one, never " +
+      "guess its contents. A ticket you file from such a message must include its link in the body (`Attachment: [name](url)`); " +
+      "the hub adds the link to an `@relay` itself. The link is member-only (hub login); never add a token, key or query " +
+      "string to it, and never relay secrets.",
     "The triagemaster (TM) state is in the context: context.tm on a game's tab, context.tms (project id -> state) on the " +
       "studio tab. It holds the TM's last tick time (tickAt; say so when it is old), last action, current activity, each " +
       "ready ticket nobody has taken with the reason and who it was offered to and when, the review queue (PR, who holds " +
@@ -277,7 +282,22 @@ function askPrompt(ask) {
     "",
     `Question from ${ask.from}:`,
     ask.text,
+    ...attachmentLines(ask.attachment),
   ].join("\n");
+}
+
+// issue #249: a chat message may carry an image. The voice cannot open it (the link needs a member's hub login, and no token is
+// ever given to the voice), so it gets the reference and is told to say so plainly instead of guessing what the image shows.
+function attachmentLines(a) {
+  if (!a || typeof a !== "object" || typeof a.url !== "string" || !/^https?:\/\/[^\s<>"')]+$/.test(a.url)) return [];
+  const name = String(a.name ?? "image").replace(/[\u0000-\u001f\u007f<>"\[\]()]/g, "").slice(0, 100) || "image";
+  return [
+    "",
+    `The member attached an image to this message: ${name} (${String(a.type).slice(0, 20)}, ${Number(a.size) || 0} bytes).`,
+    `Attachment link (hub members only; opening it needs a hub login): ${a.url}`,
+    "You cannot view this image. If the question depends on what it shows, say plainly that you cannot see the image and work only from the member's words; never guess or describe its contents.",
+    `When you file a ticket from this message, put this line in the ticket body so members can open it on GitHub: Attachment: [${name}](${a.url}) (members only; sign in to the hub to open). When you @relay for it the hub adds the link itself: do not paste the link into the relay line.`,
+  ];
 }
 
 // ---- asks: one at a time per tab, tabs in parallel ------------------------------------------------------------

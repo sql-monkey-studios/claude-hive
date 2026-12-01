@@ -183,6 +183,8 @@ export function askContext(
   chat: ChatLog,
   tab: string,
   replyId: string,
+  /** the member-only hub link for an attachment (issue #249); each history message's attachment gets it as `url` (never stored) */
+  attachmentUrl?: (a: Attachment) => string,
 ): AskContext {
   const studio = tab === "studio";
   const projects = studio
@@ -213,6 +215,7 @@ export function askContext(
     history: chat
       .recentIn(tab, HISTORY + 1)
       .filter((m) => m.id !== replyId)
-      .slice(-HISTORY),
+      .slice(-HISTORY)
+      .map((m) => (m.attachment && attachmentUrl ? { ...m, attachment: { ...m.attachment, url: attachmentUrl(m.attachment) } } : m)),
   };
 }

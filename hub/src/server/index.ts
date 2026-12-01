@@ -15,7 +15,8 @@ import { VoiceHub } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
 import { Followups } from "./followups.js";
-import { STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types.js";
+import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
+import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
 
 const config = loadConfig();
@@ -26,6 +27,8 @@ const github = new GitHub(env.githubToken);
 // store and voice reference each other; the explicit types break the inference cycle
 const store: HubStore = new HubStore({ config, db, github, topics });
 let relay: Relay | null = null;
+/** the member-only link a ticket or relay carries for a chat attachment (issue #249): the hub's address plus the login-gated route */
+const attachmentUrl = (a: Attachment) => attachmentLink(env.baseUrl, a.id);
 const tmStore = new TmStore(db.raw);
 const voice: VoiceHub = new VoiceHub({
   chat: db.chat,
@@ -95,7 +98,9 @@ const voice: VoiceHub = new VoiceHub({
       db.chat,
       tab,
       replyId,
+      attachmentUrl,
     ),
+  attachmentUrl,
   log: (line) => console.log(`hub: ${line}`),
   onDone: (reply, asker) => {
     // `@follow` lines first (followups.ts: the speaker starting a follow-up from a plain-language ask), then `@relay` lines
@@ -129,8 +134,9 @@ relay = new Relay({
   isMember: (login) => isStudioOwner(login, store.members()),
   trigger: (id) => {
     const m = db.chat.get(id);
-    return m ? { author: m.author, text: m.text } : null;
+    return m ? { author: m.author, text: m.text, ...(m.attachment ? { attachment: m.attachment } : {}) } : null;
   },
+  attachmentUrl,
   publish: (id, text) => store.publish(id, text),
   post: (m) => void voice.post(m),
 });
