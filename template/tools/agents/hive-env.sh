@@ -730,6 +730,27 @@ hive_tree_pids() {   # sets _kt_list to the pid and all its descendants; fork-fr
   if [ -e /proc/self/ppid ]; then for c in /proc/[0-9]*; do p=; read -r p 2>/dev/null < "$c/ppid"; snap="$snap${c#/proc/}:${p//[$'\r ']/} "; done; fi
   _kt_collect "$1" "$snap"; return 0
 }
+# hive_screen_stop <name>: stop a screen session AND what runs in it. On macOS screen starts a window's command under `login`, and
+# `screen -X quit` leaves that command running (2026-12-01: six automergers the watchdog had "stopped" when the TM role moved kept
+# merging on a machine that was no longer triagemaster, and a restart onto new code left the old daemon holding its lock). So the
+# window's process tree is collected, TERMed first (their traps release locks), the screen is quit, and whatever is still alive after
+# HIVE_SCREEN_STOP_SECS (5) is KILLed. Returns 1 when no such screen runs.
+hive_screen_stop() {
+  local sp kl p i alive
+  sp=$(screen -ls 2>/dev/null | sed -n "s/^[[:space:]]*\([0-9][0-9]*\)\.$1[[:space:]].*/\1/p" | head -n 1)
+  [ -n "$sp" ] || return 1
+  hive_tree_pids "$sp"; kl=""
+  for p in $_kt_list; do [ "$p" = "$sp" ] || kl="$kl $p"; done
+  [ -n "$kl" ] && kill -TERM $kl 2>/dev/null
+  screen -S "$1" -X quit >/dev/null 2>&1
+  for i in $(seq 1 $(( ${HIVE_SCREEN_STOP_SECS:-5} * 4 ))); do
+    alive=""; for p in $kl; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+    [ -n "$alive" ] || return 0
+    sleep 0.25
+  done
+  kill -KILL $alive 2>/dev/null
+  return 0
+}
 hive_kill_tree() { hive_tree_pids "${1:-}"; [ -n "$_kt_list" ] && kill -"${2:-TERM}" $_kt_list 2>/dev/null; return 0; }
 # _kt_collect is depth-capped (#176): bash 3.2 has no FUNCNEST, and a process chain 100+ deep overflowed the 8 MB stack. _kt_n
 # counts the pids collected; past _KT_MAX the walk stops (a runaway chain is cut, the first _KT_MAX pids are still killed).
