@@ -26,8 +26,10 @@ put CLAUDE.md 'Pure purchase checks, standing gate and credits.'
 put AGENTS.md 'purchase credits standing gate'
 put assets/fonts/silkscreen-OFL.txt 'purchase credits standing gate'
 put LICENSE.md 'purchase credits standing gate'
-# one shared word only: below the 2-keyword bar
-put README.md 'A pure game where you check your credits.'
+put game/assets/shop.txt 'purchase credits standing gate'
+put sub/CLAUDE.md 'purchase credits standing gate'
+# one shared word only: below the 2-keyword bar (GitHub is a brand, not a distinctive identifier)
+put README.md 'A pure game where you check your credits. Hosted on GitHub.'
 put scripts/misc.gd 'var credits := 0'
 # real hits: two distinct keywords, or one distinctive identifier
 put scripts/shop.gd 'func purchase(item) -> bool: return credits >= item.price'
@@ -47,7 +49,7 @@ check "field title exit" $rc 1
 code=$(printf '%s\n' "$out" | grep '^CODE:')
 has "real code hit (2 keywords)" "$code" "repo/scripts/shop.gd"
 has "distinctive identifier hit" "$code" "repo/scripts/ship_prices.gd"
-for p in .atlas .claude .github CLAUDE.md AGENTS.md assets LICENSE README.md misc.gd; do hasnt "generic $p" "$code" "$p"; done
+for p in .atlas .claude .github CLAUDE.md AGENTS.md assets LICENSE README.md misc.gd game/ sub/; do hasnt "generic $p" "$code" "$p"; done
 has "feature line with 2 keywords" "$out" "Shop: purchase a ship with credits"
 hasnt "feature line with 1 keyword" "$out" "HUD shows credits"
 
@@ -60,6 +62,11 @@ has "stopwords-only message" "$out" "no usable keywords"
 out=$(run "credits overhaul for lighting"); rc=$?
 check "one shared word exit" $rc 0
 has "one shared word clean" "$out" "clean: no matches"
+
+# a brand name is not a distinctive identifier: README's one "GitHub" does not make it a hit
+out=$(run "Fix GitHub rate limit"); rc=$?
+check "brand name exit" $rc 0
+hasnt "brand name not a CODE hit" "$out" "README.md"
 
 # spelling variants still match, and a single keyword is enough when it is the only one
 out=$(run "hitstop"); rc=$?

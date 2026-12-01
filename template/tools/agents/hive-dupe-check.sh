@@ -4,9 +4,10 @@
 # tools/agents and docs/agents), FEATURE_DOC, plus open AND closed issues. Spelling variants match ("hitstop" finds
 # "hit-stop", "hit_stop", "HitStop"). Prints at most ~20 compact lines. Exit 1 when anything plausible matches, 0 when clean.
 # Precision (issue #260: every title flagged on common words in generic files): stopwords and words under 3 letters are
-# dropped; tooling, config, asset and licence paths (.atlas .claude .github assets, CLAUDE.md, AGENTS.md, LICENSE*) are never
-# CODE hits; and a file, FEATURE_DOC line or local issue counts only when it matches 2 distinct keywords (1 when only one is
-# left), or one distinctive identifier (CamelCase or snake_case, e.g. ShipPrices, ship_prices).
+# dropped; tooling, config, asset and licence paths (.atlas .claude .github assets, CLAUDE.md, AGENTS.md, LICENSE*, at any
+# depth) are never CODE hits; and a file, FEATURE_DOC line or local issue counts only when it matches 2 distinct keywords (1
+# when only one is left), or one distinctive identifier (CamelCase or snake_case, e.g. ShipPrices, ship_prices; brand names
+# such as GitHub or JavaScript are not identifiers).
 [ $# -gt 0 ] || { echo "usage: hive-dupe-check.sh \"<keywords...>\"" >&2; exit 2; }
 . "$(dirname "$0")/hive-env.sh" || exit 2
 STOP=" the and for with from into onto that this these those then than when what where which while are was were has have
@@ -16,6 +17,10 @@ STOP=" the and for with from into onto that this these those then than when what
  needs into via like way ways thing things check checks checked pure work works working wrong broken issue ticket bug bugs
  support supports allow allows show shows update updates change changes handle handles instead without within"
 STOP=" $(echo $STOP) "
+# mixed-case brand and platform names: searched like any word, but never a distinctive identifier on their own
+BRANDS=" github gitlab bitbucket javascript typescript powershell youtube macos ios iphone ipad linkedin playstation
+ xbox nodejs devops websocket websockets openai chatgpt graphql mysql postgresql sqlite oauth api apis json yaml html css "
+BRANDS=" $(echo $BRANDS) "
 raw=$(printf '%s' "$*" | tr -cs '[:alnum:]_' ' ')
 low=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
 read -r -a RAW <<< "$raw"; read -r -a LOW <<< "$low"
@@ -25,7 +30,8 @@ for i in "${!LOW[@]}"; do
   [ ${#w} -ge 3 ] || continue
   case $STOP in *" $w "*) continue;; esac
   case $seen in *" $w "*) continue;; esac; seen="$seen$w "
-  [[ ${RAW[$i]} =~ [a-z][A-Z] || ${RAW[$i]} == *[[:alnum:]]_[[:alnum:]]* ]] && dist="$dist ${#kws[@]}"
+  case $BRANDS in *" $w "*) ;; *)
+    [[ ${RAW[$i]} =~ [a-z][A-Z] || ${RAW[$i]} == *[[:alnum:]]_[[:alnum:]]* ]] && dist="$dist ${#kws[@]}";; esac
   kws+=("$(echo "$w" | sed 's/./&[-_ ]?/g; s/\[-_ \]?$//')")
 done
 [ ${#kws[@]} -gt 0 ] || { echo "no usable keywords" >&2; exit 2; }
@@ -40,8 +46,9 @@ if [ -n "${DUPE_PATHS:-}" ]; then specs=($DUPE_PATHS); else specs=(.); fi
 files=$(for rp in $REPO_PATHS; do
   (cd "$rp" 2>/dev/null || exit 0
    for i in "${!kws[@]}"; do
-     git grep -ilE "${kws[$i]}" -- "${specs[@]}" ':!tools/agents' ':!docs/agents' ':!hive.conf' ':!.atlas' ':!.claude' ':!.github' \
-       ':!assets' ':!CLAUDE.md' ':!AGENTS.md' ':(exclude,glob,icase)**/licen[cs]e*' 2>/dev/null | sed "s#^#$i $(basename "$rp")/#"
+     git grep -ilE "${kws[$i]}" -- "${specs[@]}" ':!tools/agents' ':!docs/agents' ':!hive.conf' ':(exclude,glob)**/.atlas/**' \
+       ':(exclude,glob)**/.claude/**' ':(exclude,glob)**/.github/**' ':(exclude,glob)**/assets/**' ':(exclude,glob)**/CLAUDE.md' \
+       ':(exclude,glob)**/AGENTS.md' ':(exclude,glob,icase)**/licen[cs]e*' 2>/dev/null | sed "s#^#$i $(basename "$rp")/#"
    done | score)
 done | head -6)
 cd "$ROOT" 2>/dev/null || exit 2
