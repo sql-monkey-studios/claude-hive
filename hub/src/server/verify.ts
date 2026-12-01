@@ -179,17 +179,20 @@ export class FixVerifier {
       if (!repo) return;
       if (this.now() - this.pulledAt >= PULL_EVERY_SEC) {
         // its own try: a GitHub outage on the pull list must not stop fixes already tracked from moving (or failing)
+        // pulledAt moves on failure too, so an outage retries every PULL_EVERY_SEC, not on every call
+        this.pulledAt = this.now();
         try {
           await this.readMerges(repo);
-          this.pulledAt = this.now();
         } catch {
-          /* retried on the next call */
+          /* retried after PULL_EVERY_SEC */
         }
       }
       for (const f of this.list()) {
         if (f.status === "deploying") await this.checkDeployed(f).catch(() => undefined);
         else if (f.status === "watching") await this.checkWatching(f).catch(() => undefined);
       }
+    } catch {
+      /* a SQLite or config error: never an unhandled rejection (index.ts calls this with void) */
     } finally {
       this.busy = false;
     }

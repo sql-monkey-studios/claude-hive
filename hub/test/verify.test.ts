@@ -152,6 +152,9 @@ describe("FixVerifier", () => {
     await track(r);
     expect(r.v.list()).toEqual([]);
     r.failIssues(false);
+    r.at(r.now + 60);
+    await r.v.check();
+    expect(r.v.list()).toEqual([]); // retried only after PULL_EVERY_SEC
     r.at(r.now + PULL_EVERY_SEC);
     await r.v.check();
     expect(r.v.list()[0]).toMatchObject({ issue: 46, liveKey: "backoff" });
