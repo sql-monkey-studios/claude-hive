@@ -199,7 +199,7 @@ check "attachment (#249): the prompt names the file and its member-only link" "$
 check "attachment (#249): the voice is told it cannot view the image, and not to guess" "$(grep -c '^You cannot view this image\..*never guess' "$S")" 1
 check "attachment (#249): the ticket body line carries the link" "$(grep -cF 'Attachment: [shot.png](https://hub.example/api/chat/attachments/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)' "$S")" 1
 check "attachment (#249): no token in the prompt" "$(grep -ciE 'token=|Bearer|ghp_' "$S")" 0
-check "stream trimmed to 60""$(grep -o 'STREAM-ENTRY-[0-9]*\.' "$S" | wc -l | tr -d ' ')" 60
+check "stream trimmed to 60" "$(grep -o 'STREAM-ENTRY-[0-9]*\.' "$S" | wc -l | tr -d ' ')" 60
 check "oldest dropped" "$(grep -c 'STREAM-ENTRY-9\.' "$S")" 0
 check "newest kept" "$(grep -c 'STREAM-ENTRY-69\.' "$S")" 1
 check "token not in claude env" "$(cat "$T/fake/tokenenv.$N")" 0
