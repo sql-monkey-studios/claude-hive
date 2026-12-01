@@ -31,6 +31,12 @@ export const isoToEpoch = (s: string | undefined): number | null => {
   return Number.isNaN(t) ? null : Math.floor(t / 1000);
 };
 
+/** the claude-hive version a game's tools/agents/MANIFEST names ("# claude-hive <sha>"), null when it names none */
+export function parseManifestVersion(text: string): string | null {
+  const m = /^# claude-hive ([0-9a-f]{7,40})\s*$/m.exec(text);
+  return m ? m[1] : null;
+}
+
 /** USAGE text: "<5h>% <7d>% <7d reset ISO> r5=<5h reset ISO> agents=<n> at=<ISO> [claude_at=<ISO>] [pace=AHEAD|ON_PACE|BEHIND|BURN|UNKNOWN [why=<token>, UNKNOWN only]
  * [win5=<n> idle=<n>]] [mode=AT|MT] [tmaker=full|suggestions|off]" (pace from hive-pace.sh; mode and tmaker once the beacon carries them) */
 export function parseUsage(text: string): Usage {
@@ -64,6 +70,9 @@ export function parseUsage(text: string): Usage {
       const m = /^([a-z][a-z0-9-]{0,19})@(\d{9,11})$/.exec(x);
       return m ? [{ daemon: m[1], since: Number(m[2]) }] : [];
     }),
+    hive: /^[0-9a-f]{7,40}(-modified)?$/.test(kv.hive ?? "")
+      ? { version: kv.hive.replace(/-modified$/, ""), modified: kv.hive.endsWith("-modified") }
+      : kv.hive === "none" ? { version: null, modified: false } : null,
     throttleWhy: kv.thr === "1" && /^[A-Za-z0-9=,./%:_-]{1,120}$/.test(kv.thr_why ?? "") ? kv.thr_why : null,
   };
 }

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "../src/server/github.js";
 import { HubStore } from "../src/server/store.js";
+import { parseUsage } from "../src/server/parse.js";
 
 const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }];
 const issues: GhIssue[] = [
@@ -482,3 +483,40 @@ describe("owner decisions", () => {
     expect(pings).toEqual(["red"]);
   });
 });
+
+describe("HubStore.codeFacts (hive code version)", () => {
+  const usage = (hive: string) => parseUsage(`10% 20% 2026-12-03T14:00:00Z r5=2026-12-01T15:00:00Z agents=0 at=2026-12-01T12:00:00Z${hive ? ` hive=${hive}` : ""}`);
+  async function storeWith(manifest: string | null) {
+    const gh = { ...fakeGitHub, file: async (_r: string, path: string) => (path === "tools/agents/MANIFEST" ? (manifest === null ? null : { text: manifest, sha: "m" }) : { text: "# Roadmap", sha: "1" }) } as unknown as GitHub;
+    const store = new HubStore({
+      config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] },
+      db: new HubDb(":memory:"), github: gh, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []),
+    });
+    stores.push(store);
+    await store.refreshGitHub("pf", true);
+    return store;
+  }
+  it("matches a machine against the MANIFEST on main, short or long sha", async () => {
+    const store = await storeWith("# Installed by claude-hive's install.sh.\n# claude-hive f172dce\n");
+    expect(store.codeFacts([{ handle: "a", usage: usage("f172dce") }, { handle: "b", usage: usage("f172dce0123") }], 1000)).toEqual([]);
+  });
+  it("flags old, modified and (once someone reports) unreported machines, keeping when it started", async () => {
+    const store = await storeWith("# claude-hive f172dce\n");
+    const ms = [{ handle: "a", usage: usage("f172dce") }, { handle: "b", usage: usage("abc1234") }, { handle: "c", usage: usage("f172dce-modified") }, { handle: "d", usage: usage("") }];
+    expect(store.codeFacts(ms, 1000)).toEqual([
+      { handle: "b", state: "old", version: "abc1234", since: 1000 },
+      { handle: "c", state: "modified", version: "f172dce", since: 1000 },
+      { handle: "d", state: "unreported", version: null, since: 1000 },
+    ]);
+    expect(store.codeFacts(ms, 2000).map((c) => c.since)).toEqual([1000, 1000, 1000]);
+    expect(store.codeFacts([{ handle: "b", usage: usage("f172dce") }], 3000)).toEqual([]);
+    expect(store.codeFacts([{ handle: "b", usage: usage("abc1234") }], 4000)[0].since).toBe(4000);
+  });
+  it("judges nothing before a MANIFEST is known, and no unreported machine before anyone reports", async () => {
+    const none = await storeWith(null);
+    expect(none.codeFacts([{ handle: "b", usage: usage("abc1234") }], 1000)).toEqual([]);
+    const some = await storeWith("# claude-hive f172dce\n");
+    expect(some.codeFacts([{ handle: "d", usage: usage("") }], 1000)).toEqual([]);
+  });
+});
+

@@ -7,10 +7,10 @@ import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { DECISION_WINDOW_S, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
-import { isSetting, parseActive, parseLimits, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
+import { isSetting, parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
-import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health } from "../shared/health.js";
+import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts } from "../shared/health.js";
 import { tmHolder } from "../shared/tmliveness.js";
 import { decidedDecisions, deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
@@ -128,6 +128,8 @@ interface ProjectData {
   rosterAt: number;
   /** hive.conf's DECISIONS_ISSUE and that issue's body */
   decisions: { issue: number; url: string; body: string } | null;
+  /** the claude-hive version installed on the repo's main (tools/agents/MANIFEST); null when unknown or not installed */
+  hiveVersion: string | null;
 }
 
 /** what the machine channel carries (TICK is the ntfy-only fallback for a dead hub) */
@@ -185,7 +187,7 @@ export class HubStore {
     const saved = deps.db.raw.prepare("SELECT project, topic FROM channel_topics").all() as { project: string; topic: string }[];
     for (const r of saved) if (!this.topics[r.project]) this.topics[r.project] = r.topic;
     for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null });
+      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null, hiveVersion: null });
   }
 
   projects() {
@@ -362,6 +364,7 @@ export class HubStore {
       machines,
       drills,
       backoff,
+      code: this.codeFacts(machines, now),
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
@@ -371,6 +374,34 @@ export class HubStore {
         stalls: this.stallsFor(id),
       })),
     });
+  }
+
+  /** when each machine's hive-code state was first seen (handle -> state key and epoch s), so "old" turns red only after it lasts */
+  private codeOff = new Map<string, { key: string; since: number }>();
+
+  /**
+   * Machines not on the hive code of their game's main: the beacon's hive= against the MANIFEST version on every project's main (a
+   * machine runs one game's checkout, so matching any of them is current). Nothing is judged until a MANIFEST is known, and a beacon
+   * with no hive= counts only once some machine reports one (so deploying the hub before the scripts reach the games raises nothing).
+   */
+  codeFacts(machines: { handle: string; usage: Usage | null }[], now: number): NonNullable<HealthFacts["code"]> {
+    const mains = [...this.data.values()].map((d) => d.hiveVersion).filter((v): v is string => !!v);
+    const same = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+    const anyReports = machines.some((m) => m.usage?.hive);
+    const out: NonNullable<HealthFacts["code"]> = [];
+    for (const m of machines) {
+      if (!m.usage || !mains.length) continue;
+      const h = m.usage.hive;
+      const state = h?.modified ? "modified" : !h?.version ? (anyReports ? "unreported" : null) : mains.some((v) => same(v, h.version!)) ? null : "old";
+      const id = m.handle.toLowerCase();
+      if (!state) { this.codeOff.delete(id); continue; }
+      const key = `${state}:${h?.version ?? ""}`;
+      const prev = this.codeOff.get(id);
+      const since = prev && prev.key === key ? prev.since : now;
+      this.codeOff.set(id, { key, since });
+      out.push({ handle: m.handle, state, version: h?.version ?? null, since });
+    }
+    return out;
   }
 
   private healthListeners: ((h: Health, since: number) => void)[] = [];
@@ -1010,6 +1041,9 @@ export class HubStore {
         d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
         await this.readDeps(d.cfg.repo, d, d.issues.map((i) => i.number));
         await this.readDecisions(id, d);
+        d.hiveVersion = await this.deps.github.file(d.cfg.repo, "tools/agents/MANIFEST")
+          .then((f) => (f ? parseManifestVersion(f.text) : null))
+          .catch(() => d.hiveVersion);
         d.rosterAt = Date.now();
       }
       d.issues = await this.deps.github.openIssues(d.cfg.repo);
