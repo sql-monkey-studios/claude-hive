@@ -18,7 +18,8 @@ cat > "$X/bin/screen" <<STUB
 case \$1 in
   -ls) while read -r n; do printf '\t1234.%s\t(Detached)\n' "\$n"; done < "$X/screens"; exit 0;;
   -dmS) echo "\$*" >> "$X/screen.log"; echo "\$2" >> "$X/screens"; exit 0;;
-  -S) echo "quit \$2" >> "$X/screen.log"; grep -vx "\$2" "$X/screens" > "$X/screens.n"; mv "$X/screens.n" "$X/screens"; exit 0;;
+  -S) n=\$2; case \$n in [0-9]*.*) n=\${n#*.};; esac   # "<pid>.<name>" as the real screen takes it
+      echo "quit \$n" >> "$X/screen.log"; grep -vx "\$n" "$X/screens" > "$X/screens.n"; mv "$X/screens.n" "$X/screens"; exit 0;;
 esac
 STUB
 printf '#!/bin/bash\nexit 1\n' > "$X/bin/gh"; printf '#!/bin/bash\nexit 0\n' > "$X/bin/claude"
