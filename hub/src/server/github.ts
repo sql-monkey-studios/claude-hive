@@ -28,6 +28,8 @@ export interface GhMergedPull {
   body: string | null;
   user: { login: string } | null;
   merged_at: string;
+  /** the commit the merge made on the base branch (the REST pull list carries it) */
+  merge_commit_sha?: string | null;
 }
 
 export interface Account {
@@ -171,6 +173,19 @@ export class GitHub {
     const made = await this.call(`/repos/${repo}/labels`, { method: "POST", body: { name, color, description } });
     if (!made.ok && made.status !== 422) throw new GitHubError(made.status, `GitHub ${made.status} creating label ${name}`);
     await this.write(`/repos/${repo}/issues/${n}/labels`, "POST", { labels: [name] });
+  }
+
+  async reopen(repo: string, n: number): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { state: "open" });
+  }
+
+  /** how `head` relates to `base` in one repo ("ahead" or "identical": head contains base); null when GitHub cannot compare them */
+  async compare(repo: string, base: string, head: string): Promise<"ahead" | "behind" | "identical" | "diverged" | null> {
+    const res = await this.call(`/repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`);
+    if (res.status === 404 || res.status === 422) return null;
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} comparing ${repo} ${base}...${head}`);
+    const j = (await res.json()) as { status?: string };
+    return j.status === "ahead" || j.status === "behind" || j.status === "identical" || j.status === "diverged" ? j.status : null;
   }
 
   async closeNotPlanned(repo: string, n: number): Promise<void> {

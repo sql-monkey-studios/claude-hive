@@ -53,6 +53,20 @@ describe("chat: the transcript", () => {
 });
 
 describe("chat: tabs", () => {
+  it("gives every tab the studio health light and the hive fixes being verified", () => {
+    const chat = new ChatLog(new Database(":memory:"));
+    const health = { level: "red" as const, reasons: [{ level: "red" as const, key: "fix-failed:272", text: "hive fix #272 did not work" }] };
+    const fixes = [{ issue: 272, pr: 280, title: "relays", status: "failed" as const, liveKey: "tm-quiet", mergedAt: 1, deployedAt: 2, doneAt: 3 }];
+    const store = { state: (id: string) => ({ id, name: id, stream: [] }) as unknown as ProjectState, studioState: () => ({}) as StudioState, projectIds: () => ["derelict"], health: () => health, fixes: () => fixes };
+    const names = { hiveName: "the hive", studioName: "S" };
+    for (const tab of ["studio", "derelict"]) {
+      const c = askContext(names, store, chat, tab, "x");
+      expect(c.health).toEqual(health);
+      expect(c.fixes).toEqual(fixes);
+    }
+    expect(askContext(names, { ...store, health: () => null, fixes: undefined }, chat, "studio", "x")).not.toHaveProperty("health");
+  });
+
   it("keeps each tab's last n messages, and an ask sees only its own tab's history", () => {
     const chat = new ChatLog(new Database(":memory:"));
     for (let i = 0; i < 5; i++) chat.add(msg(`d${i}`, { tab: "derelict" }));

@@ -10,7 +10,7 @@ import { DECISION_WINDOW_S, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS
 import { isSetting, parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
-import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts } from "../shared/health.js";
+import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
 import { tmHolder } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { decidedDecisions, deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
@@ -367,6 +367,8 @@ export class HubStore {
       backoff,
       // a game's tab shows only its own checkouts; the studio light shows every machine
       code: this.codeFacts(machines, this.games(), now).filter((c) => ids.length > 1 || !c.gameId || c.gameId === ids[0]),
+      // fix verification (verify.ts) is about the hive, so only the studio light and the hive's own tab show it
+      extra: ids.length > 1 || this.data.get(ids[0]) && isHiveRepo(this.data.get(ids[0])!.cfg.repo) ? this.extraReasons() : [],
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
@@ -376,6 +378,24 @@ export class HubStore {
         stalls: this.stallsFor(id),
       })),
     });
+  }
+
+  /** health reasons computed outside the store (fix verification), set by index.ts */
+  extraReasons: () => HealthReason[] = () => [];
+
+  /** every machine with a fresh beacon, with the hive version and game checkout it reports (fix verification waits until all run a fix) */
+  liveCheckouts(now = this.now()): { handle: string; game: string; version: string | null; modified: boolean }[] {
+    const first = this.data.keys().next().value;
+    const input = first === undefined ? null : this.stateInput(first);
+    if (!input) return [];
+    const games = this.games();
+    return deriveState(input).accounts
+      .filter((a) => a.active !== false && a.role !== "reserve" && a.usage && !beaconIsStale(beaconSeen(a.usage, a.lastSeen), now))
+      .map((a) => {
+        const h = a.usage!.hive;
+        const g = games.find((x) => x.repo.toLowerCase() === h?.checkout?.toLowerCase());
+        return { handle: a.handle, game: g?.name ?? h?.checkout ?? "?", version: h?.version ?? null, modified: h?.modified ?? false };
+      });
   }
 
   /** per game: id, name, repo and the hive version on its main (tools/agents/MANIFEST) */
