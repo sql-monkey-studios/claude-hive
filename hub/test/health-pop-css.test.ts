@@ -27,6 +27,8 @@ describe("fire/health popup never covers the project tabs (#268)", () => {
     expect(rulesIn(phone, ".health").join(";")).toMatch(/order:\s*2/);
     expect(rulesIn(phone, ".tabs").join(";")).toMatch(/order:\s*3/);
     expect(rulesIn(phone, ".health-pop").join(";")).toMatch(/position:\s*static/);
+    expect(rulesIn(phone, ".health-pop").join(";")).toMatch(/max-height/);
+    expect(css).toMatch(/\.health:has\(\.health-pop\)\s*\{[^}]*flex-basis:\s*100%/);
   });
 
   it("the in-page fire banner is in normal flow (not fixed/absolute)", () => {

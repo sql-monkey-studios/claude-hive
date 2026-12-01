@@ -444,7 +444,8 @@ body.dragging { cursor: ns-resize; user-select: none; }
   .health.amber, .health.red { flex-basis: 100%; }
   .health-btn { max-width: 100%; }
   /* in flow on phones: the health row sits above the tabs, so an absolute popup would cover them (#268) */
-  .health-pop { position: static; width: auto; margin-top: 8px; box-shadow: none; }
+  .health:has(.health-pop) { flex-basis: 100%; }
+  .health-pop { position: static; width: auto; margin-top: 8px; box-shadow: none; max-height: 40vh; overflow-y: auto; }
   .grid.studio { grid-template-columns: minmax(0, 1fr); }
   .chat { position: fixed; z-index: 20; inset: 0; width: auto; height: 100dvh; border-radius: 0; border: 0; }
   .chat-input { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
