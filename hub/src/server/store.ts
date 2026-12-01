@@ -12,6 +12,7 @@ import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts } from "../shared/health.js";
 import { tmHolder } from "../shared/tmliveness.js";
+import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { decidedDecisions, deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
 const ISSUES_EVERY_MS = 60_000;
@@ -364,7 +365,15 @@ export class HubStore {
       machines,
       drills,
       backoff,
-      code: this.codeFacts(machines, now),
+      code: this.codeFacts(
+        [...this.data.entries()].flatMap(([id, d]) => {
+          const input = this.stateInput(id);
+          if (!input) return [];
+          const st = deriveState(input);
+          return [{ id, name: st.name, main: d.hiveVersion, machines: st.accounts.filter((a) => a.active !== false).map((a) => ({ handle: a.handle, lastSeen: a.lastSeen, usage: a.usage })) }];
+        }),
+        now,
+      ),
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
@@ -376,31 +385,37 @@ export class HubStore {
     });
   }
 
-  /** when each machine's hive-code state was first seen (handle -> state key and epoch s), so "old" turns red only after it lasts */
+  /** when each machine checkout's hive-code state was first seen (handle@project -> state key and epoch s), so "old" turns red only after it lasts */
   private codeOff = new Map<string, { key: string; since: number }>();
 
   /**
-   * Machines not on the hive code of their game's main: the beacon's hive= against the MANIFEST version on every project's main (a
-   * machine runs one game's checkout, so matching any of them is current). Nothing is judged until a MANIFEST is known, and a beacon
-   * with no hive= counts only once some machine reports one (so deploying the hub before the scripts reach the games raises nothing).
+   * Machine checkouts not on the hive code of their game's main. A machine beacons into each game's channel from that game's own
+   * checkout, so each game's fresh USAGE (beaconIsStale: an abandoned checkout says nothing) is compared with the MANIFEST version on
+   * that game's main. Nothing is judged for a game whose MANIFEST is unknown, and a beacon with no hive= counts only once some machine
+   * reports one (so deploying the hub before the scripts reach the games raises nothing).
    */
-  codeFacts(machines: { handle: string; usage: Usage | null }[], now: number): NonNullable<HealthFacts["code"]> {
-    const mains = [...this.data.values()].map((d) => d.hiveVersion).filter((v): v is string => !!v);
+  codeFacts(games: { id: string; name: string; main: string | null; machines: { handle: string; lastSeen: number | null; usage: Usage | null }[] }[], now: number): NonNullable<HealthFacts["code"]> {
     const same = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
-    const anyReports = machines.some((m) => m.usage?.hive);
+    const anyReports = games.some((g) => g.machines.some((m) => m.usage?.hive));
     const out: NonNullable<HealthFacts["code"]> = [];
-    for (const m of machines) {
-      if (!m.usage || !mains.length) continue;
-      const h = m.usage.hive;
-      const state = h?.modified ? "modified" : !h?.version ? (anyReports ? "unreported" : null) : mains.some((v) => same(v, h.version!)) ? null : "old";
-      const id = m.handle.toLowerCase();
-      if (!state) { this.codeOff.delete(id); continue; }
-      const key = `${state}:${h?.version ?? ""}`;
-      const prev = this.codeOff.get(id);
-      const since = prev && prev.key === key ? prev.since : now;
-      this.codeOff.set(id, { key, since });
-      out.push({ handle: m.handle, state, version: h?.version ?? null, since });
+    const seenIds = new Set<string>();
+    for (const g of games) {
+      if (!g.main) continue;
+      for (const m of g.machines) {
+        if (!m.usage || beaconIsStale(beaconSeen(m.usage, m.lastSeen), now)) continue;
+        const h = m.usage.hive;
+        const state = h?.modified ? "modified" : !h?.version ? (anyReports ? "unreported" : null) : same(g.main, h.version) ? null : "old";
+        const id = `${m.handle.toLowerCase()}@${g.id}`;
+        seenIds.add(id);
+        if (!state) { this.codeOff.delete(id); continue; }
+        const key = `${state}:${h?.version ?? ""}`;
+        const prev = this.codeOff.get(id);
+        const since = prev && prev.key === key ? prev.since : now;
+        this.codeOff.set(id, { key, since });
+        out.push({ handle: m.handle, game: g.name, state, version: h?.version ?? null, since });
+      }
     }
+    for (const id of [...this.codeOff.keys()]) if (!seenIds.has(id)) this.codeOff.delete(id);
     return out;
   }
 

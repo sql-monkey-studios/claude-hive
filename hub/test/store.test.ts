@@ -485,38 +485,45 @@ describe("owner decisions", () => {
 });
 
 describe("HubStore.codeFacts (hive code version)", () => {
-  const usage = (hive: string) => parseUsage(`10% 20% 2026-12-03T14:00:00Z r5=2026-12-01T15:00:00Z agents=0 at=2026-12-01T12:00:00Z${hive ? ` hive=${hive}` : ""}`);
-  async function storeWith(manifest: string | null) {
-    const gh = { ...fakeGitHub, file: async (_r: string, path: string) => (path === "tools/agents/MANIFEST" ? (manifest === null ? null : { text: manifest, sha: "m" }) : { text: "# Roadmap", sha: "1" }) } as unknown as GitHub;
-    const store = new HubStore({
-      config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] },
-      db: new HubDb(":memory:"), github: gh, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []),
-    });
-    stores.push(store);
-    await store.refreshGitHub("pf", true);
-    return store;
-  }
-  it("matches a machine against the MANIFEST on main, short or long sha", async () => {
-    const store = await storeWith("# Installed by claude-hive's install.sh.\n# claude-hive f172dce\n");
-    expect(store.codeFacts([{ handle: "a", usage: usage("f172dce") }, { handle: "b", usage: usage("f172dce0123") }], 1000)).toEqual([]);
+  const NOW = Date.parse("2026-12-01T12:00:00Z") / 1000;
+  const usage = (hive: string, at = "2026-12-01T11:55:00Z") => parseUsage(`10% 20% 2026-12-03T14:00:00Z r5=2026-12-01T15:00:00Z agents=0 at=${at}${hive ? ` hive=${hive}` : ""}`);
+  const m = (handle: string, hive: string, at?: string) => ({ handle, lastSeen: NOW - 300, usage: usage(hive, at) });
+  const store = () => {
+    const s = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] }, db: new HubDb(":memory:"), github: fakeGitHub, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []) });
+    stores.push(s);
+    return s;
+  };
+  it("compares each game's checkout with that game's main, short or long sha", () => {
+    const games = [
+      { id: "d", name: "Derelict", main: "f172dce", machines: [m("a", "f172dce"), m("b", "f172dce0123"), m("c", "fc758c8")] },
+      { id: "m", name: "Match3", main: "fc758c8", machines: [m("a", "fc758c8")] },
+    ];
+    expect(store().codeFacts(games, NOW)).toEqual([{ handle: "c", game: "Derelict", state: "old", version: "fc758c8", since: NOW }]);
   });
-  it("flags old, modified and (once someone reports) unreported machines, keeping when it started", async () => {
-    const store = await storeWith("# claude-hive f172dce\n");
-    const ms = [{ handle: "a", usage: usage("f172dce") }, { handle: "b", usage: usage("abc1234") }, { handle: "c", usage: usage("f172dce-modified") }, { handle: "d", usage: usage("") }];
-    expect(store.codeFacts(ms, 1000)).toEqual([
-      { handle: "b", state: "old", version: "abc1234", since: 1000 },
-      { handle: "c", state: "modified", version: "f172dce", since: 1000 },
-      { handle: "d", state: "unreported", version: null, since: 1000 },
+  it("flags modified and (once someone reports) unreported checkouts, and keeps when it started", () => {
+    const s = store();
+    const g = (ms: ReturnType<typeof m>[]) => [{ id: "d", name: "Derelict", main: "f172dce", machines: ms }];
+    const ms = [m("a", "f172dce"), m("b", "abc1234"), m("c", "f172dce-modified"), m("d", "")];
+    expect(s.codeFacts(g(ms), NOW)).toEqual([
+      { handle: "b", game: "Derelict", state: "old", version: "abc1234", since: NOW },
+      { handle: "c", game: "Derelict", state: "modified", version: "f172dce", since: NOW },
+      { handle: "d", game: "Derelict", state: "unreported", version: null, since: NOW },
     ]);
-    expect(store.codeFacts(ms, 2000).map((c) => c.since)).toEqual([1000, 1000, 1000]);
-    expect(store.codeFacts([{ handle: "b", usage: usage("f172dce") }], 3000)).toEqual([]);
-    expect(store.codeFacts([{ handle: "b", usage: usage("abc1234") }], 4000)[0].since).toBe(4000);
+    expect(s.codeFacts(g(ms), NOW + 60).map((c) => c.since)).toEqual([NOW, NOW, NOW]);
+    expect(s.codeFacts(g([m("b", "f172dce")]), NOW + 120)).toEqual([]);
+    expect(s.codeFacts(g([m("b", "abc1234")]), NOW + 180)[0].since).toBe(NOW + 180);
   });
-  it("judges nothing before a MANIFEST is known, and no unreported machine before anyone reports", async () => {
-    const none = await storeWith(null);
-    expect(none.codeFacts([{ handle: "b", usage: usage("abc1234") }], 1000)).toEqual([]);
-    const some = await storeWith("# claude-hive f172dce\n");
-    expect(some.codeFacts([{ handle: "d", usage: usage("") }], 1000)).toEqual([]);
+  it("judges nothing without a MANIFEST, no unreported checkout before anyone reports, and no stale beacon", () => {
+    expect(store().codeFacts([{ id: "d", name: "Derelict", main: null, machines: [m("b", "abc1234")] }], NOW)).toEqual([]);
+    expect(store().codeFacts([{ id: "d", name: "Derelict", main: "f172dce", machines: [m("d", "")] }], NOW)).toEqual([]);
+    expect(store().codeFacts([{ id: "d", name: "Derelict", main: "f172dce", machines: [{ handle: "b", lastSeen: NOW - 9 * 3600, usage: usage("abc1234", "2026-12-01T03:00:00Z") }] }], NOW)).toEqual([]);
+  });
+  it("reads the MANIFEST version on each game's main", async () => {
+    const gh = { ...fakeGitHub, file: async (_r: string, path: string) => (path === "tools/agents/MANIFEST" ? { text: "# Installed by claude-hive's install.sh.\n# claude-hive f172dce\n", sha: "m" } : { text: "# Roadmap", sha: "1" }) } as unknown as GitHub;
+    const s = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "pf", name: "Pickfight", repo: "o/pf", topicEnv: "T" }] }, db: new HubDb(":memory:"), github: gh, topics: {}, fetchImpl: ntfyFetch([JSON.stringify({ event: "open" })], []) });
+    stores.push(s);
+    await s.refreshGitHub("pf", true);
+    expect(s.healthFor("pf")).not.toBeNull();
+    expect((s as unknown as { data: Map<string, { hiveVersion: string | null }> }).data.get("pf")?.hiveVersion).toBe("f172dce");
   });
 });
-

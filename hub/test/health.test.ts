@@ -171,6 +171,7 @@ describe("rollup: hive code version", () => {
     const r = rollup(facts({ code: [{ handle: "bob", state: "modified", version: "f172dce", since: NOW }] }));
     expect(r.level).toBe("red");
     expect(r.reasons[0].key).toBe("old-code:bob");
+    expect(rollup(facts({ code: [{ handle: "bob", game: "Derelict", state: "modified", version: "f172dce", since: NOW }] })).reasons[0].text).toContain("bob's Derelict checkout");
     expect(r.reasons[0].text).toContain("hand-edited");
   });
   it("old or unreported code is amber while it is fresh, red once it lasts", () => {
@@ -181,7 +182,7 @@ describe("rollup: hive code version", () => {
     expect(rollup(facts({ code: [{ handle: "bob", state: "unreported", version: null, since: NOW - CODE_RED_SEC }] })).reasons[0].text).toContain("too old to report");
   });
   it("an offline machine is reported once, as down", () => {
-    const f = facts({ machines: [machine("ann"), machine("bob", "", 7 * 3600)], code: [{ handle: "bob", state: "old", version: "abc1234", since: NOW - CODE_RED_SEC }] });
+    const f = facts({ machines: [machine("ann"), machine("bob", "", 7 * 3600)], code: [{ handle: "bob", game: "Game", state: "old", version: "abc1234", since: NOW - CODE_RED_SEC }] });
     expect(keys(f)).toEqual(["machine-down:bob"]);
   });
 });

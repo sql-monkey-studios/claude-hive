@@ -56,7 +56,7 @@ export interface HealthFacts {
   /** machines not running the hive code on their game's main (filled by the store from the beacon's hive= and each game's MANIFEST):
    *  modified = hand-edited hive files (red at once: such a checkout cannot fast-forward); old = another version; unreported = a beacon
    *  with no version (code older than version reporting). old and unreported are amber for CODE_RED_SEC from `since`, then red. */
-  code?: { handle: string; state: "old" | "modified" | "unreported"; version: string | null; since: number }[];
+  code?: { handle: string; game?: string; state: "old" | "modified" | "unreported"; version: string | null; since: number }[];
 }
 
 /** a FIRE stays red this long (the hive log shows 24 h; a day-old fire is history) */
@@ -114,14 +114,15 @@ export function rollup(f: HealthFacts): Health {
 
   for (const c of f.code ?? []) {
     if (down.has(c.handle.toLowerCase())) continue; // an offline machine is already red
-    const key = `old-code:${c.handle}`, age = now - c.since, mins = Math.floor(age / 60);
+    const key = `old-code:${c.handle}${c.game ? `:${c.game}` : ""}`, age = now - c.since, mins = Math.floor(age / 60);
+    const where = c.game ? `${c.handle}'s ${c.game} checkout` : `${c.handle}'s machine`;
     if (c.state === "modified")
-      add("red", key, `${c.handle}'s machine runs hand-edited hive files (${c.version ?? "?"}), so it cannot update itself: move the edit into claude-hive and reset the checkout`);
+      add("red", key, `${where} runs hand-edited hive files (${c.version ?? "?"}), so it cannot update itself: move the edit into claude-hive and reset the checkout`);
     else if (age >= CODE_RED_SEC)
       add("red", key, c.state === "unreported"
-        ? `${c.handle}'s machine runs hive code too old to report its version (${mins} min): its checkout is not updating`
-        : `${c.handle}'s machine has run old hive code (${c.version}) for ${mins} min: its checkout is not updating`);
-    else add("amber", key, `${c.handle}'s machine is not on its game's hive code yet (${c.version ?? "no version"}); it updates within minutes`);
+        ? `${where} runs hive code too old to report its version (${mins} min): it is not updating`
+        : `${where} has run old hive code (${c.version}) for ${mins} min: it is not updating`);
+    else add("amber", key, `${where} is not on its game's hive code yet (${c.version ?? "no version"}); it updates within minutes`);
   }
 
   for (const p of f.projects) {
