@@ -124,6 +124,7 @@ export function rollup(f: HealthFacts): Health {
         : c.state === "nomanifest"
           ? `${where} has no usable hive MANIFEST (${mins} min): re-run claude-hive's install.sh there`
           : `${where} has run old hive code (${c.version}) for ${mins} min: it is not updating`);
+    else if (c.state === "nomanifest") add("amber", key, `${where} has no usable hive MANIFEST: re-run claude-hive's install.sh there`);
     else add("amber", key, `${where} is not on its game's hive code yet (${c.version ?? "no version"}); it updates within minutes`);
   }
 
