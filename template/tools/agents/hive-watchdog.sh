@@ -112,19 +112,24 @@ tick() {
 # are quit so the next tick starts them on the new code, and the watchdog re-execs itself. The headless session restarts itself
 # (hive-at-headless.sh). A checkout that is not idle is never touched: its beacon says hive=<sha>-modified and the hub shows it red.
 WATCHDOG_PULL_SECS=${WATCHDOG_PULL_SECS:-300}
+# the hive code this watchdog (and the daemons it started) runs: compared with the checkout after every pull, so a pull made by
+# someone else (the headless session pulls every minute) still counts as new code
+WD_V0=${HIVE_WATCHDOG_V0-$(hive_manifest_version)}
 self_update() {
-  local before after s
-  before=$(hive_manifest_version)
+  local after s n
   if hive_checkout_idle "$ROOT"; then
     if command -v timeout >/dev/null 2>&1; then timeout 60 git -C "$ROOT" pull -q --ff-only >/dev/null 2>&1
     else git -C "$ROOT" pull -q --ff-only >/dev/null 2>&1; fi
   fi
   after=$(hive_manifest_version)
-  [ -n "$after" ] && [ "$after" != "$before" ] || return 1
-  log "hive code ${before:-none} -> $after: restarting this account's daemons on it"
-  for s in $(screen -ls 2>/dev/null | grep -oE "[0-9]+\.hive-(beacon|msg|voice|automerge|chan)-[^[:space:]]*-$HIVE_ACCOUNT[[:space:]]" | sed 's/^[0-9]*\.//'); do
-    stop "$s" "for the new hive code"
-  done
+  [ -n "$after" ] && [ "$after" != "$WD_V0" ] || return 1
+  log "hive code ${WD_V0:-none} -> $after: restarting this account's daemons on it"
+  # exact names (a handle may be another's hyphen suffix): this install's beacon/msg/voice, and the automergers and channel
+  # listeners this watchdog recorded starting
+  for s in $(hive_screen beacon) $(hive_screen msg) $(hive_screen voice); do up "$s" && stop "$s" "for the new hive code"; done
+  for n in $(cat "$HIVE_STATE/watchdog-automergers" 2>/dev/null); do up "hive-automerge-$n-$HIVE_ACCOUNT" && stop "hive-automerge-$n-$HIVE_ACCOUNT" "for the new hive code"; done
+  for n in $(cat "$HIVE_STATE/watchdog-channels" 2>/dev/null); do up "hive-chan-$n-$HIVE_ACCOUNT" && stop "hive-chan-$n-$HIVE_ACCOUNT" "for the new hive code"; done
+  WD_V0=$after
   return 0
 }
 

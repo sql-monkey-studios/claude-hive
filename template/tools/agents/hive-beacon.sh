@@ -22,8 +22,8 @@
 # bo=<kind>@<since>,... while a daemon's supervisor is crash-loop backing off for more than BACKOFF_SHOW_SECS (default 180; issue #219): the
 # kinds and the epoch each backoff began (windows/hive-supervise.sh writes $HIVE_STATE/backoff-<kind> "<since> <until>"); omitted otherwise.
 # The hub shows amber, and red once it has lasted 30 min. A change of the kind set makes a beacon due; the last sent value is in .usage-bo-sent.
-# hive=<sha>[-modified]: the claude-hive version of this checkout (tools/agents/MANIFEST), -modified when hive-drift.sh finds a hand
-# edit; none without a MANIFEST. The hub turns a machine off its game's main into amber, then red.
+# hive=<sha>[-modified]: the claude-hive version of this checkout (tools/agents/MANIFEST), -modified when a tracked hive file is
+# hand-edited; none without a MANIFEST. checkout=<owner/repo>: the game this checkout is, so the hub compares it with that game's main. The hub turns a machine off its game's main into amber, then red.
 # repo_access=1|0 (issue #242): 1 when this account reads STUDIO_REPO and pushes to every stacked repo, 0 when not (cached an hour, same checks as
 # hive-tm-check.sh); omitted when unknown or without STUDIO_REPO. A change makes a beacon due; the last sent value is in .usage-access-sent.
 # Fork budget (issue #338): a process spawn costs 6-20 s per call on Git Bash, so this script avoids $(...) in the gate, parses
@@ -147,6 +147,7 @@ hive_tm_mode; msg="$msg tmaker=$tm_mode"
 [ -n "$bo" ] && msg="$msg bo=$bo"
 [ -n "$ra" ] && msg="$msg repo_access=$ra"
 [ -n "$hv" ] && msg="$msg hive=$hv"
+case $hv_repo in */*) msg="$msg checkout=$hv_repo";; esac
 # hive-msg.sh logs its own failures (budget drop, 429 backoff, HTTP code) to beacon.log
 bash "$HIVE_DIR/hive-msg.sh" send USAGE "$msg" >/dev/null 2>>"$HIVE_STATE/beacon.log" || exit 1
 echo "$t $p5 $p7 $r5 $agents $thr" > "$last"

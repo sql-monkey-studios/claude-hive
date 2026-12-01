@@ -22,11 +22,13 @@ describe("parseNtfyEvent", () => {
 
 describe("hive code version", () => {
   const base = "42% 61% 2026-11-24T14:00:00Z r5=2026-11-20T15:10:00Z agents=2 at=2026-11-20T12:00:00Z";
-  it("reads hive=<sha>, hive=<sha>-modified and hive=none", () => {
-    expect(parseUsage(`${base} hive=f172dce`).hive).toEqual({ version: "f172dce", modified: false });
-    expect(parseUsage(`${base} hive=f172dce-modified`).hive).toEqual({ version: "f172dce", modified: true });
-    expect(parseUsage(`${base} hive=none`).hive).toEqual({ version: null, modified: false });
-    expect(parseUsage(`${base} hive=$(rm)`).hive).toBeNull();
+  it("reads hive=<sha>, -modified, none/unknown and checkout=", () => {
+    expect(parseUsage(`${base} hive=f172dce checkout=tkneeland/derelict`).hive).toEqual({ version: "f172dce", modified: false, checkout: "tkneeland/derelict" });
+    expect(parseUsage(`${base} hive=f172dce-modified`).hive).toEqual({ version: "f172dce", modified: true, checkout: null });
+    expect(parseUsage(`${base} hive=none`).hive).toEqual({ version: null, modified: false, checkout: null });
+    expect(parseUsage(`${base} hive=unknown-modified`).hive).toEqual({ version: null, modified: true, checkout: null });
+    expect(parseUsage(`${base} hive=$(rm) checkout=../x`).hive).toBeNull();
+    expect(parseUsage(`${base} hive=f172dce checkout=../x`).hive?.checkout).toBeNull();
     expect(parseUsage(base).hive).toBeNull();
   });
   it("reads the version a MANIFEST names", () => {

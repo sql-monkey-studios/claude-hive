@@ -180,6 +180,7 @@ describe("rollup: hive code version", () => {
     expect(red.level).toBe("red");
     expect(red.reasons[0].text).toContain("abc1234");
     expect(rollup(facts({ code: [{ handle: "bob", state: "unreported", version: null, since: NOW - CODE_RED_SEC }] })).reasons[0].text).toContain("too old to report");
+    expect(rollup(facts({ code: [{ handle: "bob", state: "nomanifest", version: null, since: NOW - CODE_RED_SEC }] })).reasons[0].text).toContain("install.sh");
   });
   it("an offline machine is reported once, as down", () => {
     const f = facts({ machines: [machine("ann"), machine("bob", "", 7 * 3600)], code: [{ handle: "bob", game: "Game", state: "old", version: "abc1234", since: NOW - CODE_RED_SEC }] });

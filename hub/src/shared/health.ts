@@ -56,7 +56,7 @@ export interface HealthFacts {
   /** machines not running the hive code on their game's main (filled by the store from the beacon's hive= and each game's MANIFEST):
    *  modified = hand-edited hive files (red at once: such a checkout cannot fast-forward); old = another version; unreported = a beacon
    *  with no version (code older than version reporting). old and unreported are amber for CODE_RED_SEC from `since`, then red. */
-  code?: { handle: string; game?: string; state: "old" | "modified" | "unreported"; version: string | null; since: number }[];
+  code?: { handle: string; game?: string; state: "old" | "modified" | "unreported" | "nomanifest"; version: string | null; since: number }[];
 }
 
 /** a FIRE stays red this long (the hive log shows 24 h; a day-old fire is history) */
@@ -121,7 +121,9 @@ export function rollup(f: HealthFacts): Health {
     else if (age >= CODE_RED_SEC)
       add("red", key, c.state === "unreported"
         ? `${where} runs hive code too old to report its version (${mins} min): it is not updating`
-        : `${where} has run old hive code (${c.version}) for ${mins} min: it is not updating`);
+        : c.state === "nomanifest"
+          ? `${where} has no usable hive MANIFEST (${mins} min): re-run claude-hive's install.sh there`
+          : `${where} has run old hive code (${c.version}) for ${mins} min: it is not updating`);
     else add("amber", key, `${where} is not on its game's hive code yet (${c.version ?? "no version"}); it updates within minutes`);
   }
 

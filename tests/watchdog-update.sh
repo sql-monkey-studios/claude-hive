@@ -41,34 +41,47 @@ newversion() {  # push a re-install that names version $1
   sed -i.x "s/^# claude-hive .*/# claude-hive $1/" "$U/tools/agents/MANIFEST" && rm -f "$U/tools/agents/MANIFEST.x"
   git -C "$U" commit -qam "install $1" && git -C "$U" push -q origin main
 }
-printf '%s\n' hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-game-zoe hive-chan-studio-zoe hive-beacon-game-yan hive-caffeinate-zoe > "$X/screens"
+printf '%s\n' hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-game-zoe hive-chan-studio-zoe hive-beacon-game-yan hive-beacon-game-ann-zoe hive-caffeinate-zoe > "$X/screens"
+printf 'game\n' > "$X/state/watchdog-automergers"; printf 'studio\n' > "$X/state/watchdog-channels"
 
 # 1. nothing new: no restart
 ( cd "$G" && bash "$WD" --update-once ) && bad "--update-once reported a change with nothing new" || ok "no new version: nothing restarted"
 grep -q '^quit' "$X/screen.log" && bad "screens quit with nothing new" || true
 
-# 2. a new version on main: pulled, this account's daemons quit, the session and other accounts kept
+# 2. a new version on main: pulled, this account's daemons quit (exact names: a handle that is another's suffix is not touched), the
+# session and other accounts kept
 newversion 1111111
 ( cd "$G" && bash "$WD" --update-once ) && ok "--update-once pulls the new version" || bad "--update-once did not see the new version"
 [ "$(sed -n 's/^# claude-hive //p' "$G/tools/agents/MANIFEST" | head -n 1)" = 1111111 ] && ok "checkout fast-forwarded" || bad "checkout not updated"
 for s in hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-game-zoe hive-chan-studio-zoe; do
   grep -qx "quit $s" "$X/screen.log" && ok "restarted $s" || bad "$s not restarted"
 done
-for s in hive-at-game-zoe hive-beacon-game-yan hive-caffeinate-zoe; do
+for s in hive-at-game-zoe hive-beacon-game-yan hive-beacon-game-ann-zoe hive-caffeinate-zoe; do
   grep -qx "quit $s" "$X/screen.log" && bad "$s should be left alone" || ok "left $s alone"
 done
 grep -q "hive code $v1 -> 1111111" "$HOME/.claude/hive/watchdog.log" && ok "the restart is logged with both versions" || bad "no restart line in watchdog.log"
 
+# 2b. someone else pulled first (the headless session pulls every minute): the watchdog compares with the code it started on
+: > "$X/screen.log"; printf '%s\n' hive-beacon-game-zoe hive-msg-game-zoe > "$X/screens"
+newversion 1212121; git -C "$G" pull -q --ff-only
+( cd "$G" && HIVE_WATCHDOG_V0=1111111 bash "$WD" --update-once ) && ok "a version someone else pulled still restarts the daemons" || bad "missed a version pulled by someone else"
+grep -qx "quit hive-beacon-game-zoe" "$X/screen.log" && ok "beacon restarted after someone else's pull" || bad "beacon not restarted after someone else's pull"
+# 2c. an untracked file (editor swap, sed backup) is not a hand edit
+touch "$G/tools/agents/hive-env.sh.x"
+hv=$( cd "$G" && . tools/agents/hive-env.sh >/dev/null 2>&1 && hive_code_version && echo "$hv_v" )
+[ "$hv" = 1212121 ] && ok "an untracked file is not reported as modified" || bad "untracked file gave '$hv'"
+rm -f "$G/tools/agents/hive-env.sh.x"
+
 # 3. a hand-edited hive file: never pulled, and reported as modified
 echo '# hand edit' >> "$G/tools/agents/hive-env.sh"
 newversion 2222222
-( cd "$G" && bash "$WD" --update-once ) && bad "a hand-edited checkout was updated" || ok "a hand-edited checkout is not pulled"
-[ "$(sed -n 's/^# claude-hive //p' "$G/tools/agents/MANIFEST" | head -n 1)" = 1111111 ] && ok "it stays on its version" || bad "the edited checkout moved"
+( cd "$G" && HIVE_WATCHDOG_V0=1212121 bash "$WD" --update-once ) && bad "a hand-edited checkout was updated" || ok "a hand-edited checkout is not pulled"
+[ "$(sed -n 's/^# claude-hive //p' "$G/tools/agents/MANIFEST" | head -n 1)" = 1212121 ] && ok "it stays on its version" || bad "the edited checkout moved"
 hv=$( cd "$G" && . tools/agents/hive-env.sh >/dev/null 2>&1 && hive_code_version && echo "$hv_v" )
-[ "$hv" = 1111111-modified ] && ok "the beacon's version says modified ($hv)" || bad "hive_code_version gave '$hv', want 1111111-modified"
+[ "$hv" = 1212121-modified ] && ok "the beacon's version says modified ($hv)" || bad "hive_code_version gave '$hv', want 1212121-modified"
 git -C "$G" checkout -q -- tools/agents/hive-env.sh
 hv=$( cd "$G" && . tools/agents/hive-env.sh >/dev/null 2>&1 && hive_code_version && echo "$hv_v" )
-[ "$hv" = 1111111 ] && ok "a clean checkout reports its plain version" || bad "hive_code_version gave '$hv', want 1111111"
+[ "$hv" = 1212121 ] && ok "a clean checkout reports its plain version" || bad "hive_code_version gave '$hv', want 1212121"
 
 [ "$fail" = 0 ] && echo "all watchdog update tests passed" || echo "watchdog update tests FAILED"
 exit "$fail"

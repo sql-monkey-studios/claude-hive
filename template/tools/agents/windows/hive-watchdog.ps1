@@ -38,15 +38,15 @@ if ($env:HIVE_NO_START) { Write-Host "HIVE_NO_START set: nothing started"; exit 
 
 # Self-update restart (2026-12-01): the keepalive pulls the idle checkout; when tools/agents/MANIFEST names a new claude-hive version,
 # this account's beacon, msg, voice and merger supervisors are stopped so the starts below run the new code (the session restarts
-# itself on a rules or code change). The version last started is kept in watchdog-hive-version.
+# itself onto new rules or code at its next pass: hive-keepalive.ps1). The version last started is kept in watchdog-hive-version.
 $verLine = Select-String -Path (Join-Path $root "tools\agents\MANIFEST") -Pattern '^# claude-hive (\S+)' -ErrorAction SilentlyContinue | Select-Object -First 1
 $ver = if ($verLine) { $verLine.Matches[0].Groups[1].Value } else { "" }
 $verFile = Join-Path $stateDir "watchdog-hive-version"
 $prevVer = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { "" }
-if ($ver -and $prevVer -and $ver -ne $prevVer) {
+if ($ver -and $ver -ne $prevVer) {   # no record yet (first run on this code) counts as new: supervisors may predate it
   foreach ($kind in @("beacon", "msg", "voice", "automerge")) { $f = Join-Path $stateDir "$kind.pid"; if (Test-Path $f) { Stop-Pid $f } }
   Get-ChildItem -Path $stateDir -Filter "wd-*.pid" -ErrorAction SilentlyContinue | ForEach-Object { Stop-Pid $_.FullName }
-  Write-Host "hive code $prevVer -> $ver : restarted this account's daemons on it"
+  Write-Host "hive code $(if ($prevVer) { $prevVer } else { "unknown" }) -> $ver : restarted this account's daemons on it"
 }
 if ($ver) { Set-Content -Path $verFile -Value $ver -NoNewline }
 

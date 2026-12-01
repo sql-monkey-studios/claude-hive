@@ -70,9 +70,11 @@ export function parseUsage(text: string): Usage {
       const m = /^([a-z][a-z0-9-]{0,19})@(\d{9,11})$/.exec(x);
       return m ? [{ daemon: m[1], since: Number(m[2]) }] : [];
     }),
-    hive: /^[0-9a-f]{7,40}(-modified)?$/.test(kv.hive ?? "")
-      ? { version: kv.hive.replace(/-modified$/, ""), modified: kv.hive.endsWith("-modified") }
-      : kv.hive === "none" ? { version: null, modified: false } : null,
+    hive: (() => {
+      const m = /^([0-9a-f]{7,40}|none|unknown)(-modified)?$/.exec(kv.hive ?? "");
+      if (!m) return null;
+      return { version: /^[0-9a-f]{7,40}$/.test(m[1]) ? m[1] : null, modified: !!m[2], checkout: /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/.test(kv.checkout ?? "") ? kv.checkout : null };
+    })(),
     throttleWhy: kv.thr === "1" && /^[A-Za-z0-9=,./%:_-]{1,120}$/.test(kv.thr_why ?? "") ? kv.thr_why : null,
   };
 }
