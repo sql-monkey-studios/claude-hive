@@ -56,14 +56,16 @@ check "the holder steps down past an account at its stop" "$(succ alice)" carol
 # the hub itself unreachable 30+ min (setup ages the verdict 40 min): every machine falls back to the local rule
 setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
 # (no automatic fallback: alice cannot tell "hub down" from "my route to the hub is down", and electing itself made two TMs)
-: > "$HIVE_TEST_LOG"; rm -f "$S/.hub-down-fired"
+: > "$HIVE_TEST_LOG"; rm -f "$S/.hub-down-fired" "$S/.hub-down-checked"
 check "hub unreachable 40 min: still no local election" "$(HUB_HEALTH=000 HIVE_ACCOUNT=alice bash "$AG/hive-succession.sh" --post 2>/dev/null)" bob
 check "  one FIRE says so" "$(grep -c 'FIRE' "$HIVE_TEST_LOG")" 1
 HUB_HEALTH=000 HIVE_ACCOUNT=alice bash "$AG/hive-succession.sh" --post >/dev/null 2>&1
 check "  only once per outage" "$(grep -c 'FIRE' "$HIVE_TEST_LOG")" 1
-: > "$HIVE_TEST_LOG"; rm -f "$S/.hub-down-fired"
+: > "$HIVE_TEST_LOG"; rm -f "$S/.hub-down-fired" "$S/.hub-down-checked"
 HUB_HEALTH=200 HIVE_ACCOUNT=alice bash "$AG/hive-succession.sh" --post >/dev/null 2>&1
 check "  no FIRE while the hub answers (this machine's runner is the problem)" "$(grep -c 'FIRE' "$HIVE_TEST_LOG")" 0
+: > "$HIVE_TEST_LOG"; HUB_HEALTH=200 HIVE_ACCOUNT=alice bash "$AG/hive-succession.sh" --post >/dev/null 2>&1
+check "  the hub is probed at most every 10 min" "$(grep -c 'healthz' "$HIVE_TEST_LOG")" 0
 # no HUB_URL (not hub-connected, e.g. private mode) with a leftover hub-tm.txt: the local rule
 setup 5000; printf '# hub %s shift 0\nbob %s\n' $((now - 5000)) $((now - 5000)) > "$PT"; age "$PT" 2400
 check "leftover hub-tm.txt without HUB_URL: the local rule" "$(HUB_URL= succ alice)" alice
