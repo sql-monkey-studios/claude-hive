@@ -19,7 +19,7 @@ case "$1 $2" in
 esac; exit 0
 GH
 printf '#!/bin/bash\ncat >/dev/null; exit 0\n' > "$X/bin/curl"; chmod +x "$X/bin/gh" "$X/bin/curl"
-export PATH="$X/bin:$PATH" GH_LOG="$X/gh.log" HOME="$X/home" HIVE_ACCOUNT=tester; mkdir -p "$HOME"; : > "$GH_LOG"
+export PATH="$X/bin:$PATH" GH_LOG="$X/gh.log" HOME="$X/home" HIVE_ACCOUNT=tester HIVE_INSTALL_NO_WATCHDOG=1; mkdir -p "$HOME"; : > "$GH_LOG"
 G=$X/game; git init -q --bare "$X/game.git"; git init -q -b main "$G"
 git -C "$G" config user.email t@t; git -C "$G" config user.name t
 git -C "$G" remote add origin "$X/game.git"; echo x > "$G/f"; git -C "$G" add f; git -C "$G" commit -qm init

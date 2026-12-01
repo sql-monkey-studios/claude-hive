@@ -5,7 +5,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-drift.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
-export HOME="$X/home"; mkdir -p "$HOME"
+export HOME="$X/home" HIVE_INSTALL_NO_WATCHDOG=1; mkdir -p "$HOME"
 G=$X/game; git init -q -b main "$G"; git -C "$G" remote add origin https://github.com/acme/game.git
 mkdir -p "$G/tools/agents/accounts" "$G/docs/agents"
 echo "old rules" > "$G/docs/agents/hive.md"; echo "our team" > "$G/docs/agents/team-memory.md"
