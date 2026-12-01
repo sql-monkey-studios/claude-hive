@@ -4,8 +4,8 @@
 # on the hub, both bound by tests/tm-liveness-vectors.json. In order:
 #  1 the hub's verdict (hub-tm.txt, relayed by hive-voice.mjs) while it is fresh: the hub and the machines cannot disagree;
 #  1b the hub is the one source of truth (owner 2026-12-01): on a hub-connected install a stale verdict never leads to a local
-#    election; the last holder stays and this account steps down (to an eligible successor) if it was the holder (hub_authority).
-#    Steps 2 and 3 run only with no hub, when the hub itself has been unreachable 30 min, or with HIVE_TM_LOCAL_RULE=1;
+#    election; the last holder stays and this account steps down (to an eligible successor) if it was the holder (hub_authority);
+#    30 min stale with the hub unreachable raises one FIRE. Steps 2 and 3 run only with no hub or with HIVE_TM_LOCAL_RULE=1;
 #  2 else the same rule run here on the same facts (hive_tm_facts: channel messages, hub-relayed and channel ticks, the studio
 #    queue, usage stops). The holder is the first account in the queue that is eligible and holds a lease (ticked in 30 min);
 #    #214: with a stale relay (peer-ticks.txt exists, over TM_RELAY_FRESH_SECS old) the previous holder stays while eligible
@@ -31,24 +31,31 @@ post_dev() {
   fi
   hive_outbox FIRE "$1"
 }
+# hub_down_fire: once per outage, when the hub verdict is HUB_DOWN_FIRE_SECS (30 min) stale and the hub's /healthz does not answer
+# from here, a FIRE (the phone push) says no triagemaster decisions are made until it is back and how to override. Cleared when fresh.
+hub_down_fire() {
+  local age; age=$(hive_file_age "$HIVE_STATE/hub-tm.txt")
+  [ "$age" -ge "${HUB_DOWN_FIRE_SECS:-1800}" ] || { rm -f "$HIVE_STATE/.hub-down-fired"; return 0; }
+  [ -f "$HIVE_STATE/.hub-down-fired" ] && return 0
+  post || return 0
+  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$(hub_url | sed 's:/*$::')/healthz" 2>/dev/null)" = 200 ] && return 0
+  bash "$HIVE_DIR/hive-msg.sh" send FIRE "hub unreachable from $HIVE_ACCOUNT's machine for $((age / 60)) min: no triagemaster decisions until it is back (the last holder, $holder, stays; workers keep their tickets). If the hub is really down, set HIVE_TM_LOCAL_RULE=1 on the machines to elect locally." >/dev/null 2>&1 &&
+    touch "$HIVE_STATE/.hub-down-fired"
+}
 queue=$(hive_queue)
 [ -n "$queue" ] || { hive_triagemaster; exit 0; }
 inq() { case " $(echo $queue) " in *" $1 "*) return 0;; esac; return 1; }
 prev=$(cat "$HIVE_STATE/triagemaster" 2>/dev/null)
 holder=""; src=""; tm_reason=""
-# hub_authority: the hub decides (hive.md "TM liveness", owner 2026-12-01) when this install is hub-connected (HUB_URL in hive.conf or
-# hub.conf, and its runner has relayed a verdict: hub-tm.txt) and the verdict is stale, unless the hub itself has been unreachable for
-# HUB_DOWN_FALLBACK_SECS (30 min): then every machine falls back to the local rule below until it is back, so a hub outage never leaves
-# the hive without a triagemaster. HIVE_TM_LOCAL_RULE=1 forces the local rule (an emergency switch).
+# hub_authority: the hub decides (hive.md "TM liveness", owner 2026-12-01) whenever this install is hub-connected (HUB_URL in the env,
+# hive.conf or hub.conf, and its runner has relayed a verdict: hub-tm.txt) and that verdict is not a fresh one naming someone outside
+# this queue. There is no automatic local fallback: a machine cannot tell "the hub is down" from "my route to the hub is down", and
+# falling back on the latter made two triagemasters. A verdict 30+ min stale with the hub's /healthz not answering raises one FIRE
+# (hub_down_fire) instead; HIVE_TM_LOCAL_RULE=1 is the human's switch back to the local rule.
+hub_url() { echo "${HUB_URL:-$(sed -n 's/^HUB_URL=//p' "$HIVE_STATE/hub.conf" 2>/dev/null | head -n 1 | tr -d '"\r')}"; }
 hub_authority() {
-  local url age
-  [ "${HIVE_TM_LOCAL_RULE:-0}" != 1 ] && [ -f "$HIVE_STATE/hub-tm.txt" ] || return 1
-  hive_tm_hub_verdict >/dev/null && return 1   # fresh, but naming nobody in this queue: the local rule, as before
-  url=${HUB_URL:-$(sed -n 's/^HUB_URL=//p' "$HIVE_STATE/hub.conf" 2>/dev/null | head -n 1 | tr -d '"\r')}
-  [ -n "$url" ] || return 1
-  age=$(hive_file_age "$HIVE_STATE/hub-tm.txt")
-  [ "$age" -lt "${HUB_DOWN_FALLBACK_SECS:-1800}" ] && return 0
-  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "${url%/}/healthz" 2>/dev/null)" = 200 ]   # up: this runner is the problem
+  [ "${HIVE_TM_LOCAL_RULE:-0}" != 1 ] && [ -f "$HIVE_STATE/hub-tm.txt" ] && [ -n "$(hub_url)" ] || return 1
+  ! hive_tm_hub_verdict >/dev/null   # fresh, but naming nobody in this queue: the local rule, as before
 }
 if hv=$(hive_tm_hub_verdict) && inq "$hv"; then
   holder=$hv; src=hub
@@ -67,6 +74,7 @@ elif hub_authority; then
     holder=${holder:-$HIVE_ACCOUNT}   # a queue of one: nobody else can hold it
   fi
   tm_reason=""
+  hub_down_fire
 elif ! hive_tm_relay_fresh && ! hive_channel_fresh; then
   src=partition
   holder=${prev:-$(hive_queue_top)}
