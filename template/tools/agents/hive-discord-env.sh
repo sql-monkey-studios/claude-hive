@@ -19,8 +19,18 @@ HIVE_DISCORD_DEV=$(hive_discord_conf HIVE_DISCORD_DEV_CHANNEL); HIVE_DISCORD_DEV
 # anywhere else, or if dcurl stops refusing.
 hive_discord_post_ok() { [ "${HIVE_DISCORD_ALLOW_POST:-0}" = 1 ]; }
 # dcurl <path> [curl args]: the token goes in on stdin (`curl -K -`), never in argv where `ps` shows it.
-dcurl() { local path=$1 t=${HIVE_DISCORD_TIMEOUT:-15} a w=0; shift
-  for a in "$@"; do case $a in -d|--data*|--json|-F|--form*|-T|--upload-file|-X) w=1;; esac; done
+dcurl() { local path=$1 t=${HIVE_DISCORD_TIMEOUT:-15} a w=0 px=""; shift
+  # a write is a body or a write method; -X GET / HEAD is a read (#282: `hive-discord.sh api GET` was refused)
+  for a in "$@"; do
+    case $px in -X|--request) case $a in GET|get|HEAD|head) ;; *) w=1;; esac;; esac
+    case $a in
+      -X|--request) ;;
+      -X*) case ${a#-X} in GET|get|HEAD|head) ;; *) w=1;; esac;;
+      --request=*) case ${a#--request=} in GET|get|HEAD|head) ;; *) w=1;; esac;;
+      -d*|--data*|--json*|-F*|--form*|-T*|--upload-file*) w=1;;
+    esac
+    px=$a
+  done
   if [ "$w" = 1 ] && ! hive_discord_post_ok; then
     echo "hive-discord: refused to write to Discord (hive messaging is hub-only, issue #273)" >&2
     echo '{"code": 0, "message": "hive Discord posting is disabled (issue #273)"}'; return 1; fi
