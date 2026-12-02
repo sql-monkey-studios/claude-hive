@@ -75,12 +75,13 @@ rm -f "$D/hive-watchdog-$GAME-$HIVE_ACCOUNT.sh" "$D/hive-start-$GAME-$HIVE_ACCOU
 case $OS in MINGW*|MSYS*|CYGWIN*)
   # Windows: the studio's tasks are registered (step 3). Unregister this game's scheduled tasks for the account and stop its processes
   # (windows/hive-retire-game.ps1: found by the path they run, refuses unless the studio watchdog task exists). The studio watchdog
-  # restarts msg, voice and the automergers within a minute.
+  # restarts msg, voice and the automergers within a minute. It also needs the studio's session task (HIVE_NO_SESSION=1: the
+  # studio was installed with -NoSession).
   command -v powershell.exe >/dev/null 2>&1 || { say "no powershell.exe: $GAME's tasks were not retired; staying on $REPO"; exit 1; }
   _w() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
   _rf=$(mktemp "${TMPDIR:-/tmp}/hive-retire.XXXXXX") || exit 1
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(_w "$HIVE_DIR/windows/hive-retire-game.ps1")" -Account "$HIVE_ACCOUNT" \
-    -GameRoot "$(_w "$ROOT")" -StudioRoot "$(_w "$S")" -StateDir "$(_w "$HIVE_STATE")" > "$_rf" 2>&1; _rc=$?
+    -GameRoot "$(_w "$ROOT")" -StudioRoot "$(_w "$S")" -StateDir "$(_w "$HIVE_STATE")" ${HIVE_NO_SESSION:+-NoSession} > "$_rf" 2>&1; _rc=$?
   while IFS= read -r _l; do [ -n "$_l" ] && say "retire: ${_l%$'\r'}"; done < "$_rf"; rm -f "$_rf"
   [ "$_rc" = 0 ] || { say "the studio tasks are registered but $GAME's were not retired (rc $_rc); staying on $REPO"; exit 1; }
   say "moved $HIVE_ACCOUNT's hive to $S (the studio tasks replace $GAME's)"; exit 0;; esac

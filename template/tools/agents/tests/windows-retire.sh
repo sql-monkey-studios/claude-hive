@@ -3,8 +3,9 @@
 # Scheduled-task cmdlets are replaced by fakes, so this registers NO real task (see #296). Checks:
 #  - tasks are found by the path their action runs plus the account, never by name: the game's three tasks and a legacy-named one go;
 #    another account's task, another game's, the studio's and a non-hive task stay;
-#  - hive-retire-game.ps1 refuses (exit 3, nothing removed) without an enabled studio watchdog task, and retires with one;
-#  - the game's processes are stopped by command line, the studio's are not, and this process's own ancestors (the move runs from the
+#  - hive-retire-game.ps1 refuses (exit 3, nothing removed) without an enabled studio watchdog task or without an enabled studio
+#    session task (unless -NoSession), and retires with both;
+#  - the game's daemons are stopped by command line (a worker script such as hive-ship.sh under the game root is not), the studio's are not, and this process's own ancestors (the move runs from the
 #    game's own watchdog) are never stopped;
 #  - Test-HomeStudioDue (the watchdog's trigger) and Get-HiveConfValue.
 #   bash tools/agents/tests/windows-retire.sh
@@ -18,6 +19,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/hive-retire-test.XXXXXX") && [ -d "$T" ] || { ech
 # a fake install: its voice supervisor runs $INNER_PS (when set) and then sleeps; every other kind only sleeps
 mk() {
   mkdir -p "$1/tools/agents/windows"
+  printf '%s\n' 'sleep 300' > "$1/tools/agents/hive-ship.sh"
   printf '%s\n' 'case $1 in voice) [ -n "$INNER_PS" ] && powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INNER_PS"; sleep 300;; *) sleep 300;; esac' > "$1/tools/agents/windows/hive-supervise.sh"
 }
 mk "$T/game"; mk "$T/studio"
@@ -41,7 +43,7 @@ function New-Task(\$name, \$script, \$acct, \$root, \$state = "Ready") {
   \$a1 = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \`"\$root\tools\agents\windows\\\$script\`" -Account \$acct"
   [pscustomobject]@{ TaskName = \$name; State = \$state; Actions = @([pscustomobject]@{ Execute = "conhost.exe"; Arguments = \$a1 }) }
 }
-function Reset-Tasks([string]\$studioState = "Ready", [bool]\$withStudio = \$true) {
+function Reset-Tasks([string]\$studioState = "Ready", [bool]\$withStudio = \$true, [bool]\$withSession = \$true, [string]\$sessState = "Ready") {
   \$global:stoppedTasks = @(); \$global:removedTasks = @()
   \$gw = \$game.Replace("/", "\"); \$sw = \$studio.Replace("/", "\"); \$ow = \$other.Replace("/", "\")
   \$global:tasks = @(
@@ -53,6 +55,7 @@ function Reset-Tasks([string]\$studioState = "Ready", [bool]\$withStudio = \$tru
     (New-Task "hive AT watchdog (other, bob)" "hive-watchdog.ps1" "bob" \$ow),
     (New-Task "Unrelated backup" "hive-start.ps1" "bob" \$gw))
   if (\$withStudio) { \$global:tasks += (New-Task "hive AT watchdog (studio, bob)" "hive-watchdog.ps1" "bob" \$sw \$studioState) }
+  if (\$withSession) { \$global:tasks += (New-Task "hive AT session (studio, bob)" "hive-keepalive.ps1" "bob" \$sw \$sessState) }
 }
 function Get-ScheduledTask { \$global:tasks }
 function Stop-ScheduledTask { [CmdletBinding()] param([string]\$TaskName) \$global:stoppedTasks += \$TaskName }
@@ -66,6 +69,9 @@ Out stopped_running (\$global:stoppedTasks -contains "hive AT session (game, bob
 \$retire = "$(W "$D/windows/hive-retire-game.ps1")"
 Reset-Tasks "Disabled"; \$o1 = & \$retire -Account bob -GameRoot \$game -StudioRoot \$studio 2>&1; Out refuse_disabled_rc \$LASTEXITCODE; Out refuse_disabled_removed (@(\$global:removedTasks).Count)
 Reset-Tasks "Ready" \$false; \$o2 = & \$retire -Account bob -GameRoot \$game -StudioRoot \$studio 2>&1; Out refuse_none_rc \$LASTEXITCODE; Out refuse_none_removed (@(\$global:removedTasks).Count)
+Reset-Tasks "Ready" \$true \$false; \$o4 = & \$retire -Account bob -GameRoot \$game -StudioRoot \$studio 2>&1; Out refuse_nosess_rc \$LASTEXITCODE; Out refuse_nosess_removed (@(\$global:removedTasks).Count)
+Reset-Tasks "Ready" \$true \$true "Disabled"; \$o5 = & \$retire -Account bob -GameRoot \$game -StudioRoot \$studio 2>&1; Out refuse_sessdis_rc \$LASTEXITCODE; Out refuse_sessdis_removed (@(\$global:removedTasks).Count)
+Reset-Tasks "Ready" \$true \$false; \$o6 = & \$retire -Account bob -GameRoot \$game -StudioRoot \$studio -NoSession 2>&1; Out nosession_rc \$LASTEXITCODE; Out nosession_removed (@(\$global:removedTasks).Count)
 Reset-Tasks "Ready"; \$o3 = & \$retire -Account bob -GameRoot \$game -StudioRoot \$studio 2>&1; Out retire_rc \$LASTEXITCODE
 Out retire_removed (@(\$global:removedTasks).Count)
 Out retire_studio_kept ((\$global:tasks | ForEach-Object { \$_.TaskName }) -contains "hive AT watchdog (studio, bob)")
@@ -76,10 +82,12 @@ function Spawn([string]\$root, [string]\$kind) { Start-Process -FilePath \$bash 
 try {
   \$anc = Spawn \$game "voice"
   \$sib = Spawn \$game "msg"; \$stud = Spawn \$studio "beacon"; \$all += \$anc, \$sib, \$stud
+  \$ship = Start-Process -FilePath \$bash -ArgumentList @("--login", "\$game/tools/agents/hive-ship.sh", "42") -WindowStyle Hidden -PassThru; \$all += \$ship
   \$deadline = (Get-Date).AddSeconds(40); while (-not (Test-Path "$(W "$T/inner.out")") -and (Get-Date) -lt \$deadline) { Start-Sleep -Milliseconds 300 }
   Start-Sleep -Seconds 1
   \$listed = @((Get-Content "$(W "$T/inner.out")" -ErrorAction SilentlyContinue) -split ",")
   Out inner_ran (Test-Path "$(W "$T/inner.out")")
+  Out ship_alive (Alive \$ship); Out ship_listed (\$listed -contains "\$(\$ship.Id)")
   Out ancestor_alive (Alive \$anc); Out sibling_alive (Alive \$sib); Out studio_proc_alive (Alive \$stud)
   Out sibling_listed (\$listed -contains "\$(\$sib.Id)")
   Out ancestor_listed (\$listed -contains "\$(\$anc.Id)")
@@ -100,15 +108,19 @@ out=$("$PSH" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath
 g() { printf '%s\n' "$out" | grep "^$1=" | head -1 | cut -d= -f2-; }
 check "tasks found by path+account (incl. legacy name, forward-slash path)" "$(g found)" "hive AT session (game, bob)|hive AT watchdog (game, bob)|hive AT watchers (bob)|hive AT watchers (game, bob)"
 check "those are the ones removed" "$(g removed)" "hive AT session (game, bob)|hive AT watchdog (game, bob)|hive AT watchers (bob)|hive AT watchers (game, bob)"
-check "other account, other game, studio and non-hive tasks stay" "$(g left)" "hive AT watchdog (other, bob)|hive AT watchdog (studio, bob)|hive AT watchers (game, alice)|Unrelated backup"
+check "other account, other game, studio and non-hive tasks stay" "$(g left)" "hive AT session (studio, bob)|hive AT watchdog (other, bob)|hive AT watchdog (studio, bob)|hive AT watchers (game, alice)|Unrelated backup"
 check "a running task is stopped before it is unregistered" "$(g stopped_running)" "True"
 check "disabled studio watchdog: refuse, nothing removed" "$(g refuse_disabled_rc)/$(g refuse_disabled_removed)" "3/0"
 check "no studio watchdog task: refuse, nothing removed" "$(g refuse_none_rc)/$(g refuse_none_removed)" "3/0"
-check "enabled studio watchdog: retire succeeds, the game's 4 tasks go" "$(g retire_rc)/$(g retire_removed)" "0/4"
+check "no studio session task: refuse, nothing removed" "$(g refuse_nosess_rc)/$(g refuse_nosess_removed)" "3/0"
+check "disabled studio session task: refuse, nothing removed" "$(g refuse_sessdis_rc)/$(g refuse_sessdis_removed)" "3/0"
+check "-NoSession: retires without a studio session task" "$(g nosession_rc)/$(g nosession_removed)" "0/4"
+check "enabled studio watchdog and session: retire succeeds, the game's 4 tasks go" "$(g retire_rc)/$(g retire_removed)" "0/4"
 check "retire leaves the studio's task" "$(g retire_studio_kept)" "True"
 check "Stop-HiveInstallProcs ran from inside the game's own process tree" "$(g inner_ran)" "True"
 check "a sibling process of the game is stopped" "$(g sibling_alive)$(g sibling_listed)" "FalseTrue"
 check "the caller's ancestors are never stopped" "$(g ancestor_alive)$(g ancestor_listed)" "TrueFalse"
+check "a worker script (fake hive-ship.sh) under the game root survives" "$(g ship_alive)$(g ship_listed)" "TrueFalse"
 check "the studio's process is untouched" "$(g studio_proc_alive)" "True"
 check "move due: never tried" "$(g due_first)" "True"
 check "move due: last try older than 30 min" "$(g due_old)" "True"

@@ -154,10 +154,13 @@ function Remove-HiveTasksFor([string]$Account, [string]$Root) {
   return $removed
 }
 function Stop-HiveInstallProcs([string]$Root, [string]$Account = "") {
-  # processes of the install at $Root (their command line names <Root>/tools/agents/), trees included (the headless claude is a
-  # child of hive-keepalive.ps1). Never this process or one of its ancestors: the move is launched from the game's own watchdog or
-  # installer. With $Account, a process that names another account is left alone. Returns the pids stopped.
+  # the install's LONG-RUNNING pieces at $Root only (supervisors, the voice runner, the keepalive, the watchdog and start scripts,
+  # the automergers, the triage watcher), trees included (the headless claude is a child of hive-keepalive.ps1). Anything else that
+  # names <Root>/tools/agents/ (a worker's or a human's hive-ship.sh, hive-claim.sh, ...) is left alone: after the move they still
+  # run there. Never this process or one of its ancestors: the move is launched from the game's own watchdog or installer. With
+  # $Account, a process that names another account is left alone. Returns the pids stopped.
   $needle = ((Join-Path $Root "tools\agents").TrimEnd("\") + "\").Replace("\", "/")
+  $daemonRe = '(?i)' + [regex]::Escape($needle) + '(windows/hive-(supervise\.sh|keepalive\.ps1|watchdog\.ps1|start\.ps1)|hive-voice\.mjs|hive-automerge(-stack)?\.sh|hive-triage-watch\.sh)(\s|"|''|$)'
   $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
   $skip = @{}; $id = $PID
   while ($id -and -not $skip.ContainsKey([int]$id)) {
@@ -170,7 +173,7 @@ function Stop-HiveInstallProcs([string]$Root, [string]$Account = "") {
     if ($skip.ContainsKey([int]$p.ProcessId)) { continue }
     if ($p.Name -notin @("bash.exe", "node.exe", "powershell.exe", "pwsh.exe", "conhost.exe")) { continue }
     $cl = "$($p.CommandLine)".Replace("\", "/")
-    if ($cl.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    if ($cl -notmatch $daemonRe) { continue }
     if ($Account -and $cl -match '(?i)-Account\s+"?([\w-]+)' -and $Matches[1] -ne $Account) { continue }
     Stop-HiveTree ([int]$p.ProcessId); $stopped += [int]$p.ProcessId
   }
