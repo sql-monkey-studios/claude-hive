@@ -43,3 +43,48 @@ jobs:
             bash "$t" || { echo "FAILED: $t"; rc=1; }
           done
           exit $rc
+  windows:
+    # The real Windows path end to end (2026-12-01: both remote machines run Windows and nothing had ever run these scripts there):
+    # install into a game whose hive.conf carries the template's commented REPO= line, register the scheduled tasks the way a
+    # member does (hive-install-watchdog.sh -> hive-install-task.ps1), then run the watchdog once and check it starts the beacon
+    # supervisor (the TM tick). Runs on a throwaway runner, so the tasks it registers die with it.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install into a test game
+        run: |
+          set -e
+          G="$RUNNER_TEMP/game"; mkdir -p "$G/tools/agents/accounts"
+          git init -q -b main "$G"; git -C "$G" remote add origin https://github.com/acme/game.git
+          printf 'REPO="acme/game"                 # GitHub slug, owner/name\n' > "$G/hive.conf"
+          printf 'ROLE=triagemaster\nSUCCESSION_RANK=1\n' > "$G/tools/agents/accounts/ci-bot.conf"
+          HIVE_INSTALL_NO_WATCHDOG=1 bash ./install.sh "$G"
+          bash "$G/tools/agents/hive-drift.sh" "$G"
+          echo "G=$G" >> "$GITHUB_ENV"
+      - name: Register the scheduled tasks (what a member runs)
+        run: |
+          set -e
+          cd "$G"
+          HIVE_ACCOUNT=ci-bot bash tools/agents/hive-install-watchdog.sh ci-bot
+      - name: The tasks exist
+        shell: pwsh
+        run: |
+          $t = Get-ScheduledTask | Where-Object { $_.TaskName -like "hive AT*(game, ci-bot)" } | Select-Object -ExpandProperty TaskName
+          $t
+          foreach ($want in @("hive AT watchers (game, ci-bot)", "hive AT watchdog (game, ci-bot)")) {
+            if ($t -notcontains $want) { throw "missing scheduled task: $want" }
+          }
+      - name: One watchdog tick starts the beacon supervisor
+        shell: pwsh
+        run: |
+          $env:HIVE_ACCOUNT = "ci-bot"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:G\tools\agents\windows\hive-watchdog.ps1" -Account ci-bot
+          if ($LASTEXITCODE -ne 0) { throw "hive-watchdog.ps1 exited $LASTEXITCODE" }
+          Start-Sleep -Seconds 5
+          $state = Get-ChildItem -Path "$env:USERPROFILE\.claude\hive" -Recurse -Filter "beacon.pid" -ErrorAction SilentlyContinue
+          if (-not $state) { Get-ChildItem -Recurse "$env:USERPROFILE\.claude\hive" | Select-Object FullName; throw "no beacon.pid: the watchdog did not start the beacon supervisor" }
+          $state.FullName
+          Get-Content (Join-Path $state[0].DirectoryName "watchdog-hive-version") -ErrorAction SilentlyContinue
