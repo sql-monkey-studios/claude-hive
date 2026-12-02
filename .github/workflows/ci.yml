@@ -107,10 +107,10 @@ jobs:
           "before: $($before -join ',')  after: $($after -join ',')"
           if (-not $after) { throw "the stale beacon supervisor was stopped but not restarted" }
           foreach ($p in $before) { if ($after -contains $p) { throw "the stale beacon supervisor $p is still running: it did not restart on the new code" } }
-      - name: Windows tests (daemons by command line, voice and supervisor state path, scripts parse)
+      - name: Windows tests (daemons by command line, retire a game, state path, scripts parse)
         run: |
           rc=0
-          for t in windows-ps-parse windows-daemons voice-state-path supervise-state-path; do
+          for t in windows-ps-parse windows-daemons windows-retire voice-state-path supervise-state-path; do
             echo "== $t"
             bash "template/tools/agents/tests/$t.sh" || { echo "FAILED: $t"; rc=1; }
           done
