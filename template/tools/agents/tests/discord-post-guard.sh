@@ -52,7 +52,8 @@ chmod +x "$T/bin/curl"; export PATH=$T/bin:$PATH; hive_require_stub "$T/bin" cur
   r=$(dcurl "/channels/1/messages/2" -X DELETE 2>/dev/null); echo "delete:$?"
   r=$(dcurl "/channels/1/messages" -d '{"content":"x"}' 2>/dev/null); echo "body-only:$?"
   r=$(dcurl "/channels/1/messages?limit=5" 2>/dev/null); echo "get:$?:$r"
-  r=$(dcurl "/guilds/1/channels" -X GET 2>/dev/null); echo "xget:$?:$r" ) > "$T/out.txt"
+  r=$(dcurl "/guilds/1/channels" -X GET 2>/dev/null); echo "xget:$?:$r"
+  for f in "-XPOST" "--request DELETE" "--request=PATCH" "-d{}" "-Fk=v" "--json {}"; do dcurl "/channels/1" $f >/dev/null 2>&1; echo "alt:$?"; done ) > "$T/out.txt"
 check "dcurl POST refused" "$(grep '^post:' "$T/out.txt")" 'post:1:{"code": 0, "message'
 check "dcurl PUT refused" "$(grep '^put:' "$T/out.txt")" "put:1"
 check "dcurl PATCH refused" "$(grep '^patch:' "$T/out.txt")" "patch:1"
@@ -60,6 +61,7 @@ check "dcurl DELETE refused" "$(grep '^delete:' "$T/out.txt")" "delete:1"
 check "dcurl body without -X refused" "$(grep '^body-only:' "$T/out.txt")" "body-only:1"
 check "dcurl GET still reads" "$(grep '^get:' "$T/out.txt")" "get:0:[]"
 check "dcurl -X GET is a read (#282: hive-discord.sh api GET)" "$(grep '^xget:' "$T/out.txt")" "xget:0:[]"
+check "attached and long forms are writes too (-XPOST, --request, -d{}, -Fk=v, --json)" "$(grep -c '^alt:1' "$T/out.txt")" 6
 check "only the two GETs reached curl" "$(wc -l < "$T/curl.log" | tr -d ' ')" 2
 ( HIVE_STATE=$T/state; . "$SRC/hive-discord-env.sh"; HIVE_DISCORD_TOKEN=tok; HIVE_DISCORD_ALLOW_POST=1
   dcurl "/channels/1/messages" -X POST -d '{}' >/dev/null 2>&1; echo $? ) > "$T/out2.txt"

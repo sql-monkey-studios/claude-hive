@@ -22,8 +22,13 @@ hive_discord_post_ok() { [ "${HIVE_DISCORD_ALLOW_POST:-0}" = 1 ]; }
 dcurl() { local path=$1 t=${HIVE_DISCORD_TIMEOUT:-15} a w=0 px=""; shift
   # a write is a body or a write method; -X GET / HEAD is a read (#282: `hive-discord.sh api GET` was refused)
   for a in "$@"; do
-    [ "$px" = -X ] && case $a in GET|get|HEAD|head) ;; *) w=1;; esac
-    case $a in -d|--data*|--json|-F|--form*|-T|--upload-file) w=1;; esac
+    case $px in -X|--request) case $a in GET|get|HEAD|head) ;; *) w=1;; esac;; esac
+    case $a in
+      -X|--request) ;;
+      -X*) case ${a#-X} in GET|get|HEAD|head) ;; *) w=1;; esac;;
+      --request=*) case ${a#--request=} in GET|get|HEAD|head) ;; *) w=1;; esac;;
+      -d*|--data*|--json*|-F*|--form*|-T*|--upload-file*) w=1;;
+    esac
     px=$a
   done
   if [ "$w" = 1 ] && ! hive_discord_post_ok; then
