@@ -8,7 +8,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-watchdog.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
-export HIVE_ORPHAN_PPIDS=none HIVE_INSTALL_FORCE_WATCHDOG=1 HIVE_WATCHDOG_OS=Linux HOME="$X/home" HIVE_ACCOUNT=zoe HIVE_STATE_DIR="$X/state" HIVE_CHECKOUT_DIR="$X/checkouts"
+export HIVE_ORPHAN_PPIDS=none HIVE_HOME_GAME=1 HIVE_INSTALL_FORCE_WATCHDOG=1 HIVE_WATCHDOG_OS=Linux HOME="$X/home" HIVE_ACCOUNT=zoe HIVE_STATE_DIR="$X/state" HIVE_CHECKOUT_DIR="$X/checkouts"
 mkdir -p "$HOME" "$X/bin" "$X/state" "$HOME/.claude/hive/studio" "$HIVE_CHECKOUT_DIR"
 touch "$X/screens" "$X/screen.log" "$X/claude.calls"
 cat > "$X/bin/screen" <<STUB

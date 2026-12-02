@@ -45,5 +45,5 @@ check "the bystander leading that group stays" "$(alive "$M-bystander")" alive
 check "each leftover is reported" "$(printf '%s\n' "$out" | grep -c "$M")" 3
 out=$(HIVE_ORPHAN_PPIDS="$reaper" hive_orphans_stop)
 check "nothing left: reports nothing" "$out" ""
-kill "$owned" 2>/dev/null
+kill "$owned" "$bystander" 2>/dev/null; wait 2>/dev/null
 echo "orphans-stop: $pass passed, $fail failed"; [ "$fail" = 0 ]

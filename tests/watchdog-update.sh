@@ -9,7 +9,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); fail=0
 X=$(mktemp -d "${TMPDIR:-/tmp}/hive-wd-update.XXXXXX"); trap 'rm -rf "$X"' EXIT
 ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
-export HIVE_ORPHAN_PPIDS=none HIVE_INSTALL_NO_WATCHDOG=1 HIVE_WATCHDOG_OS=Linux HOME="$X/home" HIVE_ACCOUNT=zoe HIVE_STATE_DIR="$X/state" HIVE_CHECKOUT_DIR="$X/checkouts"
+export HIVE_ORPHAN_PPIDS=none HIVE_HOME_GAME=1 HIVE_INSTALL_NO_WATCHDOG=1 HIVE_WATCHDOG_OS=Linux HOME="$X/home" HIVE_ACCOUNT=zoe HIVE_STATE_DIR="$X/state" HIVE_CHECKOUT_DIR="$X/checkouts"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 mkdir -p "$HOME" "$X/bin" "$X/state" "$HIVE_CHECKOUT_DIR"
 touch "$X/screens" "$X/screen.log"
