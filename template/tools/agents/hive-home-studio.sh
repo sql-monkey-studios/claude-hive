@@ -58,7 +58,8 @@ done
 # that path is rewritten to the studio's.
 if [ -f "$HIVE_STATE/keepalive-args.txt" ] && [ ! -e "$SSTATE/keepalive-args.txt" ]; then
   _sslug=${STUDIO_REPO//\//__}
-  sed "s#hive/$HIVE_SLUG/$HIVE_ACCOUNT#hive/$_sslug/$HIVE_ACCOUNT#g" "$HIVE_STATE/keepalive-args.txt" > "$SSTATE/keepalive-args.txt" \
+  # either separator: Windows writes C:\Users\x\.claude\hive\<slug>\<acct> (or C:/...); the one found is kept
+  sed -E "s#hive([/\\\\])$HIVE_SLUG([/\\\\])$HIVE_ACCOUNT#hive\\1$_sslug\\2$HIVE_ACCOUNT#g" "$HIVE_STATE/keepalive-args.txt" > "$SSTATE/keepalive-args.txt" \
     && say "carried keepalive-args.txt into the studio state"
 fi
 

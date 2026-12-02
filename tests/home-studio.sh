@@ -40,6 +40,7 @@ Bash(git:*)
 --add-dir
 %s
 ' "$GS" > "$GS/keepalive-args.txt"
+printf '%s\n' 'C:\Users\zoe\.claude\hive\acme__game\zoe' >> "$GS/keepalive-args.txt"   # the Windows form of the same dir
 printf '%s\n' hive-watchdog-game-zoe hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe \
   hive-automerge-pickfight-zoe hive-chan-hivetool-zoe hive-automerge-game-yan hive-watchdog-game-yan > "$X/screens"
 home() { bash "$G/tools/agents/hive-home-studio.sh" zoe >/dev/null 2>&1; }
@@ -60,6 +61,7 @@ grep -q sekrit "$SS/msg.conf" 2>/dev/null && ok "the channel topic is carried in
 [ "$(cat "$SS/triagemaster" 2>/dev/null)" = zoe ] && ok "the last triagemaster is carried" || bad "triagemaster not carried"
 grep -Fqx 'Bash(git:*)' "$SS/keepalive-args.txt" 2>/dev/null && ok "the unattended session's allowlist (keepalive-args.txt) is carried" || bad "keepalive-args.txt not carried"
 grep -qx "$SS" "$SS/keepalive-args.txt" 2>/dev/null && ! grep -q "$GS" "$SS/keepalive-args.txt" 2>/dev/null && ok "its --add-dir now names the studio state" || bad "--add-dir still names the game state"
+grep -Fqx 'C:\Users\zoe\.claude\hive\acme__studio\zoe' "$SS/keepalive-args.txt" 2>/dev/null && ! grep -Fq 'acme__game' "$SS/keepalive-args.txt" && ok "...in the Windows backslash form too" || bad "backslash --add-dir not rewritten: $(grep -F 'C:' "$SS/keepalive-args.txt")"
 [ -f "$D/hive-watchdog-studio-zoe.sh" ] && grep -q "cd .*work/studio" "$D/hive-watchdog-studio-zoe.sh" && ok "the studio watchdog wrapper runs the studio checkout" || bad "no studio wrapper"
 grep -qx hive-watchdog-studio-zoe "$X/screens" && ok "the studio watchdog is started" || bad "studio watchdog not started: $(tr '\n' ' ' < "$X/screens")"
 gone=1; for s in hive-watchdog-game-zoe hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-pickfight-zoe hive-chan-hivetool-zoe; do
