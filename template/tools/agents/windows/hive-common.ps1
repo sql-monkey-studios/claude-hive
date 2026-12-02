@@ -222,3 +222,27 @@ function Invoke-IdlePull([string]$Root, [string]$Bash, [string]$EnvSh) {
     return $(if ($g.ExitCode -eq 0) { "pulled" } else { "failed" })
   } catch { return "failed" }
 }
+
+# ---- restart the keepalive on new hive code (#290 test night: a keepalive from 11-17 ran pre-Update-Repo code for two weeks) ----
+# The keepalive is one long loop that reads its script once, so a new version never reaches it. On a version change the watchdog stops
+# it (command line: this install's windows/hive-keepalive.ps1 for the account, its tree so the headless claude ends) and the session
+# task (every 5 minutes) starts it fresh. At a pass boundary when it can tell: keepalive-status.json says "waiting" between passes and
+# "session" during one (a pass is ~1 minute of every 10), so a restart waits for the gap, but never longer than $MaxWaitSecs.
+function Get-HiveKeepaliveState([string]$StateDir) {
+  # "session" (a pass is running), "waiting" (between passes) or other/"" (unknown)
+  try { return "$((Get-Content (Join-Path $StateDir "keepalive-status.json") -Raw -ErrorAction Stop | ConvertFrom-Json).state)" } catch { return "" }
+}
+function Test-KeepaliveRestartReady([string]$State, [double]$PendingSecs, [int]$MaxWaitSecs = 1800) {
+  if ($State -ne "session") { return $true }
+  return ($PendingSecs -ge $MaxWaitSecs)
+}
+function Stop-HiveKeepalive([string]$AgentsDir, [string]$Account) {
+  # stops this install's keepalive for the account (and its tree); returns the number of process trees stopped
+  $a = $AgentsDir.Replace("\", "/")
+  $re = '(?i)' + [regex]::Escape("$a/windows/hive-keepalive.ps1") + '"?\s+-Account\s+"?' + [regex]::Escape($Account) + '"?(\s|$)'
+  $n = 0
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'conhost.exe'" -ErrorAction SilentlyContinue)) {
+    if ("$($p.CommandLine)".Replace("\", "/") -match $re) { Stop-HiveTree ([int]$p.ProcessId); $n++ }
+  }
+  return $n
+}

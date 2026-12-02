@@ -67,6 +67,20 @@ if ($ver -and $ver -ne $prevVer) {   # no record yet (first run on this code) co
 }
 if ($ver) { Set-Content -Path $verFile -Value $ver -NoNewline }
 
+# The keepalive reads its script once and loops, so a new version never reaches it (2026-12-02: a keepalive from 11-17 still ran code from
+# before Update-Repo). On a version change mark a restart; it happens between passes (keepalive-status.json "waiting"), or after
+# 30 minutes regardless. It stops this install's keepalive tree; the session task (every 5 minutes) starts it fresh on the new code.
+$kaPend = Join-Path $stateDir ".keepalive-restart-pending"
+if ($ver -and $ver -ne $prevVer) { Set-Content -Path $kaPend -Value (Get-Date -Format s) }
+if (Test-Path $kaPend) {
+  $kaAge = [double]((Get-Date) - (Get-Item $kaPend).LastWriteTime).TotalSeconds
+  if (Test-KeepaliveRestartReady (Get-HiveKeepaliveState $stateDir) $kaAge 1800) {
+    $kaN = Stop-HiveKeepalive (Split-Path -Parent $here) $Account
+    Remove-Item $kaPend -Force -ErrorAction SilentlyContinue
+    if ($kaN -gt 0) { Write-Host "stopped the keepalive for the new hive code (the session task starts it again within 5 minutes)" }
+  }
+}
+
 foreach ($kind in @("beacon", "msg", "voice")) { & (Join-Path $here "hive-start.ps1") -Account $Account -Only $kind | Out-Null }
 
 # Studio home (#290, the twin of home_studio() in hive-watchdog.sh): while this install is a game whose hive.conf names a studio, move the
