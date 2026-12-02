@@ -1,7 +1,11 @@
-# Every pull request: the hub's typecheck, tests and build, and the hive scripts' offline tests (no network).
+# Every pull request AND every push to main: the hub's typecheck, tests and build, and the hive scripts' offline tests (no network).
+# main too (2026-12-01): two PRs that each passed alone broke main together, and nothing ran on main to say so; hive-tm-check.sh's
+# "main is red" check reads these runs, so a red main now FIREs to the triagemaster.
 name: ci
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

@@ -90,6 +90,8 @@ finish_claim() {
 }
 case "${1:-}" in
   check)
+    # retired with hive Discord posting (#273, #283): the takeover is refused, so a check would only wake sessions for nothing
+    hive_discord_post_ok || exit 1
     if [ -z "$HIVE_DISCORD_TOKEN" ]; then   # not set up: ask the owner once per 6h, never fail silently
       s=$(hive_mtime "$HIVE_STATE/.hive-noconf-asked" || true); s=${s:-0}
       if [ $(( $(date +%s) - s )) -ge 21600 ]; then

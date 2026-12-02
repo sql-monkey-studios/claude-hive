@@ -41,7 +41,7 @@ hub_down_fire() {
   # probe at most every 10 min: while only this runner is down the hub answers, and each probe can take up to 5 s
   [ -f "$HIVE_STATE/.hub-down-checked" ] && [ "$(hive_file_age "$HIVE_STATE/.hub-down-checked")" -lt 600 ] && return 0
   touch "$HIVE_STATE/.hub-down-checked"
-  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$(hub_url | sed 's:/*$::')/healthz" 2>/dev/null)" = 200 ] && return 0
+  hive_hub_healthy "$(hub_url)" && return 0
   bash "$HIVE_DIR/hive-msg.sh" send FIRE "hub unreachable from $HIVE_ACCOUNT's machine for $((age / 60)) min: no triagemaster decisions until it is back (the last holder, $holder, stays; workers keep their tickets). If the hub is really down, set HIVE_TM_LOCAL_RULE=1 on the machines to elect locally." >/dev/null 2>&1 &&
     touch "$HIVE_STATE/.hub-down-fired"
 }
