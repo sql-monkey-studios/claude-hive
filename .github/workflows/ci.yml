@@ -87,11 +87,10 @@ jobs:
           $state = Get-ChildItem -Path "$env:USERPROFILE\.claude\hive" -Recurse -Filter "beacon.pid" -ErrorAction SilentlyContinue
           if (-not $state) { Get-ChildItem -Recurse "$env:USERPROFILE\.claude\hive" | Select-Object FullName; throw "no beacon.pid: the watchdog did not start the beacon supervisor" }
           $state.FullName
-          Get-Content (Join-Path $state[0].DirectoryName "watchdog-hive-version") -ErrorAction SilentlyContinue
-      - name: A pull restarts a daemon that predates pid-file identity (#289)
+      - name: A new hive version restarts a daemon that predates pid-file identity (#289)
         # A supervisor started before pid files carried identity has an empty or bare one, which the pid-file stop refuses to kill:
         # after a pull it kept the old code (a voice runner with no tick relay) running for hours. Blank the beacon's pid file like such
-        # an install, touch hive code as a pull does, run the watchdog: the old supervisor must be gone and a new one running.
+        # an install, make the watchdog see a new hive version, run it: the old supervisor must be gone and a new one running.
         shell: pwsh
         run: |
           $env:HIVE_ACCOUNT = "ci-bot"
@@ -100,8 +99,7 @@ jobs:
           if (-not $before) { throw "no beacon supervisor is running before the test" }
           $pidFile = Get-ChildItem -Path "$env:USERPROFILE\.claude\hive" -Recurse -Filter "beacon.pid" | Select-Object -First 1
           Set-Content -Path $pidFile.FullName -Value ""
-          Start-Sleep -Seconds 4
-          (Get-Item "$env:G\tools\agents\hive-env.sh").LastWriteTime = Get-Date
+          Set-Content -Path (Join-Path $pidFile.DirectoryName "watchdog-hive-version") -Value "0.0.0-before" -NoNewline
           & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:G\tools\agents\windows\hive-watchdog.ps1" -Account ci-bot
           if ($LASTEXITCODE -ne 0) { throw "hive-watchdog.ps1 exited $LASTEXITCODE" }
           Start-Sleep -Seconds 5
@@ -109,10 +107,10 @@ jobs:
           "before: $($before -join ',')  after: $($after -join ',')"
           if (-not $after) { throw "the stale beacon supervisor was stopped but not restarted" }
           foreach ($p in $before) { if ($after -contains $p) { throw "the stale beacon supervisor $p is still running: it did not restart on the new code" } }
-      - name: Windows tests (stale daemons, voice state path)
+      - name: Windows tests (daemons by command line, voice and supervisor state path, scripts parse)
         run: |
           rc=0
-          for t in windows-ps-parse windows-stale voice-state-path; do
+          for t in windows-ps-parse windows-daemons voice-state-path supervise-state-path; do
             echo "== $t"
             bash "template/tools/agents/tests/$t.sh" || { echo "FAILED: $t"; rc=1; }
           done

@@ -96,24 +96,14 @@ function Test-HiveRunning([string]$File, [string]$LockName, [string]$Bash, [stri
   return $false
 }
 
-# ---- restart on upgrade (claude-hive #289) ----
-# A supervisor (bash) and the hub runner (node) keep the hive code they started with: `git pull` updates the files, never the running
-# process. The version restart in hive-watchdog.ps1 stops daemons through their pid files, but a supervisor started before pid files
-# carried identity (#228) has an empty or bare one, which Stop-HivePid rightly will not kill. So on 2026-12-01 a voice runner that
-# predated the tick relay (#185) stayed on the air for hours after the pull, and the hub never saw this machine's TM tick.
-# These find the install's daemons by COMMAND LINE (the other identity Stop-HiveTree accepts: this install's own
-# windows/hive-supervise.sh <kind>, or node on its own hive-voice.mjs) and stop the ones older than the newest hive code.
-# Get-HiveCodeStamp: the newest write time (UTC) of tools/agents/*.sh, *.mjs and windows/*.ps1, *.sh, what a pull changes.
-function Get-HiveCodeStamp([string]$AgentsDir) {
-  $stamp = $null
-  $files = @()
-  $files += @(Get-ChildItem -Path $AgentsDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".sh", ".mjs" })
-  $files += @(Get-ChildItem -Path (Join-Path $AgentsDir "windows") -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".sh", ".ps1" })
-  foreach ($f in $files) { if ($null -eq $stamp -or $f.LastWriteTimeUtc -gt $stamp) { $stamp = $f.LastWriteTimeUtc } }
-  return $stamp
-}
+# ---- stop an install's daemons by command line (claude-hive #289) ----
+# The version restart in hive-watchdog.ps1 stops daemons through their pid files, but a supervisor started before pid files carried
+# identity (#228) has an empty or bare one, which Stop-HivePid rightly refuses to kill. On 2026-12-01 a voice runner that predated
+# the tick relay (#185) therefore stayed on the air for hours after a pull, and the hub never saw this machine's TM tick.
+# These find the install's daemons by COMMAND LINE (the other identity Stop-HiveTree accepts): this install's own
+# windows/hive-supervise.sh <kind>, or node on its own hive-voice.mjs. A command line naming another checkout never matches.
 function Get-HiveDaemonProcs([string]$AgentsDir) {
-  # [{ Id; Kind; Created (UTC) }] for this install's supervisors and voice runner; a command line naming another checkout never matches
+  # [{ Id; Kind; Created (UTC) }]
   $a = $AgentsDir.Replace("\", "/")
   $supRe = [regex]::Escape("$a/windows/hive-supervise.sh") + '\s+(triage|automerge|beacon|msg|voice)(\s|$)'
   $runRe = [regex]::Escape("$a/hive-voice.mjs")
@@ -127,15 +117,12 @@ function Get-HiveDaemonProcs([string]$AgentsDir) {
   }
   return $found
 }
-# Stop-StaleHiveDaemons: stops every daemon of the install (limited to $Kinds) that started before the newest hive code, and returns
-# the kinds stopped so the caller starts them again. A stamp in the future (clock skew) stops nothing, so a bad clock cannot cause a
-# restart loop; what restarts is younger than the stamp.
-function Stop-StaleHiveDaemons([string]$AgentsDir, [string[]]$Kinds = @("triage", "automerge", "beacon", "msg", "voice")) {
-  $restarted = @()
-  $stamp = Get-HiveCodeStamp $AgentsDir
-  if ($null -eq $stamp -or $stamp -gt [DateTime]::UtcNow.AddMinutes(1)) { return $restarted }
-  $stale = @(Get-HiveDaemonProcs $AgentsDir | Where-Object { $Kinds -contains $_.Kind -and $_.Created -lt $stamp.AddSeconds(-2) })
-  foreach ($d in $stale) { Stop-HiveTree $d.Id; if ($restarted -notcontains $d.Kind) { $restarted += $d.Kind } }
-  if ($stale.Count -gt 0) { Start-Sleep -Milliseconds 800; $script:HeldLocks = $null }   # the cached lock list named the daemons just stopped
-  return $restarted
+# Stop-HiveDaemonsByCommandLine: stops every daemon of the install (limited to $Kinds), whatever its pid file says, and returns the
+# kinds stopped. The caller starts them again (the watchdog's starts, the watchers task).
+function Stop-HiveDaemonsByCommandLine([string]$AgentsDir, [string[]]$Kinds = @("triage", "automerge", "beacon", "msg", "voice")) {
+  $stopped = @()
+  $procs = @(Get-HiveDaemonProcs $AgentsDir | Where-Object { $Kinds -contains $_.Kind })
+  foreach ($d in $procs) { Stop-HiveTree $d.Id; if ($stopped -notcontains $d.Kind) { $stopped += $d.Kind } }
+  if ($procs.Count -gt 0) { Start-Sleep -Milliseconds 800; $script:HeldLocks = $null }   # the cached lock list named the daemons just stopped
+  return $stopped
 }

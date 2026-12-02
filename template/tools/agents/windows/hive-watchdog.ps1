@@ -46,18 +46,16 @@ $prevVer = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else {
 if ($ver -and $ver -ne $prevVer) {   # no record yet (first run on this code) counts as new: supervisors may predate it
   foreach ($kind in @("beacon", "msg", "voice", "automerge")) { $f = Join-Path $stateDir "$kind.pid"; if (Test-Path $f) { Stop-Pid $f } }
   Get-ChildItem -Path $stateDir -Filter "wd-*.pid" -ErrorAction SilentlyContinue | ForEach-Object { Stop-Pid $_.FullName }
+  # (#289) the pid files only reach a daemon that wrote one with identity (#228). A supervisor older than that has an empty or bare file,
+  # which Stop-Pid rightly will not kill, so a pre-#185 voice runner stayed on the air for hours after a pull and the hub never saw this
+  # machine's TM tick. Also stop this install's daemons by command line (its own windows/hive-supervise.sh <kind>, node on its
+  # hive-voice.mjs); the starts below and the watchers task bring them back on the new code.
+  [void](Stop-HiveDaemonsByCommandLine (Split-Path -Parent $here) @("beacon", "msg", "voice", "automerge"))
   Write-Host "hive code $(if ($prevVer) { $prevVer } else { "unknown" }) -> $ver : restarted this account's daemons on it"
 }
 if ($ver) { Set-Content -Path $verFile -Value $ver -NoNewline }
 
-# (#289) The version record above only reaches daemons with a verified pid file; a supervisor that started before pid files carried
-# identity (empty or bare ones) was never stopped, so a pre-pull voice runner kept running with no tick relay and the hub never saw
-# this machine's TM tick. Stop any of this install's daemons, found by command line, that started before the newest hive code;
-# the starts below bring them back on the new code (triage and automerge too, so the TM watcher is not left to the 5-minute task).
-$restarted = @(Stop-StaleHiveDaemons (Split-Path -Parent $here))
-foreach ($k in $restarted) { Write-Host "restarting ${k}: it started before the latest hive code" }
-$startKinds = @("beacon", "msg", "voice") + @($restarted | Where-Object { @("triage", "automerge") -contains $_ })
-foreach ($kind in $startKinds) { & (Join-Path $here "hive-start.ps1") -Account $Account -Only $kind | Out-Null }
+foreach ($kind in @("beacon", "msg", "voice")) { & (Join-Path $here "hive-start.ps1") -Account $Account -Only $kind | Out-Null }
 
 $names = @($repos | ForEach-Object { ($_ -split "/")[-1] })
 # a repo that left the stack: stop its merger
