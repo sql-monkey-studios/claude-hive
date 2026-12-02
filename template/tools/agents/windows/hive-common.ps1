@@ -159,8 +159,11 @@ function Stop-HiveInstallProcs([string]$Root, [string]$Account = "") {
   # names <Root>/tools/agents/ (a worker's or a human's hive-ship.sh, hive-claim.sh, ...) is left alone: after the move they still
   # run there. Never this process or one of its ancestors: the move is launched from the game's own watchdog or installer. With
   # $Account, a process that names another account is left alone. Returns the pids stopped.
+  # A daemon started by an MSYS bash (the automerger, the triage watcher, the msg listener, the beacon) has /c/Users/... in its command
+  # line, one started from PowerShell has C:/Users/...: match both forms (the first #290 live test left those running: 2026-12-02).
   $needle = ((Join-Path $Root "tools\agents").TrimEnd("\") + "\").Replace("\", "/")
-  $daemonRe = '(?i)' + [regex]::Escape($needle) + '(windows/hive-(supervise\.sh|keepalive\.ps1|watchdog\.ps1|start\.ps1)|hive-voice\.mjs|hive-automerge(-stack)?\.sh|hive-triage-watch\.sh)(\s|"|''|$)'
+  $needleMsys = if ($needle -match '^([A-Za-z]):/(.*)$') { "/" + $Matches[1].ToLower() + "/" + $Matches[2] } else { $needle }
+  $daemonRe = '(?i)(' + [regex]::Escape($needle) + '|' + [regex]::Escape($needleMsys) + ')(windows/hive-(supervise\.sh|keepalive\.ps1|watchdog\.ps1|start\.ps1)|hive-voice\.mjs|hive-automerge(-stack)?\.sh|hive-triage-watch\.sh|hive-beacon\.sh|hive-msg\.sh\s+(listen|backfill))(\s|"|''|$)'
   $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
   $skip = @{}; $id = $PID
   while ($id -and -not $skip.ContainsKey([int]$id)) {
