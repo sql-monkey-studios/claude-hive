@@ -36,6 +36,18 @@ $rootU = $root.Replace("\", "/")
 $tm = (Invoke-Bash "cd '$rootU' && . tools/agents/hive-env.sh >/dev/null 2>&1; hive_is_triagemaster && echo 1" | Select-Object -Last 1) -eq "1"
 if ($env:HIVE_NO_START) { Write-Host "HIVE_NO_START set: nothing started"; exit 0 }
 
+# Self-update pull (2026-12-02): the watchdog pulls its own idle checkout every WATCHDOG_PULL_SECS (default 300), as hive-watchdog.sh does, so
+# self-update never depends on a keepalive running current code (a keepalive older than Update-Repo never pulled). Idle-only, 60 s bound;
+# a pull that brings a new MANIFEST version is picked up by the restart just below.
+$pullEvery = if ($env:WATCHDOG_PULL_SECS -match '^\d+$') { [int]$env:WATCHDOG_PULL_SECS } else { 300 }
+$pullMark = Join-Path $stateDir ".watchdog-pull-tried"
+$pullSince = $null; if (Test-Path $pullMark) { $pullSince = [double]((Get-Date) - (Get-Item $pullMark).LastWriteTime).TotalSeconds }
+if (Test-PullDue $pullSince $pullEvery) {
+  Set-Content -Path $pullMark -Value (Get-Date -Format s)
+  $pr = Invoke-IdlePull $root $bash (Join-Path $here "..\hive-env.sh")
+  if ($pr -ne "busy") { Write-Host "checkout pull: $pr" }
+}
+
 # Self-update restart (2026-12-01): the keepalive pulls the idle checkout; when tools/agents/MANIFEST names a new claude-hive version,
 # this account's beacon, msg, voice and merger supervisors are stopped so the starts below run the new code (the session restarts
 # itself onto new rules or code at its next pass: hive-keepalive.ps1). The version last started is kept in watchdog-hive-version.

@@ -197,3 +197,25 @@ function Get-HiveConfValue([string]$ConfFile, [string]$Key) {
   }
   return ""
 }
+
+# ---- the watchdog pulls its own checkout (claude-hive #290 test night, 2026-12-02) ----
+# On Windows only hive-keepalive.ps1 pulled, and a keepalive started before Update-Repo existed (it is one long loop that reads its
+# script once) never pulled again, so a machine stopped self-updating. The watchdog task is re-run every minute, so it always runs
+# current code: it pulls the idle checkout itself, the twin of self_update() in hive-watchdog.sh.
+# Test-PullDue: true when the last pull attempt is older than $EverySecs (WATCHDOG_PULL_SECS, default 300) or there was none.
+function Test-PullDue([Nullable[double]]$SecsSinceTry, [int]$EverySecs = 300) {
+  if ($null -eq $SecsSinceTry) { return $true }
+  return ($SecsSinceTry -ge $EverySecs)
+}
+# Invoke-IdlePull: git pull --ff-only in $Root, only while hive_checkout_idle (hive-env.sh, through bash) says it is on the main branch
+# with no tracked changes (a checkout a person or session works in is never touched, #175/#229). 60 s bound. Errors tolerated.
+# Returns "pulled", "busy" (not idle) or "failed".
+function Invoke-IdlePull([string]$Root, [string]$Bash, [string]$EnvSh) {
+  try {
+    $idle = (& $Bash --login -c ". '$($EnvSh.Replace('\', '/'))' >/dev/null 2>&1; hive_checkout_idle '$($Root.Replace('\', '/'))' && echo idle" 2>$null) -join ""
+    if ($idle.Trim() -ne "idle") { return "busy" }
+    $g = Start-Process -FilePath git -ArgumentList @("pull", "-q", "--ff-only") -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+    if (-not $g.WaitForExit(60000)) { Stop-HiveTree $g.Id; return "failed" }
+    return $(if ($g.ExitCode -eq 0) { "pulled" } else { "failed" })
+  } catch { return "failed" }
+}
