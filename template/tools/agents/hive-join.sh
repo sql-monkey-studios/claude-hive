@@ -78,6 +78,9 @@ start_unix() {
   else
     nohup bash "$AG/windows/hive-supervise.sh" "$kind" >/dev/null 2>&1 &
     keep $!
+    # on purpose, not a leftover: hive_orphans_stop (watchdog) spares the pids recorded here
+    { grep -v "^$kind " "$HIVE_STATE/nohup-supervisors.pids" 2>/dev/null; echo "$kind $!"; } > "$HIVE_STATE/nohup-supervisors.pids.$$" 2>/dev/null \
+      && mv -f "$HIVE_STATE/nohup-supervisors.pids.$$" "$HIVE_STATE/nohup-supervisors.pids" 2>/dev/null
   fi
   restarted="$restarted $kind"
 }

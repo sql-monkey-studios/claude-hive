@@ -785,19 +785,35 @@ hive_screen_stop() {
 # bare `screen -X quit` (before hive_screen_stop), left its window's command reparented to pid 1 (macOS: the `login -pflq` screen ran
 # it under): two automergers per repo, a supervisor holding its pid lock so every restart the watchdog made (also onto new hive code)
 # exited at once, every minute, and the beacon stopped. A leftover is a process of this user whose parent is pid 1 (or one of
-# HIVE_ORPHAN_PPIDS, tests), whose command names a hive daemon (HIVE_ORPHAN_PAT), and which is not itself a screen: the watchdog starts
-# every daemon in a screen, so nothing owns that one. Its tree and process groups are TERMed, KILLed after HIVE_SCREEN_STOP_SECS.
-# Prints one line per leftover (pid and command). A no-op without screen: there hive-join.sh nohups the supervisors on purpose.
-HIVE_ORPHAN_PAT_DEFAULT='hive-supervise\.sh|hive-automerge-stack\.sh|hive-automerge\.sh|hive-msg\.sh|hive-voice\.mjs|hive-beacon\.sh|hive-at-headless\.sh'
+# HIVE_ORPHAN_PPIDS, tests) and whose command line is a real hive daemon (hive_orphan_cmd_match), not a screen, and not a supervisor
+# hive-join.sh started on purpose with nohup (its pid is in $HIVE_STATE/nohup-supervisors.pids, written at launch). Its tree and
+# process groups are TERMed, KILLed after HIVE_SCREEN_STOP_SECS. Prints one line per leftover (pid and command).
+HIVE_ORPHAN_SCRIPTS_DEFAULT='hive-supervise.sh hive-automerge-stack.sh hive-automerge.sh hive-msg.sh hive-voice.mjs hive-beacon.sh hive-at-headless.sh'
+# hive_orphan_cmd_match "<command line>": true only for `<bash|sh|node> [-opts] <dir>/tools/agents/[windows/]<daemon script> ...` where the
+# script's basename is exactly a known daemon (HIVE_ORPHAN_SCRIPTS). A name merely mentioned in other args, or an editor on the file, no.
+hive_orphan_cmd_match() {
+  local scripts=${HIVE_ORPHAN_SCRIPTS:-$HIVE_ORPHAN_SCRIPTS_DEFAULT} a i=0 interp="" script="" s
+  set -f; set -- $1; set +f
+  for a in "$@"; do
+    i=$((i + 1))
+    if [ "$i" = 1 ]; then interp=${a##*/}; case $interp in bash|sh|dash|zsh|node|bash.exe|node.exe) ;; *) return 1;; esac; continue; fi
+    case $a in -*) continue;; esac
+    script=$a; break
+  done
+  case $script in */tools/agents/*) ;; *) return 1;; esac
+  for s in $scripts; do [ "${script##*/}" = "$s" ] && return 0; done
+  return 1
+}
 hive_orphans_stop() {
-  command -v screen >/dev/null 2>&1 || return 0
-  local pat=${HIVE_ORPHAN_PAT:-$HIVE_ORPHAN_PAT_DEFAULT} parents=" ${HIVE_ORPHAN_PPIDS:-1} " me roots="" kl="" pgs="" mine u pid ppid cmd p pg r n i alive
+  local parents=" ${HIVE_ORPHAN_PPIDS:-1} " me roots="" kl="" pgs="" mine u pid ppid cmd p pg r n i alive nh=" " k
+  [ -r "$HIVE_STATE/nohup-supervisors.pids" ] && while read -r k p; do [ -n "$p" ] && nh="$nh$p "; done < "$HIVE_STATE/nohup-supervisors.pids"
   me=$(id -u); mine=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
   while read -r u pid ppid cmd; do
     [ "$u" = "$me" ] || continue
     case $parents in *" $ppid "*) ;; *) continue;; esac
+    case $nh in *" $pid "*) continue;; esac
     case $cmd in SCREEN*|screen*|*/screen\ *) continue;; esac
-    printf '%s\n' "$cmd" | grep -Eq "$pat" || continue
+    hive_orphan_cmd_match "$cmd" || continue
     roots="$roots $pid"; echo "$pid ${cmd:0:160}"
   done <<EOF
 $(ps -axo uid=,pid=,ppid=,command= 2>/dev/null)
