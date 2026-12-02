@@ -35,6 +35,11 @@ HIVE_HOME_GAME=1 HIVE_INSTALL_FORCE_WATCHDOG=1 bash "$HERE/install.sh" "$G" >/de
 D=$HOME/.claude/hive; GS=$D/acme__game/zoe; SS=$D/acme__studio/zoe
 [ -f "$D/hive-watchdog-game-zoe.sh" ] && ok "the game's watchdog is generated (as machines have it today)" || bad "fixture: no game watchdog"
 mkdir -p "$GS"; printf 'HIVE_MSG_TOPIC=sekrit\n' > "$GS/msg.conf"; echo bot > "$GS/discord.conf"; echo zoe > "$GS/triagemaster"
+printf -- '--allowedTools
+Bash(git:*)
+--add-dir
+%s
+' "$GS" > "$GS/keepalive-args.txt"
 printf '%s\n' hive-watchdog-game-zoe hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe \
   hive-automerge-pickfight-zoe hive-chan-hivetool-zoe hive-automerge-game-yan hive-watchdog-game-yan > "$X/screens"
 home() { bash "$G/tools/agents/hive-home-studio.sh" zoe >/dev/null 2>&1; }
@@ -53,6 +58,8 @@ home; rc=$?
 grep -q sekrit "$SS/msg.conf" 2>/dev/null && ok "the channel topic is carried into the studio state" || bad "msg.conf not carried"
 [ "$(cat "$SS/discord.conf")" = own ] && ok "a studio file that exists is never overwritten" || bad "studio discord.conf overwritten"
 [ "$(cat "$SS/triagemaster" 2>/dev/null)" = zoe ] && ok "the last triagemaster is carried" || bad "triagemaster not carried"
+grep -qx 'Bash(git:*)' "$SS/keepalive-args.txt" 2>/dev/null && ok "the unattended session's allowlist (keepalive-args.txt) is carried" || bad "keepalive-args.txt not carried"
+grep -qx "$SS" "$SS/keepalive-args.txt" 2>/dev/null && ! grep -q "$GS" "$SS/keepalive-args.txt" 2>/dev/null && ok "its --add-dir now names the studio state" || bad "--add-dir still names the game state"
 [ -f "$D/hive-watchdog-studio-zoe.sh" ] && grep -q "cd .*work/studio" "$D/hive-watchdog-studio-zoe.sh" && ok "the studio watchdog wrapper runs the studio checkout" || bad "no studio wrapper"
 grep -qx hive-watchdog-studio-zoe "$X/screens" && ok "the studio watchdog is started" || bad "studio watchdog not started: $(tr '\n' ' ' < "$X/screens")"
 gone=1; for s in hive-watchdog-game-zoe hive-at-game-zoe hive-beacon-game-zoe hive-msg-game-zoe hive-voice-game-zoe hive-automerge-pickfight-zoe hive-chan-hivetool-zoe; do
