@@ -200,3 +200,49 @@ function Get-HiveConfValue([string]$ConfFile, [string]$Key) {
   }
   return ""
 }
+
+# ---- the watchdog pulls its own checkout (claude-hive #290 test night, 2026-12-02) ----
+# On Windows only hive-keepalive.ps1 pulled, and a keepalive started before Update-Repo existed (it is one long loop that reads its
+# script once) never pulled again, so a machine stopped self-updating. The watchdog task is re-run every minute, so it always runs
+# current code: it pulls the idle checkout itself, the twin of self_update() in hive-watchdog.sh.
+# Test-PullDue: true when the last pull attempt is older than $EverySecs (WATCHDOG_PULL_SECS, default 300) or there was none.
+function Test-PullDue([Nullable[double]]$SecsSinceTry, [int]$EverySecs = 300) {
+  if ($null -eq $SecsSinceTry) { return $true }
+  return ($SecsSinceTry -ge $EverySecs)
+}
+# Invoke-IdlePull: git pull --ff-only in $Root, only while hive_checkout_idle (hive-env.sh, through bash) says it is on the main branch
+# with no tracked changes (a checkout a person or session works in is never touched, #175/#229). 60 s bound. Errors tolerated.
+# Returns "pulled", "busy" (not idle) or "failed".
+function Invoke-IdlePull([string]$Root, [string]$Bash, [string]$EnvSh) {
+  try {
+    $idle = (& $Bash --login -c ". '$($EnvSh.Replace('\', '/'))' >/dev/null 2>&1; hive_checkout_idle '$($Root.Replace('\', '/'))' && echo idle" 2>$null) -join ""
+    if ($idle.Trim() -ne "idle") { return "busy" }
+    $g = Start-Process -FilePath git -ArgumentList @("pull", "-q", "--ff-only") -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+    if (-not $g.WaitForExit(60000)) { Stop-HiveTree $g.Id; return "failed" }
+    return $(if ($g.ExitCode -eq 0) { "pulled" } else { "failed" })
+  } catch { return "failed" }
+}
+
+# ---- restart the keepalive on new hive code (#290 test night: a keepalive from 11-17 ran pre-Update-Repo code for two weeks) ----
+# The keepalive is one long loop that reads its script once, so a new version never reaches it. On a version change the watchdog stops
+# it (command line: this install's windows/hive-keepalive.ps1 for the account, its tree so the headless claude ends) and the session
+# task (every 5 minutes) starts it fresh. At a pass boundary when it can tell: keepalive-status.json says "waiting" between passes and
+# "session" during one (a pass is ~1 minute of every 10), so a restart waits for the gap, but never longer than $MaxWaitSecs.
+function Get-HiveKeepaliveState([string]$StateDir) {
+  # "session" (a pass is running), "waiting" (between passes) or other/"" (unknown)
+  try { return "$((Get-Content (Join-Path $StateDir "keepalive-status.json") -Raw -ErrorAction Stop | ConvertFrom-Json).state)" } catch { return "" }
+}
+function Test-KeepaliveRestartReady([string]$State, [double]$PendingSecs, [int]$MaxWaitSecs = 1800) {
+  if ($State -ne "session") { return $true }
+  return ($PendingSecs -ge $MaxWaitSecs)
+}
+function Stop-HiveKeepalive([string]$AgentsDir, [string]$Account) {
+  # stops this install's keepalive for the account (and its tree); returns the number of process trees stopped
+  $a = $AgentsDir.Replace("\", "/")
+  $re = '(?i)' + [regex]::Escape("$a/windows/hive-keepalive.ps1") + '"?\s+-Account\s+"?' + [regex]::Escape($Account) + '"?(\s|$)'
+  $n = 0
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'conhost.exe'" -ErrorAction SilentlyContinue)) {
+    if ("$($p.CommandLine)".Replace("\", "/") -match $re) { Stop-HiveTree ([int]$p.ProcessId); $n++ }
+  }
+  return $n
+}
