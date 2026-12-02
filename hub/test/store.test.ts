@@ -93,6 +93,10 @@ describe("HubStore", () => {
     expect(store.ticks().sam).toBeGreaterThanOrEqual(now);
     expect(store.verdicts()).toEqual({ "o/pf": "sam" }); // the only working TM loop
     expect(changes).toBeGreaterThan(0); // the dashboard hears the handover
+    // the studio repo gets the same verdict, so a machine running from the studio checkout follows the hub (#290)
+    (config as { studio?: { repo: string } }).studio = { repo: "o/studio" };
+    expect(store.verdicts()).toEqual({ "o/pf": "sam", "o/studio": "sam" });
+    delete (config as { studio?: { repo: string } }).studio;
     store.stop();
     db.close();
 
