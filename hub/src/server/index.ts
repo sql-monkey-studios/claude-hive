@@ -99,6 +99,8 @@ const voice: VoiceHub = new VoiceHub({
           const h = store.healthFor("studio");
           return h ? { level: h.level, reasons: h.reasons } : null;
         },
+        relays: () => relay?.open() ?? [],
+        handovers: () => store.handovers(undefined, 5),
         fixes: () => verifier.recent().map(({ issue, pr, title, status, liveKey, mergedAt, deployedAt, doneAt }) => ({ issue, pr, title, status, liveKey, mergedAt, deployedAt, doneAt })),
       },
       db.chat,
@@ -147,6 +149,8 @@ relay = new Relay({
   post: (m) => void voice.post(m),
 });
 store.onChannelMessage((id, m) => relay?.onChannel(id, m));
+// unanswered relays are asked again, then reported in their chat thread (issue #272)
+setInterval(() => void relay?.check(), 60_000).unref();
 store.onDecision((d) => {
   const projectName = config.projects.find((p) => p.id === d.project)?.name ?? d.project;
   const note = decisionNote({ ...d, projectName });

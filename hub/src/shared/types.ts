@@ -402,6 +402,11 @@ export interface AskContext {
   health?: { level: "green" | "amber" | "red"; reasons: { level: "amber" | "red"; key: string; text: string; scope?: string }[] };
   /** hive fixes from the last week (verify.ts): merged, then deploying to every machine, watching their live check, verified or failed */
   fixes?: { issue: number; pr: number; title: string; status: "deploying" | "watching" | "verified" | "failed"; liveKey: string | null; mergedAt: number; deployedAt: number | null; doneAt: number | null }[];
+  /** the last triagemaster handovers with their cause (issue #272), newest first: the rule that picked the new holder (leased, eligible,
+   *  soonest-free, ...) and why each account ranked above it was passed over */
+  handovers?: { project: string; at: number; from: string | null; to: string | null; reason: string; skipped: { handle: string; why: string }[] }[];
+  /** questions relayed to sessions that have no ANSWER yet (issue #272), newest first: who, since when, whether re-asked */
+  relays?: { qid: string; project: string; handle: string; asker: string; text: string; since: number; nudged: boolean }[];
   /** the open tab's conversation, oldest first */
   history: ChatMessage[];
 }

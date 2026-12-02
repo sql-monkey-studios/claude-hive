@@ -88,3 +88,30 @@ export function tmHolder(f: TmFacts): TmVerdict {
   if (f.queue.length) return { holder: f.queue[0].handle, reason: "queue-head" };
   return { holder: null, reason: "none" };
 }
+
+/**
+ * Why each account ranked above the holder was passed over (issue #272: "why is X the TM" must be answered from state, with the
+ * rule and the cause). One line per skipped account, in queue order, e.g. "at its usage stop until 2026-12-03T17:00:00Z" or
+ * "its machine sent no TM tick for 41 min (the lease is 30 min)".
+ */
+export function tmSkips(f: TmFacts, holder: string | null): { handle: string; why: string }[] {
+  const { now } = f;
+  const out: { handle: string; why: string }[] = [];
+  const min = (s: number) => `${Math.max(1, Math.round(s / 60))} min`;
+  for (const a of f.queue) {
+    if (holder && a.handle.toLowerCase() === holder.toLowerCase()) break;
+    const heard = Math.max(a.heard ?? -Infinity, a.tick ?? -Infinity);
+    let why: string;
+    if (heard === -Infinity) why = "nothing heard from its machine";
+    else if (now - heard > TM_HEARD_SEC) why = `nothing heard from its machine for ${min(now - heard)} (offline after ${min(TM_HEARD_SEC)})`;
+    else if (a.stopUntil > 0) why = `at its usage stop until ${new Date(a.stopUntil * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}`;
+    else if (a.stopUntil < 0) why = "at its usage stop (lift time unknown)";
+    else if (a.throttled) why = "its machine is throttled";
+    else if (a.repoAccess === false) why = "it cannot read the studio repo or push to a stacked repo";
+    else if (a.tick === null) why = "its machine has sent no TM tick (its TM loop is not running healthy)";
+    else if (now - a.tick > TM_LEASE_SEC) why = `its machine sent no TM tick for ${min(now - a.tick)} (the lease is ${min(TM_LEASE_SEC)})`;
+    else why = "it ranks above, but the holder has a takeover or incumbency";
+    out.push({ handle: a.handle, why });
+  }
+  return out;
+}

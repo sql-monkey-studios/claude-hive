@@ -79,6 +79,15 @@ export function parseRelays(text: string): { visible: string; requests: RelayReq
   return { visible, requests };
 }
 
+/** an unanswered relay is asked again once after this long (issue #272: relayed questions sat unanswered for 17 h, silently) */
+export const RELAY_NUDGE_SEC = 15 * 60;
+/** ...and the chat says it is still unanswered after this long */
+export const RELAY_STALE_SEC = 60 * 60;
+/** relays older than this are no longer chased or listed */
+export const RELAY_GIVEUP_SEC = 24 * 3600;
+
+export interface OpenRelay { qid: string; project: string; handle: string; asker: string; text: string; since: number; nudged: boolean }
+
 export class Relay {
   private now: () => number;
 
@@ -87,6 +96,59 @@ export class Relay {
     deps.db.exec(`CREATE TABLE IF NOT EXISTS relays (
       qid TEXT PRIMARY KEY, project TEXT NOT NULL, handle TEXT NOT NULL, reply_id TEXT NOT NULL,
       asker TEXT NOT NULL, time INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0);`);
+    // issue #272: what was asked (for the re-ask), whether it was re-asked, whether the chat was told it is still open
+    const cols = new Set((deps.db.prepare("PRAGMA table_info(relays)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("body")) deps.db.exec("ALTER TABLE relays ADD COLUMN body TEXT");
+    if (!cols.has("tab")) deps.db.exec("ALTER TABLE relays ADD COLUMN tab TEXT");
+    if (!cols.has("nudged")) deps.db.exec("ALTER TABLE relays ADD COLUMN nudged INTEGER NOT NULL DEFAULT 0");
+    if (!cols.has("stale")) deps.db.exec("ALTER TABLE relays ADD COLUMN stale INTEGER NOT NULL DEFAULT 0");
+  }
+
+  /** relays still waiting for an ANSWER (newest first, under a day old): the chat's context, so it reports them instead of guessing */
+  open(): OpenRelay[] {
+    const since = Math.floor(this.now() / 1000) - RELAY_GIVEUP_SEC;
+    return (this.deps.db
+      .prepare("SELECT qid, project, handle, asker, body, time, nudged FROM relays WHERE answered = 0 AND time >= ? ORDER BY time DESC LIMIT 20")
+      .all(since) as { qid: string; project: string; handle: string; asker: string; body: string | null; time: number; nudged: number }[])
+      .map((r) => ({ qid: r.qid, project: r.project, handle: r.handle, asker: r.asker, text: r.body ?? "", since: r.time, nudged: !!r.nudged }));
+  }
+
+  /**
+   * Chases unanswered relays (issue #272), run every minute: after RELAY_NUDGE_SEC the same question (same q-id, so a late answer
+   * still lands) goes out once more and the chat thread says so; after RELAY_STALE_SEC the thread says it is still unanswered.
+   * Never rejects.
+   */
+  async check(): Promise<void> {
+    const now = Math.floor(this.now() / 1000);
+    const rows = this.deps.db
+      .prepare("SELECT qid, project, handle, reply_id AS replyId, asker, body, tab, time, nudged, stale FROM relays WHERE answered = 0 AND time >= ?")
+      .all(now - RELAY_GIVEUP_SEC) as { qid: string; project: string; handle: string; replyId: string; asker: string; body: string | null; tab: string | null; time: number; nudged: number; stale: number }[];
+    for (const r of rows) {
+      const age = now - r.time;
+      const name = this.deps.projects().find((p) => p.id === r.project)?.name ?? r.project;
+      const tab = r.tab ?? r.project;
+      if (!r.nudged && age >= RELAY_NUDGE_SEC) {
+        this.deps.db.prepare("UPDATE relays SET nudged = 1 WHERE qid = ?").run(r.qid);
+        if (!r.body) continue; // a relay from before #272 has no text to re-send
+        let sent = true;
+        try { await this.deps.publish(r.project, `ASK @${r.handle} [${r.qid}] (asked again, no answer in ${Math.round(age / 60)} min) ${r.body} (from ${r.asker} via the hub)`); }
+        catch { sent = false; }
+        this.deps.post({
+          author: "hive", tab, status: sent ? "done" : "error", replyTo: r.replyId, host: null, redacted: false,
+          text: sent
+            ? `_No answer yet from ${r.handle}'s session on ${name} after ${Math.round(age / 60)} min: I asked again._`
+            : `_No answer yet from ${r.handle}'s session on ${name}, and asking again failed (the channel did not take it)._`,
+        });
+      } else if (r.nudged && !r.stale && age >= RELAY_STALE_SEC) {
+        this.deps.db.prepare("UPDATE relays SET stale = 1 WHERE qid = ?").run(r.qid);
+        const tm = this.deps.triagemaster(r.project);
+        this.deps.post({
+          author: "hive", tab, status: "error", replyTo: r.replyId, host: null, redacted: false,
+          text: `_Still no answer from ${r.handle}'s session on ${name} after ${Math.round(age / 60)} min. Its session may be down or busy; ` +
+            `the health light and the TM state show which.${tm && tm.toLowerCase() !== r.handle.toLowerCase() ? ` Ask me to relay it to the triagemaster (${tm}) instead.` : ""} A late answer still shows up here._`,
+        });
+      }
+    }
   }
 
   /**
@@ -135,8 +197,8 @@ export class Relay {
     const body = `${text}${link}`;
     const qid = `q${this.now()}${randomBytes(2).readUInt16BE(0)}`;
     this.deps.db
-      .prepare("INSERT INTO relays (qid, project, handle, reply_id, asker, time) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(qid, project.id, known, reply.id, asker, Math.floor(this.now() / 1000));
+      .prepare("INSERT INTO relays (qid, project, handle, reply_id, asker, time, body, tab) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(qid, project.id, known, reply.id, asker, Math.floor(this.now() / 1000), body, reply.tab);
     this.deps
       .publish(project.id, `ASK @${known} [${qid}] ${body} (from ${asker} via the hub)`)
       .catch((e: unknown) => {

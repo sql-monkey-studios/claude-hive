@@ -11,7 +11,7 @@ import { isSetting, parseActive, parseLimits, parseManifestVersion, parseSetting
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
-import { tmHolder } from "../shared/tmliveness.js";
+import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { decidedDecisions, deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, openDecisions, parseHiveConf, progressOf, suggestions, toEpics } from "./state.js";
 
@@ -154,6 +154,9 @@ export interface StoreDeps {
   now?: () => number;
 }
 
+/** a TM handover with its cause (issue #272): the rule that picked the new holder and why each account above it was passed over */
+export interface TmHandover { project: string; at: number; from: string | null; to: string | null; reason: string; skipped: { handle: string; why: string }[] }
+
 export class HubStore {
   private data = new Map<string, ProjectData>();
   private events = new EventEmitter();
@@ -166,6 +169,8 @@ export class HubStore {
   private tmTicks = new Map<string, number>();
   /** project id -> the triagemaster last reported (verdicts), so a lease running out refreshes the dashboards */
   private lastTm = new Map<string, string | null>();
+  /** TM handovers with their cause (issue #272), newest last; persisted in tm_handovers */
+  private handoverLog: TmHandover[] = [];
   /** studio files the hub committed: path -> the text and blob sha it wrote, and when (see WRITE_HOLD_MS) */
   private written = new Map<string, { text: string; sha: string; at: number }>();
   private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
@@ -181,6 +186,11 @@ export class HubStore {
     CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tm_ticks (handle TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
     for (const r of deps.db.raw.prepare("SELECT handle, at FROM tm_ticks").all() as { handle: string; at: number }[]) this.tmTicks.set(r.handle, r.at);
+    deps.db.raw.exec(`CREATE TABLE IF NOT EXISTS tm_handovers (project TEXT NOT NULL, at INTEGER NOT NULL, from_h TEXT, to_h TEXT,
+      reason TEXT NOT NULL, skipped TEXT NOT NULL);`);
+    this.handoverLog = (deps.db.raw.prepare("SELECT project, at, from_h AS fromH, to_h AS toH, reason, skipped FROM tm_handovers ORDER BY at DESC LIMIT 50").all() as
+      { project: string; at: number; fromH: string | null; toH: string | null; reason: string; skipped: string }[])
+      .reverse().map((r) => ({ project: r.project, at: r.at, from: r.fromH, to: r.toH, reason: r.reason, skipped: JSON.parse(r.skipped) }));
     // when the first answer was given: the 24h override window runs from it (0 on rows from before: use "at")
     const cols = deps.db.raw.prepare("PRAGMA table_info(owner_answers)").all() as { name: string }[];
     if (!cols.some((c) => c.name === "first_at")) deps.db.raw.exec("ALTER TABLE owner_answers ADD COLUMN first_at INTEGER NOT NULL DEFAULT 0");
@@ -854,7 +864,7 @@ export class HubStore {
     for (const p of this.deps.config.projects) {
       const tm = this.state(p.id)?.triagemaster ?? null;
       out[p.repo] = tm;
-      if (this.lastTm.has(p.id) && this.lastTm.get(p.id) !== tm) this.changed(p.id);
+      if (this.lastTm.has(p.id) && this.lastTm.get(p.id) !== tm) { this.changed(p.id); this.recordHandover(p.id, this.lastTm.get(p.id) ?? null, tm); }
       this.lastTm.set(p.id, tm);
     }
     // the studio repo (#290): machines run their hive from the studio checkout, and the hive has one triagemaster for the whole
@@ -863,6 +873,24 @@ export class HubStore {
     const studio = this.deps.config.studio?.repo;
     if (studio && !(studio in out)) out[studio] = this.deps.config.projects.map((p) => out[p.repo]).find((v) => !!v) ?? null;
     return out;
+  }
+
+  /** the last TM handovers with their cause (issue #272), newest first; a project id narrows them */
+  handovers(project?: string, n = 5): TmHandover[] {
+    return this.handoverLog.filter((h) => !project || h.project === project).slice(-n).reverse();
+  }
+
+  private recordHandover(project: string, from: string | null, to: string | null): void {
+    const input = this.stateInput(project);
+    if (!input) return;
+    const facts = tmFacts(input.accounts, input.latest, this.now(), input.hasStudio ? input.active : undefined, input.limits, input.settings, input.ticks);
+    const v = tmHolder(facts);
+    const h: TmHandover = { project, at: this.now(), from, to, reason: v.reason, skipped: tmSkips(facts, to) };
+    this.handoverLog.push(h);
+    if (this.handoverLog.length > 50) this.handoverLog.shift();
+    this.deps.db.raw.prepare("INSERT INTO tm_handovers (project, at, from_h, to_h, reason, skipped) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(project, h.at, from, to, h.reason, JSON.stringify(h.skipped));
+    console.log(`hub: triagemaster of ${project}: ${from ?? "nobody"} -> ${to ?? "nobody"} (${h.reason}${h.skipped.length ? `; ${h.skipped.map((x) => `${x.handle}: ${x.why}`).join("; ")}` : ""})`);
   }
 
   /** the project's current triagemaster handle, or null */
