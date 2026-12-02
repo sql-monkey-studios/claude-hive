@@ -50,7 +50,14 @@ if ($ver -and $ver -ne $prevVer) {   # no record yet (first run on this code) co
 }
 if ($ver) { Set-Content -Path $verFile -Value $ver -NoNewline }
 
-foreach ($kind in @("beacon", "msg", "voice")) { & (Join-Path $here "hive-start.ps1") -Account $Account -Only $kind | Out-Null }
+# (#289) The version record above only reaches daemons with a verified pid file; a supervisor that started before pid files carried
+# identity (empty or bare ones) was never stopped, so a pre-pull voice runner kept running with no tick relay and the hub never saw
+# this machine's TM tick. Stop any of this install's daemons, found by command line, that started before the newest hive code;
+# the starts below bring them back on the new code (triage and automerge too, so the TM watcher is not left to the 5-minute task).
+$restarted = @(Stop-StaleHiveDaemons (Split-Path -Parent $here))
+foreach ($k in $restarted) { Write-Host "restarting ${k}: it started before the latest hive code" }
+$startKinds = @("beacon", "msg", "voice") + @($restarted | Where-Object { @("triage", "automerge") -contains $_ })
+foreach ($kind in $startKinds) { & (Join-Path $here "hive-start.ps1") -Account $Account -Only $kind | Out-Null }
 
 $names = @($repos | ForEach-Object { ($_ -split "/")[-1] })
 # a repo that left the stack: stop its merger

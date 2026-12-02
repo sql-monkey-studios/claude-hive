@@ -53,7 +53,12 @@ function Get-HivePidProc([string]$File, [string]$Name = "bash") {
 function Test-HivePid([string]$File, [string]$Name = "bash") { return [bool](Get-HivePidProc $File $Name) }
 function Stop-HiveTree([int]$Id) {
   # the one place that kills a process tree; callers have verified identity (pid file ticks or a command-line match)
-  if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) { & taskkill.exe /PID $Id /T /F 2>$null | Out-Null }
+  if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) {
+    # Windows PowerShell 5.1: under $ErrorActionPreference = "Stop" a native command's stderr (2>$null) throws, so taskkill on a pid
+    # that is already gone (its parent's /T just took it) aborted the whole tick (#289). Continue for this call, whatever it says.
+    $ea = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & taskkill.exe /PID $Id /T /F 2>&1 | Out-Null } catch { } finally { $ErrorActionPreference = $ea }
+  }
   else { Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }
 }
 function Stop-HiveProc([int]$Id) { Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }
@@ -89,4 +94,48 @@ function Test-HiveRunning([string]$File, [string]$LockName, [string]$Bash, [stri
     if ($p -and ($Name -eq "*" -or $p.ProcessName -eq $Name) -and $born -and $written -and $born -le $written.AddSeconds(5)) { return $true }
   }
   return $false
+}
+
+# ---- restart on upgrade (claude-hive #289) ----
+# A supervisor (bash) and the hub runner (node) keep the hive code they started with: `git pull` updates the files, never the running
+# process. The version restart in hive-watchdog.ps1 stops daemons through their pid files, but a supervisor started before pid files
+# carried identity (#228) has an empty or bare one, which Stop-HivePid rightly will not kill. So on 2026-12-01 a voice runner that
+# predated the tick relay (#185) stayed on the air for hours after the pull, and the hub never saw this machine's TM tick.
+# These find the install's daemons by COMMAND LINE (the other identity Stop-HiveTree accepts: this install's own
+# windows/hive-supervise.sh <kind>, or node on its own hive-voice.mjs) and stop the ones older than the newest hive code.
+# Get-HiveCodeStamp: the newest write time (UTC) of tools/agents/*.sh, *.mjs and windows/*.ps1, *.sh, what a pull changes.
+function Get-HiveCodeStamp([string]$AgentsDir) {
+  $stamp = $null
+  $files = @()
+  $files += @(Get-ChildItem -Path $AgentsDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".sh", ".mjs" })
+  $files += @(Get-ChildItem -Path (Join-Path $AgentsDir "windows") -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".sh", ".ps1" })
+  foreach ($f in $files) { if ($null -eq $stamp -or $f.LastWriteTimeUtc -gt $stamp) { $stamp = $f.LastWriteTimeUtc } }
+  return $stamp
+}
+function Get-HiveDaemonProcs([string]$AgentsDir) {
+  # [{ Id; Kind; Created (UTC) }] for this install's supervisors and voice runner; a command line naming another checkout never matches
+  $a = $AgentsDir.Replace("\", "/")
+  $supRe = [regex]::Escape("$a/windows/hive-supervise.sh") + '\s+(triage|automerge|beacon|msg|voice)(\s|$)'
+  $runRe = [regex]::Escape("$a/hive-voice.mjs")
+  $found = @()
+  foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'bash.exe' OR Name = 'node.exe'" -ErrorAction SilentlyContinue)) {
+    $cl = "$($p.CommandLine)".Replace("\", "/")
+    $kind = $null
+    if ($p.Name -eq "bash.exe" -and $cl -imatch $supRe) { $kind = $Matches[1].ToLower() }
+    elseif ($p.Name -eq "node.exe" -and $cl -imatch $runRe) { $kind = "voice" }
+    if ($kind -and $p.CreationDate) { $found += [pscustomobject]@{ Id = [int]$p.ProcessId; Kind = $kind; Created = $p.CreationDate.ToUniversalTime() } }
+  }
+  return $found
+}
+# Stop-StaleHiveDaemons: stops every daemon of the install (limited to $Kinds) that started before the newest hive code, and returns
+# the kinds stopped so the caller starts them again. A stamp in the future (clock skew) stops nothing, so a bad clock cannot cause a
+# restart loop; what restarts is younger than the stamp.
+function Stop-StaleHiveDaemons([string]$AgentsDir, [string[]]$Kinds = @("triage", "automerge", "beacon", "msg", "voice")) {
+  $restarted = @()
+  $stamp = Get-HiveCodeStamp $AgentsDir
+  if ($null -eq $stamp -or $stamp -gt [DateTime]::UtcNow.AddMinutes(1)) { return $restarted }
+  $stale = @(Get-HiveDaemonProcs $AgentsDir | Where-Object { $Kinds -contains $_.Kind -and $_.Created -lt $stamp.AddSeconds(-2) })
+  foreach ($d in $stale) { Stop-HiveTree $d.Id; if ($restarted -notcontains $d.Kind) { $restarted += $d.Kind } }
+  if ($stale.Count -gt 0) { Start-Sleep -Milliseconds 800; $script:HeldLocks = $null }   # the cached lock list named the daemons just stopped
+  return $restarted
 }
