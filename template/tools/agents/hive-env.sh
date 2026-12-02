@@ -789,7 +789,7 @@ hive_screen_stop() {
 # hive-join.sh started on purpose with nohup (its pid is in $HIVE_STATE/nohup-supervisors.pids, written at launch). Its tree and
 # process groups are TERMed, KILLed after HIVE_SCREEN_STOP_SECS. Prints one line per leftover (pid and command).
 HIVE_ORPHAN_SCRIPTS_DEFAULT='hive-supervise.sh hive-automerge-stack.sh hive-automerge.sh hive-msg.sh hive-voice.mjs hive-beacon.sh hive-at-headless.sh'
-# hive_orphan_cmd_match "<command line>": true only for `<bash|sh|node> [-opts] <dir>/tools/agents/[windows/]<daemon script> ...` where the
+# hive_orphan_cmd_match "<command line>": true only for `<bash|sh|node> [-opts] [<dir>/]tools/agents/[windows/]<daemon script> ...` where the
 # script's basename is exactly a known daemon (HIVE_ORPHAN_SCRIPTS). A name merely mentioned in other args, or an editor on the file, no.
 hive_orphan_cmd_match() {
   local scripts=${HIVE_ORPHAN_SCRIPTS:-$HIVE_ORPHAN_SCRIPTS_DEFAULT} a i=0 interp="" script="" s
@@ -800,7 +800,7 @@ hive_orphan_cmd_match() {
     case $a in -*) continue;; esac
     script=$a; break
   done
-  case $script in */tools/agents/*) ;; *) return 1;; esac
+  case $script in */tools/agents/*|tools/agents/*) ;; *) return 1;; esac
   for s in $scripts; do [ "${script##*/}" = "$s" ] && return 0; done
   return 1
 }

@@ -36,6 +36,8 @@ pidof_m() { pgrep -f "$1" 2>/dev/null | head -n 1; }
 m() { HIVE_ORPHAN_SCRIPTS= hive_orphan_cmd_match "$1" && echo yes || echo no; }
 check "real daemon line matches" "$(m "bash /g/tools/agents/hive-msg.sh listen")" yes
 check "windows/ supervisor matches" "$(m "bash /g/tools/agents/windows/hive-supervise.sh msg")" yes
+check "relative path, as the watchdog execs it, matches" "$(m "bash tools/agents/windows/hive-supervise.sh msg")" yes
+check "a relative path outside tools/agents does not" "$(m "bash agents/hive-msg.sh")" no
 check "node voice runner matches" "$(m "node /g/tools/agents/hive-voice.mjs")" yes
 check "an editor on a daemon file does not" "$(m "vim /g/tools/agents/hive-msg.sh")" no
 check "a name only mentioned in args does not" "$(m "bash -c echo /g/tools/agents/hive-msg.sh")" no
