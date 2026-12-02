@@ -39,3 +39,30 @@ describe("tmHolder: the shared vectors", () => {
     for (const n of [58, 77, 129, 154, 155, 185, 214, 242]) expect(issues.has(n)).toBe(true);
   });
 });
+
+import { tmSkips } from "../src/shared/tmliveness.js";
+describe("tmSkips (#272): why each account above the holder was passed over", () => {
+  it("names the cause for each one, in queue order, and stops at the holder", () => {
+    const now = 1_800_000_000;
+    const f = {
+      now,
+      queue: [
+        { handle: "off", heard: now - 9000, tick: null, stopUntil: 0 },
+        { handle: "stop", heard: now - 60, tick: now - 60, stopUntil: now + 3600 },
+        { handle: "noacc", heard: now - 60, tick: now - 60, stopUntil: 0, repoAccess: false },
+        { handle: "stale", heard: now - 60, tick: now - 2700, stopUntil: 0 },
+        { handle: "never", heard: now - 60, tick: null, stopUntil: 0 },
+        { handle: "holder", heard: now - 60, tick: now - 60, stopUntil: 0 },
+        { handle: "below", heard: null, tick: null, stopUntil: 0 },
+      ],
+    };
+    expect(tmSkips(f, "holder")).toEqual([
+      { handle: "off", why: "nothing heard from its machine for 150 min (offline after 75 min)" },
+      { handle: "stop", why: `at its usage stop until ${new Date((now + 3600) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}` },
+      { handle: "noacc", why: "it cannot read the studio repo or push to a stacked repo" },
+      { handle: "stale", why: "its machine sent no TM tick for 45 min (the lease is 30 min)" },
+      { handle: "never", why: "its machine has sent no TM tick (its TM loop is not running healthy)" },
+    ]);
+    expect(tmSkips(f, "off")).toEqual([]);
+  });
+});

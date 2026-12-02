@@ -183,6 +183,10 @@ export function askContext(
     health?(): AskContext["health"] | null;
     /** hive fixes from the last week and how their verification stands */
     fixes?(): NonNullable<AskContext["fixes"]>;
+    /** relayed questions still waiting for an answer (issue #272) */
+    relays?(): NonNullable<AskContext["relays"]>;
+    /** the last TM handovers with their cause (issue #272) */
+    handovers?(): NonNullable<AskContext["handovers"]>;
   },
   chat: ChatLog,
   tab: string,
@@ -219,6 +223,8 @@ export function askContext(
     sessions,
     ...(health ? { health } : {}),
     ...(store.fixes ? { fixes: store.fixes() } : {}),
+    ...(store.relays ? { relays: store.relays() } : {}),
+    ...(store.handovers ? { handovers: store.handovers() } : {}),
     history: chat
       .recentIn(tab, HISTORY + 1)
       .filter((m) => m.id !== replyId)

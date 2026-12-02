@@ -93,6 +93,9 @@ describe("HubStore", () => {
     expect(store.ticks().sam).toBeGreaterThanOrEqual(now);
     expect(store.verdicts()).toEqual({ "o/pf": "sam" }); // the only working TM loop
     expect(changes).toBeGreaterThan(0); // the dashboard hears the handover
+    // the handover is recorded with its cause (#272): the rule, and why tk (ranked above) was passed over
+    expect(store.handovers("pf")[0]).toMatchObject({ project: "pf", from: "tk", to: "sam", reason: "leased" });
+    expect(store.handovers("pf")[0].skipped).toEqual([{ handle: "tk", why: "its machine has sent no TM tick (its TM loop is not running healthy)" }]);
     // the studio repo gets the same verdict, so a machine running from the studio checkout follows the hub (#290)
     (config as { studio?: { repo: string } }).studio = { repo: "o/studio" };
     expect(store.verdicts()).toEqual({ "o/pf": "sam", "o/studio": "sam" });
@@ -106,6 +109,7 @@ describe("HubStore", () => {
     await again.start();
     await new Promise((r) => setTimeout(r, 50));
     expect(again.verdicts()).toEqual({ "o/pf": "sam" }); // the restart forgot nothing
+    expect(again.handovers("pf")[0]).toMatchObject({ from: "tk", to: "sam", reason: "leased" }); // nor the handover's cause
     expect(again.state("pf")!.stream.some((m) => m.type === "TICK")).toBe(false);
   });
 
