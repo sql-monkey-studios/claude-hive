@@ -857,6 +857,11 @@ export class HubStore {
       if (this.lastTm.has(p.id) && this.lastTm.get(p.id) !== tm) this.changed(p.id);
       this.lastTm.set(p.id, tm);
     }
+    // the studio repo (#290): machines run their hive from the studio checkout, and the hive has one triagemaster for the whole
+    // studio, so the studio gets the same verdict as the games (the first project's that names one). Without it a studio-home
+    // machine had no hub verdict and elected locally.
+    const studio = this.deps.config.studio?.repo;
+    if (studio && !(studio in out)) out[studio] = this.deps.config.projects.map((p) => out[p.repo]).find((v) => !!v) ?? null;
     return out;
   }
 
