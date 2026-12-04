@@ -1,0 +1,26 @@
+---
+name: hive-ticket
+description: Build one assigned hive ticket from claim to open PR. Use in a Claude Hive session when starting work on a ready-for-agent ticket assigned to your account.
+---
+
+# Build a hive ticket
+
+For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<repo>`, issue `<n>`.
+
+1. **Check it is yours and free.** `gh issue view <n> -R <owner>/<repo> --json assignees,labels,state,comments`.
+   Stop if it is closed, not assigned to you, or carries a `[CLAIM]` comment from another account in the last 24
+   hours. Check its `Depends on:` line: stop if any of those issues is still open.
+2. **Claim it.** `gh issue comment <n> -R <owner>/<repo> --body "[CLAIM] <your login>"`.
+3. **Make a worktree** from the project's checkout, never working in the checkout itself. From the session's folder
+   (the hive folder, where `projects/` and `work/` are):
+   `git -C projects/<owner>__<repo> fetch origin` then
+   `git -C projects/<owner>__<repo> worktree add "$PWD/work/<your login>/<owner>__<repo>/<n>" -b <n>-<short-slug> origin/<default branch>`.
+4. **Build it** in that worktree with `/atlas-implement`, following the session rules on planning and red-teaming.
+   The project's own `CLAUDE.md` and Atlas setup apply there.
+5. **Open the PR**: push the branch, then `gh pr create -R <owner>/<repo>` with a body that says `Closes #<n>`,
+   summarises the change, and lists how it was verified. A PR that only partly fixes the ticket says `Refs #<n>`
+   instead and the ticket stays open.
+6. **Hand over.** Do not review, label or merge it. The TM reviews it and the merger merges it. Watch it on later
+   passes: fix what a `review-blocked` review found, push, and say in a PR comment what you fixed; rebase when an
+   `[INTEGRATOR]` comment asks.
+7. **Clean up** after it merges: `git -C projects/<owner>__<repo> worktree remove "$PWD/work/<your login>/<owner>__<repo>/<n>"`.

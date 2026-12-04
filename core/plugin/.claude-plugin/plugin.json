@@ -1,5 +1,5 @@
 {
   "name": "claude-hive",
-  "description": "Claude Hive rules, skills and hooks for hive sessions (filled in by #330)",
+  "description": "Claude Hive's rules, skills and guard hook for hive sessions. The rules themselves are put into each session's system prompt by the session runner; this plugin carries the skills and the hook.",
   "version": "2.0.0-alpha.0"
 }
