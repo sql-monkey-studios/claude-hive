@@ -1,0 +1,126 @@
+// Releases and upgrades (#335, spec section 10): a tag is installed beside the running one and checked before the
+// `current` link moves; any failure leaves the machine on the old release and says why.
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { fakeIo, out, type FakeIo } from "../src/io/fake.js";
+import { paths } from "../src/paths.js";
+import { currentRelease, installRelease, maybeUpgrade, pinOf, RETRY_MS, switchTo, WAIT_FOR_PASSES_MS } from "../src/release.js";
+import type { HiveConfig } from "../src/shared/config.js";
+import { ok, type Result } from "../src/result.js";
+
+const P = paths("/home/me");
+const NODE = "/usr/local/bin/node";
+const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
+
+/** a machine where cloning and building a tag works, unless `breakAt` names the step that fails */
+function machine(breakAt?: "clone" | "ci" | "build" | "smoke" | "plugin"): FakeIo {
+  const io = fakeIo({ home: "/home/me", files: { [NPM]: "" } });
+  io.on("git clone", (args) => {
+    if (breakAt === "clone") return out("", 128, "fatal: Remote branch v9.9.9 not found");
+    const dir = args[args.length - 1]!;
+    io.writeFile(join(dir, "core", "package.json"), "{}");
+    return out("");
+  });
+  io.on(`${NODE} ${NPM} ci`, () => (breakAt === "ci" ? out("", 1, "npm ERR! network") : out("")));
+  io.on(`${NODE} ${NPM} run build`, (_a, opts) => {
+    if (breakAt === "build") return out("", 2, "error TS2304");
+    for (const f of ["dist/cli.js", "dist/plugin/guard.js", ...(breakAt === "plugin" ? [] : ["plugin/rules/hive.md"])]) io.writeFile(join(opts.cwd!, f), "");
+    return out("");
+  });
+  io.on(`${NODE} `, (args) => (args[1] === "version" ? (breakAt === "smoke" ? out("", 1, "SyntaxError") : out("v2.0.0\n")) : out("", 1, "unexpected")));
+  return io;
+}
+
+const cfg = (release: string): Result<HiveConfig> =>
+  ok({ id: "a/h", settings: { name: "h", hubUrl: "https://h", release, autoUpgrade: false, ntfyTopic: null }, projects: [], accounts: {} });
+
+describe("installing a release", () => {
+  it("clones the tag, builds it, checks it starts, then moves it into releases/<tag> marked ready", async () => {
+    const io = machine();
+    expect(await installRelease(io, P, "v2.0.0", NODE)).toEqual({ ok: true, value: P.release("v2.0.0") });
+    expect(io.exists(join(P.release("v2.0.0"), ".ready"))).toBe(true);
+    expect(io.exists(`${P.release("v2.0.0")}.partial`)).toBe(false);
+    expect(io.calls.filter((c) => c.startsWith("git clone"))[0]).toContain("--branch v2.0.0 https://github.com/tkneeland/claude-hive.git");
+    // a ready release is reused, not built again
+    const before = io.calls.length;
+    expect((await installRelease(io, P, "v2.0.0", NODE)).ok).toBe(true);
+    expect(io.calls.length).toBe(before);
+  });
+
+  it.each(["clone", "ci", "build", "smoke", "plugin"] as const)("a failure at %s leaves nothing behind and says why", async (step) => {
+    const io = machine(step);
+    const r = await installRelease(io, P, "v2.0.0", NODE);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toMatch(/release v2.0.0 not installed/);
+    expect(io.exists(P.release("v2.0.0"))).toBe(false);
+    expect(io.exists(`${P.release("v2.0.0")}.partial`)).toBe(false);
+  });
+
+  it("refuses something that is not a tag, and a machine with no npm beside node", async () => {
+    expect((await installRelease(machine(), P, "main", NODE)).ok).toBe(false);
+    const io = fakeIo({ home: "/home/me" });
+    const r = await installRelease(io, P, "v2.0.0", NODE);
+    expect(!r.ok && r.error).toMatch(/npm is not installed beside/);
+  });
+});
+
+describe("the current link", () => {
+  it("points at an installed release and moves in one step", async () => {
+    const io = machine();
+    expect(currentRelease(io, P)).toEqual({ ok: true, value: null });
+    expect(switchTo(io, P, "v2.0.0").ok).toBe(false);
+    await installRelease(io, P, "v2.0.0", NODE);
+    expect(switchTo(io, P, "v2.0.0").ok).toBe(true);
+    expect(currentRelease(io, P)).toEqual({ ok: true, value: "v2.0.0" });
+    await installRelease(io, P, "v2.0.1", NODE);
+    expect(switchTo(io, P, "v2.0.1").ok).toBe(true);
+    expect(currentRelease(io, P)).toEqual({ ok: true, value: "v2.0.1" });
+    expect(io.exists(`${P.current}.new`)).toBe(false);
+  });
+});
+
+describe("upgrading to the pin", () => {
+  const configs = (...pins: string[]) => new Map(pins.map((r, i) => [`a/h${i}`, cfg(r)] as const));
+  const idle = () => false;
+
+  it("the hives on a machine must pin one release", () => {
+    expect(pinOf(configs("v2.0.0", "v2.0.0"))).toEqual({ ok: true, value: "v2.0.0" });
+    const r = pinOf(configs("v2.0.0", "v2.1.0"));
+    expect(!r.ok && r.error).toMatch(/pin different releases \(a\/h0 → v2.0.0, a\/h1 → v2.1.0\)/);
+  });
+
+  it("does nothing on the pinned release; a dev build is never upgraded by itself", async () => {
+    const io = machine();
+    expect(await maybeUpgrade(io, P, { release: "v2.0.0", configs: configs("v2.0.0"), node: NODE, passesRunning: idle })).toEqual({ action: null, problem: null, restart: false });
+    const dev = await maybeUpgrade(io, P, { release: "dev@abc123", configs: configs("v2.0.0"), node: NODE, passesRunning: idle });
+    expect(dev.problem).toMatch(/development build/);
+    expect(io.calls.some((c) => c.startsWith("git clone"))).toBe(false);
+  });
+
+  it("waits for running passes, up to a pass's cap, then upgrades and asks for a restart", async () => {
+    const io = machine();
+    const o = { release: "v2.0.0", configs: configs("v2.0.1"), node: NODE, passesRunning: () => true };
+    const w = await maybeUpgrade(io, P, o);
+    expect(w).toEqual({ action: "upgrade to v2.0.1 waits for running session passes to end", problem: null, restart: false });
+    io.setNow(io.now() + WAIT_FOR_PASSES_MS);
+    const u = await maybeUpgrade(io, P, o);
+    expect(u).toEqual({ action: "switched to release v2.0.1; restarting", problem: null, restart: true });
+    expect(currentRelease(io, P)).toEqual({ ok: true, value: "v2.0.1" });
+  });
+
+  it("a failed upgrade stays on the old release, says why, and retries after RETRY_MS, not every tick", async () => {
+    const io = machine("build");
+    const o = { release: "v2.0.0", configs: configs("v2.0.1"), node: NODE, passesRunning: idle };
+    const f = await maybeUpgrade(io, P, o);
+    expect(f.restart).toBe(false);
+    expect(f.problem).toMatch(/upgrade to v2.0.1 failed, still on the old release: .*npm run build exited 2/);
+    expect(currentRelease(io, P)).toEqual({ ok: true, value: null });
+    const clones = () => io.calls.filter((c) => c.startsWith("git clone")).length;
+    const n = clones();
+    expect((await maybeUpgrade(io, P, o)).problem).toMatch(/retrying after 30 min/);
+    expect(clones()).toBe(n);
+    io.setNow(io.now() + RETRY_MS);
+    await maybeUpgrade(io, P, o);
+    expect(clones()).toBe(n + 1);
+  });
+});

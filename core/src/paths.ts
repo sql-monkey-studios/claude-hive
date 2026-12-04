@@ -9,6 +9,12 @@ export interface Paths {
   root: string;
   machineFile: string;
   releases: string;
+  /** the link to the release this machine runs; the boot entry starts current/core/dist/cli.js */
+  current: string;
+  /** where a release tag is installed */
+  release(tag: string): string;
+  /** the upgrade in progress or last done (release.ts) */
+  upgrade: string;
   cache: string;
   logs: string;
   daemonLog: string;
@@ -31,6 +37,9 @@ export function paths(home: string): Paths {
     root,
     machineFile: join(root, "machine.json"),
     releases: join(root, "releases"),
+    current: join(root, "current"),
+    release: (tag) => join(root, "releases", tag),
+    upgrade: join(root, "cache", "upgrade.json"),
     cache: join(root, "cache"),
     logs: join(root, "logs"),
     daemonLog: join(root, "logs", "daemon.log"),

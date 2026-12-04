@@ -6,10 +6,11 @@
 //   hive boot install|remove|show                       the boot entry for this release
 //   hive cutover [--apply]                              list (or, with --apply, remove) every remnant of the old system
 //   hive version
+//   hive upgrade [<tag>]                               install a release (default: the hives' pin) and switch to it
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
 //   hive session <hive> <login>                        (a daemon child) the account's Claude session runner
 //   hive pass-done <hive> <login>                      (run by a session) this pass worked
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectBoot, installBoot, removeBoot, type BootTarget } from "./boot.js";
@@ -17,7 +18,7 @@ import { gatherFacts } from "./checks/gather.js";
 import { runChecks } from "./checks/rules.js";
 import type { CheckResult } from "./checks/types.js";
 import { loadMachine } from "./config/load.js";
-import { runDaemon, type TickStatus } from "./daemon.js";
+import { RESTART_CODE, runDaemon, type TickStatus } from "./daemon.js";
 import { realIo } from "./io/real.js";
 import { readJson, runOk } from "./io/types.js";
 import { paths } from "./paths.js";
@@ -26,17 +27,48 @@ import { GhAs } from "./io/ghas.js";
 import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
-import { markDone, runSessionLoop, sessionLauncher } from "./session.js";
+import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } from "./session.js";
 import { cutover } from "./cutover.js";
 import { HubLink, wsConnect } from "./hublink.js";
+import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
+import { readChildren } from "./supervise.js";
+import { loadHive, syncConfig } from "./config/load.js";
+import { servedHives } from "./resolve.js";
 
 const io = realIo();
 const p = paths(io.home);
 const cli = fileURLToPath(import.meta.url);
-const bootTarget: BootTarget = { node: process.execPath, cli, logFile: p.daemonLog };
+/** the file behind any link: run through ~/.claude-hive/current, this is the release's own cli.js */
+const realCli = (() => {
+  try {
+    return realpathSync(cli);
+  } catch {
+    return resolvePath(cli);
+  }
+})();
+const inRelease = realCli.startsWith(p.releases + sep);
+/** a release boots through the `current` link, so an upgrade only moves the link (release.ts); a dev build boots itself */
+const bootTarget: BootTarget = { node: process.execPath, cli: inRelease ? join(p.current, "core", "dist", "cli.js") : cli, logFile: p.daemonLog };
+
+/** any session pass running now: an upgrade waits for them (release.ts) */
+function passesRunning(): boolean {
+  return readChildren(io, p).some((c) => {
+    if (c.kind !== "session" || !c.spec?.hive || !c.spec.account) return false;
+    const st = readSession(io, sessionFiles(p, c.spec.hive, c.spec.account));
+    return st.passStartedAt !== null && (st.last === null || st.last.endedAt < st.passStartedAt);
+  });
+}
+
+/** on Windows nothing restarts a daemon that exits, so the old one starts the new one before it goes */
+function restartOnWindows(): void {
+  if (io.platform !== "win32") return;
+  const next = join(p.current, "core", "dist", "cli.js");
+  const s = io.spawn(process.execPath, [next, "daemon", "--after", String(io.pid)], { logFile: p.daemonLog });
+  log(s.ok ? `started the new daemon (pid ${s.value.pid})` : `could not start the new daemon: ${s.error}`);
+}
 
 async function release(): Promise<string> {
-  const rel = resolvePath(cli).split(sep);
+  const rel = realCli.split(sep);
   const i = rel.lastIndexOf("releases");
   if (i > 0 && rel[i - 1] === ".claude-hive" && rel[i + 1]) return rel[i + 1]!;
   const sha = await runOk(io, "git", ["-C", dirname(cli), "rev-parse", "--short", "HEAD"]);
@@ -66,6 +98,12 @@ async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "daemon": {
+      // a daemon started by the one it replaces waits for that one to exit and free the lock
+      const after = rest.indexOf("--after");
+      if (after >= 0) {
+        const pid = Number(rest[after + 1]);
+        for (let i = 0; i < 120 && Number.isInteger(pid) && io.alive(pid); i++) await io.sleep(1000);
+      }
       const link = new HubLink(io, p, new GhAs(io), await wsConnect());
       const code = await runDaemon(io, p, {
         release: await release(),
@@ -78,9 +116,44 @@ async function main(argv: string[]): Promise<number> {
         live: async (h) => link.live(h),
         report: async (s) => link.report(s),
         fire: async (f) => link.fire(f),
+        upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
       });
       link.closeAll();
+      if (code === RESTART_CODE) {
+        restartOnWindows();
+        return 0;
+      }
       return code;
+    }
+    case "upgrade": {
+      let target = rest[0] ?? null;
+      if (!target) {
+        const m = loadMachine(io, p);
+        if (!m.ok) {
+          console.log(m.error);
+          return 1;
+        }
+        const configs = new Map([...servedHives(m.value).keys()].map((h) => [h, loadHive(io, p, h)] as const));
+        for (const h of configs.keys()) await syncConfig(io, p, h);
+        for (const h of configs.keys()) configs.set(h, loadHive(io, p, h));
+        const pin = pinOf(configs);
+        if (!pin.ok || !pin.value) {
+          console.log(pin.ok ? "no hive on this machine pins a release; name one: hive upgrade <tag>" : pin.error);
+          return 1;
+        }
+        target = pin.value;
+      }
+      const u = await upgradeNow(io, p, { target, since: io.now(), attemptedAt: null, lastError: null }, process.execPath);
+      console.log(u.problem ?? u.action);
+      if (!u.restart) return 1;
+      // the running daemon still runs the old code: stop it, and its boot entry (or, on Windows, we) start the new one
+      const held = readJson<number>(io, p.daemonPid);
+      if (held.ok && typeof held.value === "number" && io.alive(held.value)) {
+        const k = io.kill(held.value);
+        console.log(k.ok ? `stopped the old daemon (pid ${held.value})` : `could not stop the old daemon: ${k.error}`);
+        if (io.platform === "win32") restartOnWindows();
+      }
+      return 0;
     }
     case "check": {
       const facts = await gatherFacts(io, p, loadMachine(io, p), await release(), bootTarget);
@@ -202,7 +275,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | version");
+      console.log("usage: hive daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | version");
       return cmd ? 1 : 0;
   }
 }

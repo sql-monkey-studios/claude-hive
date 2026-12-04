@@ -46,6 +46,12 @@ export interface Io {
   mkdirp(path: string): Result<void>;
   remove(path: string): Result<void>;
   list(dir: string): Result<string[]>;
+  /** move a file or folder; replaces a link at `to` */
+  rename(from: string, to: string): Result<void>;
+  /** make `path` a link to the folder `target` (a symlink; a junction on Windows, which needs no admin rights) */
+  link(target: string, path: string): Result<void>;
+  /** the folder a link points to */
+  readLink(path: string): Result<string>;
 
   /** run to completion. A non-zero exit is NOT an error here (see RunOutput.code); not being able to run it is. */
   run(cmd: string, args: string[], opts?: RunOptions): Promise<Result<RunOutput>>;
