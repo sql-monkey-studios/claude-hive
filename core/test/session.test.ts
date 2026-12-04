@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import { gatherFacts } from "../src/checks/gather.js";
+import { runChecks } from "../src/checks/rules.js";
+import type { HiveConfig } from "../src/config/schema.js";
+import { loadMachine } from "../src/config/load.js";
+import type { FakeIo } from "../src/io/fake.js";
+import { GhAs } from "../src/io/ghas.js";
+import { writeJson } from "../src/io/types.js";
+import type { Live } from "../src/resolve.js";
+import { BETWEEN_PASSES_MS, buildPrompt, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
+import { supervise } from "../src/supervise.js";
+import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
+
+const hive: HiveConfig = {
+  id: HIVE,
+  settings: { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
+  projects: [{ repo: PROJ, paused: false, ticketMaker: "auto", mergeMethod: "merge", rules: { tests: "run make check" } }],
+  accounts: {},
+};
+const live: Live = { tm: { login: "bob", machineId: "m-2", since: 0 }, receivedAt: 0 };
+const files = sessionFiles(P, HIVE, "alice");
+
+/** run the loop for `passes` passes; `behave(passIndex, io, pid)` decides when and how each claude run ends */
+async function loop(io: FakeIo, passes: number, behave: (n: number, elapsedMs: number, end: (code: number) => void) => void, over: Partial<LoopOptions> = {}, atStart?: (end: (code: number) => void) => void) {
+  let n = -1;
+  let started = 0;
+  io.onSleep = () => {
+    const last = io.spawned[io.spawned.length - 1];
+    if (!last || !io.procs.has(last.pid)) return;
+    behave(n, io.now() - started, (code) => io.exits.get(last.pid)?.(code));
+  };
+  const origStart = io.start;
+  io.start = (cmd, args, opts) => {
+    n++;
+    started = io.now();
+    const r = origStart(cmd, args, opts);
+    // claude exiting the moment it starts (CLI broke, 401)
+    if (atStart && r.ok) atStart((code) => io.exits.get(r.value.pid)?.(code));
+    return r;
+  };
+  await runSessionLoop(io, P, {
+    hive: HIVE,
+    login: "alice",
+    cwd: P.hive(HIVE),
+    claudeConfigDir: "~/.claude-alice",
+    pluginDir: "/rel/core/plugin",
+    cliCmd: ["/node", "/rel/core/dist/cli.js"],
+    gh: new GhAs(io),
+    log: () => {},
+    current: () => ({ hive, live, why: null }),
+    maxPasses: passes,
+    ...over,
+  });
+}
+
+describe("session runner", () => {
+  it("runs claude headless as the account, in the hive folder, without inherited CLAUDE* settings", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    const s = io.spawned[0]!;
+    expect(s.cmd).toBe("claude");
+    expect(s.args).toEqual(["-p", "Start your pass now.", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions"]);
+    expect(s.cwd).toBe(P.hive(HIVE));
+    expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
+    expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });
+  });
+
+  it("counts a pass that exits at once without saying it worked, backs off, and flags a crash loop at 3", async () => {
+    const io = world();
+    await loop(io, SHORT_PASS_MAX, () => {}, {}, (end) => end(1));
+    const s = readSession(io, files);
+    expect(s.short).toBe(SHORT_PASS_MAX);
+    expect(s.crashLoop).toBe(true);
+    expect(s.backoffMs).toBeGreaterThan(BETWEEN_PASSES_MS);
+  });
+
+  it("a short idle pass that ran `hive pass-done` is healthy (2026-12-02)", async () => {
+    const io = world();
+    await loop(io, 2, () => {}, {}, (end) => {
+      markDone(io, P, HIVE, "alice");
+      end(0);
+    });
+    expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false });
+  });
+
+  it("ends a pass at the 2 h cap and kills its whole group; that is not a crash", async () => {
+    const io = world();
+    await loop(io, 1, () => {});
+    expect(io.killed.length).toBe(1);
+    expect(readSession(io, files).last).toMatchObject({ why: "pass reached the 2 h cap", seconds: 7200 });
+    expect(readSession(io, files).short).toBe(0);
+  });
+
+  it("ends a pass when its prompt changes (the TM role moved to this account)", async () => {
+    const io = world();
+    let role = live;
+    await loop(io, 1, (_n, t) => {
+      if (t >= 10 * 60_000) role = { ...live, tm: { login: "alice", machineId: "m-1", since: 1 } };
+    }, { current: () => ({ hive, live: role, why: null }) });
+    expect(readSession(io, files).last?.why).toBe("the hive's config or role changed");
+  });
+
+  it("runs nothing while paused or without the hub's live state, and says why", async () => {
+    const io = world();
+    let ticks = 0;
+    io.onSleep = () => {
+      if (++ticks > 3) throw new Error("stop");
+    };
+    await expect(
+      runSessionLoop(io, P, {
+        hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: "/p", cliCmd: ["hive"], gh: new GhAs(io), log: () => {},
+        current: () => ({ hive, live: null, why: "no live state from the hub" }),
+      }),
+    ).rejects.toThrow("stop");
+    expect(io.spawned).toEqual([]);
+    expect(readSession(io, files).idleWhy).toBe("no live state from the hub");
+  });
+
+  it("the prompt names the role, the projects in order, the project rules and the done command", () => {
+    const tm = buildPrompt({ login: "bob", hive, live, doneCmd: "hive pass-done x bob" });
+    expect(tm).toContain("Your role this pass: triagemaster");
+    expect(tm).toContain(`1. ${PROJ}`);
+    expect(tm).toContain("tests: run make check");
+    expect(tm).toContain("`hive pass-done x bob`");
+    expect(tm).toContain("never use AskUserQuestion");
+    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d" })).toContain("Your role this pass: developer");
+  });
+});
+
+describe("session launcher and A04", () => {
+  const machine = { version: 1 as const, machineId: "m-1", accounts: [{ login: "alice", claudeConfigDir: "~", hives: [HIVE] }] };
+  const launch = sessionLauncher("/node", "/cli.js");
+
+  it("one runner per unpaused account, none without live state", () => {
+    expect(launch({ machine, hive, live: null, paths: P, accounts: ["alice"] })).toEqual([]);
+    expect(launch({ machine, hive, live, paths: P, accounts: ["alice"] }).map((c) => c.args)).toEqual([["/cli.js", "session", HIVE, "alice"]]);
+    const paused = { ...hive, accounts: { alice: { succession: 1, paused: true, maxWorkers: null, limits: {} } } };
+    expect(launch({ machine, hive: paused, live, paths: P, accounts: ["alice"] })).toEqual([]);
+  });
+
+  async function a04(setup: (io: FakeIo) => void) {
+    const io = world(hiveFiles());
+    writeJson(io, P.live(HIVE), live);
+    setup(io);
+    const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", { node: "/n", cli: "/c", logFile: "/l" }));
+    return rs.find((x) => x.id === "A04")!;
+  }
+
+  it("A04 FAILs when the runner is down or crash-looping, PASSes when it runs", async () => {
+    expect((await a04(() => {})).status).toBe("FAIL");
+    expect((await a04((io) => supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "n", args: [] }]))).status).toBe("PASS");
+    const loopFail = await a04((io) => {
+      supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "n", args: [] }]);
+      writeJson(io, files.state, { passStartedAt: null, short: 3, crashLoop: true, backoffMs: 0, last: null, idleWhy: null });
+    });
+    expect(loopFail).toMatchObject({ status: "FAIL", detail: expect.stringContaining("3 short passes") });
+  });
+});

@@ -9,6 +9,7 @@ import { reconcileCheckouts } from "../src/reconcile.js";
 import { resolve } from "../src/resolve.js";
 import { loadHive } from "../src/config/load.js";
 import { ok } from "../src/result.js";
+import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js", logFile: "/l" };
@@ -25,6 +26,8 @@ async function healthy() {
   const m = loadMachine(io, P);
   if (!m.ok) throw new Error(m.error);
   await reconcileCheckouts(io, resolve(m.value, new Map([[HIVE, loadHive(io, P, HIVE)]]), new Map(), [], P));
+  // the account's session runner is up
+  supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "node", args: [] }]);
   return io;
 }
 
@@ -35,7 +38,7 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "P01", "P02", "P03", "A05", "P06", "P07"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "A05", "P06", "P07"]));
   });
 
   it("M01 fails with no boot entry; M02 with no daemon", async () => {

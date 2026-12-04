@@ -1,0 +1,5 @@
+{
+  "name": "claude-hive",
+  "description": "Claude Hive rules, skills and hooks for hive sessions (filled in by #330)",
+  "version": "2.0.0-alpha.0"
+}

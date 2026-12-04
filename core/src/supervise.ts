@@ -17,6 +17,8 @@ export interface ChildRecord {
   /** set when the supervisor gave up restarting it */
   crashLoop: boolean;
   lastError: string | null;
+  /** what it runs, so a hive whose config is unreadable keeps its children as they were */
+  spec?: ChildSpec;
 }
 
 export interface SuperviseReport {
@@ -49,6 +51,7 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
 
   for (const spec of desired) {
     const rec: ChildRecord = prev.get(spec.id) ?? { id: spec.id, kind: spec.kind, pid: null, starts: [], crashLoop: false, lastError: null };
+    rec.spec = spec;
     rec.starts = rec.starts.filter((t) => now - t < CRASH_LOOP_WINDOW_MS);
     if (rec.pid !== null && io.alive(rec.pid)) {
       report.records.push(rec);

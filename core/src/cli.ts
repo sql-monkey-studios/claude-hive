@@ -6,6 +6,8 @@
 //   hive boot install|remove|show                       the boot entry for this release
 //   hive version
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
+//   hive session <hive> <login>                        (a daemon child) the account's Claude session runner
+//   hive pass-done <hive> <login>                      (run by a session) this pass worked
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,10 +20,12 @@ import { runDaemon, type TickStatus } from "./daemon.js";
 import { realIo } from "./io/real.js";
 import { readJson, runOk } from "./io/types.js";
 import { paths } from "./paths.js";
+import type { Live } from "./resolve.js";
 import { GhAs } from "./io/ghas.js";
 import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
+import { markDone, runSessionLoop, sessionLauncher } from "./session.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -62,7 +66,7 @@ async function main(argv: string[]): Promise<number> {
       return runDaemon(io, p, {
         release: await release(),
         bootTarget,
-        launchers: [mergerLauncher(process.execPath, cli)],
+        launchers: [mergerLauncher(process.execPath, cli), sessionLauncher(process.execPath, cli)],
         coexist: rest.includes("--coexist-with-old-system"),
         once: rest.includes("--once"),
         log,
@@ -127,6 +131,40 @@ async function main(argv: string[]): Promise<number> {
         }
         await new Promise((res) => setTimeout(res, MERGE_PASS_MS));
       }
+    }
+    case "session": {
+      const [hive, login] = rest;
+      const m = loadMachine(io, p);
+      const acct = m.ok ? m.value.accounts.find((a) => a.login === login) : undefined;
+      if (!hive || !login || !acct) {
+        console.log(m.ok ? "usage: hive session <hive> <login> (an account in machine.json)" : m.error);
+        return 1;
+      }
+      await runSessionLoop(io, p, {
+        hive,
+        login,
+        cwd: p.hive(hive),
+        claudeConfigDir: acct.claudeConfigDir,
+        pluginDir: join(dirname(dirname(cli)), "plugin"),
+        cliCmd: [process.execPath, cli],
+        gh: new GhAs(io),
+        log,
+        current: () => {
+          const cfg = loadHiveConfig(io, p, hive);
+          if (!cfg.ok) return { hive: null, live: null, why: `config unreadable: ${cfg.error}` };
+          if (cfg.value.accounts[login]?.paused) return { hive: cfg.value, live: null, why: "account paused" };
+          const live = readJson<Live>(io, p.live(hive));
+          if (!live.ok) return { hive: cfg.value, live: null, why: "no live state from the hub" };
+          return { hive: cfg.value, live: live.value, why: null };
+        },
+      });
+      return 0;
+    }
+    case "pass-done": {
+      const [hive, login] = rest;
+      if (!hive || !login) return 1;
+      const r = markDone(io, p, hive, login);
+      return r.ok ? 0 : 1;
     }
     case "version":
       console.log(await release());
