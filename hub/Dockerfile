@@ -1,10 +1,14 @@
-# The hive hub. Build: needs hub.config.json next to this file (copy hub.config.example.json).
+# The hive hub. Built from the repo root (#344), because the hub uses the core's shared files (core/src/shared):
+#   docker build -f hub/Dockerfile .   (needs hub/hub.config.json; copy hub/hub.config.example.json)
 FROM node:20-bookworm-slim AS build
-WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
-COPY package.json package-lock.json ./
+# /core/src/shared beside /app, as core/ sits beside hub/ in the repo: hub/scripts/sync-core.mjs reads ../core
+COPY core/src/shared /core/src/shared
+WORKDIR /app
+COPY hub/package.json hub/package-lock.json ./
+COPY hub/scripts ./scripts
 RUN npm ci
-COPY . .
+COPY hub/ .
 RUN npm run build && npm prune --omit=dev
 
 FROM node:20-bookworm-slim

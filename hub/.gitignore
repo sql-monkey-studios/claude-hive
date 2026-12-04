@@ -5,3 +5,5 @@ dist/
 # instance-specific; copy hub.config.example.json
 hub.config.json
 .env*
+# generated from core/src/shared by scripts/sync-core.mjs (#344); never committed
+src/shared/core/

@@ -1,5 +1,5 @@
-// core/src/shared holds what the hub copies byte for byte (hub/src/shared/core/); a copied file can only be copied
-// alone if it imports nothing.
+// core/src/shared is what the hub's build copies into hub/src/shared/core/ (#344); a file can only be copied alone if
+// it imports nothing.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

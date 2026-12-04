@@ -4,12 +4,20 @@
   "version": "0.1.0",
   "type": "module",
   "description": "The hive's web app: one place to see and talk to the hive (docs/hub/PRD.md)",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
+    "postinstall": "node scripts/sync-core.mjs",
+    "sync-core": "node scripts/sync-core.mjs",
+    "predev": "node scripts/sync-core.mjs",
     "dev": "concurrently -k -n server,web \"tsx watch src/server/index.ts\" \"vite\"",
+    "prebuild": "node scripts/sync-core.mjs",
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/index.js",
+    "pretest": "node scripts/sync-core.mjs",
     "test": "vitest run",
+    "pretypecheck": "node scripts/sync-core.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit"
   },
   "dependencies": {

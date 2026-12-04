@@ -1,23 +1,16 @@
-// The shared protocol (core/src/shared/protocol.ts, copied into the hub), the config repo reader and the hub config's
+// The shared protocol (core/src/shared/protocol.ts, generated into the hub by scripts/sync-core.mjs), the config repo reader and the hub config's
 // `hives` list (issue #326).
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/server/config.js";
 import { Decisions, readDecisions } from "../src/server/hives/decisions.js";
 import { HiveGitHub } from "../src/server/hives/github.js";
 import { parseMachineMessage, scopeHive, type Parsed } from "../src/shared/core/protocol.js";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const text = (p: string) => readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 
 describe("the shared protocol", () => {
-  it("is the same file in core/src/shared and hub/src/shared/core (edit core's, then copy it)", () => {
-    expect(text(join(here, "../src/shared/core/protocol.ts"))).toBe(text(join(here, "../../core/src/shared/protocol.ts")));
-  });
-
   it("validates a report and lists every problem", () => {
     const good = { type: "report", machineId: "m1", release: "v2.0.0", at: 1, accounts: [{ login: "ann", hives: ["a/b"], live: true, usage: { at: 1, fiveHour: 10, weekly: null } }], children: [{ id: "c", kind: "merger", pid: null, crashLoop: false }], checks: [{ id: "M01", scope: "machine", status: "UNKNOWN", detail: "" }] };
     expect(parseMachineMessage(good)).toEqual({ ok: true, value: good });
