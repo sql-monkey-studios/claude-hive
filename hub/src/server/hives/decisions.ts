@@ -16,7 +16,7 @@ export interface AccountDecision {
 export interface ProjectDecision {
   repo: string;
   paused: boolean;
-  ticketMaker: "auto" | "on" | "off";
+  ticketMaker: "full" | "suggestions" | "off";
   rules: Record<string, string>;
 }
 
@@ -114,8 +114,8 @@ export function parseProjects(raw: unknown): Parsed<ProjectDecision[]> {
     const repo = c.str(p, "repo", at, PROJECT_RE);
     if (list.some((x) => x.repo.toLowerCase() === repo.toLowerCase())) c.bad(`${at}repo`, "listed once", repo);
     const paused = c.bool(p, "paused", at, false);
-    const tm = p.ticketMaker ?? "auto";
-    if (tm !== "auto" && tm !== "on" && tm !== "off") c.bad(`${at}ticketMaker`, '"auto", "on" or "off"', tm);
+    const tm = p.ticketMaker ?? "suggestions";
+    if (tm !== "full" && tm !== "suggestions" && tm !== "off") c.bad(`${at}ticketMaker`, '"full", "suggestions" or "off"', tm);
     const rules: Record<string, string> = {};
     if (p.rules !== undefined) {
       if (!isObj(p.rules)) c.bad(`${at}rules`, "an object of strings", p.rules);

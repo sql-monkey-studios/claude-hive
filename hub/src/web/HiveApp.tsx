@@ -101,8 +101,8 @@ export function HiveApp({ hive }: { hive: string }) {
                     <button disabled={busy || i === repos.length - 1} title="Move down" onClick={() => void change("PUT", "projects/order", { order: moveProject(repos, i, 1) }, `Moved ${p.repo} down`)}>↓</button>
                     <button disabled={busy} onClick={() => void change("PATCH", "projects", { repo: p.repo, paused: !p.paused }, `${p.paused ? "Resumed" : "Paused"} ${p.repo}`)}>{p.paused ? "Resume" : "Pause"}</button>
                     <select disabled={busy} value={p.ticketMaker} title="Ticket-maker" onChange={(e) => void change("PATCH", "projects", { repo: p.repo, ticketMaker: e.target.value }, `Set ${p.repo}'s ticket-maker to ${e.target.value}`)}>
-                      <option value="auto">ticket-maker auto</option>
-                      <option value="on">ticket-maker on</option>
+                      <option value="full">ticket-maker full</option>
+                      <option value="suggestions">ticket-maker suggestions</option>
                       <option value="off">ticket-maker off</option>
                     </select>
                     <button disabled={busy} onClick={() => confirm(`Remove ${p.repo} from ${view.name ?? hive}? Its checkouts stop being kept.`) && void change("DELETE", "projects", { repo: p.repo }, `Removed ${p.repo}`)}>Remove</button>

@@ -91,7 +91,7 @@ let store: LiveStore;
 beforeEach(() => {
   gh = new FakeGitHub();
   gh.set("hive.json", { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null, extra: "kept" });
-  gh.set("projects.json", [{ repo: "acme/game", paused: false, ticketMaker: "auto", rules: { style: "terse" } }, { repo: "acme/web", paused: false }]);
+  gh.set("projects.json", [{ repo: "acme/game", paused: false, ticketMaker: "suggestions", rules: { style: "terse" } }, { repo: "acme/web", paused: false }]);
   gh.set("accounts/TK.json", { succession: 1, paused: false, limits: { weekly: 80 } });
   const github = new HiveGitHub("t", gh.fetch);
   const membership = new Membership(github);
@@ -118,7 +118,7 @@ describe("config-repo writes through the hub", () => {
     const res = await send("POST", "projects", { repo: "acme/new-game" });
     expect(res.status).toBe(200);
     expect(repos()).toEqual(["acme/game", "acme/web", "acme/new-game"]);
-    expect((gh.json("projects.json") as unknown[])[2]).toEqual({ repo: "acme/new-game", paused: false, ticketMaker: "auto", rules: {} });
+    expect((gh.json("projects.json") as unknown[])[2]).toEqual({ repo: "acme/new-game", paused: false, ticketMaker: "suggestions", rules: {} });
     expect(gh.commits).toEqual([{ path: "projects.json", message: "hub: ann added project acme/new-game", author: { name: "ann", email: "1003+ann@users.noreply.github.com" } }]);
     const cfg = (await get("config")) as { decisions: { projects: { repo: string }[] } };
     expect(cfg.decisions.projects.map((p) => p.repo)).toContain("acme/new-game");
@@ -221,10 +221,13 @@ describe("config-repo writes through the hub", () => {
 
 describe("the changes, pure", () => {
   it("add, order, update and settings validate their input", () => {
-    expect(addProject(undefined, "a/b")).toEqual({ ok: true, value: [{ repo: "a/b", paused: false, ticketMaker: "auto", rules: {} }] });
+    expect(addProject(undefined, "a/b")).toEqual({ ok: true, value: [{ repo: "a/b", paused: false, ticketMaker: "suggestions", rules: {} }] });
     expect(addProject({}, "a/b")).toMatchObject({ ok: false, status: 409 });
     expect(orderProjects([{ repo: "a/b" }], "a/b")).toMatchObject({ ok: false, status: 400 });
     expect(updateProject([{ repo: "a/b" }], "a/b", { ticketMaker: "sometimes" })).toMatchObject({ ok: false, status: 400 });
+    // the core accepts only full, suggestions and off (core/src/shared/config.ts); the old auto/on would FAIL the hive (H03)
+    for (const old of ["auto", "on"]) expect(updateProject([{ repo: "a/b" }], "a/b", { ticketMaker: old })).toMatchObject({ ok: false, status: 400 });
+    for (const mode of ["full", "suggestions", "off"]) expect(updateProject([{ repo: "a/b" }], "a/b", { ticketMaker: mode }).ok).toBe(true);
     expect(updateProject([{ repo: "a/b" }], "a/b", {})).toMatchObject({ ok: false, status: 400 });
     expect(updateAccount([], { paused: true })).toMatchObject({ ok: false, status: 409 });
     expect(updateSettings(undefined, { release: "v2.0.0" })).toMatchObject({ ok: false, status: 409 });

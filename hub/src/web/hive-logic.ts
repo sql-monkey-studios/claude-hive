@@ -10,7 +10,7 @@ export function hiveFromPath(pathname: string): string | null {
 export interface HiveProject {
   repo: string;
   paused: boolean;
-  ticketMaker: "auto" | "on" | "off";
+  ticketMaker: "full" | "suggestions" | "off";
 }
 
 export interface HiveAccount {
