@@ -28,6 +28,17 @@ $env:HIVE_ACCOUNT = $Account
 $stateDir = Get-HiveStateDir $bash $here $Account
 $checkouts = if ($env:HIVE_CHECKOUT_DIR) { $env:HIVE_CHECKOUT_DIR } else { Split-Path -Parent $root }
 function Invoke-Bash([string]$cmd) { & $bash --login -c $cmd 2>$null }
+# Kill switch (claude-hive #336, the twin of old_system_off() in hive-watchdog.sh): once hive-old-system-off.sh says the old hive
+# is off on this machine, stop this account's watchers, disable every old "hive *" scheduled task so none starts again, and exit.
+# The AT session ends itself (hive-keepalive.ps1 checks the same switch).
+$offWhy = (Invoke-Bash "bash '$agents/hive-old-system-off.sh'") -join " "
+if ($LASTEXITCODE -eq 0) {
+  & (Join-Path $here "hive-stop.ps1") -Account $Account | Out-Null
+  Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like "hive *" } |
+    ForEach-Object { Disable-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue | Out-Null }
+  Write-Host "old hive off ($offWhy): watchers stopped, hive tasks disabled"
+  exit 0
+}
 function Test-Pid([string]$file, [string]$lock = "") { return Test-HiveRunning $file $lock $bash $here $stateDir "bash" }
 function Stop-Pid([string]$file) { [void](Stop-HivePid $file "bash") }
 

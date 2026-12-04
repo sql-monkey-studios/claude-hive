@@ -89,6 +89,8 @@ refresh_usage() {
 }
 nudged=0; idle_nudged=0; relogged=0
 while true; do
+  # kill switch (#336): the old hive is off on this machine; the session's screen is stopped by the watchdog
+  bash "$HIVE_DIR/hive-old-system-off.sh" >/dev/null && exit 0
   refresh_usage
   # liveness HELLO (issue #154) while the session is up: in the background, one at a time, never for a dead session
   if session_up && { [ -z "${hello_pid:-}" ] || ! kill -0 "$hello_pid" 2>/dev/null; }; then bash "$HIVE_DIR/hive-msg.sh" hello >/dev/null 2>&1 & hello_pid=$!; fi

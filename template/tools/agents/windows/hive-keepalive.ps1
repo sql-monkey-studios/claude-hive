@@ -103,7 +103,12 @@ $promptFile = Join-Path $stateDir "keepalive-prompt.txt"
 Write-Log "keepalive started for $Account (pid $PID, claude $claude)"
 Set-Status "running" "starting"
 
+# kill switch (claude-hive #336): the old hive is off on this machine (hive-old-system-off.sh), so no pass runs again
+$offSh = (Join-Path $here "..\hive-old-system-off.sh").Replace("\", "/")
+function Test-OldSystemOff { & $bash --login -c "bash '$offSh'" 2>$null | Out-Null; return $LASTEXITCODE -eq 0 }
+
 while ($true) {
+  if (Test-OldSystemOff) { Write-Log "old hive off on this machine: exiting for good"; Set-Status "off" "old hive switched off"; break }
   try {
     # the same prompt the screen keepalive builds (placeholders filled from hive.conf and the account conf)
     $prompt = (& $bash --login $keep --print-prompt 2>$null) -join "`n"
@@ -143,6 +148,7 @@ while ($true) {
     while (-not $p.WaitForExit($CheckSec * 1000)) {
       if (-not $alive -and ((Get-Date) - $started).TotalSeconds -ge $shortSecs) { $alive = $true; & $bash --login $passSh alive 2>$null | Out-Null }
       if (((Get-Date) - $started).TotalSeconds -ge $MaxPassSec) { $why = "pass reached the ${MaxPassSec}s cap" }
+      elseif (Test-OldSystemOff) { $why = "the old hive is switched off" }
       else {
         Update-Repo $repoRoot
         if ((Get-PassFingerprint $repoRoot $here) -ne $fp0) { $why = "hive.md, the session prompt or the hive code changed on main" }
