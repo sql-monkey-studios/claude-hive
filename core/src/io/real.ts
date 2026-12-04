@@ -96,6 +96,15 @@ export function realIo(): Io {
         }
       }, `kill ${pid}`),
 
+    http: async (url, req) => {
+      try {
+        const res = await fetch(url, { method: req.method, headers: req.headers, body: req.body, signal: AbortSignal.timeout(req.timeoutMs ?? 15_000) });
+        return ok({ status: res.status, body: await res.text() });
+      } catch (e) {
+        return err(`${req.method} ${new URL(url).host}: ${errorText(e)}`);
+      }
+    },
+
     processes: async () => {
       if (platform === "win32") {
         const r = await io.run("powershell", [

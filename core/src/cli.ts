@@ -80,6 +80,7 @@ async function main(argv: string[]): Promise<number> {
         return 2;
       }
       const ageS = Math.round((io.now() - s.value.at) / 1000);
+      for (const f of s.value.undelivered ?? []) console.log(`UNDELIVERED FIRE since ${new Date(f.raisedAt ?? f.since).toISOString()}  ${f.scope}: ${f.text}  (${f.lastError})`);
       console.log(`last tick ${ageS}s ago, release ${s.value.release}${ageS > 180 ? "  ← STALE: the daemon is not ticking" : ""}`);
       console.log(render(s.value.results));
       return ageS > 180 || s.value.results.some((r) => r.status !== "PASS") ? 2 : 0;
