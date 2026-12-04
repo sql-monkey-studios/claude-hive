@@ -6,6 +6,7 @@ import type { HiveConfig, MachineConfig } from "../config/schema.js";
 import type { CheckoutState } from "../io/git.js";
 import type { Result } from "../result.js";
 import type { ChildRecord } from "../supervise.js";
+import type { Live } from "../resolve.js";
 import type { ProjectSnapshot } from "../tracker.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
@@ -40,6 +41,8 @@ export interface HiveFacts {
   /** does the pinned release exist as a tag; null when the config could not be read */
   releaseTag: Result<boolean> | null;
   projects: ProjectFacts[];
+  /** the hub's last word on this hive (current TM); null until the hub protocol (#326) delivers one */
+  live: Live | null;
 }
 
 export interface Facts {
@@ -57,5 +60,8 @@ export interface Facts {
   /** gh logins this machine is signed in to */
   ghLogins: Result<string[]>;
   children: ChildRecord[];
+  /** ids of recorded children whose process is alive right now */
+  aliveChildren: string[];
+  machineId: string | null;
   hives: HiveFacts[];
 }

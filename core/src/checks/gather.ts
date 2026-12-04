@@ -6,7 +6,7 @@ import { checkoutState } from "../io/git.js";
 import { readJson, type Io } from "../io/types.js";
 import type { Paths } from "../paths.js";
 import { scanRemnants } from "../remnants.js";
-import { servedHives } from "../resolve.js";
+import { servedHives, type Live } from "../resolve.js";
 import { GhAs } from "../io/ghas.js";
 import { err, ok, type Result } from "../result.js";
 import { readChildren } from "../supervise.js";
@@ -38,6 +38,7 @@ export async function gatherFacts(
   const pidFile = readJson<number>(io, p.daemonPid);
   const ghLogins: Result<string[]> = auth.ok ? ok(ghLoginsFrom(auth.value.stdout + auth.value.stderr)) : auth;
 
+  const children = readChildren(io, p);
   const hives: HiveFacts[] = [];
   if (machine.ok)
     for (const [id, accounts] of servedHives(machine.value)) {
@@ -60,7 +61,8 @@ export async function gatherFacts(
             tracker: snap?.projects[proj.repo] ?? err(`${proj.repo} missing from the tracker snapshot`),
           });
         }
-      hives.push({ id, accounts, sync: readConfigSync(io, p, id), config, member, releaseTag, projects });
+      const live = readJson<Live>(io, p.live(id));
+      hives.push({ id, accounts, sync: readConfigSync(io, p, id), config, member, releaseTag, projects, live: live.ok ? live.value : null });
     }
 
   return {
@@ -73,7 +75,9 @@ export async function gatherFacts(
     daemonPid: pidFile.ok && typeof pidFile.value === "number" ? pidFile.value : null,
     remnants,
     ghLogins,
-    children: readChildren(io, p),
+    children,
+    aliveChildren: children.filter((c) => c.pid !== null && io.alive(c.pid)).map((c) => c.id),
+    machineId: machine.ok ? machine.value.machineId : null,
     hives,
   };
 }

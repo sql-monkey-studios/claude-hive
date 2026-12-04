@@ -20,6 +20,8 @@ async function healthy() {
   const io = world({ ...hiveFiles(), [plist]: plistText, [P.daemonPid]: "4242" });
   io.procs.set(4242, { pid: 4242, ppid: 1, command: `${target.node} ${target.cli} daemon` });
   await syncConfig(io, P, HIVE);
+  // the hub says another machine is the TM's, so no merger belongs here
+  io.writeFile(P.live(HIVE), JSON.stringify({ tm: { login: "bob", machineId: "m-2", since: 0 }, receivedAt: 0 }));
   const m = loadMachine(io, P);
   if (!m.ok) throw new Error(m.error);
   await reconcileCheckouts(io, resolve(m.value, new Map([[HIVE, loadHive(io, P, HIVE)]]), new Map(), [], P));
@@ -33,7 +35,7 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "P01", "P03", "A05", "P06", "P07"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "P01", "P02", "P03", "A05", "P06", "P07"]));
   });
 
   it("M01 fails with no boot entry; M02 with no daemon", async () => {

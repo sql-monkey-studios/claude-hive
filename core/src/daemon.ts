@@ -56,7 +56,12 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     for (const id of servedHives(machine.value).keys()) {
       await syncConfig(io, p, id);
       configs.set(id, loadHive(io, p, id));
-      live.set(id, o.live ? await o.live(id) : null);
+      const l = o.live ? await o.live(id) : null;
+      live.set(id, l);
+      if (l) {
+        const w = writeJson(io, p.live(id), l);
+        if (!w.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: `could not cache live state: ${w.error}` });
+      }
     }
     const desired = resolve(machine.value, configs, live, o.launchers, p);
     const rec = await reconcileCheckouts(io, desired);

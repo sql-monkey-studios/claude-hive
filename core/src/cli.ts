@@ -5,6 +5,7 @@
 //   hive status                                         the daemon's last tick: what is not passing, then the rest
 //   hive boot install|remove|show                       the boot entry for this release
 //   hive version
+//   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,10 @@ import { runDaemon, type TickStatus } from "./daemon.js";
 import { realIo } from "./io/real.js";
 import { readJson, runOk } from "./io/types.js";
 import { paths } from "./paths.js";
+import { GhAs } from "./io/ghas.js";
+import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
+import { loadHive as loadHiveConfig } from "./config/load.js";
+import { fetchProject } from "./tracker.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -57,7 +62,7 @@ async function main(argv: string[]): Promise<number> {
       return runDaemon(io, p, {
         release: await release(),
         bootTarget,
-        launchers: [],
+        launchers: [mergerLauncher(process.execPath, cli)],
         coexist: rest.includes("--coexist-with-old-system"),
         once: rest.includes("--once"),
         log,
@@ -98,6 +103,29 @@ async function main(argv: string[]): Promise<number> {
       }
       console.log(r.value.length ? r.value.map((e) => `${e.active ? "active  " : "inactive"} ${e.where}\n         ${e.command}`).join("\n") : "no boot entry");
       return 0;
+    }
+    case "merger": {
+      const [hive, repo, login] = rest;
+      if (!hive || !repo || !login) {
+        console.log("usage: hive merger <hive> <repo> <login>");
+        return 1;
+      }
+      for (;;) {
+        const cfg = loadHiveConfig(io, p, hive);
+        if (!cfg.ok) log(`merger ${repo}: config unreadable, no pass: ${cfg.error}`);
+        else {
+          const entry = cfg.value.projects.find((x) => x.repo === repo);
+          if (!entry || entry.paused) {
+            log(`merger ${repo}: no longer an unpaused project of ${hive}; exiting`);
+            return 0;
+          }
+          const gh = new GhAs(io);
+          const snap = await fetchProject(gh, login, repo);
+          const r = await mergePass(io, p, gh, { hive, repo, account: login, method: entry.mergeMethod, prs: snap.ok ? { ok: true, value: snap.value.prs } : snap });
+          log(`merger ${repo}: merged [${r.merged.join(", ")}] asked [${r.asked.join(", ")}] skipped ${r.skipped.length}${r.errors.length ? ` errors: ${r.errors.join(" | ")}` : ""}`);
+        }
+        await new Promise((res) => setTimeout(res, MERGE_PASS_MS));
+      }
     }
     case "version":
       console.log(await release());

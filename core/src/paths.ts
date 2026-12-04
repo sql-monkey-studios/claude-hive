@@ -18,6 +18,8 @@ export interface Paths {
   hive(hive: string): string;
   config(hive: string): string;
   configSync(hive: string): string;
+  /** the hub's last `live` for a hive, as the daemon received it */
+  live(hive: string): string;
   project(hive: string, repo: string): string;
   work(hive: string, account: string, repo: string): string;
 }
@@ -38,6 +40,7 @@ export function paths(home: string): Paths {
     hive,
     config: (h) => join(hive(h), "config"),
     configSync: (h) => join(root, "cache", `${slugDir(h)}.config-sync.json`),
+    live: (h) => join(root, "cache", `${slugDir(h)}.live.json`),
     project: (h, r) => join(hive(h), "projects", slugDir(r)),
     work: (h, a, r) => join(hive(h), "work", a, slugDir(r)),
   };

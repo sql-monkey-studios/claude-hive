@@ -18,17 +18,21 @@ export class GhAs {
     this.tokens.set(login, v);
     return v;
   }
-  async api(login: string | null, ...args: string[]): Promise<Result<string>> {
+  /** any gh command as `login` (null: the machine's active gh login); a non-zero exit is an error with gh's last line */
+  async run(login: string | null, args: string[]): Promise<Result<string>> {
     let env: Record<string, string> | undefined;
     if (login) {
       const t = await this.token(login);
       if (!t.ok) return t;
       env = { GH_TOKEN: t.value };
     }
-    const r = await this.io.run("gh", ["api", ...args], { env });
+    const r = await this.io.run("gh", args, { env });
     if (!r.ok) return r;
-    if (r.value.code !== 0) return err((r.value.stderr || r.value.stdout).trim().split("\n").pop() || `gh api exited ${r.value.code}`);
+    if (r.value.code !== 0) return err((r.value.stderr || r.value.stdout).trim().split("\n").pop() || `gh ${args[0]} exited ${r.value.code}`);
     return ok(r.value.stdout);
+  }
+  api(login: string | null, ...args: string[]): Promise<Result<string>> {
+    return this.run(login, ["api", ...args]);
   }
   /** true/false for "does this exist / can I see it"; a 404 is false, any other failure is an error */
   async visible(login: string | null, path: string, jq?: string): Promise<Result<boolean>> {

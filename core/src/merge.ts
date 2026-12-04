@@ -1,0 +1,250 @@
+// The merger (spec module 15, #332): one per project, a child of the daemon on the TM's machine. Every pass it judges
+// each open PR with the gate below and merges the head it judged. Every read fails closed: an error or an empty answer
+// is a skip with the reason, never a merge. Ported from hive_pr_gate / hive_merge_pr (old hive-env.sh) with their
+// lessons kept as tests. There is no gh-only variant (spec section 1.2): every project gets this one merger.
+import { join } from "node:path";
+import type { GhAs } from "./io/ghas.js";
+import { readJson, writeJson, type Io } from "./io/types.js";
+import type { Paths } from "./paths.js";
+import { slugDir } from "./paths.js";
+import { err, ok, type Result } from "./result.js";
+import type { Launcher } from "./resolve.js";
+import { checksDoneAndGreen, type Pr } from "./tracker.js";
+
+export const MERGE_PASS_MS = 3 * 60_000;
+/** first line of a PR comment carrying the TM reviewer's findings (rule 12 audit trail) */
+export const REVIEW_MARKER = "[HIVE-REVIEW]";
+export const INTEGRATOR_MARKER = "[INTEGRATOR]";
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+export type Verdict =
+  | { kind: "merge"; sha: string }
+  | { kind: "skip"; why: string }
+  /** conflicts with the default branch: the author is asked once to rebase */
+  | { kind: "conflict"; sha: string };
+
+/** the GitHub reads the gate may need beyond the tracker snapshot; each is called only when the gate gets that far */
+export interface GateReads {
+  /** ISO time of the latest "labeled review-passed" event and who added it; null when never added */
+  reviewPassed(): Promise<Result<{ at: string; by: string } | null>>;
+  /** ISO committer date of the head commit */
+  headCommittedAt(sha: string): Promise<Result<string>>;
+  /** the PR, the issues it closes, or the ticket its branch names carry conflict-risk (rule 6; pickfight #1287) */
+  conflictRisk(): Promise<Result<boolean>>;
+  /** a PR comment whose first line is REVIEW_MARKER exists */
+  findingsPosted(): Promise<Result<boolean>>;
+}
+
+export interface GateContext {
+  /** the account this merger runs as (the TM) */
+  account: string;
+}
+
+/**
+ * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; the review is not older than the
+ * head (a push after the review needs a new one); conflict-risk PRs need a review-passed added by someone other than
+ * the author, or the TM's own findings comment on the TM's own PR (grill R2 Q6, #118); every check finished and green,
+ * and at least one check exists.
+ */
+export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise<Verdict> {
+  if (pr.isDraft) return { kind: "skip", why: "draft" };
+  if (!pr.headSha) return { kind: "skip", why: "cannot read the head commit" };
+  if (pr.mergeable === "CONFLICTING") return { kind: "conflict", sha: pr.headSha };
+  if (pr.mergeable !== "MERGEABLE") return { kind: "skip", why: `GitHub has not worked out mergeability yet (${pr.mergeable})` };
+  if (pr.labels.includes("review-blocked")) return { kind: "skip", why: "review-blocked" };
+  if (!pr.labels.includes("review-passed")) return { kind: "skip", why: "no review-passed" };
+
+  const rp = await reads.reviewPassed();
+  if (!rp.ok) return { kind: "skip", why: `cannot read when review-passed was added: ${rp.error}` };
+  if (!rp.value) return { kind: "skip", why: "review-passed label has no event (unreadable)" };
+  const head = await reads.headCommittedAt(pr.headSha);
+  if (!head.ok) return { kind: "skip", why: `cannot read the head commit date: ${head.error}` };
+  if (Date.parse(rp.value.at) < Date.parse(head.value))
+    return { kind: "skip", why: `review-passed does not cover head ${pr.headSha.slice(0, 8)} (pushed after the review)` };
+
+  const risk = await reads.conflictRisk();
+  if (!risk.ok) return { kind: "skip", why: `cannot tell whether it is conflict-risk: ${risk.error}` };
+  if (risk.value && rp.value.by === pr.author) {
+    if (pr.author !== ctx.account) return { kind: "skip", why: "conflict-risk: review-passed was added by the PR's own author" };
+    const f = await reads.findingsPosted();
+    if (!f.ok) return { kind: "skip", why: `cannot read the review findings comment: ${f.error}` };
+    if (!f.value) return { kind: "skip", why: `conflict-risk: the TM's own PR needs a ${REVIEW_MARKER} findings comment` };
+  }
+
+  if (pr.checks.length === 0) return { kind: "skip", why: "no CI checks" };
+  const c = checksDoneAndGreen(pr);
+  if (!c.green) return { kind: "skip", why: `checks failed: ${c.failed.join(", ")}` };
+  if (!c.done) return { kind: "skip", why: `checks still running: ${c.pending.join(", ")}` };
+  return { kind: "merge", sha: pr.headSha };
+}
+
+/** the ticket a branch names at its start: issue-<n>-…, <type>/issue-<n>-…, <type>/<n>-… */
+export function branchIssue(branch: string): number | null {
+  const m = /^(?:[a-z]+\/)?issue-(\d+)-/.exec(branch) ?? /^[a-z]+\/(\d+)-/.exec(branch);
+  return m ? Number(m[1]) : null;
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export function githubReads(gh: GhAs, login: string, repo: string, pr: Pr): GateReads {
+  const [owner, name] = repo.split("/") as [string, string];
+  let events: Result<any[]> | null = null;
+  const labelEvents = async (): Promise<Result<any[]>> => {
+    if (events) return events;
+    const r = await gh.api(login, `repos/${repo}/issues/${pr.number}/events`, "--paginate", "--slurp");
+    if (!r.ok) return (events = r);
+    try {
+      events = ok((JSON.parse(r.value) as any[][]).flat());
+    } catch {
+      events = err("events are not JSON");
+    }
+    return events;
+  };
+  return {
+    async reviewPassed() {
+      const ev = await labelEvents();
+      if (!ev.ok) return ev;
+      const last = ev.value.filter((e) => e.event === "labeled" && e.label?.name === "review-passed").pop();
+      return ok(last ? { at: String(last.created_at), by: String(last.actor?.login ?? "") } : null);
+    },
+    async headCommittedAt(sha) {
+      const r = await gh.api(login, `repos/${repo}/commits/${sha}`, "--jq", ".commit.committer.date");
+      if (!r.ok) return r;
+      const d = r.value.trim();
+      return d ? ok(d) : err("empty commit date");
+    },
+    async conflictRisk() {
+      if (pr.labels.includes("conflict-risk")) return ok(true);
+      const q = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${pr.number}) {
+        closingIssuesReferences(first: 20) { nodes { labels(first: 50) { nodes { name } } } } } } }`;
+      const r = await gh.api(login, "graphql", "-f", `query=${q}`);
+      if (!r.ok) return r;
+      let closing: any[];
+      try {
+        const d = JSON.parse(r.value);
+        if (d.errors?.length) return err(d.errors.map((e: any) => e.message).join("; "));
+        closing = d.data?.repository?.pullRequest?.closingIssuesReferences?.nodes;
+        if (!Array.isArray(closing)) return err("no closing-issue list in the answer");
+      } catch {
+        return err("answer is not JSON");
+      }
+      if (closing.some((i) => (i.labels?.nodes ?? []).some((l: any) => l.name === "conflict-risk"))) return ok(true);
+      const n = branchIssue(pr.headRef);
+      if (n === null) return ok(false);
+      const lab = await gh.api(login, `repos/${repo}/issues/${n}`, "--jq", "[.labels[].name] | index(\"conflict-risk\") != null");
+      if (!lab.ok) return lab;
+      return ok(lab.value.trim() === "true");
+    },
+    async findingsPosted() {
+      const r = await gh.api(login, `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "--slurp");
+      if (!r.ok) return r;
+      try {
+        const all = (JSON.parse(r.value) as any[][]).flat();
+        return ok(all.some((c) => String(c.body ?? "").split("\n")[0]!.replace(/\r$/, "") === REVIEW_MARKER));
+      } catch {
+        return err("comments are not JSON");
+      }
+    },
+  };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+export interface PassResult {
+  at: number;
+  merged: number[];
+  asked: number[];
+  skipped: { pr: number; why: string }[];
+  errors: string[];
+}
+
+export interface MergerState {
+  /** PR number -> the head sha we last asked the author to rebase, so a new push re-arms the request */
+  asked: Record<string, string>;
+  last: PassResult | null;
+}
+
+export const mergerStateFile = (p: Paths, hive: string, repo: string) => join(p.cache, `merger.${slugDir(hive)}.${slugDir(repo)}.json`);
+
+export function readMergerState(io: Io, p: Paths, hive: string, repo: string): MergerState {
+  const r = readJson<MergerState>(io, mergerStateFile(p, hive, repo));
+  return r.ok ? r.value : { asked: {}, last: null };
+}
+
+/** one pass over a project's open PRs */
+export async function mergePass(
+  io: Io,
+  p: Paths,
+  gh: GhAs,
+  o: { hive: string; repo: string; account: string; method: MergeMethod; prs: Result<Pr[]> },
+): Promise<PassResult> {
+  const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
+  const state = readMergerState(io, p, o.hive, o.repo);
+  if (!o.prs.ok) {
+    res.errors.push(`cannot list PRs: ${o.prs.error}`);
+  } else {
+    const open = new Set(o.prs.value.map((x) => String(x.number)));
+    for (const k of Object.keys(state.asked)) if (!open.has(k)) delete state.asked[k];
+    for (const pr of o.prs.value) {
+      const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account });
+      if (v.kind === "skip") {
+        res.skipped.push({ pr: pr.number, why: v.why });
+        continue;
+      }
+      if (v.kind === "conflict") {
+        if (state.asked[pr.number] === v.sha) continue;
+        const posted = await askToRebase(gh, o.account, o.repo, pr.number);
+        if (posted.ok) {
+          state.asked[pr.number] = v.sha;
+          res.asked.push(pr.number);
+        } else res.errors.push(`#${pr.number}: could not ask for a rebase: ${posted.error}`);
+        continue;
+      }
+      const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, "--delete-branch"]);
+      if (m.ok) res.merged.push(pr.number);
+      // GitHub refuses when a push landed after the gate judged the head: the next pass judges the new head
+      else res.errors.push(`#${pr.number}: merge refused: ${m.error}`);
+    }
+  }
+  state.last = res;
+  const w = writeJson(io, mergerStateFile(p, o.hive, o.repo), state);
+  if (!w.ok) res.errors.push(w.error);
+  return res;
+}
+
+async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Promise<Result<void>> {
+  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
+  if (!c.ok) return c;
+  let already = false;
+  try {
+    already = (JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => String(x.body ?? "").includes(INTEGRATOR_MARKER));
+  } catch {
+    return err("comments are not JSON");
+  }
+  if (already) return ok(undefined);
+  const r = await gh.run(login, [
+    "pr",
+    "comment",
+    String(n),
+    "-R",
+    repo,
+    "--body",
+    `${INTEGRATOR_MARKER} Conflicts with the default branch. Author: please rebase onto it and push; it merges automatically once the review and every check pass.`,
+  ]);
+  return r.ok ? ok(undefined) : r;
+}
+
+export const mergerId = (hive: string, repo: string) => `merger:${hive}:${repo}`;
+
+/**
+ * Children for the merger: one per unpaused project, only on the machine the hub names as the TM's, run as the TM's
+ * account. With no live state from the hub there is no merger anywhere: machines never elect themselves (spec section 5).
+ */
+export function mergerLauncher(node: string, cli: string): Launcher {
+  return (ctx) => {
+    const tm = ctx.live?.tm;
+    if (!tm || tm.machineId !== ctx.machine.machineId || !ctx.accounts.includes(tm.login)) return [];
+    return ctx.hive.projects
+      .filter((x) => !x.paused)
+      .map((x) => ({ id: mergerId(ctx.hive.id, x.repo), kind: "merger", hive: ctx.hive.id, account: tm.login, project: x.repo, cmd: node, args: [cli, "merger", ctx.hive.id, x.repo, tm.login] }));
+  };
+}
