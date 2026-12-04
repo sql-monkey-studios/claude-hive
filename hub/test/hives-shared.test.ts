@@ -68,8 +68,8 @@ describe("reading a hive's decisions from its config repo", () => {
         autoUpgrade: true,
         ntfyTopic: "t",
         projects: [
-          { repo: "acme/game", paused: true, ticketMaker: "suggestions", rules: {} },
-          { repo: "acme/web", paused: false, ticketMaker: "suggestions", rules: {} },
+          { repo: "acme/game", paused: true, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
+          { repo: "acme/web", paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
         ],
         accounts: { ann: { succession: 1, paused: false, maxWorkers: null, limits: {} } },
       },
@@ -155,5 +155,14 @@ describe("hub.config.json hives", () => {
     expect(() => loadConfig(write({ ...old, hives: "acme/acme-hive" }))).toThrow(/hives must be a list/);
     expect(() => loadConfig(write({ ...old, hives: ["acme"] }))).toThrow(/must be owner\/name/);
     expect(() => loadConfig(write({ ...old, hives: ["a/b", "A/B"] }))).toThrow(/duplicate hive/);
+  });
+});
+
+describe("the hub validates the config repo with the core's own parsers", () => {
+  it("refuses what a machine would refuse (old ticket-maker values, an unknown merge method) and takes the core's defaults", async () => {
+    const { parseProjects } = await import("../src/server/hives/decisions.js");
+    expect(parseProjects([{ repo: "a/b", ticketMaker: "auto" }]).ok).toBe(false);
+    expect(parseProjects([{ repo: "a/b", mergeMethod: "fast" }]).ok).toBe(false);
+    expect(parseProjects([{ repo: "a/b" }])).toEqual({ ok: true, value: [{ repo: "a/b", paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} }] });
   });
 });
