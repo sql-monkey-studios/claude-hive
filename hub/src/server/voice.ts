@@ -11,6 +11,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import type { AnsweredBy, AskAttachment, AskContext, Attachment, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
+import { isMachineType, parseMachineMessage, type HubToMachine, type LiveMsg, type MachineToHub, type Parsed } from "../shared/core/protocol.js";
 import type { ChatLog } from "./chat.js";
 import { scrub } from "./scrub.js";
 
@@ -83,6 +84,17 @@ export interface VoiceOptions {
   replay?: (handle: string) => Extract<HubToHost, { type: "msg" }>[];
   /** machine messages one runner may send per minute (default 120) */
   msgPerMin?: number;
+  /**
+   * the hive machine protocol (#326): `report`, `fire` and `claim` from new-core daemons signed in with GitHub. A GitHub
+   * login that is not on the roster may connect only when `admit` says it is a member of a hive this hub serves, and then
+   * only for these frames: its hello is refused, so it never answers chat, gets asks, presence or the machine channel.
+   * Absent: these frames are answered with a protocol-error and the roster alone may connect, as before.
+   */
+  machines?: {
+    admit(login: string): Promise<Parsed<boolean>>;
+    handle(login: string, msg: MachineToHub): Promise<HubToMachine[]>;
+    live(login: string, machineId: string): Promise<LiveMsg>;
+  };
   /** every account's newest tick, for the presence frame (lowercased handle -> epoch s) */
   ticks?: () => Record<string, number>;
   /** the hub's triagemaster per repo, for the presence frame */
@@ -117,6 +129,12 @@ interface Host {
   limitUntil: number;
   /** machine-channel sends in the current minute (rate limit) */
   msgWindow: { at: number; n: number };
+  /** false for a GitHub login admitted only for the hive machine protocol (#326): it may not say hello */
+  roster: boolean;
+  /** the machine id from its last accepted `report` (#326), the key for `live` frames; null until then */
+  machineId: string | null;
+  /** hive machine frames run one at a time per connection, in the order they came */
+  machineChain: Promise<void>;
 }
 
 export interface VoiceEvents {
@@ -268,8 +286,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.wss.close();
   }
 
-  /** the shared token: true. GitHub sign-in: the verified roster login. Otherwise false. */
-  private async authorized(header: string | undefined): Promise<true | string | false> {
+  /**
+   * the shared token: true. GitHub sign-in: the verified login, and whether it is on the roster (a login that is not is
+   * admitted only as a hive machine, #326). Otherwise false; "unavailable" when hive membership could not be checked.
+   */
+  private async authorized(header: string | undefined): Promise<true | { login: string; roster: boolean } | false | "unavailable"> {
     if (!header) return false;
     const token = this.opts.token;
     const m = /^Bearer (.+)$/.exec(header.trim());
@@ -286,7 +307,14 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       login = { login: l, until: now + 10 * 60_000 };
       this.ghCache.set(key, login);
     }
-    return this.opts.members?.().has(login.login.toLowerCase()) ? login.login : false;
+    if (this.opts.members?.().has(login.login.toLowerCase())) return { login: login.login, roster: true };
+    if (!this.opts.machines) return false;
+    const admitted = await this.opts.machines.admit(login.login);
+    if (!admitted.ok) {
+      this.opts.log?.(`machine: could not check ${login.login}'s hive membership: ${admitted.error}`);
+      return "unavailable";
+    }
+    return admitted.value ? { login: login.login, roster: false } : false;
   }
 
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
@@ -297,14 +325,18 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     };
     if (path !== VOICE_PATH) return refuse(404, "Not Found");
     void this.authorized(req.headers.authorization).then((who) => {
+      if (who === "unavailable") return refuse(503, "Service Unavailable");
       if (!who) return refuse(401, "Unauthorized");
-      this.wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws, who === true ? null : who));
+      this.wss.handleUpgrade(req, socket, head, (ws) => (who === true ? this.connect(ws, null) : this.connect(ws, who.login, who.roster)));
     });
   }
 
-  /** a host socket that already passed auth (exposed for tests) */
-  connect(ws: WebSocket, verified: string | null = null): void {
-    const host: Host = { ws, handle: null, verified, alive: true, asks: new Map(), speaking: null, helloTimer: null, sickUntil: 0, limitUntil: 0, msgWindow: { at: 0, n: 0 } };
+  /** a host socket that already passed auth (exposed for tests); `roster` false: a hive machine only (#326) */
+  connect(ws: WebSocket, verified: string | null = null, roster = true): void {
+    const host: Host = {
+      ws, handle: null, verified, alive: true, asks: new Map(), speaking: null, helloTimer: null, sickUntil: 0, limitUntil: 0, msgWindow: { at: 0, n: 0 },
+      roster, machineId: null, machineChain: Promise.resolve(),
+    };
     this.hosts.add(host);
     host.helloTimer = setTimeout(() => {
       if (!host.handle) ws.close(1008, "hello first");
@@ -329,6 +361,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   private frame(host: Host, msg: HostToHub) {
     if (!msg || typeof msg !== "object") return;
+    const t = (msg as { type?: unknown }).type;
+    if (isMachineType(t)) {
+      host.machineChain = host.machineChain.then(() => this.machineFrame(host, t, msg));
+      return;
+    }
     if (msg.type === "hello") return this.hello(host, msg.handle);
     if (msg.type === "topics") {
       if (host.handle && msg.topics && typeof msg.topics === "object") this.opts.onTopics?.(host.handle, msg.topics);
@@ -384,6 +421,51 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       if (h !== host && h.handle && h.ws.readyState === WebSocket.OPEN) this.send(h, frame);
   }
 
+  /**
+   * a hive machine frame (#326): `report`, `fire` or `claim`, from a connection signed in with GitHub. Every refusal is
+   * answered with a protocol-error, so a daemon never takes a dropped frame for a delivered one. After a report or claim
+   * the machine gets its `live` frame.
+   */
+  private async machineFrame(host: Host, about: MachineToHub["type"], raw: unknown): Promise<void> {
+    const refuse = (error: string) => this.send(host, { type: "protocol-error", about, error });
+    if (!this.opts.machines) return refuse("this hub does not take hive machine frames");
+    if (!host.verified) return refuse("sign in with Authorization: GitHub <gh token> to send hive machine frames");
+    const parsed = parseMachineMessage(raw);
+    if (!parsed.ok) return refuse(parsed.error);
+    const msg = parsed.value;
+    // a hive machine needs no hello: a valid frame keeps the connection
+    if (host.helloTimer && !host.handle) {
+      clearTimeout(host.helloTimer);
+      host.helloTimer = null;
+    }
+    if (msg.type === "report" && host.machineId !== msg.machineId) {
+      host.machineId = msg.machineId;
+      this.opts.log?.(`machine: ${host.verified} reporting as machine ${msg.machineId}`);
+    }
+    try {
+      for (const out of await this.opts.machines.handle(host.verified, msg)) this.send(host, out);
+      if (msg.type !== "fire" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      this.opts.log?.(`machine: ${msg.type} from ${host.verified} failed: ${why}`);
+      refuse(`hub error: ${why}`);
+    }
+  }
+
+  /** send every reporting machine its `live` frame (each tick, and when a hive's live state changes) */
+  async pushLive(): Promise<void> {
+    const machines = this.opts.machines;
+    if (!machines) return;
+    for (const h of [...this.hosts]) {
+      if (!h.verified || !h.machineId || h.ws.readyState !== WebSocket.OPEN) continue;
+      try {
+        this.send(h, await machines.live(h.verified, h.machineId));
+      } catch (e) {
+        this.opts.log?.(`machine: live for ${h.verified}@${h.machineId} failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  }
+
   /** summarize requests in flight, by id (issue #178) */
   private summaries = new Map<string, { host: Host; resolve: (t: string) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
 
@@ -417,6 +499,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   private hello(host: Host, handle: unknown) {
     if (host.handle) return;
+    if (!host.roster) {
+      // admitted only as a hive machine (#326): never a voice host
+      host.ws.close(1008, "not on the roster");
+      return;
+    }
     if (typeof handle !== "string" || !HANDLE.test(handle) || (host.verified && host.verified.toLowerCase() !== handle.toLowerCase())) {
       host.ws.close(1008, "bad hello");
       return;
@@ -670,7 +757,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.refresh();
   }
 
-  private send(host: Host, msg: HubToHost) {
+  private send(host: Host, msg: HubToHost | HubToMachine) {
     if (host.ws.readyState === WebSocket.OPEN) host.ws.send(JSON.stringify(msg));
   }
 
