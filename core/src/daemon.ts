@@ -5,7 +5,7 @@ import { gatherFacts } from "./checks/gather.js";
 import { runChecks } from "./checks/rules.js";
 import type { CheckResult } from "./checks/types.js";
 import { loadHive, loadMachine, syncConfig } from "./config/load.js";
-import type { HiveConfig } from "./shared/config.js";
+import type { HiveConfig, MachineConfig } from "./shared/config.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { reconcileCheckouts } from "./reconcile.js";
@@ -23,7 +23,9 @@ export interface TickOptions {
   launchers: Launcher[];
   /** before cutover only: run next to the old system instead of refusing (M03 still FAILs) */
   coexist: boolean;
-  /** the hub protocol (#326) plugs in here; until then there is no live state */
+  /** the hub link (hublink.ts): opens this tick's connections before live state is read */
+  hub?: { sync(machine: MachineConfig, configs: Map<string, Result<HiveConfig>>): Promise<void> };
+  /** the hub's live state for a hive; null when there is none */
   live?: (hive: string) => Promise<Live | null>;
   report?: (status: TickStatus) => Promise<Result<void>>;
   /** the hub's `fire` message (#326) */
@@ -61,6 +63,9 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     for (const id of servedHives(machine.value).keys()) {
       await syncConfig(io, p, id);
       configs.set(id, loadHive(io, p, id));
+    }
+    if (o.hub) await o.hub.sync(machine.value, configs);
+    for (const id of servedHives(machine.value).keys()) {
       const l = o.live ? await o.live(id) : null;
       live.set(id, l);
       if (l) {

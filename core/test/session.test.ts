@@ -193,11 +193,18 @@ describe("session launcher and A04", () => {
   const machine = { version: 1 as const, machineId: "m-1", accounts: [{ login: "alice", claudeConfigDir: "~", hives: [HIVE] }] };
   const launch = sessionLauncher("/node", "/cli.js");
 
-  it("one runner per unpaused account, none without live state", () => {
+  it("one runner per unpaused account the hub has assigned to this machine, none without live state", () => {
+    const here: Live = { ...live, assignments: [{ login: "Alice", machineId: "m-1" }] };
     expect(launch({ machine, hive, live: null, paths: P, accounts: ["alice"] })).toEqual([]);
-    expect(launch({ machine, hive, live, paths: P, accounts: ["alice"] }).map((c) => c.args)).toEqual([["/cli.js", "session", HIVE, "alice"]]);
+    expect(launch({ machine, hive, live: here, paths: P, accounts: ["alice"] }).map((c) => c.args)).toEqual([["/cli.js", "session", HIVE, "alice"]]);
     const paused = { ...hive, accounts: { alice: { succession: 1, paused: true, maxWorkers: null, limits: {} } } };
-    expect(launch({ machine, hive: paused, live, paths: P, accounts: ["alice"] })).toEqual([]);
+    expect(launch({ machine, hive: paused, live: here, paths: P, accounts: ["alice"] })).toEqual([]);
+  });
+
+  it("no runner for an account the hub has not assigned here: not yet claimed, or live on another machine", () => {
+    expect(launch({ machine, hive, live, paths: P, accounts: ["alice"] })).toEqual([]);
+    const elsewhere: Live = { ...live, assignments: [{ login: "alice", machineId: "m-2" }] };
+    expect(launch({ machine, hive, live: elsewhere, paths: P, accounts: ["alice"] })).toEqual([]);
   });
 
   async function a04(setup: (io: FakeIo) => void) {

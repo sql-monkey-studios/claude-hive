@@ -253,7 +253,10 @@ export function markDone(io: Io, p: Paths, hive: string, login: string) {
 export function sessionLauncher(node: string, cli: string): Launcher {
   return (ctx) => {
     if (!ctx.live) return [];
+    // an account runs on one machine at a time: only where the hub has it assigned (its claim here was accepted)
+    const here = new Set((ctx.live.assignments ?? []).filter((x) => x.machineId === ctx.machine.machineId).map((x) => x.login.toLowerCase()));
     return ctx.accounts
+      .filter((a) => here.has(a.toLowerCase()))
       .filter((a) => !ctx.hive.accounts[a]?.paused)
       .map((a) => ({ id: sessionId(ctx.hive.id, a), kind: "session", hive: ctx.hive.id, account: a, cmd: node, args: [cli, "session", ctx.hive.id, a] }));
   };
