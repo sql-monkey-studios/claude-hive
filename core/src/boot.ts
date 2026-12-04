@@ -91,7 +91,10 @@ export async function installBoot(io: Io, t: BootTarget): Promise<Result<string>
   }
   const tr = `"${t.node}" "${t.cli}" daemon`;
   const r = await runOk(io, "schtasks", ["/Create", "/F", "/TN", WIN_TASK, "/SC", "ONLOGON", "/RL", "LIMITED", "/TR", tr]);
-  return r.ok ? ok(`scheduled task "${WIN_TASK}"`) : r;
+  if (!r.ok) return r;
+  // ONLOGON waits for the next sign-in; start it now too, as launchd and systemd do (a running daemon holds the lock)
+  const now = await runOk(io, "schtasks", ["/Run", "/TN", WIN_TASK]);
+  return now.ok ? ok(`scheduled task "${WIN_TASK}"`) : now;
 }
 
 export async function removeBoot(io: Io): Promise<Result<void>> {

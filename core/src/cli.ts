@@ -5,6 +5,9 @@
 //   hive status                                         the daemon's last tick: what is not passing, then the rest
 //   hive boot install|remove|show                       the boot entry for this release
 //   hive cutover [--apply]                              list (or, with --apply, remove) every remnant of the old system
+//   hive install [<owner/config-repo>] [--release <tag>] [--account <login>] [--claude-config-dir <dir>] [--keep-old-system]
+//                                                      set up this machine: cutover, release, machine.json, boot entry
+//   hive join [<owner/config-repo>] [--account <login>] list the hives this login can see, or join one
 //   hive version
 //   hive upgrade [<tag>]                               install a release (default: the hives' pin) and switch to it
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
@@ -34,6 +37,8 @@ import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
 import { loadHive, syncConfig } from "./config/load.js";
 import { servedHives } from "./resolve.js";
+import { randomUUID } from "node:crypto";
+import { install, joinHive, listHives } from "./install.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -94,9 +99,77 @@ function render(results: CheckResult[]): string {
     .join("\n");
 }
 
+/** `--name value` from args, or null */
+function flag(args: string[], name: string): string | null {
+  const i = args.indexOf(name);
+  return i >= 0 && args[i + 1] && !args[i + 1]!.startsWith("--") ? args[i + 1]! : null;
+}
+
+/** args that are not flags or flag values */
+function positional(args: string[], valued: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (valued.includes(args[i]!)) i++;
+    else if (!args[i]!.startsWith("--")) out.push(args[i]!);
+  }
+  return out;
+}
+
+/** --account, or the machine's active gh login */
+async function loginFrom(args: string[]): Promise<string | null> {
+  const named = flag(args, "--account");
+  if (named) return named;
+  const r = await new GhAs(io).api(null, "user", "--jq", ".login");
+  if (!r.ok) {
+    console.log(`no gh login on this machine (${r.error}): run \`gh auth login\` first`);
+    return null;
+  }
+  return r.value.trim();
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case "install": {
+      const login = await loginFrom(rest);
+      if (!login) return 1;
+      const hive = positional(rest, ["--release", "--account", "--claude-config-dir"])[0] ?? null;
+      const current: BootTarget = { node: process.execPath, cli: join(p.current, "core", "dist", "cli.js"), logFile: p.daemonLog };
+      const r = await install(io, p, new GhAs(io), {
+        login,
+        claudeConfigDir: flag(rest, "--claude-config-dir") ?? "~/.claude",
+        hive,
+        tag: flag(rest, "--release"),
+        node: process.execPath,
+        keepOldSystem: rest.includes("--keep-old-system"),
+        newId: randomUUID,
+        boot: () => installBoot(io, current),
+        say: (l) => console.log(l),
+      });
+      if (!r.ok) {
+        console.log(`FAILED: ${r.error}`);
+        return 1;
+      }
+      console.log("done. `hive status` shows what the daemon sees.");
+      return 0;
+    }
+    case "join": {
+      const login = await loginFrom(rest);
+      if (!login) return 1;
+      const hive = positional(rest, ["--account", "--claude-config-dir"])[0];
+      if (!hive) {
+        const l = await listHives(new GhAs(io), login);
+        if (!l.ok) {
+          console.log(l.error);
+          return 1;
+        }
+        console.log(l.value.length ? `hives ${login} can join:\n  ${l.value.join("\n  ")}\nrun \`hive join <one of them>\`` : `${login} can see no hive. Ask a member to add ${login} as a collaborator on the hive's config repo.`);
+        return 0;
+      }
+      const r = await joinHive(io, p, new GhAs(io), { login, claudeConfigDir: flag(rest, "--claude-config-dir") ?? "~/.claude", hive, newId: randomUUID });
+      console.log(r.ok ? `${login} joined ${r.value.name} (${hive}); the daemon picks it up on its next tick` : `FAILED: ${r.error}`);
+      return r.ok ? 0 : 1;
+    }
     case "daemon": {
       // a daemon started by the one it replaces waits for that one to exit and free the lock
       const after = rest.indexOf("--after");
@@ -275,7 +348,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | version");
+      console.log("usage: hive install [<hive>] | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | cutover [--apply] | version");
       return cmd ? 1 : 0;
   }
 }
