@@ -1,6 +1,13 @@
-// Schemas for machine.json and the config repo (spec sections 3 and 4). Hand-written validators: each returns every
-// problem it finds, with the path to the bad field, so a broken file is reported in full in one FAIL (check H03).
-import { err, ok, type Result } from "../result.js";
+// Schemas for machine.json and the config repo (spec sections 3 and 4), shared by the core and the hub so both read
+// the config repo the same way. Hand-written validators: each returns every problem it finds, with the path to the bad
+// field, so a broken file is reported in full in one FAIL (check H03). Pure TypeScript with no imports, like
+// protocol.ts: the hub keeps a byte-identical copy at hub/src/shared/core/config.ts until its deploy builds from the
+// repo root (#344). Edit this file, then copy it there.
+
+/** a validated value, or every problem found; the same shape as core's Result */
+export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
+const err = <T = never>(error: string): Parsed<T> => ({ ok: false, error });
 
 export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const LOGIN_RE = /^[A-Za-z0-9-]+$/;
@@ -87,12 +94,12 @@ class Checker {
     }
     return v;
   }
-  done<T>(value: T): Result<T> {
+  done<T>(value: T): Parsed<T> {
     return this.problems.length ? err(this.problems.join("; ")) : ok(value);
   }
 }
 
-export function parseMachine(raw: unknown): Result<MachineConfig> {
+export function parseMachine(raw: unknown): Parsed<MachineConfig> {
   const c = new Checker("machine.json");
   if (!isObj(raw)) return err("machine.json: must be a JSON object");
   if (raw.version !== 1) c.bad("version", "1", raw.version);
@@ -118,7 +125,7 @@ export function parseMachine(raw: unknown): Result<MachineConfig> {
   return c.done({ version: 1 as const, machineId, accounts });
 }
 
-export function parseHiveSettings(raw: unknown): Result<HiveSettings> {
+export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
   const c = new Checker("hive.json");
   if (!isObj(raw)) return err("hive.json: must be a JSON object");
   const name = c.str(raw, "name", "");
@@ -133,7 +140,7 @@ export function parseHiveSettings(raw: unknown): Result<HiveSettings> {
   return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic });
 }
 
-export function parseProjects(raw: unknown): Result<ProjectEntry[]> {
+export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {
   const c = new Checker("projects.json");
   if (!Array.isArray(raw)) return err("projects.json: must be a JSON list");
   const list: ProjectEntry[] = [];
@@ -161,7 +168,7 @@ export function parseProjects(raw: unknown): Result<ProjectEntry[]> {
   return c.done(list);
 }
 
-export function parseAccount(login: string, raw: unknown): Result<AccountSettings> {
+export function parseAccount(login: string, raw: unknown): Parsed<AccountSettings> {
   const c = new Checker(`accounts/${login}.json`);
   if (!isObj(raw)) return err(`accounts/${login}.json: must be a JSON object`);
   const succession = c.numOrNull(raw, "succession", "");

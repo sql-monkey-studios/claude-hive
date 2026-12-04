@@ -5,7 +5,7 @@ import { gatherFacts } from "./checks/gather.js";
 import { runChecks } from "./checks/rules.js";
 import type { CheckResult } from "./checks/types.js";
 import { loadHive, loadMachine, syncConfig } from "./config/load.js";
-import type { HiveConfig } from "./config/schema.js";
+import type { HiveConfig } from "./shared/config.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { reconcileCheckouts } from "./reconcile.js";

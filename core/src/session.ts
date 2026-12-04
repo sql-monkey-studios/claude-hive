@@ -11,7 +11,7 @@
 //  - a paused account runs no passes, and nothing runs without the hub's live state (machines never decide on their own).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import type { HiveConfig } from "./config/schema.js";
+import type { HiveConfig } from "./shared/config.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";

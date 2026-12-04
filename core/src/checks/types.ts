@@ -2,7 +2,7 @@
 // needs could not be read; it counts as FAIL everywhere (spec section 1.1).
 import type { BootEntry, BootTarget } from "../boot.js";
 import type { ConfigSync } from "../config/load.js";
-import type { HiveConfig, MachineConfig } from "../config/schema.js";
+import type { HiveConfig, MachineConfig } from "../shared/config.js";
 import type { CheckoutState } from "../io/git.js";
 import type { Result } from "../result.js";
 import type { ChildRecord } from "../supervise.js";

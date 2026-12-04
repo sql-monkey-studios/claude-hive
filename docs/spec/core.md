@@ -67,7 +67,7 @@ only the first entry and FAILs check A06 if there is more than one.
 
 ## 4. The config repo
 
-Private repo, default branch `main`, JSON only, each file validated against a schema in `core/src/config/schema.ts`.
+Private repo, default branch `main`, JSON only, each file validated against a schema in `core/src/shared/config.ts` (shared with the hub).
 An invalid or unreadable file is a FAIL for the whole hive (check H03); the core keeps running on the last valid
 commit it has and says which commit that is.
 
