@@ -1,0 +1,44 @@
+// Where everything lives on a machine (spec section 3). The old system's ~/.claude/hive is never read or written
+// here; it only appears in the remnant scan.
+import { join } from "node:path";
+
+/** "owner/name" -> "owner__name", the on-disk form of a repo slug */
+export const slugDir = (repo: string) => repo.replace("/", "__");
+
+export interface Paths {
+  root: string;
+  machineFile: string;
+  releases: string;
+  cache: string;
+  logs: string;
+  daemonLog: string;
+  daemonPid: string;
+  children: string;
+  status: string;
+  hive(hive: string): string;
+  config(hive: string): string;
+  configSync(hive: string): string;
+  project(hive: string, repo: string): string;
+  work(hive: string, account: string, repo: string): string;
+}
+
+export function paths(home: string): Paths {
+  const root = join(home, ".claude-hive");
+  const hive = (h: string) => join(root, "hives", slugDir(h));
+  return {
+    root,
+    machineFile: join(root, "machine.json"),
+    releases: join(root, "releases"),
+    cache: join(root, "cache"),
+    logs: join(root, "logs"),
+    daemonLog: join(root, "logs", "daemon.log"),
+    daemonPid: join(root, "daemon.pid"),
+    children: join(root, "children.json"),
+    status: join(root, "cache", "status.json"),
+    hive,
+    config: (h) => join(hive(h), "config"),
+    configSync: (h) => join(root, "cache", `${slugDir(h)}.config-sync.json`),
+    project: (h, r) => join(hive(h), "projects", slugDir(r)),
+    work: (h, a, r) => join(hive(h), "work", a, slugDir(r)),
+  };
+}

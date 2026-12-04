@@ -1,0 +1,92 @@
+// Desired state for this machine (spec module 3). Pure: config in, desired state out. The same inputs give the same
+// answer on every machine, so every project of every hive gets identical treatment (spec section 1.2).
+import type { HiveConfig, MachineConfig } from "./config/schema.js";
+import type { Paths } from "./paths.js";
+import type { Result } from "./result.js";
+
+/** what the hub last said about a hive (spec section 5, `live`); null before the hub protocol exists or when unreachable */
+export interface Live {
+  tm: { login: string; machineId: string; since: number } | null;
+  receivedAt: number;
+}
+
+export interface ChildSpec {
+  /** stable across ticks: the supervisor matches running children to desired ones by id */
+  id: string;
+  kind: string;
+  hive: string;
+  account?: string;
+  project?: string;
+  cmd: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+}
+
+export interface LauncherContext {
+  machine: MachineConfig;
+  hive: HiveConfig;
+  live: Live | null;
+  paths: Paths;
+  /** the accounts on this machine that serve this hive */
+  accounts: string[];
+}
+
+/** a module that runs children (merger, session runner, …) registers one of these */
+export type Launcher = (ctx: LauncherContext) => ChildSpec[];
+
+export interface DesiredHive {
+  id: string;
+  /** false when its config could not be loaded: nothing is started or changed for it, and H03 FAILs */
+  configOk: boolean;
+  accounts: string[];
+  checkouts: { repo: string; dir: string }[];
+}
+
+export interface Desired {
+  hives: DesiredHive[];
+  children: ChildSpec[];
+}
+
+/**
+ * The hives this machine serves, with the accounts that serve each. Multi-hive scheduling is not switched on yet
+ * (grill round 9 item 2): an account serves only the first hive in its list, and check A06 FAILs on the rest.
+ */
+export function servedHives(machine: MachineConfig): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const a of machine.accounts) {
+    const first = a.hives[0];
+    if (!first) continue;
+    m.set(first, [...(m.get(first) ?? []), a.login]);
+  }
+  return m;
+}
+
+export function resolve(
+  machine: MachineConfig,
+  hives: Map<string, Result<HiveConfig>>,
+  live: Map<string, Live | null>,
+  launchers: Launcher[],
+  paths: Paths,
+): Desired {
+  const desired: Desired = { hives: [], children: [] };
+  for (const [id, accounts] of servedHives(machine)) {
+    const cfg = hives.get(id);
+    if (!cfg || !cfg.ok) {
+      desired.hives.push({ id, configOk: false, accounts, checkouts: [] });
+      continue;
+    }
+    desired.hives.push({
+      id,
+      configOk: true,
+      accounts,
+      // paused projects keep their checkout: pausing stops work, not the machine's copy
+      checkouts: cfg.value.projects.map((p) => ({ repo: p.repo, dir: paths.project(id, p.repo) })),
+    });
+    const ctx: LauncherContext = { machine, hive: cfg.value, live: live.get(id) ?? null, paths, accounts };
+    for (const l of launchers) desired.children.push(...l(ctx));
+  }
+  const seen = new Set<string>();
+  desired.children = desired.children.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+  return desired;
+}
