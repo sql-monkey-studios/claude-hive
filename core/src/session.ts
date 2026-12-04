@@ -17,6 +17,7 @@ import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import type { Launcher, Live } from "./resolve.js";
+import { err, ok, type Result } from "./result.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -60,21 +61,54 @@ export interface PromptInput {
   hive: HiveConfig;
   live: Live | null;
   doneCmd: string;
+  /** the plugin's rules (core/plugin/rules/hive.md), which come first */
+  rules: string;
 }
 
-/** the appended system prompt for one pass. The hive's standing rules come from the plugin (#330); this is the pass context. */
+/** an account's worker cap when its accounts/<login>.json sets none (the old hive's default, rule 3) */
+export const DEFAULT_MAX_WORKERS = 3;
+
+/** the appended system prompt for one pass: the hive rules from the plugin, then this pass's context (spec section 9) */
 export function buildPrompt(i: PromptInput): string {
   const role = i.live?.tm?.login === i.login ? "triagemaster" : "developer";
+  const me = i.hive.accounts[i.login];
   const projects = i.hive.projects
-    .map((p, n) => `${n + 1}. ${p.repo}${p.paused ? " (paused: no work)" : ""}${Object.keys(p.rules).length ? `\n   project rules: ${Object.entries(p.rules).map(([k, v]) => `${k}: ${v}`).join("; ")}` : ""}`)
+    .map((p, n) => {
+      const head = `${n + 1}. ${p.repo}${p.paused ? " (paused: triage only, no new work)" : ""}, ticket-maker mode ${p.ticketMaker}`;
+      const rules = Object.entries(p.rules).map(([k, v]) => `   - ${k}: ${v}`);
+      return rules.length ? `${head}\n   project rules (these win over the hive rules for this project):\n${rules.join("\n")}` : head;
+    })
+    .join("\n");
+  const accounts = Object.entries(i.hive.accounts)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([login, a]) => `- ${login}${a.paused ? ": paused (assign nothing)" : `: max workers ${a.maxWorkers ?? DEFAULT_MAX_WORKERS}`}; usage not reported yet (unknown)`)
     .join("\n");
   return [
-    `You are the Claude Hive session for account ${i.login} in the hive "${i.hive.settings.name}" (${i.hive.id}). Your role this pass: ${role}.`,
-    `You run headless and unattended: nobody can answer a question menu, so never use AskUserQuestion. Ask in a GitHub comment or on the hub instead, and keep working on other things meanwhile.`,
-    `Projects, in priority order (work the highest-priority ready ticket first; a higher priority anywhere beats rank):\n${projects}`,
-    `Each project's main checkout is under ./projects/ and is never worked in: make a git worktree under ./work/${i.login}/ for every ticket.`,
-    `End every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash.`,
+    i.rules.trim(),
+    "---",
+    "# This pass",
+    `You are the Claude Hive session for account ${i.login} in the hive "${i.hive.settings.name}" (config repo ${i.hive.id}). Your role this pass: ${role}.`,
+    `You run headless and unattended: never use AskUserQuestion.`,
+    `Your max workers: ${me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`,
+    `Projects, in priority order:\n${projects}`,
+    `Accounts:\n${accounts || "- none listed in the config repo"}`,
+    `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,
+    `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash.`,
   ].join("\n\n");
+}
+
+export const PLUGIN_RULES = "rules/hive.md";
+/** the guard hook's compiled file, relative to the plugin folder (hooks/hooks.json names the same path) */
+export const PLUGIN_GUARD = "../dist/plugin/guard.js";
+
+/** the plugin's rules, or why the plugin is not complete enough to run a session with (no rules, no guard: no pass) */
+export function loadPlugin(io: Io, pluginDir: string): Result<string> {
+  const rules = io.readFile(join(pluginDir, PLUGIN_RULES));
+  if (!rules.ok) return err(`the hive rules cannot be read: ${rules.error}`);
+  if (!rules.value.trim()) return err(`the hive rules file ${join(pluginDir, PLUGIN_RULES)} is empty`);
+  for (const f of ["hooks/hooks.json", ".claude-plugin/plugin.json", PLUGIN_GUARD])
+    if (!io.exists(join(pluginDir, f))) return err(`the hive plugin has no ${join(pluginDir, f)}`);
+  return ok(rules.value);
 }
 
 export const fingerprint = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -116,8 +150,15 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       writeJson(io, f.state, st);
       await io.sleep(st.backoffMs);
     }
+    const plugin = loadPlugin(io, o.pluginDir);
+    if (!plugin.ok) {
+      st.idleWhy = plugin.error;
+      writeJson(io, f.state, st);
+      await io.sleep(CHECK_MS);
+      continue;
+    }
     const doneCmd = [...o.cliCmd, "pass-done", o.hive, o.login].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd });
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, rules: plugin.value });
     const fp0 = fingerprint(prompt);
     const wrote = io.writeFile(f.prompt, prompt);
     if (!wrote.ok) {
@@ -167,8 +208,11 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
         if (io.now() - startedAt >= PASS_MAX_MS) why = `pass reached the ${PASS_MAX_MS / 3600_000} h cap`;
         else {
           const now = o.current();
+          const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd })) !== fp0) why = "the hive's config or role changed";
+          else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, rules: rulesNow.value })) !== fp0)
+            why = "the hive's rules, config or role changed";
         }
         if (why) {
           o.log(`session ${o.login}: ending pass: ${why}`);

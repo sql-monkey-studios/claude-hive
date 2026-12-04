@@ -1,0 +1,11 @@
+{
+  "description": "Claude Hive guard: refuses in a hive session what the core does itself (rules section 1)",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/../dist/plugin/guard.js\"", "timeout": 10 }]
+      }
+    ]
+  }
+}

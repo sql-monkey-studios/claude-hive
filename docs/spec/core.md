@@ -181,10 +181,31 @@ scope) and drives the health light from them.
 
 ## 9. Sessions and rules
 
-Rules are not files in projects. A session for account `a`, hive `h`, project `p` runs in
-`work/<a>/<p>` with `--plugin-dir <release>/core/plugin` (the hive's rules, skills and hooks) and an appended system
-prompt built from: the hive rules, `projects.json[p].rules` overrides, and the session's assignment from `live`. The
-project's own `CLAUDE.md` and Atlas setup load as usual because the session runs in the project's worktree.
+Rules are not files in projects. A session for account `a` in hive `h` runs in the hive's folder (`projects/` and
+`work/` under it) with `--plugin-dir <release>/core/plugin` and an appended system prompt built by the session runner:
+
+1. **The hive rules**, `core/plugin/rules/hive.md`, first. They are the same for every hive: what the core does so a
+   session never does it, how every session works, tickets and labels, and the developer and triagemaster duties.
+2. **This pass:** the account, the hive and its config repo, the role (TM or developer, from `live`), the account's
+   max workers, the projects in priority order with each one's ticket-maker mode and its `projects.json` rules (which
+   win over the hive rules for that project), the hive's accounts, and the done command.
+
+The plugin carries what a session loads on demand and what guards it:
+
+- **Skills** `claude-hive:hive-ticket` (build an assigned ticket: claim, worktree, Atlas, PR),
+  `claude-hive:hive-review` (the TM's review and the `review-passed` / `review-blocked` mark the merger reads) and
+  `claude-hive:hive-triage` (triage, filing bar, ticket-maker modes, assigning by headroom).
+- **A guard hook** (PreToolUse, `core/src/plugin/guard.ts`, compiled into the release) that refuses AskUserQuestion,
+  `gh pr merge`, a push to a default branch, git changes or edits in `projects/` checkouts, and edits to the config
+  repo. It is a backstop for the rules, not a security boundary.
+
+The runner starts no pass while the rules file is missing or empty or the guard or hook file is missing (the reason
+shows as the session's idle reason), and ends a pass when the rules change. The project's own `CLAUDE.md` and Atlas
+setup load as usual inside each ticket's worktree.
+
+Not carried over from `template/docs/agents/`: everything about per-repo copies (MANIFEST, install PRs, drift), the
+watchdog, screens, keepalives, beacons, ntfy topics, status lines, control-panel guards and Discord (round 11: one
+channel per hive, through the hub). The debrief is replaced by the installer (#335).
 
 ## 10. Upgrades
 

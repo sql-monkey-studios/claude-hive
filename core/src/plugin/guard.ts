@@ -1,0 +1,125 @@
+// The hive plugin's PreToolUse hook (#330): refuses, in a hive session, the few things the rules say a session never
+// does because the core does them (core/plugin/rules/hive.md section 1). Claude Code runs it before each matching
+// tool call with the call as JSON on stdin; exit 2 refuses the call and shows stderr to the session. It is a
+// backstop for the rules, not a security boundary: the rules are what a session follows.
+import { isAbsolute, relative, resolve } from "node:path";
+
+export interface ToolCall {
+  tool_name: string;
+  tool_input: Record<string, unknown>;
+  /** the session's working directory when the call is made */
+  cwd?: string;
+}
+
+/** why the call is refused, or null to let it run */
+export function guard(call: ToolCall, hiveDir: string): string | null {
+  const t = call.tool_name;
+  if (t === "AskUserQuestion")
+    return "This hive session runs headless: nobody can answer a question menu. Ask on the ticket or PR (label ready-for-human) and carry on with other work.";
+
+  if (t === "Edit" || t === "Write" || t === "MultiEdit" || t === "NotebookEdit") {
+    const p = String(call.tool_input.file_path ?? call.tool_input.notebook_path ?? "");
+    const area = protectedArea(p, call.cwd ?? hiveDir, hiveDir);
+    if (area) return area;
+    return null;
+  }
+
+  if (t === "Bash") {
+    const cmd = String(call.tool_input.command ?? "");
+    let dir = call.cwd ?? hiveDir;
+    for (const part of cmd.split(/&&|\|\||;|\n|\|/)) {
+      const words = part.trim().split(/\s+/);
+      // a `cd` moves the rest of the command line (and a `( cd x && … )` subshell is read the same way)
+      if (words[0]?.replace(/^\(/, "") === "cd" && words[1]) {
+        dir = resolve(dir, unquote(words[1]));
+        continue;
+      }
+      const why = bashPart(part.trim().replace(/^\(\s*/, "").replace(/\s*\)$/, ""), dir, hiveDir);
+      if (why) return why;
+    }
+  }
+  return null;
+}
+
+function protectedArea(p: string, cwd: string, hiveDir: string): string | null {
+  if (!p) return null;
+  const rel = relative(resolve(hiveDir), resolve(cwd, p));
+  if (rel.startsWith("..") || isAbsolute(rel)) return null;
+  const top = rel.split(/[\\/]/)[0];
+  if (top === "projects")
+    return `${p} is in a project's main checkout, which the daemon keeps up to date. Work in a git worktree under ./work/<your login>/ instead.`;
+  if (top === "config") return `${p} is the hive's config repo. Settings change only through the hub.`;
+  return null;
+}
+
+const MUTATING_GIT = /^(checkout|switch|reset|commit|merge|rebase|pull|stash|clean|cherry-pick|am|restore|revert|apply|rm|mv|add)$/;
+
+function bashPart(part: string, cwd: string, hiveDir: string): string | null {
+  const words = part.split(/\s+/).filter(Boolean);
+  if (words[0] === "gh" && words[1] === "pr" && words[2] === "merge")
+    return "The merger merges PRs once the review and every check pass. Never run gh pr merge in a hive session.";
+  if (words[0] === "gh" && words[1] === "pr" && words[2] === "checkout" && inArea(cwd, hiveDir, "projects"))
+    return "gh pr checkout would switch a project's main checkout. Check the PR out in a worktree under ./work/<your login>/.";
+  if (words[0] !== "git") return null;
+
+  // git [-C dir]... <subcommand> ...
+  let dir = cwd;
+  let i = 1;
+  while (i < words.length && words[i]!.startsWith("-")) {
+    if (words[i] === "-C" && words[i + 1] !== undefined) {
+      dir = resolve(dir, unquote(words[i + 1]!));
+      i += 2;
+    } else if (words[i] === "-c") i += 2;
+    else i += 1;
+  }
+  const sub = words[i] ?? "";
+  const args = words.slice(i + 1);
+
+  if (sub === "push") {
+    if (args.includes("--mirror") || args.includes("--all")) return "Push one branch of your own at a time, never --all or --mirror.";
+    for (const a of args) {
+      if (a.startsWith("-")) continue;
+      const dst = unquote(a).replace(/^\+/, "").split(":").pop() ?? "";
+      if (/^(refs\/heads\/)?(main|master)$/.test(dst))
+        return "Never push to a default branch: open a PR and let the merger merge it.";
+    }
+    return null;
+  }
+  if (MUTATING_GIT.test(sub) && inArea(dir, hiveDir, "projects"))
+    return `git ${sub} in a project's main checkout would stop the daemon keeping it up to date. Work in a git worktree under ./work/<your login>/ instead.`;
+  if (MUTATING_GIT.test(sub) && inArea(dir, hiveDir, "config")) return "The config repo changes only through the hub.";
+  return null;
+}
+
+function inArea(dir: string, hiveDir: string, area: string): boolean {
+  const rel = relative(resolve(hiveDir), resolve(dir));
+  return !rel.startsWith("..") && !isAbsolute(rel) && rel.split(/[\\/]/)[0] === area;
+}
+
+const unquote = (s: string) => s.replace(/^["']|["']$/g, "");
+
+/** the hook's entry point: read the call, refuse with exit 2 or allow with exit 0 */
+export async function main(): Promise<number> {
+  const hiveDir = process.env.CLAUDE_PROJECT_DIR;
+  let raw = "";
+  for await (const chunk of process.stdin) raw += String(chunk);
+  let call: ToolCall;
+  try {
+    call = JSON.parse(raw) as ToolCall;
+  } catch {
+    process.stderr.write("hive guard: the tool call was not JSON, so it is refused.\n");
+    return 2;
+  }
+  if (!hiveDir) {
+    process.stderr.write("hive guard: CLAUDE_PROJECT_DIR is not set, so the hive folder is unknown and the call is refused.\n");
+    return 2;
+  }
+  const why = guard(call, hiveDir);
+  if (why) {
+    process.stderr.write(`hive guard: ${why}\n`);
+    return 2;
+  }
+  return 0;
+}
+
+if (process.argv[1] && /guard\.js$/.test(process.argv[1])) main().then((c) => process.exit(c));

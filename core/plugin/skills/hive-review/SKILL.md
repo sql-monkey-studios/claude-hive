@@ -1,0 +1,35 @@
+---
+name: hive-review
+description: Review one PR as the hive's triagemaster and mark it review-passed or review-blocked for the merger. Use in a Claude Hive session holding the TM role, for every open PR without a review label, the TM's own PRs included.
+---
+
+# Review a PR for the hive
+
+Only the triagemaster runs this. The merger merges a PR only once this review has marked it, so a PR nobody reviews
+never ships.
+
+1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,headRefOid,labels,closingIssuesReferences,body`.
+   Skip a draft. Read the ticket it closes, and that ticket's epic when it has one.
+2. **Review it in a worktree of the PR's head** (`gh pr checkout` in a fresh worktree under `./work/<your login>/`,
+   never in `./projects/`):
+   - Always run `/code-review medium` (correctness).
+   - Also run `mattpocock-skills:code-review` (standards, and spec against the ticket) when the ticket or PR is
+     `critical`, `high`, `conflict-risk` or `needs-plan`.
+   - A re-check after a `review-blocked` looks only at the findings that blocked it.
+3. **Sort what you found.**
+   - A confirmed correctness bug, or a miss against the ticket's spec, **blocks**.
+   - Style and cleanup notes are advisory: say them, never block on them.
+   - A confirmed bug outside the PR's scope is not fixed in this PR. Post it as `[REVIEW-BUG] <file:line> <one line>`
+     on the PR. In `full` ticket-maker mode file it as a `ready-for-agent` ticket (search for a duplicate first;
+     source: this PR). In `suggestions` mode file it as `ready-for-human`, titled `Approve? <one line>`, for a member
+     to approve. In `off` mode leave it on the PR.
+4. **Post the findings** as one PR comment whose first line is exactly `[HIVE-REVIEW]`, then one line per finding,
+   or `No blocking findings.` The merger needs this comment for the TM's own conflict-risk PRs; post it on every PR
+   so each review leaves the same trail.
+5. **Mark it**, after the comment, at the PR's current head (if the head moved while you reviewed, start again):
+   - Blocking findings: `gh pr edit <pr> -R <owner>/<repo> --add-label review-blocked`.
+   - None: `gh pr edit <pr> -R <owner>/<repo> --add-label review-passed`.
+   Remove the other of the two labels if the PR carries it (`--remove-label`). Create a missing label with `gh label create <name> -R <owner>/<repo>`. Never mark a PR you have not reviewed at
+   its current head.
+6. **Hand it on.** Done: the merger merges a passed PR once every check is green. When a blocked PR's author pushes a
+   fix, re-check it (step 2's re-check rule); if the author has not pushed in 2 hours, comment saying so.

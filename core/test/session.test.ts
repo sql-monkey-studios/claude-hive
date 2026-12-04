@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { gatherFacts } from "../src/checks/gather.js";
 import { runChecks } from "../src/checks/rules.js";
@@ -14,14 +15,34 @@ import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 const hive: HiveConfig = {
   id: HIVE,
   settings: { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
-  projects: [{ repo: PROJ, paused: false, ticketMaker: "auto", mergeMethod: "merge", rules: { tests: "run make check" } }],
+  projects: [{ repo: PROJ, paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: { tests: "run make check" } }],
   accounts: {},
 };
 const live: Live = { tm: { login: "bob", machineId: "m-2", since: 0 }, receivedAt: 0 };
 const files = sessionFiles(P, HIVE, "alice");
 
 /** run the loop for `passes` passes; `behave(passIndex, io, pid)` decides when and how each claude run ends */
+const PLUGIN = "/rel/core/plugin";
+const RULES = "# Claude Hive rules\n\nNever run gh pr merge.\n";
+
+/** a release's plugin as the session runner needs it: rules, hooks, manifest and the compiled guard */
+function installPlugin(io: FakeIo, dir = PLUGIN, skip?: string) {
+  const files: Record<string, string> = {
+    "rules/hive.md": RULES,
+    "hooks/hooks.json": "{}",
+    ".claude-plugin/plugin.json": "{}",
+    "../dist/plugin/guard.js": "",
+  };
+  for (const [f, body] of Object.entries(files)) {
+    if (f === skip) continue;
+    const path = join(dir, f);
+    io.mkdirp(dirname(path));
+    io.writeFile(path, body);
+  }
+}
+
 async function loop(io: FakeIo, passes: number, behave: (n: number, elapsedMs: number, end: (code: number) => void) => void, over: Partial<LoopOptions> = {}, atStart?: (end: (code: number) => void) => void) {
+  if (!io.exists(join(PLUGIN, "rules/hive.md")) && !over.pluginDir) installPlugin(io);
   let n = -1;
   let started = 0;
   io.onSleep = () => {
@@ -97,7 +118,7 @@ describe("session runner", () => {
     await loop(io, 1, (_n, t) => {
       if (t >= 10 * 60_000) role = { ...live, tm: { login: "alice", machineId: "m-1", since: 1 } };
     }, { current: () => ({ hive, live: role, why: null }) });
-    expect(readSession(io, files).last?.why).toBe("the hive's config or role changed");
+    expect(readSession(io, files).last?.why).toBe("the hive's rules, config or role changed");
   });
 
   it("runs nothing while paused or without the hub's live state, and says why", async () => {
@@ -116,14 +137,55 @@ describe("session runner", () => {
     expect(readSession(io, files).idleWhy).toBe("no live state from the hub");
   });
 
-  it("the prompt names the role, the projects in order, the project rules and the done command", () => {
-    const tm = buildPrompt({ login: "bob", hive, live, doneCmd: "hive pass-done x bob" });
+  it("the prompt is the hive rules first, then the role, the projects in order, the project rules, the accounts and the done command", () => {
+    const withAccounts: HiveConfig = {
+      ...hive,
+      accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} }, alice: { succession: 2, paused: true, maxWorkers: null, limits: {} } },
+    };
+    const tm = buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "hive pass-done x bob", rules: RULES });
+    expect(tm.startsWith("# Claude Hive rules")).toBe(true);
+    expect(tm.indexOf("Never run gh pr merge")).toBeLessThan(tm.indexOf("# This pass"));
     expect(tm).toContain("Your role this pass: triagemaster");
-    expect(tm).toContain(`1. ${PROJ}`);
+    expect(tm).toContain(`config repo ${HIVE}`);
+    expect(tm).toContain(`1. ${PROJ}, ticket-maker mode suggestions`);
     expect(tm).toContain("tests: run make check");
+    expect(tm).toContain("Your max workers: 2.");
+    expect(tm).toContain("- alice: paused (assign nothing)");
+    expect(tm).toContain("- bob: max workers 2; usage not reported yet (unknown)");
     expect(tm).toContain("`hive pass-done x bob`");
     expect(tm).toContain("never use AskUserQuestion");
-    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d" })).toContain("Your role this pass: developer");
+    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES })).toContain("Your role this pass: developer");
+  });
+
+  it("runs no pass without the plugin's rules or its guard, and says why", async () => {
+    for (const missing of ["rules/hive.md", "../dist/plugin/guard.js", "hooks/hooks.json"]) {
+      const io = world();
+      installPlugin(io, "/other/plugin", missing);
+      await loop(io, 0, () => {}, { pluginDir: "/other/plugin", maxPasses: undefined, current: (() => { let k = 0; return () => { if (++k > 2) throw new Error("stop"); return { hive, live, why: null }; }; })() }).catch(() => {});
+      expect(io.spawned).toEqual([]);
+      expect(readSession(io, files).idleWhy).toMatch(missing === "rules/hive.md" ? /hive rules cannot be read/ : /the hive plugin has no/);
+    }
+  });
+
+  it("an empty rules file is no rules", async () => {
+    const io = world();
+    installPlugin(io, "/other/plugin");
+    io.writeFile("/other/plugin/rules/hive.md", "  \n");
+    await loop(io, 0, () => {}, { pluginDir: "/other/plugin", maxPasses: undefined, current: (() => { let k = 0; return () => { if (++k > 2) throw new Error("stop"); return { hive, live, why: null }; }; })() }).catch(() => {});
+    expect(io.spawned).toEqual([]);
+    expect(readSession(io, files).idleWhy).toMatch(/is empty/);
+  });
+
+  it("a rules change ends the pass, so a session never works on old rules", async () => {
+    const io = world();
+    let changed = false;
+    await loop(io, 1, (_n, t) => {
+      if (t >= 3 * 60_000 && !changed) {
+        changed = true;
+        io.writeFile(join(PLUGIN, "rules/hive.md"), RULES + "\nA new rule.\n");
+      }
+    });
+    expect(readSession(io, files).last?.why).toBe("the hive's rules, config or role changed");
   });
 });
 
