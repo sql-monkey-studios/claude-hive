@@ -209,10 +209,19 @@ channel per hive, through the hub). The debrief is replaced by the installer (#3
 
 ## 10. Upgrades
 
-The release pin is in `hive.json`. The daemon, every tick, compares its own release with the pin of each hive it
-serves. If they differ and no child is mid-pass, it fetches the tag into `releases/<tag>/`, builds it, switches the
-boot entry and restarts itself; on failure it stays on the old release and FAILs M05. Auto-upgrade (a hive setting)
-makes the hub bump the pin when a new tag appears.
+The release pin is in `hive.json`; every hive a machine serves must pin the same one (otherwise D06 FAILs and nothing
+moves). The boot entry starts `~/.claude-hive/current/core/dist/cli.js`, and `current` is a link (a junction on
+Windows) to `releases/<tag>/`, so an upgrade never rewrites the boot entry.
+
+The daemon, every tick, compares its own release with the pin. If they differ it waits for running session passes to
+end (at most 2 h, a pass's own cap), then clones the tag into `releases/<tag>.partial/`, runs `npm ci` and
+`npm run build`, checks the build has `dist/cli.js`, the plugin rules and the guard, and that `hive version` runs, then
+moves it to `releases/<tag>/` and switches `current` in one rename. It then stops its children and exits with code 75:
+launchd and systemd start it again on the new release; on Windows the old daemon starts the new one with
+`daemon --after <pid>`. On any failure the link stays on the old release, D06 FAILs with the reason (M05 keeps
+failing) and the upgrade is retried after 30 min. A development build (`dev@…`) is never upgraded by itself:
+`hive upgrade [<tag>]` does it by hand. Auto-upgrade (a hive setting) makes the hub bump the pin when a new tag
+appears.
 
 ## 11. Cutover
 

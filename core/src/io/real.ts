@@ -1,5 +1,5 @@
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { err, errorText, ok, type Result } from "../result.js";
@@ -34,6 +34,14 @@ export function realIo(): Io {
     mkdirp: (p) => attempt(() => void mkdirSync(p, { recursive: true }), `mkdir ${p}`),
     remove: (p) => attempt(() => rmSync(p, { recursive: true, force: true }), `remove ${p}`),
     list: (d) => attempt(() => readdirSync(d), `list ${d}`),
+    rename: (from, to) =>
+      attempt(() => {
+        // Windows cannot rename over an existing junction; elsewhere the rename replaces the link in one step
+        if (process.platform === "win32" && existsSync(to)) rmSync(to, { recursive: false, force: true });
+        renameSync(from, to);
+      }, `rename ${from} to ${to}`),
+    link: (target, path) => attempt(() => symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir"), `link ${path} to ${target}`),
+    readLink: (path) => attempt(() => readlinkSync(path), `read link ${path}`),
 
     run: (cmd, args, opts: RunOptions = {}) =>
       new Promise((resolve) => {

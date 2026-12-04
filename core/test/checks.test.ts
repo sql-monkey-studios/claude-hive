@@ -147,4 +147,14 @@ describe("daemon tick", () => {
     expect(byId(s.results, "H02")[0]).toMatchObject({ status: "FAIL" });
     void ok;
   });
+
+  it("an upgrade problem is a D06 FAIL; a switched release asks for a restart", async () => {
+    const io = await healthy();
+    const failed = await tick(io, P, { ...opts, upgrade: async () => ({ action: null, problem: "upgrade to v2.0.1 failed", restart: false }) });
+    expect(byId(failed.results, "D06")[0]).toMatchObject({ status: "FAIL", detail: "upgrade to v2.0.1 failed" });
+    expect(failed.restart).toBe(false);
+    const switched = await tick(io, P, { ...opts, upgrade: async () => ({ action: "switched to release v2.0.1; restarting", problem: null, restart: true }) });
+    expect(switched.actions).toContain("switched to release v2.0.1; restarting");
+    expect(switched.restart).toBe(true);
+  });
 });

@@ -28,6 +28,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
   const handlers: [string, Handler][] = [];
   const files = new Map(Object.entries(init.files ?? {}));
   const dirs = new Set<string>();
+  const links = new Map<string, string>();
   const parentsOf = (p: string) => {
     const parts = p.split("/");
     for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/") || "/");
@@ -58,16 +59,45 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       parentsOf(p);
       return ok(undefined);
     },
-    exists: (p) => files.has(p) || dirs.has(p),
+    exists: (p) => files.has(p) || dirs.has(p) || links.has(p),
     mkdirp: (p) => {
       parentsOf(p + "/x");
       return ok(undefined);
     },
     remove: (p) => {
+      links.delete(p);
       for (const k of [...files.keys()]) if (k === p || k.startsWith(p + "/")) files.delete(k);
       for (const d of [...dirs]) if (d === p || d.startsWith(p + "/")) dirs.delete(d);
       return ok(undefined);
     },
+    rename: (from, to) => {
+      if (links.has(from)) {
+        links.set(to, links.get(from)!);
+        links.delete(from);
+        parentsOf(to);
+        return ok(undefined);
+      }
+      if (!files.has(from) && !dirs.has(from)) return err(`rename ${from}: ENOENT`);
+      for (const k of [...files.keys()])
+        if (k === from || k.startsWith(from + "/")) {
+          files.set(to + k.slice(from.length), files.get(k)!);
+          files.delete(k);
+        }
+      for (const d of [...dirs])
+        if (d === from || d.startsWith(from + "/")) {
+          dirs.add(to + d.slice(from.length));
+          dirs.delete(d);
+        }
+      parentsOf(to + "/x");
+      return ok(undefined);
+    },
+    link: (target, path) => {
+      if (links.has(path) || files.has(path) || dirs.has(path)) return err(`link ${path}: EEXIST`);
+      links.set(path, target);
+      parentsOf(path);
+      return ok(undefined);
+    },
+    readLink: (p) => (links.has(p) ? ok(links.get(p)!) : err(`read link ${p}: ENOENT`)),
     list: (d) => {
       if (!dirs.has(d)) return err(`list ${d}: ENOENT`);
       const names = new Set<string>();

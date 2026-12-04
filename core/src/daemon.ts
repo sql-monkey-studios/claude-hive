@@ -14,6 +14,7 @@ import { resolve, servedHives, type Launcher, type Live } from "./resolve.js";
 import { errorText, type Result } from "./result.js";
 import { readChildren, stopAll, supervise } from "./supervise.js";
 import { processFires, type FireRecord } from "./notify.js";
+import type { UpgradeOutcome } from "./release.js";
 
 export const TICK_MS = 60_000;
 
@@ -30,7 +31,12 @@ export interface TickOptions {
   report?: (status: TickStatus) => Promise<Result<void>>;
   /** the hub's `fire` message (#326) */
   fire?: (f: FireRecord) => Promise<Result<void>>;
+  /** move to the hives' pinned release when it differs (release.ts); absent in tests that do not cover it */
+  upgrade?: (configs: Map<string, Result<HiveConfig>>) => Promise<UpgradeOutcome>;
 }
+
+/** runDaemon's exit code after an upgrade switched the release: the boot manager (or cli.ts on Windows) starts it again */
+export const RESTART_CODE = 75;
 
 export interface TickStatus {
   at: number;
@@ -39,6 +45,8 @@ export interface TickStatus {
   results: CheckResult[];
   /** FIREs raised but not delivered yet (shown first by `hive status`) */
   undelivered: FireRecord[];
+  /** the release was switched: stop the children and restart on the new one */
+  restart?: boolean;
 }
 
 export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus> {
@@ -86,9 +94,17 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });
   }
 
+  let restart = false;
+  if (o.upgrade && machine.ok && !blocked && configs.size) {
+    const u = await o.upgrade(configs);
+    if (u.action) actions.push(u.action);
+    if (u.problem) extra.push({ id: "D06", scope: "machine", status: "FAIL", detail: u.problem });
+    restart = u.restart;
+  }
+
   const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined);
   if (!machine.ok) extra.push({ id: "D04", scope: "machine", status: "FAIL", detail: machine.error });
-  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)], undelivered: [] };
+  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)], undelivered: [], restart };
   let hubReachable = false;
   if (o.report) {
     const r = await o.report(status);
@@ -148,6 +164,13 @@ export async function runDaemon(io: Io, p: Paths, o: TickOptions & { once: boole
     }
     const bad = s.results.filter((r) => r.status !== "PASS");
     o.log(`tick: ${s.actions.length} actions, ${s.results.length - bad.length} pass, ${bad.length} not passing${bad.length ? ": " + bad.map((r) => `${r.id} ${r.scope}`).join(", ") : ""}`);
+    if (s.restart) {
+      // the new release starts its own children; these run the old code
+      stopAll(io, p);
+      io.remove(p.daemonPid);
+      o.log("restarting on the new release");
+      return RESTART_CODE;
+    }
     if (o.once) break;
     await new Promise((r) => setTimeout(r, TICK_MS));
   }
