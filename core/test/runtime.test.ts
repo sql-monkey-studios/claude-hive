@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { launchdPlist, systemdUnit } from "../src/boot.js";
+import { launchdPlist, systemdUnit, toolPath } from "../src/boot.js";
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { out } from "../src/io/fake.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
@@ -149,5 +149,13 @@ describe("boot", () => {
   });
   it("systemd unit restarts it", () => {
     expect(systemdUnit(t)).toMatch(/Restart=always/);
+  });
+  // 2026-12-04: launchd started the first real install's daemon with a bare PATH, and it could not find gh
+  it("both carry a PATH that finds gh, git and claude", () => {
+    const path = toolPath("/home/me", "/opt/node/bin/node", "/usr/bin:/bin", "darwin");
+    expect(path.split(":")).toEqual(["/usr/bin", "/bin", "/opt/node/bin", "/home/me/.local/bin", "/home/me/.claude/local", "/opt/homebrew/bin", "/usr/local/bin", "/usr/sbin", "/sbin"]);
+    expect(launchdPlist({ ...t, path })).toContain(`<key>EnvironmentVariables</key>\n  <dict><key>PATH</key><string>${path}</string></dict>`);
+    expect(systemdUnit({ ...t, path })).toContain(`Environment="PATH=${path}"\n`);
+    expect(toolPath("C:\\Users\\me", "C:\\node\\node.exe", "C:\\Windows", "win32")).toBe("C:\\Windows;C:\\node");
   });
 });

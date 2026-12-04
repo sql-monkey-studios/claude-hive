@@ -118,7 +118,7 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
   if (!o.keepOldSystem) {
     const c = await cutover(io, { apply: true, archiveDir: p.root });
     if (!c.ok) return err(`cutover: ${c.error}`);
-    for (const d of c.value.done) o.say(`removed ${d}`);
+    for (const d of c.value.done) o.say(d);
     if (c.value.left.length) return err(`the old system is still on this machine, so nothing else was done:\n  ${[...c.value.failed, ...c.value.left].join("\n  ")}`);
     // the old hive's kill switch (template hive-old-system-off.sh): an old script still around never starts again here
     const mark = io.writeFile(join(p.root, "old-system-off"), `hive install moved this machine to the new Claude Hive (${new Date(io.now()).toISOString()})\n`);

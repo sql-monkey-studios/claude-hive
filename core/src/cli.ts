@@ -16,7 +16,7 @@
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inspectBoot, installBoot, removeBoot, type BootTarget } from "./boot.js";
+import { inspectBoot, installBoot, removeBoot, toolPath, type BootTarget } from "./boot.js";
 import { gatherFacts } from "./checks/gather.js";
 import { runChecks } from "./checks/rules.js";
 import type { CheckResult } from "./checks/types.js";
@@ -42,6 +42,8 @@ import { install, joinHive, listHives } from "./install.js";
 
 const io = realIo();
 const p = paths(io.home);
+// a boot manager starts the daemon with a bare PATH; gh, git and claude must still be found (boot.ts toolPath)
+process.env.PATH = toolPath(io.home, process.execPath, process.env.PATH ?? "", process.platform);
 const cli = fileURLToPath(import.meta.url);
 /** the file behind any link: run through ~/.claude-hive/current, this is the release's own cli.js */
 const realCli = (() => {
@@ -53,7 +55,7 @@ const realCli = (() => {
 })();
 const inRelease = realCli.startsWith(p.releases + sep);
 /** a release boots through the `current` link, so an upgrade only moves the link (release.ts); a dev build boots itself */
-const bootTarget: BootTarget = { node: process.execPath, cli: inRelease ? join(p.current, "core", "dist", "cli.js") : cli, logFile: p.daemonLog };
+const bootTarget: BootTarget = { node: process.execPath, cli: inRelease ? join(p.current, "core", "dist", "cli.js") : cli, logFile: p.daemonLog, path: process.env.PATH };
 
 /** any session pass running now: an upgrade waits for them (release.ts) */
 function passesRunning(): boolean {
@@ -134,7 +136,7 @@ async function main(argv: string[]): Promise<number> {
       const login = await loginFrom(rest);
       if (!login) return 1;
       const hive = positional(rest, ["--release", "--account", "--claude-config-dir"])[0] ?? null;
-      const current: BootTarget = { node: process.execPath, cli: join(p.current, "core", "dist", "cli.js"), logFile: p.daemonLog };
+      const current: BootTarget = { node: process.execPath, cli: join(p.current, "core", "dist", "cli.js"), logFile: p.daemonLog, path: process.env.PATH };
       const r = await install(io, p, new GhAs(io), {
         login,
         claudeConfigDir: flag(rest, "--claude-config-dir") ?? "~/.claude",
