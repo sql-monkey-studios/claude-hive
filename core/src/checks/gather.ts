@@ -15,6 +15,12 @@ import { readSession, sessionFiles } from "../session.js";
 import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
 
 /** where Claude Hive releases are tagged */
+/**
+ * a running daemon: node itself running `<…>/cli.js daemon`. A shell or tool whose command line merely mentions it
+ * (`zsh -c "… node dist/cli.js daemon --once …"`, a grep) is not one (2026-12-04: a test run counted its own shell, M02).
+ */
+export const isDaemonCommand = (command: string) => /^("[^"]*node(\.exe)?"|\S*node(\.exe)?)\s+("[^"]*cli\.js"|\S*cli\.js)\s+daemon(\s|$)/i.test(command);
+
 export const CLAUDE_HIVE_REPO = "tkneeland/claude-hive";
 
 export function ghLoginsFrom(text: string): string[] {
@@ -33,9 +39,7 @@ export async function gatherFacts(
 ): Promise<Facts> {
   const gh = new GhAs(io);
   const [boot, procs, remnants, auth] = await Promise.all([inspectBoot(io), io.processes(), scanRemnants(io), io.run("gh", ["auth", "status"])]);
-  const daemons: Result<number[]> = procs.ok
-    ? ok(procs.value.filter((x) => /cli\.js daemon(\s|$)/.test(x.command) && !/\bgrep\b/.test(x.command)).map((x) => x.pid))
-    : procs;
+  const daemons: Result<number[]> = procs.ok ? ok(procs.value.filter((x) => isDaemonCommand(x.command)).map((x) => x.pid)) : procs;
   const pidFile = readJson<number>(io, p.daemonPid);
   const ghLogins: Result<string[]> = auth.ok ? ok(ghLoginsFrom(auth.value.stdout + auth.value.stderr)) : auth;
 

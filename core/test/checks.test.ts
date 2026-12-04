@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gatherFacts, ghLoginsFrom } from "../src/checks/gather.js";
+import { gatherFacts, ghLoginsFrom, isDaemonCommand } from "../src/checks/gather.js";
 import { runChecks } from "../src/checks/rules.js";
 import type { CheckResult } from "../src/checks/types.js";
 import { loadMachine, syncConfig } from "../src/config/load.js";
@@ -39,6 +39,16 @@ describe("checks", () => {
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
     expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "A05", "P06", "P07"]));
+  });
+
+  it("M02 counts node running cli.js daemon, not a shell or a grep that mentions it", () => {
+    expect(isDaemonCommand("/usr/local/bin/node /home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js daemon")).toBe(true);
+    expect(isDaemonCommand("node dist/cli.js daemon --once --coexist-with-old-system")).toBe(true);
+    expect(isDaemonCommand('"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.claude-hive\\releases\\v2.0.0\\core\\dist\\cli.js" daemon')).toBe(true);
+    expect(isDaemonCommand('/bin/zsh -c cd core && node dist/cli.js daemon --once 2>&1 | tail -5')).toBe(false);
+    expect(isDaemonCommand("grep cli.js daemon")).toBe(false);
+    expect(isDaemonCommand("node dist/cli.js daemons")).toBe(false);
+    expect(isDaemonCommand("node dist/cli.js status")).toBe(false);
   });
 
   it("M01 fails with no boot entry; M02 with no daemon", async () => {
