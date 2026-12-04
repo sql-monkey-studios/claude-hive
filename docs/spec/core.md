@@ -1,0 +1,221 @@
+# Claude Hive core: rebuild spec
+
+A working document for the sessions building the new core. The owner does not review it; the grill
+(`docs/grill-decisions.md`, rounds 8–11) is the owner's review, and `GLOSSARY.md` fixes the words. The audit this
+rebuild answers is `docs/audit/2026-12-hive-audit.md` (#320, PR #321). ADRs: `docs/adr/`.
+
+## 1. What the core must guarantee
+
+1. **Nothing degrades silently.** Every check has three results only: PASS, FAIL, or UNKNOWN, and UNKNOWN is treated
+   as FAIL. A check that did not run is FAIL. A machine that stops reporting is a FIRE raised by the hub, not by the
+   machine. No `|| true`, no swallowed promise, no empty-string default that skips work. Code that can fail either
+   returns a typed error that a caller handles or throws to the daemon, which records it as a FAIL.
+2. **Identical treatment.** Every project of every hive gets the same desired state. There is no "repo without an
+   install" path and no fallback merger. If the core cannot give a project its full treatment, that is a FAIL for
+   that project.
+3. **One source of truth per fact.** People's decisions: the config repo. Machine reports and elections: the hub
+   database (ADR 0002). Code: the pinned Claude Hive release. Nothing else is read as truth; local files are caches
+   with an age.
+4. **Nothing in project repos** (ADR 0001). The core never commits to a project repo except through the work agents
+   do in PRs.
+5. **Hard cutover.** The new core refuses to run on a machine while any remnant of the old system exists.
+
+## 2. Shape
+
+- **Language:** TypeScript on Node 20+, the same toolchain as the hub (vitest, tsx, tsc). One code base for macOS,
+  Linux and Windows; no bash or PowerShell logic beyond the boot entry. (ADR 0003.)
+- **One daemon per machine:** `hive daemon`, started at login by the platform's boot entry. It is the only
+  long-running hive process the boot entry starts; every other hive process is its child. No `screen`, no per-daemon
+  supervisors, no per-repo watchdogs. When the daemon dies its children die; on start it kills any child recorded in
+  its pid file that is still alive.
+- **One tick loop**, every 60 s: load → resolve → reconcile → check → report. Each step is a pure function of its
+  inputs plus an injected I/O layer (`Io`: fs, git, gh, process, clock, hub), so every module is unit-tested with
+  fakes.
+- **Package:** `core/` at the repo root, its own `package.json`, CLI entry `core/src/cli.ts` (`hive <command>`).
+  Shared types the hub also uses live in `core/src/shared/` and the hub imports them (the hub's
+  `src/shared` moves there in the hub work package).
+
+## 3. On disk
+
+Everything new lives under `~/.claude-hive/` (Windows: `%USERPROFILE%\.claude-hive\`). The old system's
+`~/.claude/hive/` is a remnant (section 11).
+
+```
+~/.claude-hive/
+  machine.json                       # this machine: which accounts run here, and each account's ordered hives
+  releases/<tag>/                    # Claude Hive at a release tag (git worktree of claude-hive); daemon runs the pinned one
+  hives/<owner>__<config-repo>/
+    config/                          # clone of the hive's config repo (read-only for the core except through the hub)
+    projects/<owner>__<repo>/        # one main checkout per project, never worked in
+    work/<account>/<owner>__<repo>/  # per-account worktrees agents work in
+  cache/                             # hub live-state cache, last tracker snapshot; every file carries its fetched-at
+  logs/daemon.log                    # rotated at 10 MB, 5 kept
+  daemon.pid, children.json
+```
+
+`machine.json` is written only by `hive install`, `hive join`, `hive account` and the hub's per-account controls
+(through the daemon). Its schema:
+
+```json
+{ "version": 1,
+  "machineId": "<stable uuid>",
+  "accounts": [ { "login": "tkneeland", "claudeConfigDir": "~/.claude", "hives": ["tkneeland/sqlmonkey-hive"] } ] }
+```
+
+`hives` is ordered (round 8 item 10). Until multi-hive scheduling is switched on (round 9 item 2), the core uses
+only the first entry and FAILs check A06 if there is more than one.
+
+## 4. The config repo
+
+Private repo, default branch `main`, JSON only, each file validated against a schema in `core/src/config/schema.ts`.
+An invalid or unreadable file is a FAIL for the whole hive (check H03); the core keeps running on the last valid
+commit it has and says which commit that is.
+
+```
+hive.json            { "name": "SQL Monkey Studios", "hubUrl": "https://…", "release": "v2.0.0", "autoUpgrade": true,
+                       "ntfyTopic": null }
+projects.json        [ { "repo": "tkneeland/derelict", "paused": false, "ticketMaker": "auto", "rules": {} }, … ]  # order = priority
+accounts/<login>.json { "succession": 1, "paused": false, "limits": { … }, "maxWorkers": 2 }
+decisions/           free-form markdown the team keeps (grill logs and the like); the core never reads it
+```
+
+Membership is collaborator access on the config repo (round 8 item 8). The core reads the collaborator list through
+`gh`; there is no roster file. A member with no `accounts/<login>.json` gets the defaults in `hive.json`.
+
+All writes go through the hub (it commits as the signed-in member). The core never pushes to the config repo.
+
+## 5. The hub's part
+
+The hub becomes multi-hive (round 8 item 7, round 9 item 3). Routes are scoped `/h/<owner>/<config-repo>/…`; every
+request checks that the caller's GitHub login is a collaborator on that config repo (cached 5 min). Nothing about a
+hive is visible to anyone else, including the deployer.
+
+Machine ↔ hub, over the existing machine websocket (`Authorization: GitHub <gh auth token>`, checked and dropped,
+never stored):
+
+| message | direction | content |
+|---|---|---|
+| `report` | machine → hub, every tick | machineId, release, per-account liveness, usage snapshot, children, every check result (id, scope, status, detail) |
+| `live` | hub → machine, on change and every tick | per hive: current TM (login + machineId + since), assignments, paused-now, upgrade target |
+| `fire` | machine → hub | a FIRE the machine raises itself (section 7) |
+| `claim` | machine → hub | an account starting on this machine; the hub refuses if it is live on another machine (round 10 item 3) |
+
+The hub raises a FIRE itself when a machine that was reporting stops for 3 ticks, when any check is FAIL for 5
+minutes, and when a config-repo write fails. The TM is elected by the hub only, from the succession order in the
+config repo and liveness from reports. Machines never elect; with the hub unreachable they keep the last `live` they
+have and do not start a merger they were not already running.
+
+## 6. Modules
+
+Build order. **F** = foundation, built in sequence by the first session. **P** = `parallel-ok` once the foundation is
+merged: independent, each in its own issue and branch.
+
+| # | module | kind | what it does | replaces |
+|---|---|---|---|---|
+| 1 | `io` | F | The injected I/O layer: fs, git, gh (via the `gh` CLI with the member's login), process spawn/kill, clock, hub client. Every call returns `Result<T, IoError>`; nothing throws past it unhandled. Real and fake implementations. | `hive-env.sh` helpers |
+| 2 | `config` | F | Load and validate `machine.json` and each hive's config repo; pull the config clone; report its commit and age. | conf loader, studio cache, `hive.conf`, `accounts/*.conf` |
+| 3 | `resolve` | F | From config: the desired state per hive (projects and their checkouts, accounts and their hives, which children should run here given `live`). Pure. | `own_hive`, `hive-stack.sh`, project resolver |
+| 4 | `reconcile` | F | Diff desired vs actual (checkouts present and on main, children running), act (clone, fetch, start, stop), and return what it did and what it could not do. Anything it could not do is a FAIL. | `hive-watchdog.sh`, `hive-watchdog.ps1`, `hive-start.ps1` |
+| 5 | `supervise` | F | Children: spawn, pid file, restart with backoff, FIRE after 5 restarts in 30 min, kill on daemon exit. | `hive-supervise.sh`, `hive-common.ps1`, screens |
+| 6 | `checks` | F | The health contract (section 8) as code; runs every tick; results go in the `report`. | `hive-selftest.sh`, `hive-tm-check.sh`, `hive-stalls.sh` |
+| 7 | `daemon` + `cli` | F | The tick loop, `hive daemon`, `hive status` (renders the last checks), `hive check` (one tick of checks, read-only). | `hive.sh`, `hive-beacon.sh` |
+| 8 | `boot` | F | Install and remove the boot entry: launchd agent (macOS), systemd user unit (Linux), Task Scheduler task (Windows), each running `node <release>/core/dist/cli.js daemon`. | launcher generator, `hive-install-*.sh/.ps1`, plists |
+| 9 | `hub-protocol` | P | Hub side of section 5: multi-hive routes, collaborator check, `report`/`live`/`fire`/`claim`, TM election from config + reports, stale-machine FIRE, state split. | `tmstate.ts`, `state.ts` parts, `hive-tm-state.sh`, `hive-succession.sh`, `hive-tm-liveness.sh` |
+| 10 | `hub-config-writes` | P | Hub writes to the config repo as the signed-in member (projects, order, pauses, limits, release pin, ntfy); UI for add-project. | `control.ts` conf writes, `hive-control.sh` |
+| 11 | `notify` | P | One FIRE path: hub first; ntfy direct if the hub is unreachable and the hive has a topic; local `fires.log` always. | `hive-notify.sh`, `hive-tm-fire.sh`, discord bits |
+| 12 | `session` | P | Run Claude sessions per account: headless `claude -p` with `--plugin-dir <release>/core/plugin` (hive rules, skills, hooks) and `--append-system-prompt-file` (hive + project overrides); pass bookkeeping; crash-loop FIRE. | `hive-keepalive.sh`, `hive-at-headless.sh`, prompts, `hive-pass.sh` |
+| 13 | `plugin` | P | The hive's rules (`hive.md`, debrief, team memory), skills and hooks as a Claude Code plugin shipped in the release. Rewritten from `template/docs/agents/*` for the new model. | `template/docs/agents/**`, hooks installed by `hive-join.sh` |
+| 14 | `tracker` | P | One GitHub read per tick per hive: open issues and PRs of every project; feeds assignment, pace and checks. | `hive-ready-refresh.sh`, `hive-dupe-check.sh`, `hive-triage-watch.sh` reads |
+| 15 | `merge` | P | One merger per project, run as a child on the TM's machine: review gate, labels, merge when every check is done and green (never on the first green), conflict-risk hold. | `hive-automerge.sh`, `hive-automerge-stack.sh`, `hive-env.sh` gate, `hive-label.sh` |
+| 16 | `usage-pace` | P | Usage snapshot per account (single producer), pace as a pure function of snapshot + limits + ready count. | `hive-usage.sh`, `hive-throttle.sh`, `hive-rate.sh`, `hive-pace.sh`, `hive-at-mode.sh`, `hive-reserve.sh` |
+| 17 | `access-sync` | P | Keep each project's collaborators equal to the config repo's (round 9 item 1), run by the TM's daemon with an admin member's login; whatever it cannot do is a FAIL. | (new) |
+| 18 | `install` | P | `hive install` (new machine), `hive create` (new hive: config repo, hub deploy to the creator's Fly account, round 9 item 6), `hive join` (lists hives the gh login can see), `hive upgrade`. A one-line bootstrap script per platform clones claude-hive at the latest tag and runs `hive install`. | `install.sh`, `hive-join.sh`, `hive-home-studio.sh` |
+| 19 | `cutover` | P | `hive cutover`: find and remove every old-system remnant (section 11), refuse to start the daemon until clean; the old system's final kill-switch release; the per-project removal PRs. | (new) |
+| 20 | `drill` | P | Weekly recovery drill against the new core (round 7 item 3): break one thing, check it heals or FIREs. | `hive-drill.sh` |
+
+Not ported: `hive-failover.sh`, `hive-resume.sh`, `hive-priority-migrate.sh`, `hive-ticketmaker.sh` (folded into
+config), keepalive plists, systemd keepalive service, `hive-drift.sh` and `MANIFEST` (nothing is copied any more),
+`hive-msg.sh` per-repo topics (round 10 item 2).
+
+## 7. FIRE
+
+A FIRE is raised when a person must act and the hive cannot fix it. Sources: the hub (stale machine, check FAIL for
+5 minutes, write failure) and machines (daemon cannot reach the hub for 5 minutes, crash loop, cutover blocked). One
+FIRE per problem per episode; it clears when the check passes. Delivery: hub chat FIRE + the hive's ntfy topic if
+set. A machine that cannot reach the hub sends to ntfy directly if the hive has a topic, and always writes
+`~/.claude-hive/logs/fires.log`; `hive status` shows undelivered FIREs first.
+
+## 8. Health contract
+
+Each check has an id, a scope, a pure evaluation over the tick's facts, and a status. Every check runs every tick on
+every machine for the scopes that machine serves. UNKNOWN = FAIL. The hub stores the latest result per (machine, id,
+scope) and drives the health light from them.
+
+| id | scope | passes when |
+|---|---|---|
+| M01 | machine | exactly one boot entry exists for this machine and it points at the pinned release |
+| M02 | machine | exactly one daemon process, and it is the boot entry's |
+| M03 | machine | no old-system remnant (section 11 list), checked every tick for good |
+| M04 | machine | `gh auth status` ok for every account on the machine |
+| M05 | machine | the daemon's release equals every served hive's pin (or the upgrade is in progress < 10 min) |
+| M06 | machine | no child restarted ≥ 5 times in 30 min |
+| M07 | machine | load, memory and disk under thresholds from the hive settings (round 7 item 1) |
+| H01 | hive | config clone fetched < 5 min ago and at the remote head |
+| H02 | hive | hub reachable; last `live` < 3 min old |
+| H03 | hive | every config file parses and validates |
+| H04 | hive | the hive's release exists as a tag in claude-hive |
+| A01 | account | the account is a member (collaborator on the config repo) |
+| A02 | account | claimed on this machine only (hub `claim` accepted) |
+| A03 | account | usage snapshot < 30 min old |
+| A04 | account | its session runner is running unless paused, out of usage, or idle by pace |
+| A05 | account | push access to every project of its hives |
+| A06 | account | at most one hive in `hives` until multi-hive is on |
+| P01 | project | main checkout exists, on the default branch, clean, at the remote head (± 1 tick) |
+| P02 | project | (TM machine) exactly one merger child for it |
+| P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`) |
+| P04 | project | Atlas settings match the hive standard: guardrails off, human-only `ready-for-human` and `closed` (round 11 item 1) |
+| P05 | project | no old-system files on the default branch (`tools/agents/hive-*.sh`, `hive.conf`, MANIFEST) after its cutover PR |
+| P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out |
+| P07 | project | no open non-draft PR waiting on the gate > 2 h |
+| P08 | project | collaborators equal the config repo's (access-sync) |
+
+## 9. Sessions and rules
+
+Rules are not files in projects. A session for account `a`, hive `h`, project `p` runs in
+`work/<a>/<p>` with `--plugin-dir <release>/core/plugin` (the hive's rules, skills and hooks) and an appended system
+prompt built from: the hive rules, `projects.json[p].rules` overrides, and the session's assignment from `live`. The
+project's own `CLAUDE.md` and Atlas setup load as usual because the session runs in the project's worktree.
+
+## 10. Upgrades
+
+The release pin is in `hive.json`. The daemon, every tick, compares its own release with the pin of each hive it
+serves. If they differ and no child is mid-pass, it fetches the tag into `releases/<tag>/`, builds it, switches the
+boot entry and restarts itself; on failure it stays on the old release and FAILs M05. Auto-upgrade (a hive setting)
+makes the hub bump the pin when a new tag appears.
+
+## 11. Cutover
+
+Remnants (any one blocks the daemon and FAILs M03):
+- processes or screens whose command or name matches `hive-` from `~/.claude/hive/` or any `tools/agents/` checkout;
+- launchd agents `local.hive-*`, `com.example.hive*`; systemd units `hive-*`; scheduled tasks `hive AT *`;
+- files: `~/.claude/hive/` (whole tree), `~/.claude/hive-*.command`, crontab lines mentioning `tools/agents`;
+- in project repos: `tools/agents/`, `hive.conf`, `docs/agents/hive*.md` (after that project's removal PR).
+
+`hive cutover` lists them, stops the processes, removes the entries and moves `~/.claude/hive/` to
+`~/.claude-hive/old-system-<date>.tar.gz` (kept 30 days, never read). It then re-scans and refuses to finish if
+anything remains. Before cutover day the old system gets one last release whose watchdog exits at once if
+`~/.claude-hive/` exists or the claude-hive repo has the tag `old-system-off`, so a machine nobody touches stops too.
+
+Order on cutover day: tag `old-system-off`; on each machine `hive install` (runs `hive cutover` first); merge each
+project's removal PR; rename `tkneeland/studio` to `tkneeland/sqlmonkey-hive` and convert its files to section 4;
+move company files to `tkneeland/sqlmonkeystudios`.
+
+## 12. Tests and gates
+
+- Every module has vitest unit tests with the fake `Io`. Every check in section 8 has a PASS and a FAIL test, and an
+  UNKNOWN test where its input can be missing.
+- Every lesson in the audit's lessons ledger that still applies is a test, named after the incident.
+- `core/test/e2e/` runs the daemon against a throwaway test hive (`tkneeland/hive-test-config` and
+  `tkneeland/hive-test-project`, private) on the machine running it; CI runs everything except e2e.
+- A module's issue is done when its tests pass in CI and the checks it owns PASS on the test hive.
+- Cutover happens only when every check PASSes on the test hive on macOS and Windows for 24 h, and the drill passes.
