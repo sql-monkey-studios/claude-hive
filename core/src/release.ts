@@ -50,7 +50,7 @@ export async function installRelease(io: Io, p: Paths, tag: string, node: string
   if (!mk.ok) return fail(mk.error);
   const core = join(tmp, "core");
   const steps: [string, string, string[], string | undefined, number][] = [
-    [`git clone ${tag}`, "git", ["clone", "--quiet", "--depth", "1", "--branch", tag, CLAUDE_HIVE_GIT, tmp], undefined, 300_000],
+    [`git clone ${tag}`, "git", ["clone", "-c", "advice.detachedHead=false", "--quiet", "--depth", "1", "--branch", tag, CLAUDE_HIVE_GIT, tmp], undefined, 300_000],
     ["npm ci", node, [npm.value, "ci", "--no-audit", "--no-fund"], core, 600_000],
     ["npm run build", node, [npm.value, "run", "build"], core, 600_000],
   ];

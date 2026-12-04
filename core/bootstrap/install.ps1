@@ -37,7 +37,7 @@ try {
   $tag = (git ls-remote --tags --refs $Repo | node $pickFile)
   if (-not $tag) { Fail "claude-hive has no release tag yet" }
   Write-Host "claude-hive: building $tag to run the installer..."
-  git clone --quiet --depth 1 --branch $tag $Repo (Join-Path $work "claude-hive")
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch $tag $Repo (Join-Path $work "claude-hive")
   if ($LASTEXITCODE -ne 0) { Fail "cloning $tag failed" }
   Push-Location (Join-Path $work "claude-hive\core")
   try {

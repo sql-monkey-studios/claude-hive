@@ -33,7 +33,7 @@ tag=$(git ls-remote --tags --refs "$REPO" | node -e '
 work=$(mktemp -d "${TMPDIR:-/tmp}/claude-hive-bootstrap.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 echo "claude-hive: building $tag to run the installer…"
-git clone --quiet --depth 1 --branch "$tag" "$REPO" "$work/claude-hive"
+git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "$REPO" "$work/claude-hive"
 (cd "$work/claude-hive/core" && npm ci --no-audit --no-fund --silent && npm run --silent build) || fail "building $tag failed"
 
 node "$work/claude-hive/core/dist/cli.js" install "$@"

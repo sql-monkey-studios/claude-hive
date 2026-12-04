@@ -1,7 +1,7 @@
 // The one boot entry per machine (spec module 8): a launchd agent on macOS, a systemd user unit on Linux, a Task
 // Scheduler task on Windows. Each runs `node <release>/core/dist/cli.js daemon` at login, and the first two restart it
 // if it dies. Check M01 reads `inspectBoot`.
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { ok, type Result } from "./result.js";
 import { runOk, type Io } from "./io/types.js";
 
@@ -13,6 +13,22 @@ export interface BootTarget {
   node: string;
   cli: string;
   logFile: string;
+  /** PATH for the daemon: a boot manager starts it with almost none, and it needs gh, git and claude (toolPath) */
+  path?: string;
+}
+
+/**
+ * PATH with the folders gh, git and claude are usually installed in added after `base`: launchd starts an agent with
+ * only /usr/bin:/bin:/usr/sbin:/sbin (2026-12-04: the first real install's daemon could not find gh).
+ */
+export function toolPath(home: string, node: string, base: string, platform: NodeJS.Platform | string): string {
+  const sepr = platform === "win32" ? ";" : ":";
+  const extra =
+    platform === "win32"
+      ? [win32.dirname(node)]
+      : [posix.dirname(node), join(home, ".local", "bin"), join(home, ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  const seen = new Set<string>();
+  return [...base.split(sepr), ...extra].filter((d) => d && !seen.has(d) && seen.add(d)).join(sepr);
 }
 
 export interface BootEntry {
@@ -37,7 +53,9 @@ export function launchdPlist(t: BootTarget): string {
   <array><string>${xml(t.node)}</string><string>${xml(t.cli)}</string><string>daemon</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ThrottleInterval</key><integer>30</integer>${t.path ? `
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>${xml(t.path)}</string></dict>` : ""}
   <key>StandardOutPath</key><string>${xml(t.logFile)}</string>
   <key>StandardErrorPath</key><string>${xml(t.logFile)}</string>
 </dict>
@@ -51,7 +69,7 @@ Description=Claude Hive daemon
 
 [Service]
 ExecStart="${t.node}" "${t.cli}" daemon
-Restart=always
+${t.path ? `Environment="PATH=${t.path}"\n` : ""}Restart=always
 RestartSec=30
 StandardOutput=append:${t.logFile}
 StandardError=append:${t.logFile}
