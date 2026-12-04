@@ -95,7 +95,7 @@ export interface AppDeps {
   /** where chat attachments live and how a stored message's attachment is found by id (chat.ts); missing: uploads answer 404 */
   attachments?: { dir: string; find(id: string): Attachment | null };
   /** the multi-hive routes under /h/ (issue #326); missing: none */
-  hives?: Pick<HiveRoutesDeps, "protocol" | "membership" | "log">;
+  hives?: Pick<HiveRoutesDeps, "protocol" | "membership" | "log" | "decisions" | "writer">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -139,7 +139,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       const member = deps.hives ? await deps.hives.protocol.memberHives(login) : { hives: [], errors: [] };
       if (!member.hives.length && member.errors.length) return c.text("Could not check your hive membership with GitHub. Go back and try again.", 503);
       if (!member.hives.length) return c.text(`${login} is not in this hive's roster (no account conf for ${login} in the studio roster).`, 403);
-      landing = "/h";
+      // their first hive's page (#327); /h lists them all
+      landing = `/h/${member.hives[0]}/`;
     }
     setCookie(c, SESSION_COOKIE, signSession(login, env.sessionSecret), {
       httpOnly: true,

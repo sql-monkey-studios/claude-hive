@@ -1,6 +1,7 @@
 // People's decisions for a hive, read from its config repo (spec section 4, ADR 0002). They are held in memory for a
-// minute and never written to the hub's database. The hub validates only the fields it uses; any file that is missing
-// where it must exist, unreadable or invalid makes the whole read a failure, never defaults.
+// minute and never written to the hub's database. The files are validated by the same rules as the core's
+// config/schema.ts (#327: the hub also writes them); any file that is missing where it must exist, unreadable or
+// invalid makes the whole read a failure, never defaults.
 import type { Parsed } from "../../shared/core/protocol.js";
 import type { HiveGitHub } from "./github.js";
 
@@ -8,24 +9,41 @@ export interface AccountDecision {
   /** lower runs first; null: after every numbered account */
   succession: number | null;
   paused: boolean;
+  maxWorkers: number | null;
+  limits: Record<string, number>;
 }
 
+export interface ProjectDecision {
+  repo: string;
+  paused: boolean;
+  ticketMaker: "auto" | "on" | "off";
+  rules: Record<string, string>;
+}
+
+/** the config repo's files, validated by the same rules as core/src/config/schema.ts */
 export interface HiveDecisions {
   name: string;
+  hubUrl: string;
   release: string;
+  autoUpgrade: boolean;
   ntfyTopic: string | null;
-  projects: { repo: string; paused: boolean }[];
+  /** in priority order */
+  projects: ProjectDecision[];
   /** lowercased login -> its accounts/<login>.json; a member without a file gets the defaults */
   accounts: Record<string, AccountDecision>;
 }
 
-export const DEFAULT_ACCOUNT: AccountDecision = { succession: null, paused: false };
+export type HiveSettingsDecision = Pick<HiveDecisions, "name" | "hubUrl" | "release" | "autoUpgrade" | "ntfyTopic">;
+
+export const DEFAULT_ACCOUNT: AccountDecision = { succession: null, paused: false, maxWorkers: null, limits: {} };
 export const DECISIONS_TTL_MS = 60_000;
+export const RELEASE_RE = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;
+export const PROJECT_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function json(file: string, text: string): Parsed<unknown> {
+export function json(file: string, text: string): Parsed<unknown> {
   try {
     return { ok: true, value: JSON.parse(text) as unknown };
   } catch (e) {
@@ -33,38 +51,101 @@ function json(file: string, text: string): Parsed<unknown> {
   }
 }
 
-export function parseHive(raw: unknown): Parsed<Pick<HiveDecisions, "name" | "release" | "ntfyTopic">> {
-  if (!isObj(raw)) return { ok: false, error: "hive.json: must be a JSON object" };
-  const bad: string[] = [];
-  if (typeof raw.name !== "string" || !raw.name) bad.push("name must be a non-empty string");
-  if (typeof raw.release !== "string" || !/^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/.test(raw.release)) bad.push("release must be a release tag like v2.0.0");
-  const topic = raw.ntfyTopic ?? null;
-  if (topic !== null && (typeof topic !== "string" || !topic)) bad.push("ntfyTopic must be a string or null");
-  if (bad.length) return { ok: false, error: `hive.json: ${bad.join("; ")}` };
-  return { ok: true, value: { name: raw.name as string, release: raw.release as string, ntfyTopic: topic as string | null } };
+/** every problem in one file, each with the path to the bad field (core's Checker, same wording) */
+class Checker {
+  problems: string[] = [];
+  constructor(private file: string) {}
+  bad(path: string, want: string, got: unknown): void {
+    this.problems.push(`${this.file}: ${path} must be ${want} (got ${JSON.stringify(got) ?? "nothing"})`);
+  }
+  str(o: Obj, k: string, path: string, re?: RegExp): string {
+    const v = o[k];
+    if (typeof v !== "string" || v === "" || (re && !re.test(v))) {
+      this.bad(`${path}${k}`, re ? `a string matching ${re}` : "a non-empty string", v);
+      return "";
+    }
+    return v;
+  }
+  bool(o: Obj, k: string, path: string, dflt: boolean): boolean {
+    const v = o[k];
+    if (v === undefined) return dflt;
+    if (typeof v !== "boolean") {
+      this.bad(`${path}${k}`, "true or false", v);
+      return dflt;
+    }
+    return v;
+  }
+  numOrNull(o: Obj, k: string, path: string): number | null {
+    const v = o[k];
+    if (v === undefined || v === null) return null;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+      this.bad(`${path}${k}`, "a number ≥ 0 or null", v);
+      return null;
+    }
+    return v;
+  }
+  done<T>(value: T): Parsed<T> {
+    return this.problems.length ? { ok: false, error: this.problems.join("; ") } : { ok: true, value };
+  }
 }
 
-export function parseProjects(raw: unknown): Parsed<HiveDecisions["projects"]> {
+export function parseHive(raw: unknown): Parsed<HiveSettingsDecision> {
+  const c = new Checker("hive.json");
+  if (!isObj(raw)) return { ok: false, error: "hive.json: must be a JSON object" };
+  const name = c.str(raw, "name", "");
+  const hubUrl = c.str(raw, "hubUrl", "", /^https?:\/\/\S+$/);
+  const release = c.str(raw, "release", "", RELEASE_RE);
+  const autoUpgrade = c.bool(raw, "autoUpgrade", "", false);
+  let ntfyTopic: string | null = null;
+  if (raw.ntfyTopic !== undefined && raw.ntfyTopic !== null) {
+    if (typeof raw.ntfyTopic !== "string" || raw.ntfyTopic === "") c.bad("ntfyTopic", "a string or null", raw.ntfyTopic);
+    else ntfyTopic = raw.ntfyTopic;
+  }
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic });
+}
+
+export function parseProjects(raw: unknown): Parsed<ProjectDecision[]> {
+  const c = new Checker("projects.json");
   if (!Array.isArray(raw)) return { ok: false, error: "projects.json: must be a JSON list" };
-  const bad: string[] = [];
-  const out: HiveDecisions["projects"] = [];
+  const list: ProjectDecision[] = [];
   raw.forEach((p, i) => {
-    if (!isObj(p) || typeof p.repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.repo)) return void bad.push(`[${i}].repo must be owner/name`);
-    if (p.paused !== undefined && typeof p.paused !== "boolean") return void bad.push(`[${i}].paused must be true or false`);
-    out.push({ repo: p.repo, paused: p.paused === true });
+    const at = `[${i}].`;
+    if (!isObj(p)) return c.bad(`[${i}]`, "an object", p);
+    const repo = c.str(p, "repo", at, PROJECT_RE);
+    if (list.some((x) => x.repo.toLowerCase() === repo.toLowerCase())) c.bad(`${at}repo`, "listed once", repo);
+    const paused = c.bool(p, "paused", at, false);
+    const tm = p.ticketMaker ?? "auto";
+    if (tm !== "auto" && tm !== "on" && tm !== "off") c.bad(`${at}ticketMaker`, '"auto", "on" or "off"', tm);
+    const rules: Record<string, string> = {};
+    if (p.rules !== undefined) {
+      if (!isObj(p.rules)) c.bad(`${at}rules`, "an object of strings", p.rules);
+      else
+        for (const [k, v] of Object.entries(p.rules)) {
+          if (typeof v !== "string") c.bad(`${at}rules.${k}`, "a string", v);
+          else rules[k] = v;
+        }
+    }
+    list.push({ repo, paused, ticketMaker: tm as ProjectDecision["ticketMaker"], rules });
   });
-  return bad.length ? { ok: false, error: `projects.json: ${bad.join("; ")}` } : { ok: true, value: out };
+  return c.done(list);
 }
 
 export function parseAccount(login: string, raw: unknown): Parsed<AccountDecision> {
-  const file = `accounts/${login}.json`;
-  if (!isObj(raw)) return { ok: false, error: `${file}: must be a JSON object` };
-  const bad: string[] = [];
-  const s = raw.succession ?? null;
-  if (s !== null && (typeof s !== "number" || !Number.isFinite(s) || s < 0)) bad.push("succession must be a number ≥ 0 or null");
-  if (raw.paused !== undefined && typeof raw.paused !== "boolean") bad.push("paused must be true or false");
-  if (bad.length) return { ok: false, error: `${file}: ${bad.join("; ")}` };
-  return { ok: true, value: { succession: s as number | null, paused: raw.paused === true } };
+  const c = new Checker(`accounts/${login}.json`);
+  if (!isObj(raw)) return { ok: false, error: `accounts/${login}.json: must be a JSON object` };
+  const succession = c.numOrNull(raw, "succession", "");
+  const paused = c.bool(raw, "paused", "", false);
+  const maxWorkers = c.numOrNull(raw, "maxWorkers", "");
+  const limits: Record<string, number> = {};
+  if (raw.limits !== undefined) {
+    if (!isObj(raw.limits)) c.bad("limits", "an object of numbers", raw.limits);
+    else
+      for (const [k, v] of Object.entries(raw.limits)) {
+        if (typeof v !== "number" || !Number.isFinite(v)) c.bad(`limits.${k}`, "a number", v);
+        else limits[k] = v;
+      }
+  }
+  return c.done({ succession, paused, maxWorkers, limits });
 }
 
 /** read and validate every file the hub needs from a config repo */
@@ -113,6 +194,12 @@ export class Decisions {
     private now: () => number = Date.now,
     private ttlMs = DECISIONS_TTL_MS,
   ) {}
+
+  /** forget the cached read so the next get reads GitHub (after the hub commits to the config repo) */
+  invalidate(hive: string): void {
+    const c = this.cache.get(hive.toLowerCase());
+    if (c) c.at = -Infinity;
+  }
 
   async get(hive: string): Promise<{ decisions: HiveDecisions | null; error: string | null }> {
     const key = hive.toLowerCase();
