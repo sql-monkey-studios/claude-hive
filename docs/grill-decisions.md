@@ -169,3 +169,78 @@ and time again; it's gotta be bulletproof."
 5. **Never fix the same thing twice.** (TM proposal from "bulletproof".) Every hive incident gets a regression test
    that reproduces it, added to the test suite or the drill set, in the same PR as the fix. When a failure of the same
    kind recurs, the TM files a p1 root-cause ticket, not another patch, and lists the incident in the ticket.
+
+## Round 8, 2026-12-03 (team model, before the spec-first rebuild; audit #320)
+
+Terms are in `GLOSSARY.md`. Supersedes the 11-27 clarification that "the studio repo is SQL Monkey Studios itself".
+
+1. **A hive is one team's instance of Claude Hive**, named by the team. Its data lives in a private **config repo**
+   (settings, roster, project list, decisions), not in a fixed "studio". Owner: yes.
+2. **The config repo holds config and a pinned Claude Hive version, never hive code.** A team that wants different
+   behaviour gets a setting, not a fork. Owner: yes.
+3. **Claude Hive puts nothing into a project repo.** Agent rules come from the machine's install and the config repo
+   at session start; labels and branch protection are set through the GitHub API. Atlas stays as project tooling.
+   Owner: yes.
+4. **The config repo's project list is the only source of truth.** "Add project" in the hub writes to it; every
+   machine reconciles against it (checkout, listener, merger) and FIREs on whatever it cannot fix. Owner: yes.
+5. **The config repo is not a project.** It is the hive's data and is never in the stack or triaged. claude-hive is a
+   project only of the hive that develops it. Company files (SQL Monkey's LLC, domain) leave the config repo; if they
+   need agent work they go in their own project repo. Owner: yes.
+6. **Install once per machine**; a machine can serve several hives. Owner: yes.
+7. **Each team hosts its own hub**; one hub deployment can serve several hives of its deployer. No shared hosting for
+   strangers. Owner: yes.
+8. **Membership is collaborator access on the config repo**, so a GitHub invite to the config repo is the invite to the
+   hive. No invite links or tokens. Owner: yes.
+9. **The roster unit is the account** (one GitHub login + its Claude subscription), not the person. No grouping by
+   person. Owner: yes.
+10. **An account working for several hives in a set order is the goal.** Owner: "b is really my end goal."
+11. **The cutover from the old system is hard-enforced:** nothing from the old system may be left to interfere.
+    Owner: "the switch needs to be hardly enforced. i dont want anything to get fucked up from remnants of the old
+    system." Mechanics in round 9.
+
+## Round 9, 2026-12-03 (access, isolation, state, cutover, hosting, upgrades)
+
+1. **Project access follows membership.** The hive keeps every project's collaborators in step with the config repo,
+   running from an admin member's machine with their own gh login. Anything it cannot do is a FIRE. Owner: yes.
+2. **Multi-hive accounts (round 8 item 10) are modelled from day one but switched on only after the core is proven.**
+   Owner: "we make sure core is good first b4 i try to make another hive."
+3. **Hives are fully isolated on a shared hub:** name, chat, health, agent traffic, logs and settings are visible only
+   to members, stored apart. A machine gets a hive's projects only if one of its accounts is a member. Owner: ok.
+4. **What a person decides lives in the config repo** (succession order, limits, project list and order, pauses,
+   ticket-maker modes), committed through the hub. **What machines report or elect lives in the hub's database**
+   (current TM, beacons, liveness, usage, who works what) and is rebuilt from the next reports if lost. Owner: ok.
+5. **Hard cutover, whole hive on one day.** The new installer kills and removes every old-system remnant (launchd jobs,
+   screens, wrappers, starters, old `~/.claude/hive` state) and will not start until a scan is clean. A final old
+   release carries a kill switch for machines nobody re-installs that day. One PR per project deletes the in-repo
+   hive. A permanent "no old-system remnants" contract check FIREs, and the hub refuses old versions. Owner: ok.
+6. **The first install of a new hive deploys its hub** to the team's own Fly account with that person's own Fly login,
+   and records the hub URL in the config repo. Joining never deploys. Owner: ok.
+7. **Claude Hive ships tagged releases; a hive's pin is bumped from the hub**, and rollback picks an earlier release.
+   Auto-upgrade is a per-hive setting, on for the hive that develops Claude Hive. Owner: ok.
+
+## Round 10, 2026-12-04 (studio rename, project instructions, channel, accounts, next step)
+
+1. **`tkneeland/studio` becomes SQL Monkey's config repo, renamed `tkneeland/sqlmonkey-hive`.** The company files move
+   to a new private repo, `tkneeland/sqlmonkeystudios`. The rename happens at cutover, because the old system matches
+   the repo name exactly. Owner: yes.
+2. **One channel per hive, through its hub**, for all agent traffic in every project. No per-repo topics, no
+   `msg.conf`. ntfy stays only for phone push of FIREs, as a per-hive setting. Owner: ok.
+3. **An account runs on exactly one machine at a time.** The hub refuses a second machine, and that is a FIRE. One
+   machine may run several accounts. Owner: ok.
+4. **No reading gate: after the grill, build.** The spec and ADRs are working documents for the agents doing the
+   build, not something the owner signs off. Owner: "i'm not reading shit, the reading that i'm doing is talking to
+   you right now and working this shit out. i want you to build."
+
+## Round 11, 2026-12-04 (Atlas, who builds the rebuild, where it lives)
+
+1. **Atlas stays in each project; the hive only checks its settings.** Atlas is its own product with its own installer
+   and drift control, it serves anyone working in the repo, and most of it is project-specific. The hive's standard
+   (guardrails off, human-only `ready-for-human` and `closed`) becomes a contract check. `hive-atlas.sh` moves into the
+   hive. Owner: ok.
+2. **The old hive stays off the rebuild.** claude-hive stays paused in the old project list; rebuild work is done only
+   by sessions people start by hand. Owner: ok.
+3. **The new core is built in `core/`;** `template/` and `install.sh` stay untouched until cutover, which deletes them.
+   Owner: ok.
+4. **Second accounts join once the foundation is in.** The launcher, project resolver and reconciler, and health
+   contract are built first, in sequence; independent modules are then filed as `parallel-ok` issues for other
+   accounts' hand-started sessions. Owner: "let me know when we need to loop in austin, and tell me what to do."
