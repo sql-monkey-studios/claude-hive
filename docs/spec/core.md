@@ -74,7 +74,7 @@ commit it has and says which commit that is.
 ```
 hive.json            { "name": "SQL Monkey Studios", "hubUrl": "https://…", "release": "v2.0.0", "autoUpgrade": true,
                        "ntfyTopic": null }
-projects.json        [ { "repo": "tkneeland/derelict", "paused": false, "ticketMaker": "auto", "rules": {} }, … ]  # order = priority
+projects.json        [ { "repo": "tkneeland/derelict", "paused": false, "ticketMaker": "suggestions", "rules": {} }, … ]  # order = priority
 accounts/<login>.json { "succession": 1, "paused": false, "limits": { … }, "maxWorkers": 2 }
 decisions/           free-form markdown the team keeps (grill logs and the like); the core never reads it
 ```

@@ -22,7 +22,7 @@ const hive: HiveConfig = {
   id: HIVE,
   settings: { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
   projects: [
-    { repo: PROJ, paused: false, ticketMaker: "auto", mergeMethod: "merge", rules: {} },
+    { repo: PROJ, paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
     { repo: "acme/other", paused: true, ticketMaker: "off", mergeMethod: "merge", rules: {} },
   ],
   accounts: {},

@@ -38,7 +38,9 @@ export interface HiveSettings {
 export interface ProjectEntry {
   repo: string;
   paused: boolean;
-  ticketMaker: "auto" | "on" | "off";
+  /** full: own ideas and bug hunting too; suggestions (the default: every ticket-maker stays on suggestions until a member changes it): members' requests and CI only, the
+   * rest waits for a member's approval; off: nothing new is filed */
+  ticketMaker: "full" | "suggestions" | "off";
   /** how the merger merges this project's PRs */
   mergeMethod: "merge" | "squash" | "rebase";
   rules: Record<string, string>;
@@ -150,8 +152,8 @@ export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {
     const repo = c.str(p, "repo", at, REPO_RE);
     if (list.some((x) => x.repo.toLowerCase() === repo.toLowerCase())) c.bad(`${at}repo`, "listed once", repo);
     const paused = c.bool(p, "paused", at, false);
-    const tm = p.ticketMaker ?? "auto";
-    if (tm !== "auto" && tm !== "on" && tm !== "off") c.bad(`${at}ticketMaker`, '"auto", "on" or "off"', tm);
+    const tm = p.ticketMaker ?? "suggestions";
+    if (tm !== "full" && tm !== "suggestions" && tm !== "off") c.bad(`${at}ticketMaker`, '"full", "suggestions" or "off"', tm);
     const mm = p.mergeMethod ?? "merge";
     if (mm !== "merge" && mm !== "squash" && mm !== "rebase") c.bad(`${at}mergeMethod`, '"merge", "squash" or "rebase"', mm);
     const rules: Record<string, string> = {};

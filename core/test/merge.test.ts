@@ -162,8 +162,8 @@ describe("merger launcher and P02", () => {
     id: HIVE,
     settings: { name: "A", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
     projects: [
-      { repo: PROJ, paused: false, ticketMaker: "auto", mergeMethod: "merge", rules: {} },
-      { repo: "acme/paused", paused: true, ticketMaker: "auto", mergeMethod: "merge", rules: {} },
+      { repo: PROJ, paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
+      { repo: "acme/paused", paused: true, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
     ],
     accounts: {},
   };
