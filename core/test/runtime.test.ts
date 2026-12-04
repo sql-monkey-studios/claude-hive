@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { launchdPlist, systemdUnit } from "../src/boot.js";
-import type { HiveConfig, MachineConfig } from "../src/config/schema.js";
+import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { out } from "../src/io/fake.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
 import { oldProcesses, scanRemnants } from "../src/remnants.js";

@@ -5,7 +5,7 @@ import { defaultBranch, gh, git, gitLine } from "../io/git.js";
 import { readJson, writeJson, type Io } from "../io/types.js";
 import type { Paths } from "../paths.js";
 import { err, ok, type Result } from "../result.js";
-import { parseAccount, parseHiveSettings, parseMachine, parseProjects, type AccountSettings, type HiveConfig, type MachineConfig } from "./schema.js";
+import { parseAccount, parseHiveSettings, parseMachine, parseProjects, type AccountSettings, type HiveConfig, type MachineConfig } from "../shared/config.js";
 
 export function loadMachine(io: Io, p: Paths): Result<MachineConfig> {
   if (!io.exists(p.machineFile)) return err(`${p.machineFile} does not exist: run \`hive install\``);

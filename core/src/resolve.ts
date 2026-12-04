@@ -1,6 +1,6 @@
 // Desired state for this machine (spec module 3). Pure: config in, desired state out. The same inputs give the same
 // answer on every machine, so every project of every hive gets identical treatment (spec section 1.2).
-import type { HiveConfig, MachineConfig } from "./config/schema.js";
+import type { HiveConfig, MachineConfig } from "./shared/config.js";
 import type { Paths } from "./paths.js";
 import type { Result } from "./result.js";
 

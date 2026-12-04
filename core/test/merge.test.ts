@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { gatherFacts } from "../src/checks/gather.js";
 import { runChecks } from "../src/checks/rules.js";
-import type { HiveConfig, MachineConfig } from "../src/config/schema.js";
+import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { loadMachine } from "../src/config/load.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";

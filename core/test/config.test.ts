@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadHive, loadMachine, readConfigSync, syncConfig } from "../src/config/load.js";
-import { parseHiveSettings, parseMachine, parseProjects } from "../src/config/schema.js";
+import { parseHiveSettings, parseMachine, parseProjects } from "../src/shared/config.js";
 import { out } from "../src/io/fake.js";
 import { HIVE, P, hiveFiles, world } from "./helpers.js";
 

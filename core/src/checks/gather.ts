@@ -1,7 +1,7 @@
 // Collect the facts the checks judge. All the I/O for checks happens here; rules.ts stays pure.
 import { inspectBoot, type BootTarget } from "../boot.js";
 import { loadHive, readConfigSync } from "../config/load.js";
-import type { HiveConfig, MachineConfig } from "../config/schema.js";
+import type { HiveConfig, MachineConfig } from "../shared/config.js";
 import { checkoutState } from "../io/git.js";
 import { readJson, type Io } from "../io/types.js";
 import type { Paths } from "../paths.js";
