@@ -43,7 +43,7 @@ describe("load", () => {
     const r = loadHive(world(hiveFiles()), P, HIVE);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.projects).toEqual([{ repo: "acme/game", paused: false, ticketMaker: "auto", rules: {} }]);
+    expect(r.value.projects).toEqual([{ repo: "acme/game", paused: false, ticketMaker: "auto", mergeMethod: "merge", rules: {} }]);
     expect(r.value.accounts.alice?.succession).toBe(1);
   });
 

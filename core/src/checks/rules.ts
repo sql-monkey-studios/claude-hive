@@ -164,9 +164,22 @@ const P07: ProjectCheck = (f, h, p) => {
   ];
 };
 
+const P02: ProjectCheck = (f, h, p) => {
+  const scope = `project:${h.id}:${p.repo}`;
+  const id = `merger:${h.id}:${p.repo}`;
+  const running = f.aliveChildren.filter((c) => c === id).length;
+  if (!h.live) return [r("P02", scope, "UNKNOWN", "no live state from the hub, so no TM is known and nothing merges")];
+  const tm = h.live.tm;
+  if (!tm) return [r("P02", scope, "FAIL", "the hub has no TM for this hive, so nothing merges")];
+  const paused = h.config.ok && h.config.value.projects.find((x) => x.repo === p.repo)?.paused;
+  if (tm.machineId !== f.machineId || paused)
+    return [running ? r("P02", scope, "FAIL", "a merger runs here but this machine is not the TM's (or the project is paused)") : r("P02", scope, "PASS", paused ? "paused" : `merged on ${tm.login}'s machine`)];
+  return [running === 1 ? r("P02", scope, "PASS", `merger running as ${tm.login}`) : r("P02", scope, "FAIL", `this is the TM's machine but ${running} mergers run for it`)];
+};
+
 export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, A06];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01];
-export const PROJECT_CHECKS: ProjectCheck[] = [P01, P03, A05, P06, P07];
+export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, A05, P06, P07];
 
 export function runChecks(f: Facts): CheckResult[] {
   const out: CheckResult[] = [];

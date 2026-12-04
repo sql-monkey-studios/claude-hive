@@ -32,6 +32,8 @@ export interface ProjectEntry {
   repo: string;
   paused: boolean;
   ticketMaker: "auto" | "on" | "off";
+  /** how the merger merges this project's PRs */
+  mergeMethod: "merge" | "squash" | "rebase";
   rules: Record<string, string>;
 }
 
@@ -143,6 +145,8 @@ export function parseProjects(raw: unknown): Result<ProjectEntry[]> {
     const paused = c.bool(p, "paused", at, false);
     const tm = p.ticketMaker ?? "auto";
     if (tm !== "auto" && tm !== "on" && tm !== "off") c.bad(`${at}ticketMaker`, '"auto", "on" or "off"', tm);
+    const mm = p.mergeMethod ?? "merge";
+    if (mm !== "merge" && mm !== "squash" && mm !== "rebase") c.bad(`${at}mergeMethod`, '"merge", "squash" or "rebase"', mm);
     const rules: Record<string, string> = {};
     if (p.rules !== undefined) {
       if (!isObj(p.rules)) c.bad(`${at}rules`, "an object of strings", p.rules);
@@ -152,7 +156,7 @@ export function parseProjects(raw: unknown): Result<ProjectEntry[]> {
           else rules[k] = v;
         }
     }
-    list.push({ repo, paused, ticketMaker: tm as ProjectEntry["ticketMaker"], rules });
+    list.push({ repo, paused, ticketMaker: tm as ProjectEntry["ticketMaker"], mergeMethod: mm as ProjectEntry["mergeMethod"], rules });
   });
   return c.done(list);
 }

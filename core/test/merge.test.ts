@@ -1,0 +1,203 @@
+import { describe, expect, it } from "vitest";
+import { gatherFacts } from "../src/checks/gather.js";
+import { runChecks } from "../src/checks/rules.js";
+import type { HiveConfig, MachineConfig } from "../src/config/schema.js";
+import { loadMachine } from "../src/config/load.js";
+import { out } from "../src/io/fake.js";
+import { GhAs } from "../src/io/ghas.js";
+import { writeJson } from "../src/io/types.js";
+import { branchIssue, judge, mergePass, mergerLauncher, readMergerState, REVIEW_MARKER, type GateReads } from "../src/merge.js";
+import { err, ok } from "../src/result.js";
+import { supervise } from "../src/supervise.js";
+import type { Pr } from "../src/tracker.js";
+import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
+
+const base: Pr = {
+  number: 9,
+  title: "t",
+  author: "bob",
+  isDraft: false,
+  labels: ["review-passed"],
+  createdAt: "2026-12-04T09:00:00Z",
+  updatedAt: "2026-12-04T09:00:00Z",
+  headRef: "fix/issue-12-thing",
+  headSha: "aaaa1111",
+  baseRef: "main",
+  mergeable: "MERGEABLE",
+  reviewDecision: null,
+  checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }],
+};
+const pr = (o: Partial<Pr> = {}): Pr => ({ ...base, ...o });
+
+function reads(o: Partial<{ [K in keyof GateReads]: Awaited<ReturnType<GateReads[K]>> }> = {}): GateReads & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    reviewPassed: async () => (calls.push("reviewPassed"), o.reviewPassed ?? ok({ at: "2026-12-04T10:00:00Z", by: "carol" })),
+    headCommittedAt: async () => (calls.push("head"), o.headCommittedAt ?? ok("2026-12-04T09:30:00Z")),
+    conflictRisk: async () => (calls.push("risk"), o.conflictRisk ?? ok(false)),
+    findingsPosted: async () => (calls.push("findings"), o.findingsPosted ?? ok(false)),
+  };
+}
+const ctx = { account: "tm" };
+
+describe("merge gate", () => {
+  it("merges the head it judged when everything passes", async () => {
+    expect(await judge(pr(), reads(), ctx)).toEqual({ kind: "merge", sha: "aaaa1111" });
+  });
+
+  it.each([
+    ["a draft", pr({ isDraft: true }), "draft"],
+    ["mergeability not computed yet", pr({ mergeable: "UNKNOWN" }), "not worked out"],
+    ["review-blocked", pr({ labels: ["review-passed", "review-blocked"] }), "review-blocked"],
+    ["no review-passed", pr({ labels: [] }), "no review-passed"],
+    ["no checks at all", pr({ checks: [] }), "no CI checks"],
+  ])("skips %s", async (_n, p, why) => {
+    const v = await judge(p, reads(), ctx);
+    expect(v.kind).toBe("skip");
+    if (v.kind === "skip") expect(v.why).toContain(why);
+  });
+
+  it("asks a conflicting PR to rebase instead of judging it", async () => {
+    expect(await judge(pr({ mergeable: "CONFLICTING" }), reads(), ctx)).toEqual({ kind: "conflict", sha: "aaaa1111" });
+  });
+
+  it("a push after the review needs a new review (rule 12)", async () => {
+    const v = await judge(pr(), reads({ headCommittedAt: ok("2026-12-04T10:05:00Z") }), ctx);
+    expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("pushed after the review") });
+  });
+
+  it("never merges on the first green: a late shard still running holds it (pickfight)", async () => {
+    const v = await judge(pr({ checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }, { name: "scenario-4", status: "QUEUED", conclusion: null }] }), reads(), ctx);
+    expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("scenario-4") });
+  });
+
+  it("a failed check blocks even when others pass", async () => {
+    const v = await judge(pr({ checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }, { name: "win", status: "COMPLETED", conclusion: "TIMED_OUT" }] }), reads(), ctx);
+    expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("win") });
+  });
+
+  it("conflict-risk: review-passed by the PR's own author does not count (rule 6, rule 12 provenance)", async () => {
+    const v = await judge(pr(), reads({ conflictRisk: ok(true), reviewPassed: ok({ at: "2026-12-04T10:00:00Z", by: "bob" }) }), ctx);
+    expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("own author") });
+  });
+
+  it(`conflict-risk: the TM's own PR passes only with a ${REVIEW_MARKER} findings comment (grill R2 Q6)`, async () => {
+    const mine = pr({ author: "tm" });
+    const self = ok({ at: "2026-12-04T10:00:00Z", by: "tm" });
+    expect((await judge(mine, reads({ conflictRisk: ok(true), reviewPassed: self }), ctx)).kind).toBe("skip");
+    expect(await judge(mine, reads({ conflictRisk: ok(true), reviewPassed: self, findingsPosted: ok(true) }), ctx)).toEqual({ kind: "merge", sha: "aaaa1111" });
+  });
+
+  it("every unreadable fact is a skip, never a merge", async () => {
+    for (const r of [
+      reads({ reviewPassed: err("HTTP 502") }),
+      reads({ reviewPassed: ok(null) }),
+      reads({ headCommittedAt: err("timeout") }),
+      reads({ conflictRisk: err("rate limited") }),
+      reads({ conflictRisk: ok(true), reviewPassed: ok({ at: "2026-12-04T10:00:00Z", by: "tm" }), findingsPosted: err("x") }),
+    ]) {
+      const v = await judge(pr({ author: "tm" }), r, ctx);
+      expect(v.kind).toBe("skip");
+    }
+  });
+
+  it("finds the ticket a branch names", () => {
+    expect(branchIssue("fix/issue-12-from-issue-9")).toBe(12);
+    expect(branchIssue("issue-3-x")).toBe(3);
+    expect(branchIssue("feat/331-tracker")).toBe(331);
+    expect(branchIssue("chore/tissue-5-x")).toBeNull();
+  });
+});
+
+describe("merge pass", () => {
+  function gh() {
+    const io = world();
+    io.on(`gh api repos/${PROJ}/issues/9/events`, out(JSON.stringify([[{ event: "labeled", label: { name: "review-passed" }, actor: { login: "carol" }, created_at: "2026-12-04T10:00:00Z" }]])))
+      .on(`gh api repos/${PROJ}/commits/`, out("2026-12-04T09:30:00Z\n"))
+      .on("gh api graphql", out(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
+      .on(`gh api repos/${PROJ}/issues/12`, out("false\n"))
+      .on("gh pr merge", out(""))
+      .on(`gh api repos/${PROJ}/issues/9/comments`, out("[[]]"))
+      .on("gh pr comment", out(""));
+    return io;
+  }
+  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const };
+
+  it("merges with the judged head bound, as the TM's account", async () => {
+    const io = gh();
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([pr()]) });
+    expect(r.merged).toEqual([9]);
+    expect(io.calls).toContain(`gh pr merge 9 -R ${PROJ} --squash --match-head-commit aaaa1111 --delete-branch`);
+  });
+
+  it("records a refused merge (a push landed) as an error, not a merge", async () => {
+    const io = gh();
+    io.on("gh pr merge", out("", 1, "GraphQL: Head branch was modified. Review and try the merge again."));
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([pr()]) });
+    expect(r.merged).toEqual([]);
+    expect(r.errors[0]).toContain("Head branch was modified");
+  });
+
+  it("asks a conflicting PR to rebase once per head", async () => {
+    const io = gh();
+    const c = pr({ mergeable: "CONFLICTING" });
+    expect((await mergePass(io, P, new GhAs(io), { ...o, prs: ok([c]) })).asked).toEqual([9]);
+    expect((await mergePass(io, P, new GhAs(io), { ...o, prs: ok([c]) })).asked).toEqual([]);
+    expect(io.calls.filter((x) => x.startsWith("gh pr comment")).length).toBe(1);
+    expect(readMergerState(io, P, HIVE, PROJ).asked["9"]).toBe("aaaa1111");
+  });
+
+  it("cannot list PRs: an error, nothing merged", async () => {
+    const io = gh();
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: err("HTTP 401") });
+    expect(r.errors[0]).toContain("HTTP 401");
+    expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+  });
+});
+
+describe("merger launcher and P02", () => {
+  const machine: MachineConfig = { version: 1, machineId: "m-1", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE] }] };
+  const hive: HiveConfig = {
+    id: HIVE,
+    settings: { name: "A", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
+    projects: [
+      { repo: PROJ, paused: false, ticketMaker: "auto", mergeMethod: "merge", rules: {} },
+      { repo: "acme/paused", paused: true, ticketMaker: "auto", mergeMethod: "merge", rules: {} },
+    ],
+    accounts: {},
+  };
+  const launch = mergerLauncher("/node", "/cli.js");
+  const ctx = (live: { tm: { login: string; machineId: string; since: number } | null } | null) => ({ machine, hive, live: live && { ...live, receivedAt: 0 }, paths: P, accounts: ["alice"] });
+
+  it("starts nothing without the hub's word, or on another machine", () => {
+    expect(launch(ctx(null))).toEqual([]);
+    expect(launch(ctx({ tm: { login: "alice", machineId: "m-2", since: 0 } }))).toEqual([]);
+  });
+
+  it("on the TM's machine: one merger per unpaused project, as the TM", () => {
+    const c = launch(ctx({ tm: { login: "alice", machineId: "m-1", since: 0 } }));
+    expect(c.map((x) => x.id)).toEqual([`merger:${HIVE}:${PROJ}`]);
+    expect(c[0]!.args).toEqual(["/cli.js", "merger", HIVE, PROJ, "alice"]);
+  });
+
+  async function p02(liveTm: { login: string; machineId: string } | null | undefined, running: boolean) {
+    const io = world(hiveFiles());
+    if (liveTm !== undefined) writeJson(io, P.live(HIVE), { tm: liveTm && { ...liveTm, since: 0 }, receivedAt: 0 });
+    if (running) supervise(io, P, [{ id: `merger:${HIVE}:${PROJ}`, kind: "merger", hive: HIVE, cmd: "node", args: [] }]);
+    const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", { node: "/n", cli: "/c", logFile: "/l" }));
+    return rs.find((x) => x.id === "P02")!;
+  }
+
+  it("P02: UNKNOWN with no live state, FAIL with no TM, PASS on a non-TM machine with no merger", async () => {
+    expect((await p02(undefined, false)).status).toBe("UNKNOWN");
+    expect((await p02(null, false)).status).toBe("FAIL");
+    expect((await p02({ login: "bob", machineId: "m-2" }, false)).status).toBe("PASS");
+    expect((await p02({ login: "bob", machineId: "m-2" }, true)).status).toBe("FAIL");
+  });
+
+  it("P02: the TM's machine needs exactly its one merger", async () => {
+    expect((await p02({ login: "alice", machineId: "m-1" }, false)).status).toBe("FAIL");
+    expect((await p02({ login: "alice", machineId: "m-1" }, true)).status).toBe("PASS");
+  });
+});
