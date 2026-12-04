@@ -34,6 +34,7 @@ export function world(files: Record<string, string> = {}): FakeIo {
     .on("gh api repos/tkneeland/claude-hive/git/ref/tags/", out("{}"))
     .on(`gh api repos/${PROJ} --jq .permissions.push`, out("true\n"))
     .on(`gh api repos/${PROJ}/labels`, out("review-passed\nreview-blocked\nconflict-risk\nbug\n"))
+    .on("gh api graphql", out(JSON.stringify(graphqlRepo())))
     .on("git -C", (args) => {
       const cmd = args.slice(2).join(" ");
       if (cmd.startsWith("symbolic-ref")) return out("origin/main\n");
@@ -47,4 +48,67 @@ export function world(files: Record<string, string> = {}): FakeIo {
       return out("");
     });
   return io;
+}
+
+export interface FakePr {
+  number: number;
+  createdAt?: string;
+  labels?: string[];
+  isDraft?: boolean;
+  author?: string;
+  checks?: { name: string; status: string; conclusion: string | null }[];
+}
+
+/** a GitHub GraphQL answer for one repository page */
+export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[] }[]; morePrs?: boolean } = {}) {
+  return {
+    data: {
+      repository: {
+        defaultBranchRef: { name: "main", target: { oid: "abc1234def", statusCheckRollup: o.mainState === null ? null : { state: o.mainState ?? "SUCCESS" } } },
+        pullRequests: {
+          pageInfo: { hasNextPage: !!o.morePrs, endCursor: o.morePrs ? "c1" : null },
+          nodes: (o.prs ?? []).map((p) => ({
+            number: p.number,
+            title: `PR ${p.number}`,
+            isDraft: !!p.isDraft,
+            createdAt: p.createdAt ?? "2026-12-04T11:00:00Z",
+            updatedAt: p.createdAt ?? "2026-12-04T11:00:00Z",
+            headRefName: `b${p.number}`,
+            baseRefName: "main",
+            mergeable: "MERGEABLE",
+            reviewDecision: null,
+            author: { login: p.author ?? "alice" },
+            labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: `sha${p.number}`,
+                    statusCheckRollup: {
+                      state: "SUCCESS",
+                      contexts: {
+                        pageInfo: { hasNextPage: false },
+                        nodes: (p.checks ?? []).map((c) => ({ __typename: "CheckRun", ...c })),
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          })),
+        },
+        issues: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: (o.issues ?? []).map((i) => ({
+            number: i.number,
+            title: `I ${i.number}`,
+            createdAt: "2026-12-01T00:00:00Z",
+            updatedAt: "2026-12-01T00:00:00Z",
+            labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
+            assignees: { nodes: [] },
+          })),
+        },
+      },
+    },
+  };
 }

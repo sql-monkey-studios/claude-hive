@@ -134,9 +134,39 @@ const P03: ProjectCheck = (_f, h, p) => {
   return [missing.length ? r("P03", scope, "FAIL", `missing labels: ${missing.join(", ")}`) : r("P03", scope, "PASS", "gate labels present")];
 };
 
+export const GATE_WAIT_MS = 2 * 3600_000;
+/** labels that mean the gate has spoken, or a person is holding the PR */
+export const GATE_DONE_LABELS = ["review-passed", "review-blocked", "hold"];
+
+const P06: ProjectCheck = (_f, h, p) => {
+  const scope = `project:${h.id}:${p.repo}`;
+  if (!p.tracker.ok) return [unknown("P06", scope, p.tracker)];
+  const t = p.tracker.value;
+  const st = t.mainState;
+  if (st === "FAILURE" || st === "ERROR") return [r("P06", scope, "FAIL", `${t.defaultBranch} is red at ${t.mainSha.slice(0, 7)}`)];
+  return [r("P06", scope, "PASS", st ? `${t.defaultBranch} ${st.toLowerCase()}` : `${t.defaultBranch} has no checks`)];
+};
+
+const P07: ProjectCheck = (f, h, p) => {
+  const scope = `project:${h.id}:${p.repo}`;
+  if (!p.tracker.ok) return [unknown("P07", scope, p.tracker)];
+  const waiting = p.tracker.value.prs.filter(
+    (pr) =>
+      !pr.isDraft &&
+      !pr.author.endsWith("[bot]") &&
+      !pr.labels.some((l) => GATE_DONE_LABELS.includes(l)) &&
+      f.now - Date.parse(pr.createdAt) > GATE_WAIT_MS,
+  );
+  return [
+    waiting.length
+      ? r("P07", scope, "FAIL", `waiting on the review gate over 2 h: ${waiting.map((x) => `#${x.number}`).join(", ")}`)
+      : r("P07", scope, "PASS", `${p.tracker.value.prs.length} open PRs`),
+  ];
+};
+
 export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, A06];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01];
-export const PROJECT_CHECKS: ProjectCheck[] = [P01, P03, A05];
+export const PROJECT_CHECKS: ProjectCheck[] = [P01, P03, A05, P06, P07];
 
 export function runChecks(f: Facts): CheckResult[] {
   const out: CheckResult[] = [];

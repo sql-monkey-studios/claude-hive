@@ -6,6 +6,7 @@ import type { HiveConfig, MachineConfig } from "../config/schema.js";
 import type { CheckoutState } from "../io/git.js";
 import type { Result } from "../result.js";
 import type { ChildRecord } from "../supervise.js";
+import type { ProjectSnapshot } from "../tracker.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
 
@@ -25,6 +26,8 @@ export interface ProjectFacts {
   labels: Result<string[]>;
   /** per serving account: can it push */
   push: Record<string, Result<boolean>>;
+  /** open issues and PRs from the hive's tracker snapshot */
+  tracker: Result<ProjectSnapshot>;
 }
 
 export interface HiveFacts {

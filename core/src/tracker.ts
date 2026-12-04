@@ -1,0 +1,186 @@
+// One GitHub read per tick per hive (spec module 14, #331): open issues and PRs of every project, with labels, checks
+// and review state, plus the default branch's latest check state. The merger, pace and checks P06/P07 read this
+// snapshot instead of calling GitHub themselves. A project that could not be read fully is an error in the snapshot,
+// never an empty list (spec section 1.1).
+import { GhAs } from "./io/ghas.js";
+import { readJson, writeJson, type Io } from "./io/types.js";
+import type { Paths } from "./paths.js";
+import { slugDir } from "./paths.js";
+import { err, ok, type Result } from "./result.js";
+import { join } from "node:path";
+
+export const TRACKER_FRESH_MS = 3 * 60_000;
+const PAGE = 100;
+
+export type CheckState = "SUCCESS" | "FAILURE" | "PENDING" | "NEUTRAL" | "SKIPPED" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STALE" | "ERROR" | "EXPECTED";
+
+export interface PrCheck {
+  name: string;
+  /** COMPLETED for finished runs; anything else is still going */
+  status: string;
+  /** null while running */
+  conclusion: CheckState | null;
+}
+
+export interface Pr {
+  number: number;
+  title: string;
+  author: string;
+  isDraft: boolean;
+  labels: string[];
+  createdAt: string;
+  updatedAt: string;
+  headRef: string;
+  headSha: string;
+  baseRef: string;
+  /** MERGEABLE, CONFLICTING or UNKNOWN (GitHub is still computing) */
+  mergeable: string;
+  reviewDecision: string | null;
+  checks: PrCheck[];
+}
+
+export interface Issue {
+  number: number;
+  title: string;
+  labels: string[];
+  assignees: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectSnapshot {
+  repo: string;
+  defaultBranch: string;
+  /** the rollup state of the default branch's head commit; null when it has no checks */
+  mainState: string | null;
+  mainSha: string;
+  prs: Pr[];
+  issues: Issue[];
+}
+
+export interface TrackerSnapshot {
+  hive: string;
+  fetchedAt: number;
+  projects: Record<string, Result<ProjectSnapshot>>;
+}
+
+const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
+  nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }`;
+
+export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
+  const s = (v: string) => JSON.stringify(v);
+  return `query { repository(owner: ${s(owner)}, name: ${s(name)}) {
+  defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
+  pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
+    nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
+      labels(first: 50) { nodes { name } } ${CHECKS} } }
+  issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
+    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } } }
+} }`;
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function parsePr(n: any): Result<Pr> {
+  const commit = n.commits?.nodes?.[0]?.commit;
+  const rollup = commit?.statusCheckRollup;
+  if (rollup?.contexts?.pageInfo?.hasNextPage) return err(`PR #${n.number} has over 100 checks; not read in full`);
+  const checks: PrCheck[] = (rollup?.contexts?.nodes ?? []).map((c: any) =>
+    c.__typename === "CheckRun"
+      ? { name: c.name, status: c.status, conclusion: c.conclusion ?? null }
+      : // a commit status: PENDING is still running, anything else is final
+        { name: c.context, status: c.state === "PENDING" ? "PENDING" : "COMPLETED", conclusion: c.state === "PENDING" ? null : c.state },
+  );
+  return ok({
+    number: n.number,
+    title: n.title,
+    author: n.author?.login ?? "ghost",
+    isDraft: !!n.isDraft,
+    labels: (n.labels?.nodes ?? []).map((l: any) => l.name),
+    createdAt: n.createdAt,
+    updatedAt: n.updatedAt,
+    headRef: n.headRefName,
+    headSha: commit?.oid ?? "",
+    baseRef: n.baseRefName,
+    mergeable: n.mergeable,
+    reviewDecision: n.reviewDecision ?? null,
+    checks,
+  });
+}
+
+export async function fetchProject(gh: GhAs, login: string | null, repo: string): Promise<Result<ProjectSnapshot>> {
+  const [owner, name] = repo.split("/") as [string, string];
+  const snap: ProjectSnapshot = { repo, defaultBranch: "", mainState: null, mainSha: "", prs: [], issues: [] };
+  let prAfter: string | null = null;
+  let issueAfter: string | null = null;
+  let morePrs = true;
+  let moreIssues = true;
+  for (let page = 0; morePrs || moreIssues; page++) {
+    if (page >= 20) return err(`${repo}: over ${20 * PAGE} open issues or PRs; not read in full`);
+    const r = await gh.api(login, "graphql", "-f", `query=${projectQuery(owner, name, prAfter, issueAfter)}`);
+    if (!r.ok) return err(`${repo}: ${r.error}`);
+    let data: any;
+    try {
+      data = JSON.parse(r.value);
+    } catch {
+      return err(`${repo}: GitHub answer is not JSON`);
+    }
+    if (data.errors?.length) return err(`${repo}: ${data.errors.map((e: any) => e.message).join("; ")}`);
+    const repoData = data.data?.repository;
+    if (!repoData) return err(`${repo}: not found or no access`);
+    if (page === 0) {
+      snap.defaultBranch = repoData.defaultBranchRef?.name ?? "";
+      snap.mainSha = repoData.defaultBranchRef?.target?.oid ?? "";
+      snap.mainState = repoData.defaultBranchRef?.target?.statusCheckRollup?.state ?? null;
+    }
+    if (morePrs) {
+      for (const n of repoData.pullRequests.nodes) {
+        const pr = parsePr(n);
+        if (!pr.ok) return err(`${repo}: ${pr.error}`);
+        snap.prs.push(pr.value);
+      }
+      morePrs = repoData.pullRequests.pageInfo.hasNextPage;
+      prAfter = repoData.pullRequests.pageInfo.endCursor;
+    }
+    if (moreIssues) {
+      for (const n of repoData.issues.nodes)
+        snap.issues.push({
+          number: n.number,
+          title: n.title,
+          labels: (n.labels?.nodes ?? []).map((l: any) => l.name),
+          assignees: (n.assignees?.nodes ?? []).map((a: any) => a.login),
+          createdAt: n.createdAt,
+          updatedAt: n.updatedAt,
+        });
+      moreIssues = repoData.issues.pageInfo.hasNextPage;
+      issueAfter = repoData.issues.pageInfo.endCursor;
+    }
+  }
+  return ok(snap);
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+const cacheFile = (p: Paths, hive: string) => join(p.cache, `${slugDir(hive)}.tracker.json`);
+
+export function readTracker(io: Io, p: Paths, hive: string): TrackerSnapshot | null {
+  const r = readJson<TrackerSnapshot>(io, cacheFile(p, hive));
+  return r.ok ? r.value : null;
+}
+
+/** the hive's snapshot: the cached one when it is fresh, else a new read that replaces it */
+export async function trackerFor(io: Io, p: Paths, hive: string, repos: string[], login: string | null, maxAgeMs = TRACKER_FRESH_MS): Promise<TrackerSnapshot> {
+  const have = readTracker(io, p, hive);
+  if (have && io.now() - have.fetchedAt < maxAgeMs && repos.every((r) => r in have.projects)) return have;
+  const gh = new GhAs(io);
+  const snap: TrackerSnapshot = { hive, fetchedAt: io.now(), projects: {} };
+  for (const repo of repos) snap.projects[repo] = await fetchProject(gh, login, repo);
+  writeJson(io, cacheFile(p, hive), snap);
+  return snap;
+}
+
+/** every check on the PR has finished and none failed (pickfight's shards start late: never merge on the first green) */
+export function checksDoneAndGreen(pr: Pr): { done: boolean; green: boolean; pending: string[]; failed: string[] } {
+  const pending = pr.checks.filter((c) => c.status !== "COMPLETED").map((c) => c.name);
+  const bad: CheckState[] = ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "ERROR"];
+  const failed = pr.checks.filter((c) => c.conclusion !== null && bad.includes(c.conclusion)).map((c) => c.name);
+  return { done: pending.length === 0, green: failed.length === 0, pending, failed };
+}
