@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import { runChecks } from "../src/checks/rules.js";
+import { gatherFacts } from "../src/checks/gather.js";
+import { loadMachine } from "../src/config/load.js";
+import { out } from "../src/io/fake.js";
+import { GhAs } from "../src/io/ghas.js";
+import { checksDoneAndGreen, fetchProject, readTracker, trackerFor, type Pr } from "../src/tracker.js";
+import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
+
+const target = { node: "/usr/bin/node", cli: "/c.js", logFile: "/l" };
+
+describe("tracker", () => {
+  it("reads PRs with their checks, issues and main's state", async () => {
+    const io = world();
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ mainState: "FAILURE", prs: [{ number: 7, labels: ["p1"], checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }] }], issues: [{ number: 3 }] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.mainState).toBe("FAILURE");
+    expect(r.value.prs[0]).toMatchObject({ number: 7, labels: ["p1"], headSha: "sha7", checks: [{ name: "ci", conclusion: "SUCCESS" }] });
+    expect(r.value.issues.map((i) => i.number)).toEqual([3]);
+  });
+
+  it("follows pagination instead of stopping at 100", async () => {
+    const io = world();
+    let call = 0;
+    io.on("gh api graphql", () => out(JSON.stringify(call++ === 0 ? graphqlRepo({ prs: [{ number: 1 }], morePrs: true }) : graphqlRepo({ prs: [{ number: 2 }] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    expect(r.ok && r.value.prs.map((p) => p.number)).toEqual([1, 2]);
+  });
+
+  it("a GraphQL error is an error, not an empty project", async () => {
+    const io = world();
+    io.on("gh api graphql", out(JSON.stringify({ errors: [{ message: "API rate limit exceeded" }] })));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("rate limit");
+  });
+
+  it("reuses a fresh snapshot and refetches a stale one", async () => {
+    const io = world();
+    await trackerFor(io, P, HIVE, [PROJ], "alice");
+    const n = io.calls.filter((c) => c.startsWith("gh api graphql")).length;
+    await trackerFor(io, P, HIVE, [PROJ], "alice");
+    expect(io.calls.filter((c) => c.startsWith("gh api graphql")).length).toBe(n);
+    io.setNow(io.now() + 4 * 60_000);
+    await trackerFor(io, P, HIVE, [PROJ], "alice");
+    expect(io.calls.filter((c) => c.startsWith("gh api graphql")).length).toBe(n + 1);
+    expect(readTracker(io, P, HIVE)?.fetchedAt).toBe(io.now());
+  });
+
+  it("never calls a PR green while any check is still running", () => {
+    const pr = { checks: [{ name: "a", status: "COMPLETED", conclusion: "SUCCESS" }, { name: "shard-3", status: "QUEUED", conclusion: null }] } as Pr;
+    expect(checksDoneAndGreen(pr)).toMatchObject({ done: false, green: true, pending: ["shard-3"] });
+    pr.checks[1] = { name: "shard-3", status: "COMPLETED", conclusion: "TIMED_OUT" };
+    expect(checksDoneAndGreen(pr)).toMatchObject({ done: true, green: false, failed: ["shard-3"] });
+  });
+});
+
+describe("checks P06 and P07", () => {
+  async function results(answer: object) {
+    const io = world(hiveFiles());
+    io.on("gh api graphql", out(JSON.stringify(answer)));
+    return runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
+  }
+  const one = (rs: { id: string; status: string; detail: string }[], id: string) => rs.find((r) => r.id === id)!;
+
+  it("P06 fails when main is red", async () => {
+    expect(one(await results(graphqlRepo({ mainState: "FAILURE" })), "P06").status).toBe("FAIL");
+    expect(one(await results(graphqlRepo({ mainState: null })), "P06").status).toBe("PASS");
+  });
+
+  it("P07 fails on a PR waiting on the gate over 2 h, not on drafts, bots or labelled ones", async () => {
+    const rs = await results(graphqlRepo({ prs: [{ number: 1, createdAt: "2026-12-04T09:00:00Z" }, { number: 2, isDraft: true, createdAt: "2026-12-04T09:00:00Z" }, { number: 3, author: "dependabot[bot]", createdAt: "2026-12-04T09:00:00Z" }, { number: 4, labels: ["review-passed"], createdAt: "2026-12-04T09:00:00Z" }, { number: 5, createdAt: "2026-12-04T11:30:00Z" }] }));
+    expect(one(rs, "P07")).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/#1$/) });
+  });
+
+  it("an unreadable tracker makes P06 and P07 UNKNOWN", async () => {
+    const rs = await results({ errors: [{ message: "Bad credentials" }] });
+    expect(one(rs, "P06").status).toBe("UNKNOWN");
+    expect(one(rs, "P07").status).toBe("UNKNOWN");
+  });
+});

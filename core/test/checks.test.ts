@@ -33,7 +33,7 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "P01", "P03", "A05"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A06", "H01", "H03", "H04", "A01", "P01", "P03", "A05", "P06", "P07"]));
   });
 
   it("M01 fails with no boot entry; M02 with no daemon", async () => {
