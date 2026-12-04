@@ -1,0 +1,11 @@
+# The hub's Docker build context is the repo root (#344): only hub/ and the core's shared files go in.
+*
+!hub/
+!core/src/shared/
+hub/node_modules
+hub/dist
+hub/test
+hub/src/shared/core
+hub/*.db
+hub/*.db-*
+hub/.env*

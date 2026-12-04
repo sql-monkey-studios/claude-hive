@@ -1,7 +1,6 @@
 // The machine ↔ hub protocol (spec section 5), shared by the core and the hub. Frames travel as JSON on the hub's
 // machine websocket (`/voice/ws`, `Authorization: GitHub <gh token>`). Everything here is pure TypeScript with no
-// imports, because the hub keeps a byte-identical copy at hub/src/shared/core/protocol.ts (its deploy builds hub/
-// alone) and a hub test fails when the two differ. Edit this file, then copy it there.
+// imports, because the hub's build copies this folder into hub/src/shared/core/ (hub/scripts/sync-core.mjs, #344).
 
 /** a validated value, or every problem found; the same shape as core's Result */
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };

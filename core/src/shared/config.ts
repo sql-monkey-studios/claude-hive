@@ -1,8 +1,7 @@
 // Schemas for machine.json and the config repo (spec sections 3 and 4), shared by the core and the hub so both read
 // the config repo the same way. Hand-written validators: each returns every problem it finds, with the path to the bad
 // field, so a broken file is reported in full in one FAIL (check H03). Pure TypeScript with no imports, like
-// protocol.ts: the hub keeps a byte-identical copy at hub/src/shared/core/config.ts until its deploy builds from the
-// repo root (#344). Edit this file, then copy it there.
+// protocol.ts: the hub's build copies this folder into hub/src/shared/core/ (hub/scripts/sync-core.mjs, #344).
 
 /** a validated value, or every problem found; the same shape as core's Result */
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };

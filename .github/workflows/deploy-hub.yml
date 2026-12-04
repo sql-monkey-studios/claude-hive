@@ -5,7 +5,8 @@ name: deploy hub
 on:
   push:
     branches: [main]
-    paths: ["hub/**"]
+    # the hub also uses the core's shared files (#344)
+    paths: ["hub/**", "core/src/shared/**", ".dockerignore"]
   workflow_dispatch:
 concurrency:
   group: deploy-hub
@@ -38,4 +39,6 @@ jobs:
       - name: deploy
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --remote-only -a hive-hub
+        # from the repo root, so the image can take core/src/shared too (#344; .dockerignore keeps the rest out)
+        working-directory: .
+        run: flyctl deploy . --config hub/fly.toml --dockerfile hub/Dockerfile --remote-only -a hive-hub
