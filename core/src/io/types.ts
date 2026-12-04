@@ -52,6 +52,16 @@ export interface Io {
   alive(pid: number): boolean;
   kill(pid: number): Result<void>;
   processes(): Promise<Result<ProcessInfo[]>>;
+  /** an HTTP request; any status comes back as a value, only not reaching the server is an error */
+  http(url: string, req: HttpRequest): Promise<Result<{ status: number; body: string }>>;
+}
+
+export interface HttpRequest {
+  method: "GET" | "POST";
+  headers?: Record<string, string>;
+  body?: string;
+  /** default 15 s */
+  timeoutMs?: number;
 }
 
 /** run and require exit 0; the error carries stderr */

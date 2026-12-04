@@ -13,6 +13,7 @@ import { scanRemnants } from "./remnants.js";
 import { resolve, servedHives, type Launcher, type Live } from "./resolve.js";
 import { errorText, type Result } from "./result.js";
 import { stopAll, supervise } from "./supervise.js";
+import { processFires, type FireRecord } from "./notify.js";
 
 export const TICK_MS = 60_000;
 
@@ -25,6 +26,8 @@ export interface TickOptions {
   /** the hub protocol (#326) plugs in here; until then there is no live state */
   live?: (hive: string) => Promise<Live | null>;
   report?: (status: TickStatus) => Promise<Result<void>>;
+  /** the hub's `fire` message (#326) */
+  fire?: (f: FireRecord) => Promise<Result<void>>;
 }
 
 export interface TickStatus {
@@ -32,6 +35,8 @@ export interface TickStatus {
   release: string;
   actions: string[];
   results: CheckResult[];
+  /** FIREs raised but not delivered yet (shown first by `hive status`) */
+  undelivered: FireRecord[];
 }
 
 export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus> {
@@ -74,19 +79,28 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
 
   const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined);
   if (!machine.ok) extra.push({ id: "D04", scope: "machine", status: "FAIL", detail: machine.error });
-  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)] };
-  const w = writeJson(io, p.status, status);
-  if (!w.ok) status.results.push({ id: "D05", scope: "machine", status: "FAIL", detail: `could not write status: ${w.error}` });
+  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)], undelivered: [] };
+  let hubReachable = false;
   if (o.report) {
     const r = await o.report(status);
+    hubReachable = r.ok;
     if (!r.ok) status.results.push({ id: "H02", scope: "machine", status: "FAIL", detail: `report to hub failed: ${r.error}` });
-  }
+  } else status.results.push({ id: "H02", scope: "machine", status: "FAIL", detail: "no hub connection (the hub protocol, #326, is not wired in yet)" });
+  const topics = new Map<string, string>();
+  for (const [id, c] of configs) if (c.ok && c.value.settings.ntfyTopic) topics.set(id, c.value.settings.ntfyTopic);
+  const topicFor = (scope: string) => {
+    for (const [id, t] of topics) if (scope.startsWith(`hive:${id}`) || scope.startsWith(`project:${id}:`)) return t;
+    return topics.values().next().value ?? null;
+  };
+  status.undelivered = await processFires(io, p, status.results, hubReachable, { hub: o.fire, ntfyTopic: topicFor });
+  const w = writeJson(io, p.status, status);
+  if (!w.ok) status.results.push({ id: "D05", scope: "machine", status: "FAIL", detail: `could not write status: ${w.error}` });
   return status;
 }
 
 /** a tick that threw: recorded as D00 so `hive status` and the hub see it */
 export function crashedTick(io: Io, p: Paths, release: string, e: unknown): TickStatus {
-  const status: TickStatus = { at: io.now(), release, actions: [], results: [{ id: "D00", scope: "machine", status: "FAIL", detail: `tick crashed: ${errorText(e)}` }] };
+  const status: TickStatus = { at: io.now(), release, actions: [], results: [{ id: "D00", scope: "machine", status: "FAIL", detail: `tick crashed: ${errorText(e)}` }], undelivered: [] };
   writeJson(io, p.status, status);
   return status;
 }
@@ -120,6 +134,8 @@ export async function runDaemon(io: Io, p: Paths, o: TickOptions & { once: boole
       s = await tick(io, p, o);
     } catch (e) {
       s = crashedTick(io, p, o.release, e);
+      // the crash itself must reach a person: the hub if it is wired in, else fires.log (no topic is known here)
+      s.undelivered = await processFires(io, p, s.results, false, { hub: o.fire, ntfyTopic: () => null });
     }
     const bad = s.results.filter((r) => r.status !== "PASS");
     o.log(`tick: ${s.actions.length} actions, ${s.results.length - bad.length} pass, ${bad.length} not passing${bad.length ? ": " + bad.map((r) => `${r.id} ${r.scope}`).join(", ") : ""}`);

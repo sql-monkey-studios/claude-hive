@@ -94,6 +94,13 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       return ok(undefined);
     },
     processes: async () => ok([...io.procs.values()]),
+    // answered by handlers registered as "HTTP <METHOD> <url>"; the handler gets [body] and returns stdout as the body
+    // and code as the status
+    http: async (url, req) => {
+      const r = await io.run("HTTP", [req.method, url], { input: req.body });
+      if (!r.ok) return r;
+      return ok({ status: r.value.code === 0 ? 200 : r.value.code, body: r.value.stdout });
+    },
   };
   return io;
 }
