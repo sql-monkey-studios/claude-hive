@@ -8,6 +8,12 @@ import type { Result } from "./result.js";
 export interface Live {
   tm: { login: string; machineId: string; since: number } | null;
   receivedAt: number;
+  /** which account runs on which machine (accepted claims of accounts reported live); absent in an old cache */
+  assignments?: { login: string; machineId: string }[];
+  pausedNow?: { projects: string[]; accounts: string[] } | null;
+  upgradeTarget?: string | null;
+  /** why the hub could not read the hive's config; the rest is its last good state */
+  error?: string | null;
 }
 
 export interface ChildSpec {

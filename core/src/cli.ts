@@ -28,6 +28,7 @@ import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
 import { markDone, runSessionLoop, sessionLauncher } from "./session.js";
 import { cutover } from "./cutover.js";
+import { HubLink, wsConnect } from "./hublink.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -64,15 +65,23 @@ function render(results: CheckResult[]): string {
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
-    case "daemon":
-      return runDaemon(io, p, {
+    case "daemon": {
+      const link = new HubLink(io, p, new GhAs(io), await wsConnect());
+      const code = await runDaemon(io, p, {
         release: await release(),
         bootTarget,
         launchers: [mergerLauncher(process.execPath, cli), sessionLauncher(process.execPath, cli)],
         coexist: rest.includes("--coexist-with-old-system"),
         once: rest.includes("--once"),
         log,
+        hub: link,
+        live: async (h) => link.live(h),
+        report: async (s) => link.report(s),
+        fire: async (f) => link.fire(f),
       });
+      link.closeAll();
+      return code;
+    }
     case "check": {
       const facts = await gatherFacts(io, p, loadMachine(io, p), await release(), bootTarget);
       const results = runChecks(facts);

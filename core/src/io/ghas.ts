@@ -23,6 +23,11 @@ export class GhAs {
     const t = await this.token(login);
     return t.ok ? ok({ GH_TOKEN: t.value }) : t;
   }
+  /** the hub's machine sign-in for `login` (Authorization: GitHub <its token>); held in memory, never written */
+  async authHeader(login: string): Promise<Result<string>> {
+    const t = await this.token(login);
+    return t.ok ? ok(`GitHub ${t.value}`) : t;
+  }
   /** any gh command as `login` (null: the machine's active gh login); a non-zero exit is an error with gh's last line */
   async run(login: string | null, args: string[]): Promise<Result<string>> {
     let env: Record<string, string> | undefined;
