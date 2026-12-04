@@ -68,8 +68,8 @@ describe("reading a hive's decisions from its config repo", () => {
         autoUpgrade: true,
         ntfyTopic: "t",
         projects: [
-          { repo: "acme/game", paused: true, ticketMaker: "auto", rules: {} },
-          { repo: "acme/web", paused: false, ticketMaker: "auto", rules: {} },
+          { repo: "acme/game", paused: true, ticketMaker: "suggestions", rules: {} },
+          { repo: "acme/web", paused: false, ticketMaker: "suggestions", rules: {} },
         ],
         accounts: { ann: { succession: 1, paused: false, maxWorkers: null, limits: {} } },
       },

@@ -34,7 +34,7 @@ export interface ConfigWriterDeps {
 
 export interface ProjectUpdate {
   paused?: boolean;
-  ticketMaker?: "auto" | "on" | "off";
+  ticketMaker?: "full" | "suggestions" | "off";
 }
 
 export interface AccountUpdate {
@@ -60,7 +60,7 @@ export function addProject(cur: unknown, repo: string): WriteResult<unknown> {
   const list = projectList(cur);
   if (!list.ok) return list;
   if (find(list.value, repo) >= 0) return bad(`${repo} is already a project of this hive`);
-  return { ok: true, value: [...list.value, { repo, paused: false, ticketMaker: "auto", rules: {} }] };
+  return { ok: true, value: [...list.value, { repo, paused: false, ticketMaker: "suggestions", rules: {} }] };
 }
 
 export function removeProject(cur: unknown, repo: string): WriteResult<unknown> {
@@ -92,7 +92,7 @@ export function updateProject(cur: unknown, repo: string, update: unknown): Writ
   if (!keys.length) return bad("nothing to change: send paused or ticketMaker");
   for (const k of keys) if (k !== "paused" && k !== "ticketMaker") return bad(`unknown project setting ${k}`);
   if (update.paused !== undefined && typeof update.paused !== "boolean") return bad("paused must be true or false");
-  if (update.ticketMaker !== undefined && update.ticketMaker !== "auto" && update.ticketMaker !== "on" && update.ticketMaker !== "off") return bad('ticketMaker must be "auto", "on" or "off"');
+  if (update.ticketMaker !== undefined && update.ticketMaker !== "full" && update.ticketMaker !== "suggestions" && update.ticketMaker !== "off") return bad('ticketMaker must be "full", "suggestions" or "off"');
   const list = projectList(cur);
   if (!list.ok) return list;
   const i = find(list.value, repo);
