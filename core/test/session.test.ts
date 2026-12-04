@@ -8,7 +8,7 @@ import type { FakeIo } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import type { Live } from "../src/resolve.js";
-import { BETWEEN_PASSES_MS, buildPrompt, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
@@ -84,6 +84,14 @@ describe("session runner", () => {
     expect(s.cwd).toBe(P.hive(HIVE));
     expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });
+  });
+
+  // 2026-12-04: CLAUDE_CONFIG_DIR=~/.claude made claude look for another keychain entry: "Not logged in"
+  it("leaves CLAUDE_CONFIG_DIR unset for the default ~/.claude, so claude finds its own login", () => {
+    const io = world();
+    expect(configDirEnv(io, "~/.claude")).toEqual({});
+    expect(configDirEnv(io, "/home/me/.claude/")).toEqual({});
+    expect(configDirEnv(io, "~/.claude-alice")).toEqual({ CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
   });
 
   it("counts a pass that exits at once without saying it worked, backs off, and flags a crash loop at 3", async () => {
