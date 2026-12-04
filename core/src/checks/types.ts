@@ -8,6 +8,7 @@ import type { Result } from "../result.js";
 import type { ChildRecord } from "../supervise.js";
 import type { Live } from "../resolve.js";
 import type { ProjectSnapshot } from "../tracker.js";
+import type { SessionState } from "../session.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
 
@@ -43,6 +44,8 @@ export interface HiveFacts {
   projects: ProjectFacts[];
   /** the hub's last word on this hive (current TM); null until the hub protocol (#326) delivers one */
   live: Live | null;
+  /** per serving account: its session runner's last state */
+  sessions: Record<string, SessionState>;
 }
 
 export interface Facts {

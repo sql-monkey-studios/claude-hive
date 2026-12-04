@@ -77,6 +77,28 @@ export function realIo(): Io {
         return { pid: child.pid };
       }, `spawn ${cmd}`),
 
+    start: (cmd, args, opts: SpawnOptions) =>
+      attempt(() => {
+        mkdirSync(dirname(opts.logFile), { recursive: true });
+        const fd = openSync(opts.logFile, "a");
+        const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !opts.dropEnvPrefix || !k.startsWith(opts.dropEnvPrefix)));
+        const child = nodeSpawn(cmd, args, {
+          cwd: opts.cwd,
+          env: { ...inherited, ...opts.env },
+          stdio: ["ignore", fd, fd],
+          detached: platform !== "win32",
+          windowsHide: true,
+        });
+        closeSync(fd);
+        if (child.pid === undefined) throw new Error(`could not start ${cmd}`);
+        const exited = new Promise<number | null>((res) => {
+          child.on("exit", (code) => res(code));
+          child.on("error", () => res(null));
+        });
+        return { pid: child.pid, exited };
+      }, `start ${cmd}`),
+    sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
+
     alive: (pid) => {
       try {
         process.kill(pid, 0);

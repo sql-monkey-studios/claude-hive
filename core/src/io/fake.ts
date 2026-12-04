@@ -10,7 +10,11 @@ export interface FakeIo extends Io {
   dirs: Set<string>;
   calls: string[];
   procs: Map<number, ProcessInfo>;
-  spawned: { pid: number; cmd: string; args: string[]; cwd?: string }[];
+  spawned: { pid: number; cmd: string; args: string[]; cwd?: string; env?: Record<string, string> }[];
+  /** end a started child with an exit code */
+  exits: Map<number, (code: number | null) => void>;
+  /** called on every sleep, after the clock moved; tests use it to end a child mid-wait */
+  onSleep?: (ms: number) => void | Promise<void>;
   killed: number[];
   on(prefix: string, h: Handler | RunOutput): FakeIo;
   setNow(ms: number): void;
@@ -38,6 +42,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     calls: [],
     procs: new Map(),
     spawned: [],
+    exits: new Map(),
     killed: [],
     now: () => now,
     setNow: (ms) => {
@@ -87,10 +92,27 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       io.procs.set(pid, { pid, ppid: 1, command: [cmd, ...args].join(" ") });
       return ok({ pid });
     },
+    start: (cmd, args, opts) => {
+      const pid = nextPid++;
+      io.spawned.push({ pid, cmd, args, cwd: opts.cwd, env: opts.env });
+      io.procs.set(pid, { pid, ppid: 1, command: [cmd, ...args].join(" ") });
+      let done!: (code: number | null) => void;
+      const exited = new Promise<number | null>((res) => (done = res));
+      io.exits.set(pid, (code) => {
+        io.procs.delete(pid);
+        done(code);
+      });
+      return ok({ pid, exited });
+    },
+    sleep: async (ms) => {
+      now += ms;
+      await io.onSleep?.(ms);
+    },
     alive: (pid) => io.procs.has(pid),
     kill: (pid) => {
       io.killed.push(pid);
       io.procs.delete(pid);
+      io.exits.get(pid)?.(null);
       return ok(undefined);
     },
     processes: async () => ok([...io.procs.values()]),

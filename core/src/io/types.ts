@@ -23,6 +23,8 @@ export interface SpawnOptions {
   env?: Record<string, string>;
   /** stdout and stderr are appended here */
   logFile: string;
+  /** inherited variables starting with this are not passed on (a session must not inherit CLAUDE* from its parent) */
+  dropEnvPrefix?: string;
 }
 
 export interface ProcessInfo {
@@ -49,6 +51,10 @@ export interface Io {
   run(cmd: string, args: string[], opts?: RunOptions): Promise<Result<RunOutput>>;
   /** start a detached long-running child */
   spawn(cmd: string, args: string[], opts: SpawnOptions): Result<{ pid: number }>;
+  /** start a child and get its exit code (null when killed by a signal) when it ends; kill(pid) ends its whole group */
+  start(cmd: string, args: string[], opts: SpawnOptions): Result<{ pid: number; exited: Promise<number | null> }>;
+  /** wait; the only sleep the core uses, so tests can skip time */
+  sleep(ms: number): Promise<void>;
   alive(pid: number): boolean;
   kill(pid: number): Result<void>;
   processes(): Promise<Result<ProcessInfo[]>>;

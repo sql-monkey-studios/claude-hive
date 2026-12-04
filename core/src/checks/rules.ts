@@ -177,8 +177,21 @@ const P02: ProjectCheck = (f, h, p) => {
   return [running === 1 ? r("P02", scope, "PASS", `merger running as ${tm.login}`) : r("P02", scope, "FAIL", `this is the TM's machine but ${running} mergers run for it`)];
 };
 
+const A04: HiveCheck = (f, h) =>
+  h.accounts.map((a) => {
+    const scope = `account:${a}`;
+    if (!h.config.ok) return r("A04", scope, "UNKNOWN", "config unreadable (see H03)");
+    if (h.config.value.accounts[a]?.paused) return r("A04", scope, "PASS", "paused");
+    if (!h.live) return r("A04", scope, "UNKNOWN", "no live state from the hub, so no session runs");
+    const s = h.sessions[a];
+    if (s?.crashLoop) return r("A04", scope, "FAIL", `claude exits at once: ${s.short} short passes in a row (see logs/session.*.log)`);
+    const alive = f.aliveChildren.includes(`session:${h.id}:${a}`);
+    if (!alive) return r("A04", scope, "FAIL", "its session runner is not running");
+    return r("A04", scope, "PASS", s?.passStartedAt ? "in a pass" : (s?.idleWhy ?? "running"));
+  });
+
 export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, A06];
-export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01];
+export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
 export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, A05, P06, P07];
 
 export function runChecks(f: Facts): CheckResult[] {

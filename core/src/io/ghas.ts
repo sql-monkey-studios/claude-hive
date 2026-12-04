@@ -18,6 +18,11 @@ export class GhAs {
     this.tokens.set(login, v);
     return v;
   }
+  /** the environment a child needs to act on GitHub as `login` (its own token from this machine's gh login) */
+  async envFor(login: string): Promise<Result<Record<string, string>>> {
+    const t = await this.token(login);
+    return t.ok ? ok({ GH_TOKEN: t.value }) : t;
+  }
   /** any gh command as `login` (null: the machine's active gh login); a non-zero exit is an error with gh's last line */
   async run(login: string | null, args: string[]): Promise<Result<string>> {
     let env: Record<string, string> | undefined;
