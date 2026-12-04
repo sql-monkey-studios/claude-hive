@@ -1,0 +1,80 @@
+// The injected I/O layer (spec module 1). Every module touches the outside world only through an `Io`, so every
+// module is tested with the fake in ./fake.ts. Nothing here throws: failures come back as Result errors.
+import type { Result } from "../result.js";
+
+export type Platform = "darwin" | "linux" | "win32";
+
+export interface RunOutput {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RunOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  /** default 60 s; a command that runs longer is killed and reported as an error */
+  timeoutMs?: number;
+  input?: string;
+}
+
+export interface SpawnOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  /** stdout and stderr are appended here */
+  logFile: string;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  command: string;
+}
+
+export interface Io {
+  platform: Platform;
+  home: string;
+  now(): number;
+  /** this process's pid */
+  pid: number;
+
+  readFile(path: string): Result<string>;
+  writeFile(path: string, data: string): Result<void>;
+  exists(path: string): boolean;
+  mkdirp(path: string): Result<void>;
+  remove(path: string): Result<void>;
+  list(dir: string): Result<string[]>;
+
+  /** run to completion. A non-zero exit is NOT an error here (see RunOutput.code); not being able to run it is. */
+  run(cmd: string, args: string[], opts?: RunOptions): Promise<Result<RunOutput>>;
+  /** start a detached long-running child */
+  spawn(cmd: string, args: string[], opts: SpawnOptions): Result<{ pid: number }>;
+  alive(pid: number): boolean;
+  kill(pid: number): Result<void>;
+  processes(): Promise<Result<ProcessInfo[]>>;
+}
+
+/** run and require exit 0; the error carries stderr */
+export async function runOk(io: Io, cmd: string, args: string[], opts?: RunOptions): Promise<Result<string>> {
+  const r = await io.run(cmd, args, opts);
+  if (!r.ok) return r;
+  if (r.value.code !== 0) {
+    const why = (r.value.stderr || r.value.stdout).trim().split("\n").slice(-3).join(" | ");
+    return { ok: false, error: `${cmd} ${args.slice(0, 3).join(" ")} exited ${r.value.code}${why ? `: ${why}` : ""}` };
+  }
+  return { ok: true, value: r.value.stdout };
+}
+
+export function readJson<T = unknown>(io: Io, path: string): Result<T> {
+  const r = io.readFile(path);
+  if (!r.ok) return r;
+  try {
+    return { ok: true, value: JSON.parse(r.value) as T };
+  } catch (e) {
+    return { ok: false, error: `${path}: not valid JSON (${e instanceof Error ? e.message : String(e)})` };
+  }
+}
+
+export function writeJson(io: Io, path: string, value: unknown): Result<void> {
+  return io.writeFile(path, JSON.stringify(value, null, 2) + "\n");
+}

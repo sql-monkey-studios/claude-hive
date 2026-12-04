@@ -1,0 +1,126 @@
+// The tick loop (spec module 7): load → resolve → reconcile → check → report, every 60 s. An exception that escapes a
+// tick becomes a FAIL in that tick's status (check D00), never a silent restart.
+import type { BootTarget } from "./boot.js";
+import { gatherFacts } from "./checks/gather.js";
+import { runChecks } from "./checks/rules.js";
+import type { CheckResult } from "./checks/types.js";
+import { loadHive, loadMachine, syncConfig } from "./config/load.js";
+import type { HiveConfig } from "./config/schema.js";
+import { readJson, writeJson, type Io } from "./io/types.js";
+import type { Paths } from "./paths.js";
+import { reconcileCheckouts } from "./reconcile.js";
+import { scanRemnants } from "./remnants.js";
+import { resolve, servedHives, type Launcher, type Live } from "./resolve.js";
+import { errorText, type Result } from "./result.js";
+import { stopAll, supervise } from "./supervise.js";
+
+export const TICK_MS = 60_000;
+
+export interface TickOptions {
+  release: string;
+  bootTarget: BootTarget;
+  launchers: Launcher[];
+  /** before cutover only: run next to the old system instead of refusing (M03 still FAILs) */
+  coexist: boolean;
+  /** the hub protocol (#326) plugs in here; until then there is no live state */
+  live?: (hive: string) => Promise<Live | null>;
+  report?: (status: TickStatus) => Promise<Result<void>>;
+}
+
+export interface TickStatus {
+  at: number;
+  release: string;
+  actions: string[];
+  results: CheckResult[];
+}
+
+export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus> {
+  const at = io.now();
+  const actions: string[] = [];
+  const extra: CheckResult[] = [];
+  const machine = loadMachine(io, p);
+  const configs = new Map<string, Result<HiveConfig>>();
+
+  const remnants = await scanRemnants(io);
+  const blocked = !o.coexist && (!remnants.ok || remnants.value.length > 0);
+  if (blocked)
+    extra.push({
+      id: "D01",
+      scope: "machine",
+      status: "FAIL",
+      detail: "the daemon does nothing while the old system is on this machine (see M03); run `hive cutover`",
+    });
+
+  if (machine.ok && !blocked) {
+    const live = new Map<string, Live | null>();
+    for (const id of servedHives(machine.value).keys()) {
+      await syncConfig(io, p, id);
+      configs.set(id, loadHive(io, p, id));
+      live.set(id, o.live ? await o.live(id) : null);
+    }
+    const desired = resolve(machine.value, configs, live, o.launchers, p);
+    const rec = await reconcileCheckouts(io, desired);
+    actions.push(...rec.actions);
+    for (const x of rec.problems) extra.push({ id: "D02", scope: `project:${x.scope}`, status: "FAIL", detail: x.error });
+    const sup = supervise(io, p, desired.children);
+    actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
+    for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });
+  }
+
+  const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined);
+  if (!machine.ok) extra.push({ id: "D04", scope: "machine", status: "FAIL", detail: machine.error });
+  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)] };
+  const w = writeJson(io, p.status, status);
+  if (!w.ok) status.results.push({ id: "D05", scope: "machine", status: "FAIL", detail: `could not write status: ${w.error}` });
+  if (o.report) {
+    const r = await o.report(status);
+    if (!r.ok) status.results.push({ id: "H02", scope: "machine", status: "FAIL", detail: `report to hub failed: ${r.error}` });
+  }
+  return status;
+}
+
+/** a tick that threw: recorded as D00 so `hive status` and the hub see it */
+export function crashedTick(io: Io, p: Paths, release: string, e: unknown): TickStatus {
+  const status: TickStatus = { at: io.now(), release, actions: [], results: [{ id: "D00", scope: "machine", status: "FAIL", detail: `tick crashed: ${errorText(e)}` }] };
+  writeJson(io, p.status, status);
+  return status;
+}
+
+/** take the single-daemon lock; an error if another live daemon holds it */
+export function takeLock(io: Io, p: Paths): Result<void> {
+  const held = readJson<number>(io, p.daemonPid);
+  if (held.ok && typeof held.value === "number" && held.value !== io.pid && io.alive(held.value))
+    return { ok: false, error: `another daemon is running (pid ${held.value})` };
+  return writeJson(io, p.daemonPid, io.pid);
+}
+
+export async function runDaemon(io: Io, p: Paths, o: TickOptions & { once: boolean; log: (s: string) => void }): Promise<number> {
+  const lock = takeLock(io, p);
+  if (!lock.ok) {
+    o.log(lock.error);
+    return 1;
+  }
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+    stopAll(io, p);
+    io.remove(p.daemonPid);
+    process.exit(0);
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  while (!stopping) {
+    let s: TickStatus;
+    try {
+      s = await tick(io, p, o);
+    } catch (e) {
+      s = crashedTick(io, p, o.release, e);
+    }
+    const bad = s.results.filter((r) => r.status !== "PASS");
+    o.log(`tick: ${s.actions.length} actions, ${s.results.length - bad.length} pass, ${bad.length} not passing${bad.length ? ": " + bad.map((r) => `${r.id} ${r.scope}`).join(", ") : ""}`);
+    if (o.once) break;
+    await new Promise((r) => setTimeout(r, TICK_MS));
+  }
+  if (o.once) io.remove(p.daemonPid);
+  return 0;
+}

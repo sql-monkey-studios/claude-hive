@@ -1,0 +1,153 @@
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { launchdPlist, systemdUnit } from "../src/boot.js";
+import type { HiveConfig, MachineConfig } from "../src/config/schema.js";
+import { out } from "../src/io/fake.js";
+import { reconcileCheckouts } from "../src/reconcile.js";
+import { oldProcesses, scanRemnants } from "../src/remnants.js";
+import { resolve, servedHives, type ChildSpec } from "../src/resolve.js";
+import { ok } from "../src/result.js";
+import { CRASH_LOOP_STARTS, readChildren, supervise } from "../src/supervise.js";
+import { HIVE, P, PROJ, world } from "./helpers.js";
+
+const machine: MachineConfig = {
+  version: 1,
+  machineId: "m-1",
+  accounts: [
+    { login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE, "acme/solo-hive"] },
+    { login: "bob", claudeConfigDir: "~/.claude-bob", hives: [HIVE] },
+  ],
+};
+const hive: HiveConfig = {
+  id: HIVE,
+  settings: { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
+  projects: [
+    { repo: PROJ, paused: false, ticketMaker: "auto", rules: {} },
+    { repo: "acme/other", paused: true, ticketMaker: "off", rules: {} },
+  ],
+  accounts: {},
+};
+
+describe("resolve", () => {
+  it("serves only each account's first hive until multi-hive is on", () => {
+    expect([...servedHives(machine)]).toEqual([[HIVE, ["alice", "bob"]]]);
+  });
+
+  it("gives every project a checkout, paused ones included, and nothing for a hive whose config failed", () => {
+    const d = resolve(machine, new Map([[HIVE, ok(hive)]]), new Map(), [], P);
+    expect(d.hives[0]!.checkouts.map((c) => c.repo)).toEqual([PROJ, "acme/other"]);
+    const bad = resolve(machine, new Map([[HIVE, { ok: false as const, error: "x" }]]), new Map(), [], P);
+    expect(bad.hives[0]).toMatchObject({ configOk: false, checkouts: [] });
+  });
+
+  it("asks every launcher and keeps one child per id", () => {
+    const child: ChildSpec = { id: "merger:acme/game", kind: "merger", hive: HIVE, cmd: "node", args: [] };
+    const d = resolve(machine, new Map([[HIVE, ok(hive)]]), new Map(), [() => [child], () => [child]], P);
+    expect(d.children).toEqual([child]);
+  });
+});
+
+describe("reconcileCheckouts", () => {
+  const desired = { hives: [{ id: HIVE, configOk: true, accounts: ["alice"], checkouts: [{ repo: PROJ, dir: P.project(HIVE, PROJ) }] }], children: [] };
+
+  it("clones a missing project", async () => {
+    const io = world();
+    const r = await reconcileCheckouts(io, desired);
+    expect(r).toEqual({ actions: [`cloned ${PROJ}`], problems: [] });
+  });
+
+  it("never touches a checkout on another branch, and says so", async () => {
+    const io = world();
+    io.mkdirp(join(P.project(HIVE, PROJ), ".git"));
+    io.on(`git -C ${P.project(HIVE, PROJ)} branch`, out("feature\n"));
+    const r = await reconcileCheckouts(io, desired);
+    expect(r.actions).toEqual([]);
+    expect(r.problems[0]!.error).toContain('on branch "feature"');
+    expect(io.calls.some((c) => c.includes("merge"))).toBe(false);
+  });
+
+  it("fast-forwards a clean checkout that is behind", async () => {
+    const io = world();
+    io.mkdirp(join(P.project(HIVE, PROJ), ".git"));
+    io.on(`git -C ${P.project(HIVE, PROJ)} rev-parse origin/main`, out("ffff000\n"));
+    const r = await reconcileCheckouts(io, desired);
+    expect(r.actions).toEqual([`updated ${PROJ}`]);
+  });
+
+  it("reports a failed clone instead of dropping it", async () => {
+    const io = world();
+    io.on("gh repo clone", out("", 1, "GraphQL: Could not resolve to a Repository"));
+    const r = await reconcileCheckouts(io, desired);
+    expect(r.problems[0]!.error).toContain("Could not resolve");
+  });
+});
+
+describe("supervise", () => {
+  const spec: ChildSpec = { id: "merger:acme/game", kind: "merger", hive: HIVE, cmd: "node", args: ["m.js"] };
+
+  it("starts, keeps, and stops children", () => {
+    const io = world();
+    const a = supervise(io, P, [spec]);
+    expect(a.started).toEqual([spec.id]);
+    expect(supervise(io, P, [spec]).started).toEqual([]);
+    const pid = readChildren(io, P)[0]!.pid!;
+    const c = supervise(io, P, []);
+    expect(c.stopped).toEqual([spec.id]);
+    expect(io.killed).toContain(pid);
+  });
+
+  it("stops restarting a crash loop and flags it", () => {
+    const io = world();
+    for (let i = 0; i < CRASH_LOOP_STARTS; i++) {
+      supervise(io, P, [spec]);
+      io.procs.clear(); // it died
+      io.setNow(io.now() + 60_000);
+    }
+    const r = supervise(io, P, [spec]);
+    expect(r.started).toEqual([]);
+    expect(r.problems[0]!.error).toContain("crash loop");
+    expect(readChildren(io, P)[0]!.crashLoop).toBe(true);
+    io.setNow(io.now() + 31 * 60_000);
+    expect(supervise(io, P, [spec]).started).toEqual([spec.id]);
+  });
+});
+
+describe("remnants", () => {
+  it("finds the old system's processes, screens, launchd jobs and state folder", async () => {
+    const io = world({ "/home/me/.claude/hive/watchdog.log": "x" });
+    io.procs.set(5, { pid: 5, ppid: 1, command: "bash /home/me/.claude/hive/hive-watchdog-derelict-tkneeland.sh" });
+    io.procs.set(6, { pid: 6, ppid: 1, command: "bash /home/me/pickfight/tools/agents/hive-automerge.sh" });
+    io.on("screen -ls", out("There are screens on:\n\t123.hive-beacon-studio-tkneeland\t(Detached)\n", 0));
+    io.on("launchctl list", out("-\t0\tlocal.hive-studio-tkneeland-boot\n"));
+    const r = await scanRemnants(io);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.join("\n")).toMatch(/old state folder/);
+    expect(r.value.join("\n")).toMatch(/old process 5/);
+    expect(r.value.join("\n")).toMatch(/old process 6/);
+    expect(r.value.join("\n")).toMatch(/hive-beacon-studio-tkneeland/);
+    expect(r.value.join("\n")).toMatch(/local\.hive-studio-tkneeland-boot/);
+  });
+
+  it("is an error, not a clean bill, when launchd cannot be read", async () => {
+    const io = world();
+    io.on("launchctl list", { ok: false, error: "launchctl: timed out" });
+    expect((await scanRemnants(io)).ok).toBe(false);
+  });
+
+  it("ignores the new daemon and grep", () => {
+    expect(oldProcesses([{ pid: 1, ppid: 0, command: "node /home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js daemon" }])).toEqual([]);
+  });
+});
+
+describe("boot", () => {
+  const t = { node: "/usr/bin/node", cli: "/home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js", logFile: "/l" };
+  it("launchd agent keeps the daemon alive", () => {
+    const x = launchdPlist(t);
+    expect(x).toContain("<key>KeepAlive</key><true/>");
+    expect(x).toContain(`<string>${t.cli}</string><string>daemon</string>`);
+  });
+  it("systemd unit restarts it", () => {
+    expect(systemdUnit(t)).toMatch(/Restart=always/);
+  });
+});

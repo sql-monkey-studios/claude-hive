@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// `hive <command>` (spec module 7).
+//   hive daemon [--once] [--coexist-with-old-system]   the per-machine daemon (the boot entry runs this)
+//   hive check                                          gather facts and run every check once; changes nothing
+//   hive status                                         the daemon's last tick: what is not passing, then the rest
+//   hive boot install|remove|show                       the boot entry for this release
+//   hive version
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve as resolvePath, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inspectBoot, installBoot, removeBoot, type BootTarget } from "./boot.js";
+import { gatherFacts } from "./checks/gather.js";
+import { runChecks } from "./checks/rules.js";
+import type { CheckResult } from "./checks/types.js";
+import { loadMachine } from "./config/load.js";
+import { runDaemon, type TickStatus } from "./daemon.js";
+import { realIo } from "./io/real.js";
+import { readJson, runOk } from "./io/types.js";
+import { paths } from "./paths.js";
+
+const io = realIo();
+const p = paths(io.home);
+const cli = fileURLToPath(import.meta.url);
+const bootTarget: BootTarget = { node: process.execPath, cli, logFile: p.daemonLog };
+
+async function release(): Promise<string> {
+  const rel = resolvePath(cli).split(sep);
+  const i = rel.lastIndexOf("releases");
+  if (i > 0 && rel[i - 1] === ".claude-hive" && rel[i + 1]) return rel[i + 1]!;
+  const sha = await runOk(io, "git", ["-C", dirname(cli), "rev-parse", "--short", "HEAD"]);
+  return `dev@${sha.ok ? sha.value.trim() : "unknown"}`;
+}
+
+function log(line: string) {
+  const text = `${new Date(io.now()).toISOString()} ${line}\n`;
+  process.stdout.write(text);
+  try {
+    mkdirSync(p.logs, { recursive: true });
+    appendFileSync(join(p.logs, "daemon.log"), text);
+  } catch {
+    // stdout above already carries the line; the boot entry captures stdout to the same file
+  }
+}
+
+function render(results: CheckResult[]): string {
+  const order = { FAIL: 0, UNKNOWN: 1, PASS: 2 } as const;
+  return [...results]
+    .sort((a, b) => order[a.status] - order[b.status] || a.id.localeCompare(b.id))
+    .map((r) => `${r.status.padEnd(7)} ${r.id.padEnd(4)} ${r.scope.padEnd(40)} ${r.detail}`)
+    .join("\n");
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "daemon":
+      return runDaemon(io, p, {
+        release: await release(),
+        bootTarget,
+        launchers: [],
+        coexist: rest.includes("--coexist-with-old-system"),
+        once: rest.includes("--once"),
+        log,
+      });
+    case "check": {
+      const facts = await gatherFacts(io, p, loadMachine(io, p), await release(), bootTarget);
+      const results = runChecks(facts);
+      console.log(render(results));
+      return results.some((r) => r.status !== "PASS") ? 2 : 0;
+    }
+    case "status": {
+      const s = readJson<TickStatus>(io, p.status);
+      if (!s.ok) {
+        console.log(`no status yet (${s.error}): is the daemon running?`);
+        return 2;
+      }
+      const ageS = Math.round((io.now() - s.value.at) / 1000);
+      console.log(`last tick ${ageS}s ago, release ${s.value.release}${ageS > 180 ? "  ← STALE: the daemon is not ticking" : ""}`);
+      console.log(render(s.value.results));
+      return ageS > 180 || s.value.results.some((r) => r.status !== "PASS") ? 2 : 0;
+    }
+    case "boot": {
+      const sub = rest[0];
+      if (sub === "install") {
+        const r = await installBoot(io, bootTarget);
+        console.log(r.ok ? `installed: ${r.value}` : `failed: ${r.error}`);
+        return r.ok ? 0 : 1;
+      }
+      if (sub === "remove") {
+        const r = await removeBoot(io);
+        console.log(r.ok ? "removed" : `failed: ${r.error}`);
+        return r.ok ? 0 : 1;
+      }
+      const r = await inspectBoot(io);
+      if (!r.ok) {
+        console.log(`could not read boot entries: ${r.error}`);
+        return 1;
+      }
+      console.log(r.value.length ? r.value.map((e) => `${e.active ? "active  " : "inactive"} ${e.where}\n         ${e.command}`).join("\n") : "no boot entry");
+      return 0;
+    }
+    case "version":
+      console.log(await release());
+      return 0;
+    default:
+      console.log("usage: hive daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | version");
+      return cmd ? 1 : 0;
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => process.exit(code),
+  (e) => {
+    console.error(e);
+    process.exit(1);
+  },
+);

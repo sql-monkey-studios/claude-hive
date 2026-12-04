@@ -1,0 +1,89 @@
+// Children of the daemon (spec module 5): start what should run, stop what should not, restart with backoff, and stop
+// restarting a crash loop (5 starts in 30 min) so check M06 FAILs instead of the machine spinning forever.
+import { join } from "node:path";
+import { readJson, writeJson, type Io } from "./io/types.js";
+import type { Paths } from "./paths.js";
+import type { ChildSpec } from "./resolve.js";
+
+export const CRASH_LOOP_STARTS = 5;
+export const CRASH_LOOP_WINDOW_MS = 30 * 60_000;
+
+export interface ChildRecord {
+  id: string;
+  kind: string;
+  pid: number | null;
+  /** epoch ms of each start inside the crash-loop window */
+  starts: number[];
+  /** set when the supervisor gave up restarting it */
+  crashLoop: boolean;
+  lastError: string | null;
+}
+
+export interface SuperviseReport {
+  started: string[];
+  stopped: string[];
+  problems: { id: string; error: string }[];
+  records: ChildRecord[];
+}
+
+export function readChildren(io: Io, p: Paths): ChildRecord[] {
+  const r = readJson<ChildRecord[]>(io, p.children);
+  return r.ok && Array.isArray(r.value) ? r.value : [];
+}
+
+export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseReport {
+  const now = io.now();
+  const prev = new Map(readChildren(io, p).map((c) => [c.id, c]));
+  const report: SuperviseReport = { started: [], stopped: [], problems: [], records: [] };
+  const want = new Set(desired.map((c) => c.id));
+
+  for (const [id, rec] of prev) {
+    if (want.has(id)) continue;
+    if (rec.pid !== null && io.alive(rec.pid)) {
+      const k = io.kill(rec.pid);
+      if (k.ok) report.stopped.push(id);
+      else report.problems.push({ id, error: k.error });
+      if (!k.ok) report.records.push(rec);
+    }
+  }
+
+  for (const spec of desired) {
+    const rec: ChildRecord = prev.get(spec.id) ?? { id: spec.id, kind: spec.kind, pid: null, starts: [], crashLoop: false, lastError: null };
+    rec.starts = rec.starts.filter((t) => now - t < CRASH_LOOP_WINDOW_MS);
+    if (rec.pid !== null && io.alive(rec.pid)) {
+      report.records.push(rec);
+      continue;
+    }
+    if (rec.starts.length >= CRASH_LOOP_STARTS) {
+      rec.crashLoop = true;
+      rec.pid = null;
+      report.problems.push({ id: spec.id, error: `crash loop: started ${rec.starts.length} times in 30 min; not restarting until the window passes` });
+      report.records.push(rec);
+      continue;
+    }
+    rec.crashLoop = false;
+    const s = io.spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, logFile: join(p.logs, `${spec.id.replace(/[^A-Za-z0-9_.-]/g, "_")}.log`) });
+    if (s.ok) {
+      rec.pid = s.value.pid;
+      rec.starts.push(now);
+      rec.lastError = null;
+      report.started.push(spec.id);
+    } else {
+      rec.pid = null;
+      rec.starts.push(now);
+      rec.lastError = s.error;
+      report.problems.push({ id: spec.id, error: s.error });
+    }
+    report.records.push(rec);
+  }
+
+  const w = writeJson(io, p.children, report.records);
+  if (!w.ok) report.problems.push({ id: "children.json", error: w.error });
+  return report;
+}
+
+/** on daemon exit: stop every child it recorded */
+export function stopAll(io: Io, p: Paths): void {
+  for (const rec of readChildren(io, p)) if (rec.pid !== null && io.alive(rec.pid)) io.kill(rec.pid);
+  writeJson(io, p.children, []);
+}

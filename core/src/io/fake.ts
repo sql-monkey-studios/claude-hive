@@ -1,0 +1,99 @@
+// An in-memory Io for tests. Files live in a Map; commands are answered by handlers the test registers, matched on
+// "cmd arg0 arg1 …" by prefix. An unanswered command is an error, so a test never passes by accident.
+import { err, ok, type Result } from "../result.js";
+import type { Io, Platform, ProcessInfo, RunOptions, RunOutput } from "./types.js";
+
+export type Handler = (args: string[], opts: RunOptions) => RunOutput | Result<RunOutput>;
+
+export interface FakeIo extends Io {
+  files: Map<string, string>;
+  dirs: Set<string>;
+  calls: string[];
+  procs: Map<number, ProcessInfo>;
+  spawned: { pid: number; cmd: string; args: string[]; cwd?: string }[];
+  killed: number[];
+  on(prefix: string, h: Handler | RunOutput): FakeIo;
+  setNow(ms: number): void;
+}
+
+export const out = (stdout = "", code = 0, stderr = ""): RunOutput => ({ code, stdout, stderr });
+
+export function fakeIo(init: { platform?: Platform; home?: string; now?: number; files?: Record<string, string> } = {}): FakeIo {
+  let now = init.now ?? Date.UTC(2026, 11, 4, 12, 0, 0);
+  let nextPid = 1000;
+  const handlers: [string, Handler][] = [];
+  const files = new Map(Object.entries(init.files ?? {}));
+  const dirs = new Set<string>();
+  const parentsOf = (p: string) => {
+    const parts = p.split("/");
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/") || "/");
+  };
+  for (const p of files.keys()) parentsOf(p);
+  const io: FakeIo = {
+    platform: init.platform ?? "darwin",
+    home: init.home ?? "/home/me",
+    pid: 1,
+    files,
+    dirs,
+    calls: [],
+    procs: new Map(),
+    spawned: [],
+    killed: [],
+    now: () => now,
+    setNow: (ms) => {
+      now = ms;
+    },
+    on(prefix, h) {
+      handlers.push([prefix, typeof h === "function" ? h : () => h]);
+      return io;
+    },
+    readFile: (p) => (files.has(p) ? ok(files.get(p)!) : err(`read ${p}: ENOENT`)),
+    writeFile: (p, data) => {
+      files.set(p, data);
+      parentsOf(p);
+      return ok(undefined);
+    },
+    exists: (p) => files.has(p) || dirs.has(p),
+    mkdirp: (p) => {
+      parentsOf(p + "/x");
+      return ok(undefined);
+    },
+    remove: (p) => {
+      for (const k of [...files.keys()]) if (k === p || k.startsWith(p + "/")) files.delete(k);
+      for (const d of [...dirs]) if (d === p || d.startsWith(p + "/")) dirs.delete(d);
+      return ok(undefined);
+    },
+    list: (d) => {
+      if (!dirs.has(d)) return err(`list ${d}: ENOENT`);
+      const names = new Set<string>();
+      for (const k of [...files.keys(), ...dirs]) {
+        if (k.startsWith(d + "/")) names.add(k.slice(d.length + 1).split("/")[0]!);
+      }
+      return ok([...names].sort());
+    },
+    run: async (cmd, args, opts = {}) => {
+      const line = [cmd, ...args].join(" ");
+      io.calls.push(line);
+      // the longest matching prefix wins (the latest on a tie), so a test can override any handler
+      let best: [string, Handler] | undefined;
+      for (const h of handlers) if (line.startsWith(h[0]) && (!best || h[0].length >= best[0].length)) best = h;
+      if (!best) return err(`fake: no handler for "${line}"`);
+      const r = best[1](args, opts);
+      return "ok" in r ? r : ok(r);
+    },
+    spawn: (cmd, args, opts) => {
+      const pid = nextPid++;
+      io.spawned.push({ pid, cmd, args, cwd: opts.cwd });
+      io.procs.set(pid, { pid, ppid: 1, command: [cmd, ...args].join(" ") });
+      return ok({ pid });
+    },
+    alive: (pid) => io.procs.has(pid),
+    kill: (pid) => {
+      io.killed.push(pid);
+      io.procs.delete(pid);
+      return ok(undefined);
+    },
+    processes: async () => ok([...io.procs.values()]),
+  };
+  return io;
+}

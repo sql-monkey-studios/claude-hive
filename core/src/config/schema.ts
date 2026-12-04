@@ -1,0 +1,176 @@
+// Schemas for machine.json and the config repo (spec sections 3 and 4). Hand-written validators: each returns every
+// problem it finds, with the path to the bad field, so a broken file is reported in full in one FAIL (check H03).
+import { err, ok, type Result } from "../result.js";
+
+export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const LOGIN_RE = /^[A-Za-z0-9-]+$/;
+
+export interface MachineAccount {
+  login: string;
+  /** the CLAUDE_CONFIG_DIR this account's sessions use; ~ is expanded */
+  claudeConfigDir: string;
+  /** ordered: the first hive is served first (grill round 8 item 10) */
+  hives: string[];
+}
+
+export interface MachineConfig {
+  version: 1;
+  machineId: string;
+  accounts: MachineAccount[];
+}
+
+export interface HiveSettings {
+  name: string;
+  hubUrl: string;
+  /** a claude-hive release tag */
+  release: string;
+  autoUpgrade: boolean;
+  ntfyTopic: string | null;
+}
+
+export interface ProjectEntry {
+  repo: string;
+  paused: boolean;
+  ticketMaker: "auto" | "on" | "off";
+  rules: Record<string, string>;
+}
+
+export interface AccountSettings {
+  succession: number | null;
+  paused: boolean;
+  maxWorkers: number | null;
+  limits: Record<string, number>;
+}
+
+export interface HiveConfig {
+  id: string;
+  settings: HiveSettings;
+  /** in priority order */
+  projects: ProjectEntry[];
+  accounts: Record<string, AccountSettings>;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+
+class Checker {
+  problems: string[] = [];
+  constructor(private file: string) {}
+  bad(path: string, want: string, got: unknown) {
+    this.problems.push(`${this.file}: ${path} must be ${want} (got ${JSON.stringify(got) ?? "nothing"})`);
+  }
+  str(o: Obj, k: string, path: string, re?: RegExp): string {
+    const v = o[k];
+    if (typeof v !== "string" || v === "" || (re && !re.test(v))) {
+      this.bad(`${path}${k}`, re ? `a string matching ${re}` : "a non-empty string", v);
+      return "";
+    }
+    return v;
+  }
+  bool(o: Obj, k: string, path: string, dflt: boolean): boolean {
+    const v = o[k];
+    if (v === undefined) return dflt;
+    if (typeof v !== "boolean") {
+      this.bad(`${path}${k}`, "true or false", v);
+      return dflt;
+    }
+    return v;
+  }
+  numOrNull(o: Obj, k: string, path: string): number | null {
+    const v = o[k];
+    if (v === undefined || v === null) return null;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+      this.bad(`${path}${k}`, "a number ≥ 0 or null", v);
+      return null;
+    }
+    return v;
+  }
+  done<T>(value: T): Result<T> {
+    return this.problems.length ? err(this.problems.join("; ")) : ok(value);
+  }
+}
+
+export function parseMachine(raw: unknown): Result<MachineConfig> {
+  const c = new Checker("machine.json");
+  if (!isObj(raw)) return err("machine.json: must be a JSON object");
+  if (raw.version !== 1) c.bad("version", "1", raw.version);
+  const machineId = c.str(raw, "machineId", "");
+  const accounts: MachineAccount[] = [];
+  if (!Array.isArray(raw.accounts)) c.bad("accounts", "a list", raw.accounts);
+  else
+    raw.accounts.forEach((a, i) => {
+      const p = `accounts[${i}].`;
+      if (!isObj(a)) return c.bad(`accounts[${i}]`, "an object", a);
+      const login = c.str(a, "login", p, LOGIN_RE);
+      const claudeConfigDir = c.str(a, "claudeConfigDir", p);
+      const hives: string[] = [];
+      if (!Array.isArray(a.hives)) c.bad(`${p}hives`, "a list of owner/name", a.hives);
+      else
+        a.hives.forEach((h, j) => {
+          if (typeof h !== "string" || !REPO_RE.test(h)) c.bad(`${p}hives[${j}]`, "owner/name", h);
+          else hives.push(h);
+        });
+      if (accounts.some((x) => x.login === login)) c.bad(`${p}login`, "unique on this machine", login);
+      accounts.push({ login, claudeConfigDir, hives });
+    });
+  return c.done({ version: 1 as const, machineId, accounts });
+}
+
+export function parseHiveSettings(raw: unknown): Result<HiveSettings> {
+  const c = new Checker("hive.json");
+  if (!isObj(raw)) return err("hive.json: must be a JSON object");
+  const name = c.str(raw, "name", "");
+  const hubUrl = c.str(raw, "hubUrl", "", /^https?:\/\/\S+$/);
+  const release = c.str(raw, "release", "", /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/);
+  const autoUpgrade = c.bool(raw, "autoUpgrade", "", false);
+  let ntfyTopic: string | null = null;
+  if (raw.ntfyTopic !== undefined && raw.ntfyTopic !== null) {
+    if (typeof raw.ntfyTopic !== "string" || raw.ntfyTopic === "") c.bad("ntfyTopic", "a string or null", raw.ntfyTopic);
+    else ntfyTopic = raw.ntfyTopic;
+  }
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic });
+}
+
+export function parseProjects(raw: unknown): Result<ProjectEntry[]> {
+  const c = new Checker("projects.json");
+  if (!Array.isArray(raw)) return err("projects.json: must be a JSON list");
+  const list: ProjectEntry[] = [];
+  raw.forEach((p, i) => {
+    const at = `[${i}].`;
+    if (!isObj(p)) return c.bad(`[${i}]`, "an object", p);
+    const repo = c.str(p, "repo", at, REPO_RE);
+    if (list.some((x) => x.repo.toLowerCase() === repo.toLowerCase())) c.bad(`${at}repo`, "listed once", repo);
+    const paused = c.bool(p, "paused", at, false);
+    const tm = p.ticketMaker ?? "auto";
+    if (tm !== "auto" && tm !== "on" && tm !== "off") c.bad(`${at}ticketMaker`, '"auto", "on" or "off"', tm);
+    const rules: Record<string, string> = {};
+    if (p.rules !== undefined) {
+      if (!isObj(p.rules)) c.bad(`${at}rules`, "an object of strings", p.rules);
+      else
+        for (const [k, v] of Object.entries(p.rules)) {
+          if (typeof v !== "string") c.bad(`${at}rules.${k}`, "a string", v);
+          else rules[k] = v;
+        }
+    }
+    list.push({ repo, paused, ticketMaker: tm as ProjectEntry["ticketMaker"], rules });
+  });
+  return c.done(list);
+}
+
+export function parseAccount(login: string, raw: unknown): Result<AccountSettings> {
+  const c = new Checker(`accounts/${login}.json`);
+  if (!isObj(raw)) return err(`accounts/${login}.json: must be a JSON object`);
+  const succession = c.numOrNull(raw, "succession", "");
+  const paused = c.bool(raw, "paused", "", false);
+  const maxWorkers = c.numOrNull(raw, "maxWorkers", "");
+  const limits: Record<string, number> = {};
+  if (raw.limits !== undefined) {
+    if (!isObj(raw.limits)) c.bad("limits", "an object of numbers", raw.limits);
+    else
+      for (const [k, v] of Object.entries(raw.limits)) {
+        if (typeof v !== "number" || !Number.isFinite(v)) c.bad(`limits.${k}`, "a number", v);
+        else limits[k] = v;
+      }
+  }
+  return c.done({ succession, paused, maxWorkers, limits });
+}
