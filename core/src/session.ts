@@ -131,6 +131,15 @@ export interface LoopOptions {
 }
 
 const expandHome = (io: Io, d: string) => (d.startsWith("~") ? join(io.home, d.slice(1)) : d);
+/**
+ * CLAUDE_CONFIG_DIR for an account, or nothing for the default ~/.claude: on macOS Claude Code keeps its login in a
+ * keychain entry named after the config dir when the variable is set, so setting it to the default dir loses the
+ * login the person made with a plain `claude` (2026-12-04: the first real session said "Not logged in").
+ */
+export function configDirEnv(io: Io, dir: string): Record<string, string> {
+  const full = expandHome(io, dir).replace(/[\\/]+$/, "");
+  return full === join(io.home, ".claude") ? {} : { CLAUDE_CONFIG_DIR: full };
+}
 
 export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<void> {
   const f = sessionFiles(p, o.hive, o.login);
@@ -185,7 +194,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
         cwd: o.cwd,
         logFile: f.log,
         dropEnvPrefix: "CLAUDE",
-        env: { ...ghEnv.value, CLAUDE_CONFIG_DIR: expandHome(io, o.claudeConfigDir), HIVE_SESSION: sessionId(o.hive, o.login) },
+        env: { ...ghEnv.value, ...configDirEnv(io, o.claudeConfigDir), HIVE_SESSION: sessionId(o.hive, o.login) },
       },
     );
     passes++;
