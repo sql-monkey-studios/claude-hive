@@ -11,7 +11,7 @@ import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
 import { HubStore, isHiveRepo } from "./store.js";
 import { answerAsk, decisionNote, Relay } from "./relay.js";
-import { VoiceHub } from "./voice.js";
+import { VoiceHub, type VoiceOptions } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
 import { Followups } from "./followups.js";
@@ -19,6 +19,10 @@ import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/
 import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
 import { FixVerifier } from "./verify.js";
+import { HiveGitHub, Membership } from "./hives/github.js";
+import { Decisions, readDecisions } from "./hives/decisions.js";
+import { LiveStore } from "./hives/live-store.js";
+import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -31,7 +35,24 @@ let relay: Relay | null = null;
 /** the member-only link a ticket or relay carries for a chat attachment (issue #249): the hub's address plus the login-gated route */
 const attachmentUrl = (a: Attachment) => attachmentLink(env.baseUrl, a.id);
 const tmStore = new TmStore(db.raw);
+// the multi-hive routes and machine protocol (issue #326): only for the hives hub.config.json lists
+const hiveGitHub = new HiveGitHub(env.githubToken);
+const hiveMembership = new Membership(hiveGitHub);
+const hiveProtocol: HiveProtocol | null = config.hives?.length
+  ? new HiveProtocol({
+      hives: config.hives,
+      store: new LiveStore(db.raw),
+      membership: hiveMembership,
+      decisions: new Decisions((h) => readDecisions(hiveGitHub, h)),
+      deliver: ntfyDeliver(),
+      changed: () => void voice.pushLive(),
+      log: (line) => console.log(`hub: ${line}`),
+    })
+  : null;
 const voice: VoiceHub = new VoiceHub({
+  ...(hiveProtocol
+    ? { machines: { admit: (l: string) => hiveProtocol.admit(l), handle: (l, m) => hiveProtocol.handle(l, m), live: (l, id) => hiveProtocol.liveFor(l, id) } satisfies NonNullable<VoiceOptions["machines"]> }
+    : {}),
   chat: db.chat,
   token: env.voiceToken,
   verifyGitHub: (t) => GitHub.loginOf(t),
@@ -224,7 +245,19 @@ store.onHealthRed((h, since) => {
   voice.post({ author: "hive", text: `${who ? `${who}: ` : ""}the hive has been red for ${mins} minutes and the triagemaster hasn't cleared it: ${h.line}`, tab: "studio", status: "done", replyTo: null, host: null, redacted: false });
 });
 setInterval(() => store.checkHealthPing(), 60_000).unref();
-const app = createApp({ config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew, attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined });
+// each tick: the hub's own FIREs and elections for every hive, then every reporting machine gets its live frame
+if (hiveProtocol)
+  setInterval(() => {
+    hiveProtocol
+      .tick()
+      .then(() => voice.pushLive())
+      .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
+  }, 60_000).unref();
+const app = createApp({
+  config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew,
+  attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
+  ...(hiveProtocol ? { hives: { protocol: hiveProtocol, membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) } } : {}),
+});
 
 const web = "dist/web";
 if (existsSync(web)) {

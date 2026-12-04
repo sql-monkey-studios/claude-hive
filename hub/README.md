@@ -25,7 +25,29 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `HUB_VOICE_TOKEN` | Optional. Voice runners sign in with their member's own GitHub login (roster handles only), so nothing has to be shared. Set this only to also accept a shared secret from `$HIVE_STATE/hub.conf` |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
-Only GitHub logins in the roster can sign in.
+Only GitHub logins in the roster can sign in, plus members of the hives listed in `hives` (below), who reach only `/h/`.
+
+## Hives (the rebuilt core, issue #326)
+
+`hives` in `hub.config.json` lists the config repos (`owner/name`) this hub serves for the rebuilt core
+(`docs/spec/core.md` section 5). Without it, none of this is switched on and the hub behaves as before.
+
+- **Routes** live under `/h/<owner>/<config-repo>/`: `api/hive` (machines, accounts, TM, failing checks, FIREs),
+  `api/live` (what machines are told) and `api/me`. `GET /h` lists the signed-in login's hives. Every request checks
+  that the login is a collaborator on the config repo, cached for 5 minutes. A non-member gets the same 404 as a hive
+  that does not exist. If GitHub cannot answer, the request gets a 503 and the failure is not cached.
+- **Machines** use the existing `/voice/ws` with `Authorization: GitHub <gh token>`, which is checked and never kept.
+  They send `report` every tick, plus `fire` and `claim`, and get `live`, `claim-result` and `protocol-error` back. The
+  frame types are in `src/shared/core/protocol.ts`, a copy of `core/src/shared/protocol.ts` (edit core's, then copy;
+  a test fails if they differ). A login that is not on the old roster may connect as a hive machine only, and its
+  `hello` is refused.
+- **The hub elects each hive's TM** from `accounts/<login>.json` succession in the config repo and liveness from
+  reports. It **raises its own FIREs** for a machine silent for 3 ticks, a check not PASS for 5 minutes, an account
+  refused on a second machine, and a config repo unreadable for 5 minutes. FIREs go to the hive's ntfy topic if it
+  has one.
+- Live state (`hive_*` tables) is in the hub database. People's decisions are read from the config repo (cached for a
+  minute) and never stored. The hub's `GITHUB_TOKEN` must be able to read each listed config repo and list its
+  collaborators.
 
 ## Follow-ups ("tell me when that is done")
 

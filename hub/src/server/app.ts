@@ -25,6 +25,7 @@ import { isMaxWorkers } from "../shared/types.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 import type { WhatsNew } from "./whatsnew.js";
+import { mountHiveRoutes, type HiveRoutesDeps } from "./hives/routes.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
@@ -93,9 +94,11 @@ export interface AppDeps {
   whatsnew?: WhatsNew;
   /** where chat attachments live and how a stored message's attachment is found by id (chat.ts); missing: uploads answer 404 */
   attachments?: { dir: string; find(id: string): Attachment | null };
+  /** the multi-hive routes under /h/ (issue #326); missing: none */
+  hives?: Pick<HiveRoutesDeps, "protocol" | "membership" | "log">;
 }
 
-type Vars = { Variables: { login: string } };
+type Vars = { Variables: { login: string; hive: string } };
 
 export function createApp(deps: AppDeps): Hono<Vars> {
   const { config, env, store, voice } = deps;
@@ -130,8 +133,14 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     } catch {
       return c.text("GitHub login failed. Go back and try again.", 502);
     }
-    if (!store.allowedHandles().has(login.toLowerCase()))
-      return c.text(`${login} is not in this hive's roster (no account conf for ${login} in the studio roster).`, 403);
+    let landing = "/";
+    if (!store.allowedHandles().has(login.toLowerCase())) {
+      // not on the old roster: a member of a hive this hub serves still signs in, for the /h/ routes only (#326)
+      const member = deps.hives ? await deps.hives.protocol.memberHives(login) : { hives: [], errors: [] };
+      if (!member.hives.length && member.errors.length) return c.text("Could not check your hive membership with GitHub. Go back and try again.", 503);
+      if (!member.hives.length) return c.text(`${login} is not in this hive's roster (no account conf for ${login} in the studio roster).`, 403);
+      landing = "/h";
+    }
     setCookie(c, SESSION_COOKIE, signSession(login, env.sessionSecret), {
       httpOnly: true,
       secure,
@@ -139,8 +148,15 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       path: "/",
       maxAge: SESSION_DAYS * 86400,
     });
-    return c.redirect("/");
+    return c.redirect(landing);
   });
+
+  if (deps.hives)
+    mountHiveRoutes(app, {
+      ...deps.hives,
+      // a hive's own membership check decides access here, not the old roster
+      login: (c) => (env.devUser ? env.devUser : verifySession(getCookie(c, SESSION_COOKIE), env.sessionSecret)),
+    });
 
   app.post("/auth/logout", (c) => {
     deleteCookie(c, SESSION_COOKIE, { path: "/" });

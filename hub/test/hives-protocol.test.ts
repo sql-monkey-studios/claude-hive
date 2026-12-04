@@ -1,0 +1,308 @@
+// The hub side of the machine protocol (issue #326): TM election from the config repo's succession and liveness from
+// reports, the hub's own FIREs (a machine silent for 3 ticks, a check not PASS for 5 minutes, a refused claim, a config
+// repo it cannot read), claim refusal, and isolation of one hive's reports from another's.
+import { beforeEach, describe, expect, it } from "vitest";
+import { HubDb } from "../src/server/db.js";
+import { DEFAULT_ACCOUNT, type HiveDecisions } from "../src/server/hives/decisions.js";
+import { elect } from "../src/server/hives/election.js";
+import { LiveStore } from "../src/server/hives/live-store.js";
+import { HiveProtocol, STALE_MS } from "../src/server/hives/protocol.js";
+import type { CheckReport, HubToMachine, ReportMsg } from "../src/shared/core/protocol.js";
+import { FAIL_FIRE_MS, PROTOCOL_TICK_MS } from "../src/shared/core/protocol.js";
+
+const HIVE = "acme/acme-hive";
+const OTHER = "rival/rival-hive";
+
+let now: number;
+let store: LiveStore;
+let protocol: HiveProtocol;
+/** hive (lowercase) -> member logins (lowercase) */
+let members: Map<string, Set<string>>;
+let decisions: Map<string, HiveDecisions | null>;
+let decisionErrors: Map<string, string | null>;
+let membershipDown: boolean;
+let changed: string[][];
+let delivered: { hive: string; text: string; topic: string }[];
+
+const decide = (accounts: HiveDecisions["accounts"], more: Partial<HiveDecisions> = {}): HiveDecisions => ({
+  name: "Acme",
+  release: "v2.0.0",
+  ntfyTopic: null,
+  projects: [{ repo: "acme/game", paused: false }],
+  accounts,
+  ...more,
+});
+
+let db: HubDb;
+/** a new hub process; `restart` keeps the database, as a hub restart on Fly does */
+function make(restart = false) {
+  if (!restart) db = new HubDb(":memory:");
+  store = new LiveStore(db.raw);
+  protocol = new HiveProtocol({
+    hives: [HIVE, OTHER],
+    store,
+    now: () => now,
+    membership: {
+      isMember: async (hive, login) =>
+        membershipDown ? { ok: false, error: "GitHub answered 502" } : { ok: true, value: members.get(hive.toLowerCase())?.has(login.toLowerCase()) ?? false },
+    },
+    decisions: { get: async (hive) => ({ decisions: decisions.get(hive.toLowerCase()) ?? null, error: decisionErrors.get(hive.toLowerCase()) ?? null }) },
+    changed: (h) => changed.push(h),
+    deliver: async (hive, fire, topic) => {
+      delivered.push({ hive, text: fire.text, topic });
+      return { ok: true, value: "ntfy 200" };
+    },
+  });
+}
+
+beforeEach(() => {
+  now = 1_000_000_000_000;
+  members = new Map([
+    [HIVE, new Set(["tk", "sam", "ann"])],
+    [OTHER, new Set(["eve"])],
+  ]);
+  decisions = new Map([
+    [HIVE, decide({ tk: { succession: 1, paused: false }, sam: { succession: 2, paused: false } })],
+    [OTHER, decide({}, { name: "Rival" })],
+  ]);
+  decisionErrors = new Map();
+  membershipDown = false;
+  changed = [];
+  delivered = [];
+  make();
+});
+
+const pass = (id: string, scope = "machine"): CheckReport => ({ id, scope, status: "PASS", detail: "ok" });
+const fail = (id: string, scope = "machine", status: "FAIL" | "UNKNOWN" = "FAIL"): CheckReport => ({ id, scope, status, detail: "broken" });
+
+function report(machineId: string, accounts: { login: string; live?: boolean; hives?: string[] }[], checks: CheckReport[] = []): ReportMsg {
+  return {
+    type: "report",
+    machineId,
+    release: "v2.0.0",
+    at: now,
+    accounts: accounts.map((a) => ({ login: a.login, hives: a.hives ?? [HIVE], live: a.live ?? true, usage: null })),
+    children: [],
+    checks,
+  };
+}
+
+const errors = (out: HubToMachine[]) => out.filter((m) => m.type === "protocol-error");
+const openKeys = (hive = HIVE) => store.openFires(hive.toLowerCase()).map((f) => f.key);
+
+describe("TM election", () => {
+  it("is pure: succession ascending, unnumbered last, paused skipped, holder keeps its term", () => {
+    const accounts = { a: { succession: 2, paused: false }, b: { succession: 1, paused: true }, c: { succession: null, paused: false } };
+    const live = [{ login: "c", machineId: "m3" }, { login: "a", machineId: "m1" }, { login: "b", machineId: "m2" }];
+    const first = elect(live, accounts, null, 5, DEFAULT_ACCOUNT);
+    expect(first).toEqual({ login: "a", machineId: "m1", since: 5 });
+    expect(elect(live, accounts, first, 9, DEFAULT_ACCOUNT)).toBe(first);
+    expect(elect([{ login: "c", machineId: "m3" }], accounts, first, 9, DEFAULT_ACCOUNT)).toEqual({ login: "c", machineId: "m3", since: 9 });
+    expect(elect([], accounts, first, 9, DEFAULT_ACCOUNT)).toBeNull();
+    // the same account on another machine is a new term
+    expect(elect([{ login: "a", machineId: "m9" }], accounts, first, 9, DEFAULT_ACCOUNT)).toEqual({ login: "a", machineId: "m9", since: 9 });
+  });
+
+  it("elects the first live account in the config repo's succession, and hands over when it goes silent", async () => {
+    expect(errors(await protocol.handle("sam", report("m2", [{ login: "sam" }])))).toEqual([]);
+    expect(store.tm(HIVE)).toEqual({ login: "sam", machineId: "m2", since: now });
+    expect(changed).toContainEqual([HIVE]);
+    now += 1000;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk", machineId: "m1", since: now });
+    // tk's machine keeps quiet; sam's keeps reporting: after 3 ticks the hub hands the role to sam
+    for (let i = 0; i < 4; i++) {
+      now += PROTOCOL_TICK_MS;
+      await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+      await protocol.tick();
+    }
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam", machineId: "m2" });
+  });
+
+  it("never elects a paused account or one its machine reports as not live", async () => {
+    decisions.set(HIVE, decide({ tk: { succession: 1, paused: true }, sam: { succession: 2, paused: false } }));
+    await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam", live: false }]));
+    expect(store.tm(HIVE)).toBeNull();
+    await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam" }]));
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam" });
+    const live = await protocol.live(HIVE);
+    expect(live).toMatchObject({ hive: HIVE, tm: { login: "sam", machineId: "m1" }, pausedNow: { projects: [], accounts: ["tk"] }, upgradeTarget: "v2.0.0", error: null });
+  });
+
+  it("keeps the TM and elects nobody new while the config repo was never read, and says why", async () => {
+    decisions.set(HIVE, null);
+    decisionErrors.set(HIVE, "GitHub answered 500 for acme/acme-hive/hive.json");
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(store.tm(HIVE)).toBeNull();
+    const live = await protocol.live(HIVE);
+    expect(live.pausedNow).toBeNull();
+    expect(live.upgradeTarget).toBeNull();
+    expect(live.error).toMatch(/500/);
+    // unreadable for 5 minutes: a FIRE
+    now += FAIL_FIRE_MS;
+    await protocol.tick();
+    expect(openKeys()).toContain("config-unreadable");
+    decisions.set(HIVE, decide({ tk: { succession: 1, paused: false } }));
+    decisionErrors.set(HIVE, null);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(openKeys()).not.toContain("config-unreadable");
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk" });
+  });
+});
+
+describe("the hub's own FIREs", () => {
+  it("raises one FIRE for a machine silent for 3 ticks, and clears it when it reports again", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    now += STALE_MS;
+    await protocol.tick();
+    expect(openKeys()).toEqual([]);
+    now += PROTOCOL_TICK_MS;
+    await protocol.tick();
+    expect(openKeys()).toEqual(["machine-silent:m1"]);
+    expect(store.openFires(HIVE)[0]).toMatchObject({ source: "hub", text: expect.stringMatching(/machine m1 \(signed in as tk\) has not reported for 4 min/) });
+    // one FIRE per episode
+    now += PROTOCOL_TICK_MS;
+    await protocol.tick();
+    expect(store.fires(HIVE)).toHaveLength(1);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(openKeys()).toEqual([]);
+    // the TM went with the machine, and came back with it
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk" });
+  });
+
+  it("gives every machine 3 ticks to report after the hub restarts", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    now += 60 * 60_000;
+    make(true); // a restart after an hour down
+    await protocol.tick();
+    expect(openKeys()).toEqual([]);
+    expect(protocol.liveAccounts(HIVE)).toHaveLength(1);
+    now += STALE_MS + 1;
+    await protocol.tick();
+    expect(openKeys()).toEqual(["machine-silent:m1"]);
+  });
+
+  it("raises a FIRE for a check not PASS for 5 minutes (UNKNOWN counts), and clears it on PASS", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M03"), pass("M01")]));
+    now += FAIL_FIRE_MS - 1;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M03", "machine", "UNKNOWN"), pass("M01")]));
+    expect(openKeys()).toEqual([]);
+    now += 1;
+    await protocol.tick();
+    expect(openKeys()).toEqual(["check:m1:M03:machine"]);
+    expect(store.openFires(HIVE)[0]!.text).toMatch(/M03 machine on machine m1 has been UNKNOWN for 5 min/);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [pass("M03"), pass("M01")]));
+    expect(openKeys()).toEqual([]);
+    // a new failure starts a new 5 minutes
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M03")]));
+    now += 60_000;
+    await protocol.tick();
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("delivers a FIRE to the hive's ntfy topic and records how", async () => {
+    decisions.set(HIVE, decide({ tk: { succession: 1, paused: false } }, { ntfyTopic: "acme-fires" }));
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    now += STALE_MS + PROTOCOL_TICK_MS;
+    await protocol.tick();
+    expect(delivered).toEqual([{ hive: HIVE, topic: "acme-fires", text: expect.stringMatching(/machine m1/) }]);
+    expect(store.openFires(HIVE)[0]!.delivery).toBe("ntfy 200");
+  });
+
+  it("stores a machine's own FIRE once per episode and clears it on request", async () => {
+    expect(await protocol.handle("tk", { type: "fire", hive: HIVE, key: "crash-loop:merger", text: "the merger restarted 5 times" })).toEqual([]);
+    await protocol.handle("tk", { type: "fire", hive: HIVE, key: "crash-loop:merger", text: "again" });
+    expect(store.openFires(HIVE)).toEqual([expect.objectContaining({ key: "machine:crash-loop:merger", source: "machine:tk", text: "the merger restarted 5 times" })]);
+    await protocol.handle("tk", { type: "fire", hive: HIVE, key: "crash-loop:merger", text: "", clear: true });
+    expect(openKeys()).toEqual([]);
+  });
+});
+
+describe("claims", () => {
+  it("refuses an account live on another machine, raises a FIRE, and accepts once that machine goes silent", async () => {
+    expect(await protocol.handle("tk", { type: "claim", login: "tk", machineId: "m1" })).toEqual([{ type: "claim-result", login: "tk", machineId: "m1", ok: true }]);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    const refused = await protocol.handle("tk", { type: "claim", login: "tk", machineId: "m2" });
+    expect(refused).toEqual([{ type: "claim-result", login: "tk", machineId: "m2", ok: false, heldBy: "m1", error: "tk is live on machine m1" }]);
+    expect(openKeys()).toEqual(["claim-refused:tk"]);
+    // m2 reports tk live anyway: the election keeps tk on its claimed machine
+    await protocol.handle("tk", report("m2", [{ login: "tk" }]));
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk", machineId: "m1" });
+    // m1 goes silent; m2 may now take tk
+    now += STALE_MS + 1;
+    await protocol.handle("tk", report("m2", [{ login: "tk" }]));
+    const ok = await protocol.handle("tk", { type: "claim", login: "tk", machineId: "m2" });
+    expect(ok).toEqual([{ type: "claim-result", login: "tk", machineId: "m2", ok: true }]);
+    expect(openKeys()).not.toContain("claim-refused:tk");
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk", machineId: "m2" });
+  });
+
+  it("accepts a claim on the machine that already holds it, and one for an account its machine does not list live", async () => {
+    await protocol.handle("tk", { type: "claim", login: "sam", machineId: "m1" });
+    await protocol.handle("tk", report("m1", [{ login: "sam", live: false }]));
+    expect(await protocol.handle("sam", { type: "claim", login: "sam", machineId: "m2" })).toMatchObject([{ ok: true }]);
+    expect(await protocol.handle("sam", { type: "claim", login: "sam", machineId: "m2" })).toMatchObject([{ ok: true }]);
+  });
+
+  it("refuses a claim for an account outside every hive the signed-in login shares", async () => {
+    expect(await protocol.handle("tk", { type: "claim", login: "eve", machineId: "m1" })).toMatchObject([{ ok: false, error: expect.stringMatching(/not a member/) }]);
+    membershipDown = true;
+    expect(await protocol.handle("tk", { type: "claim", login: "tk", machineId: "m1" })).toMatchObject([{ ok: false, error: expect.stringMatching(/cannot check membership/) }]);
+    expect(store.claim("tk")).toBeNull();
+  });
+});
+
+describe("isolation between hives", () => {
+  it("stores nothing for a hive the signed-in login is not a member of, and answers as for a hive that does not exist", async () => {
+    const out = await protocol.handle("tk", report("m1", [{ login: "tk", hives: [OTHER] }]));
+    const ghost = await protocol.handle("tk", report("m1", [{ login: "tk", hives: ["no/such-hive"] }]));
+    expect(errors(out)).toEqual([{ type: "protocol-error", about: "report", error: `${OTHER}: no such hive on this hub for tk` }]);
+    expect(errors(ghost)[0]!.type).toBe("protocol-error");
+    expect((errors(ghost)[0] as { error: string }).error).toBe("no/such-hive: no such hive on this hub for tk");
+    expect(store.machines(OTHER)).toEqual([]);
+    expect(store.machines("no/such-hive")).toEqual([]);
+  });
+
+  it("keeps each hive's checks and accounts apart on a machine that serves two hives", async () => {
+    members.get(OTHER)!.add("tk");
+    await protocol.handle(
+      "tk",
+      report("m1", [{ login: "tk", hives: [HIVE] }, { login: "eve", hives: [OTHER] }], [
+        pass("M01"),
+        fail("H01", `hive:${HIVE}`),
+        fail("H01", `hive:${OTHER}`),
+        fail("P01", `project:${OTHER}:rival/game`),
+        fail("A03", "account:eve"),
+      ]),
+    );
+    expect(store.checks(HIVE).map((c) => `${c.id} ${c.scope}`)).toEqual(["H01 hive:acme/acme-hive", "M01 machine"]);
+    expect(store.checks(OTHER).map((c) => `${c.id} ${c.scope}`)).toEqual(["A03 account:eve", "H01 hive:rival/rival-hive", "M01 machine", "P01 project:rival/rival-hive:rival/game"]);
+    expect(store.accounts(HIVE).map((a) => a.login)).toEqual(["tk"]);
+    expect(store.accounts(OTHER).map((a) => a.login)).toEqual(["eve"]);
+  });
+
+  it("does not take the liveness of an account that is not a member, and says so", async () => {
+    const out = await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "mallory" }]));
+    expect(errors(out)).toEqual([{ type: "protocol-error", about: "report", error: `mallory is not a member of ${HIVE}: its liveness was not taken` }]);
+    expect(store.accounts(HIVE).map((a) => a.login)).toEqual(["tk"]);
+  });
+
+  it("sends a machine `live` only for hives its login is a member of", async () => {
+    members.get(OTHER)!.add("tk");
+    await protocol.handle("tk", report("m1", [{ login: "tk", hives: [HIVE, OTHER] }]));
+    expect((await protocol.liveFor("tk", "m1")).hives.map((h) => h.hive)).toEqual([HIVE, OTHER]);
+    members.get(OTHER)!.delete("tk");
+    expect((await protocol.liveFor("tk", "m1")).hives.map((h) => h.hive)).toEqual([HIVE]);
+    // eve is a member of the other hive only, and sees only it
+    expect((await protocol.liveFor("eve", "m1")).hives.map((h) => h.hive)).toEqual([OTHER]);
+    expect((await protocol.liveFor("mallory", "m1")).hives).toEqual([]);
+  });
+
+  it("refuses a report whose membership cannot be checked, rather than guessing", async () => {
+    membershipDown = true;
+    const out = await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(errors(out)).toEqual([{ type: "protocol-error", about: "report", error: "GitHub answered 502" }]);
+    expect(store.machines(HIVE)).toEqual([]);
+    expect(await protocol.admit("tk")).toEqual({ ok: false, error: "GitHub answered 502; GitHub answered 502" });
+  });
+});

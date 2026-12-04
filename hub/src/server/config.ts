@@ -20,6 +20,11 @@ export interface HubConfig {
   /** the studio repo: the one roster (accounts/*.conf) plus hive/projects.conf and hive/accounts-active.conf */
   studio?: { repo: string };
   projects: ProjectConfig[];
+  /**
+   * the hives this hub serves under /h/<owner>/<config-repo>/ (issue #326): each a config repo, owner/name. Missing or
+   * empty: the multi-hive routes and the hive machine protocol serve nothing.
+   */
+  hives?: string[];
 }
 
 export interface HubEnv {
@@ -51,6 +56,15 @@ export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): 
     ids.add(p.id);
   }
   if (c.studio && !/^[\w.-]+\/[\w.-]+$/.test(c.studio.repo)) throw new Error(`${path}: studio.repo must be owner/name`);
+  if (c.hives !== undefined) {
+    if (!Array.isArray(c.hives)) throw new Error(`${path}: hives must be a list of owner/name`);
+    const seen = new Set<string>();
+    for (const h of c.hives) {
+      if (typeof h !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(h)) throw new Error(`${path}: hive "${String(h)}" must be owner/name`);
+      if (seen.has(h.toLowerCase())) throw new Error(`${path}: duplicate hive "${h}"`);
+      seen.add(h.toLowerCase());
+    }
+  }
   return c;
 }
 
