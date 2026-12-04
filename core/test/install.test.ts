@@ -1,0 +1,158 @@
+// `hive install` and `hive join` (#335): a new machine needs only its gh login and one command.
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { install, joinHive, latestTag, listHives, withAccount, type InstallOptions } from "../src/install.js";
+import { GhAs } from "../src/io/ghas.js";
+import { out, type FakeIo } from "../src/io/fake.js";
+import { readJson } from "../src/io/types.js";
+import { currentRelease } from "../src/release.js";
+import type { MachineConfig } from "../src/shared/config.js";
+import { ok } from "../src/result.js";
+import { HIVE, P, world } from "./helpers.js";
+
+const NODE = "/usr/local/bin/node";
+const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
+const SETTINGS = { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.1", autoUpgrade: false };
+
+/** a machine with no machine.json yet, where releases build and alice can see the Acme hive */
+function fresh(): FakeIo {
+  const io = world({ [NPM]: "" });
+  io.remove(P.machineFile);
+  io.on("git clone", (args) => (io.writeFile(join(args[args.length - 1]!, "core", "package.json"), "{}"), out("")))
+    .on(`${NODE} ${NPM} ci`, out(""))
+    .on(`${NODE} ${NPM} run build`, (_a, o) => {
+      for (const f of ["dist/cli.js", "dist/plugin/guard.js", "plugin/rules/hive.md"]) io.writeFile(join(o.cwd!, f), "");
+      return out("");
+    })
+    .on(`${NODE} `, out("v2.0.1\n"))
+    .on(`gh api repos/${HIVE}/contents/hive.json`, out(JSON.stringify(SETTINGS)))
+    .on("gh api repos/other/secret/contents/hive.json", out("", 1, "gh: Not Found (HTTP 404)"))
+    .on("git ls-remote --tags --refs", out(["v2.0.0-alpha.1", "v2.0.0", "v2.0.1-alpha.2", "v1.9.0", "old-system-off"].map((t) => `abc\trefs/tags/${t}`).join("\n")));
+  return io;
+}
+
+const opts = (over: Partial<InstallOptions> = {}): InstallOptions & { said: string[]; booted: number } => {
+  const said: string[] = [];
+  const o = {
+    login: "alice",
+    claudeConfigDir: "~/.claude",
+    hive: HIVE,
+    tag: null,
+    node: NODE,
+    keepOldSystem: false,
+    newId: () => "uuid-1",
+    booted: 0,
+    said,
+    say: (l: string) => void said.push(l),
+    boot: async () => (o.booted++, ok("launchd agent dev.claude-hive.daemon")),
+    ...over,
+  };
+  return o;
+};
+
+const machineOf = (io: FakeIo) => readJson<MachineConfig>(io, P.machineFile);
+
+describe("hive install", () => {
+  it("installs the hive's pinned release, links current to it, writes machine.json and starts the daemon at login", async () => {
+    const io = fresh();
+    const o = opts();
+    expect(await install(io, P, new GhAs(io), o)).toEqual(ok(undefined));
+    expect(currentRelease(io, P)).toEqual(ok("v2.0.1"));
+    expect(machineOf(io)).toEqual(ok({ version: 1, machineId: "uuid-1", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE] }] }));
+    expect(o.booted).toBe(1);
+    expect(io.exists(join(P.root, "old-system-off"))).toBe(true);
+  });
+
+  it("run again, it keeps the machineId and adds nothing twice", async () => {
+    const io = fresh();
+    await install(io, P, new GhAs(io), opts());
+    await install(io, P, new GhAs(io), opts({ newId: () => "uuid-2" }));
+    const m = machineOf(io);
+    expect(m.ok && m.value.machineId).toBe("uuid-1");
+    expect(m.ok && m.value.accounts).toHaveLength(1);
+    expect(m.ok && m.value.accounts[0]!.hives).toEqual([HIVE]);
+  });
+
+  it("removes the old system first, and stops before anything else when it cannot", async () => {
+    const io = fresh();
+    io.mkdirp("/home/me/.claude/hive");
+    io.on("tar -czf", out("", 1, "tar: disk full"));
+    const o = opts();
+    const r = await install(io, P, new GhAs(io), o);
+    expect(!r.ok && r.error).toMatch(/old system is still on this machine/);
+    expect(io.exists(P.machineFile)).toBe(false);
+    expect(io.calls.some((c) => c.startsWith("git clone"))).toBe(false);
+    expect(o.booted).toBe(0);
+  });
+
+  it("--keep-old-system skips cutover and the boot entry, for a test machine", async () => {
+    const io = fresh();
+    io.mkdirp("/home/me/.claude/hive");
+    const o = opts({ keepOldSystem: true });
+    expect((await install(io, P, new GhAs(io), o)).ok).toBe(true);
+    expect(io.exists("/home/me/.claude/hive")).toBe(true);
+    expect(o.booted).toBe(0);
+    expect(io.exists(join(P.root, "old-system-off"))).toBe(false);
+    expect(o.said.join("\n")).toMatch(/--coexist-with-old-system/);
+  });
+
+  it("with no hive it installs the newest stable tag; a hive the login cannot see stops it", async () => {
+    const io = fresh();
+    expect((await install(io, P, new GhAs(io), opts({ hive: null }))).ok).toBe(true);
+    expect(currentRelease(io, P)).toEqual(ok("v2.0.0"));
+    const r = await install(fresh(), P, new GhAs(io), opts({ hive: "other/secret" }));
+    expect(!r.ok && r.error).toMatch(/alice cannot see other\/secret\/hive.json/);
+  });
+
+  it("a release that fails to build leaves no link, no machine.json and no boot entry", async () => {
+    const io = fresh();
+    io.on(`${NODE} ${NPM} run build`, out("", 2, "error TS1"));
+    const o = opts();
+    expect((await install(io, P, new GhAs(io), o)).ok).toBe(false);
+    expect(currentRelease(io, P)).toEqual(ok(null));
+    expect(io.exists(P.machineFile)).toBe(false);
+    expect(o.booted).toBe(0);
+  });
+});
+
+describe("hive join", () => {
+  it("lists the config repos the login can see by their topic", async () => {
+    const io = fresh();
+    io.on("gh api --paginate user/repos", (args) => {
+      expect(args.join(" ")).toContain('index("claude-hive-config")');
+      return out(`${HIVE}\nb/b-hive\n${HIVE}\n`);
+    });
+    expect(await listHives(new GhAs(io), "alice")).toEqual(ok([HIVE, "b/b-hive"]));
+  });
+
+  it("joins a hive the login can see, after the others it is in; refuses one it cannot", async () => {
+    const io = fresh();
+    io.writeFile(P.machineFile, JSON.stringify({ version: 1, machineId: "m-1", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: ["a/first"] }] }));
+    const r = await joinHive(io, P, new GhAs(io), { login: "alice", claudeConfigDir: "~/.claude", hive: HIVE, newId: () => "x" });
+    expect(r.ok && r.value.name).toBe("Acme");
+    const m = machineOf(io);
+    expect(m.ok && m.value.accounts[0]!.hives).toEqual(["a/first", HIVE]);
+    expect((await joinHive(io, P, new GhAs(io), { login: "alice", claudeConfigDir: "~/.claude", hive: "other/secret", newId: () => "x" })).ok).toBe(false);
+  });
+
+  it("never overwrites a machine.json it cannot read", async () => {
+    const io = fresh();
+    io.writeFile(P.machineFile, "{ not json");
+    expect((await joinHive(io, P, new GhAs(io), { login: "alice", claudeConfigDir: "~/.claude", hive: HIVE, newId: () => "x" })).ok).toBe(false);
+    expect(io.readFile(P.machineFile)).toEqual(ok("{ not json"));
+  });
+
+  it("a second account is added beside the first", () => {
+    const m = withAccount({ version: 1, machineId: "m", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE] }] }, "bob", "~/.claude-bob", HIVE);
+    expect(m.accounts.map((a) => [a.login, a.claudeConfigDir, a.hives])).toEqual([["alice", "~/.claude", [HIVE]], ["bob", "~/.claude-bob", [HIVE]]]);
+  });
+});
+
+describe("the newest tag", () => {
+  it("is the newest stable tag, or the newest pre-release when there is no stable one", async () => {
+    const io = fresh();
+    expect(await latestTag(io)).toEqual(ok("v2.0.0"));
+    io.on("git ls-remote --tags --refs", out("a\trefs/tags/v2.0.0-alpha.2\na\trefs/tags/v2.0.0-alpha.10\na\trefs/tags/old-system-off\n"));
+    expect(await latestTag(io)).toEqual(ok("v2.0.0-alpha.10"));
+  });
+});
