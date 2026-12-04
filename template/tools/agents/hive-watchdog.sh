@@ -154,10 +154,35 @@ home_studio() {
   start "hive-home-$HIVE_ACCOUNT" "the move to the studio checkout" bash "$HIVE_DIR/hive-home-studio.sh" "$HIVE_ACCOUNT"
 }
 
+# Kill switch (claude-hive #336): once hive-old-system-off.sh says the old hive is off on this machine, stop all of it for good:
+# every hive-* screen (this watchdog's own last, by exiting), then every old boot entry (launchd agents and systemd user units
+# with "hive" in the name, except the new Claude Hive's own), so nothing starts it again. Checked before every tick.
+old_system_off() {
+  local why s l own=${STY#*.}
+  why=$(bash "$HIVE_DIR/hive-old-system-off.sh") || return 1
+  log "the old hive is switched off on this machine ($why): stopping all of it for good"
+  hive_desktop_notify "Claude Hive" "The old hive is off on this machine. Set up the new Claude Hive (claude-hive core/bootstrap)."
+  for s in $(screen -ls 2>/dev/null | sed -n 's/^[[:space:]]*[0-9][0-9]*\.\(hive-[^[:space:]]*\)[[:space:]].*/\1/p'); do
+    [ "$s" = "$own" ] || stop "$s" "for good (old hive off)"
+  done
+  if [ "$HIVE_OS" = Darwin ]; then
+    for l in $(launchctl list 2>/dev/null | awk 'NR > 1 { print $3 }' | grep -i hive | grep -v '^dev\.claude-hive\.'); do
+      launchctl bootout "gui/$(id -u)/$l" 2>/dev/null && log "removed launchd agent $l from this login"
+    done
+  elif command -v systemctl >/dev/null 2>&1; then
+    for l in $(systemctl --user list-unit-files --no-legend 2>/dev/null | awk '{ print $1 }' | grep -i hive | grep -v '^claude-hive\.service$'); do
+      systemctl --user disable --now "$l" >/dev/null 2>&1 && log "disabled systemd unit $l"
+    done
+  fi
+  exit 0
+}
+
+old_system_off
 [ "${1:-}" = --once ] && { tick; exit 0; }
 [ "${1:-}" = --update-once ] && { self_update; exit $?; }
 last_pull=0
 while true; do
+  old_system_off
   tick
   home_studio
   if [ $(( $(date +%s) - last_pull )) -ge "$WATCHDOG_PULL_SECS" ]; then

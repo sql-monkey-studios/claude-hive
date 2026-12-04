@@ -233,8 +233,11 @@ Remnants (any one blocks the daemon and FAILs M03):
 
 `hive cutover` lists them, stops the processes, removes the entries and moves `~/.claude/hive/` to
 `~/.claude-hive/old-system-<date>.tar.gz` (kept 30 days, never read). It then re-scans and refuses to finish if
-anything remains. Before cutover day the old system gets one last release whose watchdog exits at once if
-`~/.claude-hive/` exists or the claude-hive repo has the tag `old-system-off`, so a machine nobody touches stops too.
+anything remains. Before cutover day the old system gets one last release with a kill switch
+(`tools/agents/hive-old-system-off.sh`): its watchdogs and session loops stop for good once
+`~/.claude-hive/old-system-off` exists (`hive install` writes it, unless `--keep-old-system`) or the claude-hive repo has
+the tag `old-system-off` (looked up at most every 10 min), so a machine nobody touches stops too. The watchdog then
+stops every `hive-*` screen and removes the old launchd agents, systemd units or scheduled tasks from the login.
 
 Order on cutover day: tag `old-system-off`; on each machine `hive install` (runs `hive cutover` first); merge each
 project's removal PR; rename `tkneeland/studio` to `tkneeland/sqlmonkey-hive` and convert its files to section 4;

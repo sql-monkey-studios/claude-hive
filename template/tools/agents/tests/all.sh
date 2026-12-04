@@ -9,6 +9,8 @@ RUN=$(mktemp -d "${TMPDIR:-/tmp}/hive-allrun.XXXXXX") || exit 1
 RUN_NAME=${RUN##*/}
 trap 'hive_sweep "$RUN_NAME" >/dev/null; rm -rf "$RUN"' EXIT
 export TMPDIR=$RUN
+# the old hive's kill switch (hive-old-system-off.sh) looks up a claude-hive tag: offline here, a remote that does not exist
+export HIVE_OFF_REMOTE=$RUN/no-claude-hive.git
 for t in "$d"/*.sh; do
   case ${t##*/} in all.sh|lib.sh) continue;; esac
   if out=$(bash "$t" 2>&1); then ok=1; else ok=0; fi

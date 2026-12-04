@@ -60,6 +60,8 @@ run_pass() {
   wait "$pid" 2>/dev/null; return $?
 }
 while true; do
+  # kill switch (#336): the old hive is off on this machine, so no new pass starts
+  if off=$(bash "$HIVE_DIR/hive-old-system-off.sh"); then echo "$(date '+%m-%d %I:%M %p') old hive off ($off): exiting for good" >> "$L"; exit 0; fi
   [ -f "$HOME/.claude/hive/at-headless.pause" ] && { sleep 60; continue; }   # paused on purpose: no heartbeat, so peers see it silent and succession can move on
   pull_main
   if [ "$(hive_manifest_version)" != "$HV0" ]; then
