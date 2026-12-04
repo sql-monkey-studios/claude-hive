@@ -4,6 +4,7 @@
 //   hive check                                          gather facts and run every check once; changes nothing
 //   hive status                                         the daemon's last tick: what is not passing, then the rest
 //   hive boot install|remove|show                       the boot entry for this release
+//   hive cutover [--apply]                              list (or, with --apply, remove) every remnant of the old system
 //   hive version
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
 //   hive session <hive> <login>                        (a daemon child) the account's Claude session runner
@@ -26,6 +27,7 @@ import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
 import { markDone, runSessionLoop, sessionLauncher } from "./session.js";
+import { cutover } from "./cutover.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -165,6 +167,27 @@ async function main(argv: string[]): Promise<number> {
       if (!hive || !login) return 1;
       const r = markDone(io, p, hive, login);
       return r.ok ? 0 : 1;
+    }
+    case "cutover": {
+      const apply = rest.includes("--apply");
+      const r = await cutover(io, { apply, archiveDir: p.root });
+      if (!r.ok) {
+        console.log(`FAILED: ${r.error}`);
+        return 1;
+      }
+      const x = r.value;
+      if (!apply) {
+        console.log(x.planned.length ? `would remove ${x.planned.length} remnant(s) of the old system:\n  ${x.planned.join("\n  ")}\nrun \`hive cutover --apply\` to do it` : "no remnants of the old system");
+        return x.planned.length ? 2 : 0;
+      }
+      for (const d of x.done) console.log(`done    ${d}`);
+      for (const f of x.failed) console.log(`FAILED  ${f}`);
+      if (x.left.length) {
+        console.log(`NOT CLEAN: ${x.left.length} remnant(s) still found:\n  ${x.left.join("\n  ")}`);
+        return 1;
+      }
+      console.log("clean: no remnant of the old system is left on this machine");
+      return 0;
     }
     case "version":
       console.log(await release());
