@@ -489,3 +489,21 @@ body.dragging { cursor: ns-resize; user-select: none; }
   .news-range { flex: none; }
 }
 .news-epics { border-bottom: 1px solid var(--line); margin-bottom: 12px; padding-bottom: 12px; }
+
+/* the hive page, /h/<owner>/<config-repo>/ (#326, #327) */
+.hv { max-width: 960px; margin: 0 auto; padding: 16px; color: var(--text); }
+.hv-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.hv-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px; margin: 12px 0; }
+.hv-card h2 { margin: 0 0 8px; font-size: 1.1rem; }
+.hv-muted { color: var(--muted); }
+.hv-bad { color: var(--bad); }
+.hv-good { color: var(--good); }
+.hv-fires { list-style: none; padding: 8px 12px; margin: 8px 0; background: var(--bad-soft); border-radius: 8px; }
+.hv-table { width: 100%; border-collapse: collapse; }
+.hv-table th, .hv-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.hv-projects li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; flex-wrap: wrap; }
+.hv-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.hv-add { display: flex; gap: 8px; margin-top: 8px; }
+.hv-add input { flex: 1; min-width: 0; }
+.hv-field { display: inline-flex; gap: 4px; }
+.hv-num { width: 5em; }

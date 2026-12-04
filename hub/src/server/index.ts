@@ -23,6 +23,7 @@ import { HiveGitHub, Membership } from "./hives/github.js";
 import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
+import { ConfigWriter } from "./hives/writes.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -38,15 +39,32 @@ const tmStore = new TmStore(db.raw);
 // the multi-hive routes and machine protocol (issue #326): only for the hives hub.config.json lists
 const hiveGitHub = new HiveGitHub(env.githubToken);
 const hiveMembership = new Membership(hiveGitHub);
+const hiveDecisions = new Decisions((h) => readDecisions(hiveGitHub, h));
 const hiveProtocol: HiveProtocol | null = config.hives?.length
   ? new HiveProtocol({
       hives: config.hives,
       store: new LiveStore(db.raw),
       membership: hiveMembership,
-      decisions: new Decisions((h) => readDecisions(hiveGitHub, h)),
+      decisions: hiveDecisions,
       deliver: ntfyDeliver(),
       changed: () => void voice.pushLive(),
       log: (line) => console.log(`hub: ${line}`),
+    })
+  : null;
+// writes to a hive's config repo (#327), committed as the signed-in member; a failed write is a FIRE
+const hiveWriter: ConfigWriter | null = hiveProtocol
+  ? new ConfigWriter({
+      gh: hiveGitHub,
+      membership: hiveMembership,
+      failed: (h, path, login, error) => hiveProtocol.writeFailed(h, path, login, error),
+      succeeded: (h, path) => hiveProtocol.writeSucceeded(h, path),
+      written: (h) => {
+        hiveDecisions.invalidate(h);
+        hiveProtocol
+          .tick()
+          .then(() => voice.pushLive())
+          .catch((e: unknown) => console.log(`hub: hives: after a write to ${h}: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
+      },
     })
   : null;
 const voice: VoiceHub = new VoiceHub({
@@ -256,7 +274,9 @@ if (hiveProtocol)
 const app = createApp({
   config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
-  ...(hiveProtocol ? { hives: { protocol: hiveProtocol, membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) } } : {}),
+  ...(hiveProtocol && hiveWriter
+    ? { hives: { protocol: hiveProtocol, membership: hiveMembership, decisions: hiveDecisions, writer: hiveWriter, log: (line: string) => console.log(`hub: ${line}`) } }
+    : {}),
 });
 
 const web = "dist/web";

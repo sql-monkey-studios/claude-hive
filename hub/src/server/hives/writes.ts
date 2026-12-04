@@ -1,0 +1,246 @@
+// The hub's writes to a hive's config repo (spec section 4, issue #327). People's decisions live in git (ADR 0002) and
+// the core never pushes there: every change goes through here, as a commit authored by the signed-in member. Each write
+// reads the file and its blob sha, applies one change, validates the result by the core's rules and commits over that
+// sha, retrying once from a fresh read if someone committed in between. A bad request is a 400 and changes nothing. A
+// write GitHub refuses or cannot take is a 502 or 409 and a FIRE, which clears on the next good write of that file.
+import type { Parsed } from "../../shared/core/protocol.js";
+import { PROJECT_RE, RELEASE_RE, json, parseAccount, parseHive, parseProjects } from "./decisions.js";
+import type { HiveGitHub } from "./github.js";
+import { LOGIN_RE } from "./github.js";
+
+export type WriteResult<T = void> = { ok: true; value: T } | { ok: false; status: 400 | 409 | 502; error: string };
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const bad = (error: string): WriteResult<never> => ({ ok: false, status: 400, error });
+const stale = (error: string): WriteResult<never> => ({ ok: false, status: 409, error });
+const lc = (s: string) => s.toLowerCase();
+
+/** ntfy topics: letters, digits, _ and -, at most 64 (ntfy's own rule) */
+export const NTFY_TOPIC_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export interface ConfigWriterDeps {
+  gh: Pick<HiveGitHub, "fileWithSha" | "putFile" | "userId" | "repoVisible" | "dir">;
+  membership: { isMember(hive: string, login: string): Promise<Parsed<boolean>> };
+  /** a write failed: raise the FIRE for this file */
+  failed(hive: string, path: string, login: string, error: string): Promise<void>;
+  /** a write landed: clear this file's FIRE */
+  succeeded(hive: string, path: string): void;
+  /** a commit landed: re-read the decisions, re-elect, tell the machines */
+  written(hive: string): void;
+}
+
+// ---- the changes, pure: the file's current JSON (undefined when it does not exist) in, the new JSON out ----
+
+export interface ProjectUpdate {
+  paused?: boolean;
+  ticketMaker?: "auto" | "on" | "off";
+}
+
+export interface AccountUpdate {
+  succession?: number | null;
+  paused?: boolean;
+  maxWorkers?: number | null;
+  limits?: Record<string, number>;
+}
+
+export interface SettingsUpdate {
+  release?: string;
+  autoUpgrade?: boolean;
+  ntfyTopic?: string | null;
+}
+
+const projectList = (cur: unknown): WriteResult<Obj[]> =>
+  cur === undefined ? { ok: true, value: [] } : Array.isArray(cur) && cur.every(isObj) ? { ok: true, value: cur as Obj[] } : stale("projects.json is not a list of projects; fix it in git first");
+
+const find = (list: Obj[], repo: string) => list.findIndex((p) => typeof p.repo === "string" && lc(p.repo) === lc(repo));
+
+export function addProject(cur: unknown, repo: string): WriteResult<unknown> {
+  if (!PROJECT_RE.test(repo)) return bad("repo must be owner/name");
+  const list = projectList(cur);
+  if (!list.ok) return list;
+  if (find(list.value, repo) >= 0) return bad(`${repo} is already a project of this hive`);
+  return { ok: true, value: [...list.value, { repo, paused: false, ticketMaker: "auto", rules: {} }] };
+}
+
+export function removeProject(cur: unknown, repo: string): WriteResult<unknown> {
+  const list = projectList(cur);
+  if (!list.ok) return list;
+  const i = find(list.value, repo);
+  if (i < 0) return bad(`${repo} is not a project of this hive`);
+  return { ok: true, value: list.value.filter((_, k) => k !== i) };
+}
+
+/** `repos` is the whole list in its new order; anything else means the list changed since the page loaded */
+export function orderProjects(cur: unknown, repos: unknown): WriteResult<unknown> {
+  if (!Array.isArray(repos) || !repos.every((r) => typeof r === "string")) return bad("order must be a list of owner/name");
+  const list = projectList(cur);
+  if (!list.ok) return list;
+  const out: Obj[] = [];
+  for (const r of repos as string[]) {
+    const i = find(list.value, r);
+    if (i < 0 || out.includes(list.value[i]!)) return stale("the project list changed since you loaded it; reload and try again");
+    out.push(list.value[i]!);
+  }
+  if (out.length !== list.value.length) return stale("the project list changed since you loaded it; reload and try again");
+  return { ok: true, value: out };
+}
+
+export function updateProject(cur: unknown, repo: string, update: unknown): WriteResult<unknown> {
+  if (!isObj(update)) return bad("the change must be {paused?, ticketMaker?}");
+  const keys = Object.keys(update).filter((k) => k !== "repo");
+  if (!keys.length) return bad("nothing to change: send paused or ticketMaker");
+  for (const k of keys) if (k !== "paused" && k !== "ticketMaker") return bad(`unknown project setting ${k}`);
+  if (update.paused !== undefined && typeof update.paused !== "boolean") return bad("paused must be true or false");
+  if (update.ticketMaker !== undefined && update.ticketMaker !== "auto" && update.ticketMaker !== "on" && update.ticketMaker !== "off") return bad('ticketMaker must be "auto", "on" or "off"');
+  const list = projectList(cur);
+  if (!list.ok) return list;
+  const i = find(list.value, repo);
+  if (i < 0) return bad(`${repo} is not a project of this hive`);
+  const next = list.value.slice();
+  next[i] = { ...next[i], ...(update.paused !== undefined ? { paused: update.paused } : {}), ...(update.ticketMaker !== undefined ? { ticketMaker: update.ticketMaker } : {}) };
+  return { ok: true, value: next };
+}
+
+const numOrNull = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+
+export function updateAccount(cur: unknown, update: unknown): WriteResult<unknown> {
+  if (!isObj(update)) return bad("the change must be {succession?, paused?, maxWorkers?, limits?}");
+  const keys = Object.keys(update);
+  if (!keys.length) return bad("nothing to change");
+  for (const k of keys) if (!["succession", "paused", "maxWorkers", "limits"].includes(k)) return bad(`unknown account setting ${k}`);
+  if (update.succession !== undefined && !numOrNull(update.succession)) return bad("succession must be a number ≥ 0 or null");
+  if (update.maxWorkers !== undefined && !numOrNull(update.maxWorkers)) return bad("maxWorkers must be a number ≥ 0 or null");
+  if (update.paused !== undefined && typeof update.paused !== "boolean") return bad("paused must be true or false");
+  if (update.limits !== undefined && (!isObj(update.limits) || !Object.values(update.limits).every((v) => typeof v === "number" && Number.isFinite(v))))
+    return bad("limits must be an object of numbers");
+  if (cur !== undefined && !isObj(cur)) return stale("the account file is not a JSON object; fix it in git first");
+  const base: Obj = cur === undefined ? { succession: null, paused: false, maxWorkers: null, limits: {} } : cur;
+  return { ok: true, value: { ...base, ...update } };
+}
+
+export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?}");
+  const keys = Object.keys(update);
+  if (!keys.length) return bad("nothing to change");
+  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
+  if (update.autoUpgrade !== undefined && typeof update.autoUpgrade !== "boolean") return bad("autoUpgrade must be true or false");
+  if (update.ntfyTopic !== undefined && update.ntfyTopic !== null && (typeof update.ntfyTopic !== "string" || !NTFY_TOPIC_RE.test(update.ntfyTopic)))
+    return bad("ntfyTopic must be letters, digits, _ or - (at most 64), or null to turn it off");
+  if (cur === undefined) return stale("hive.json does not exist in the config repo");
+  if (!isObj(cur)) return stale("hive.json is not a JSON object; fix it in git first");
+  return { ok: true, value: { ...cur, ...update } };
+}
+
+// ---- the writer ----
+
+export class ConfigWriter {
+  /** login -> GitHub user id, for the noreply author address */
+  private ids = new Map<string, number>();
+
+  constructor(private d: ConfigWriterDeps) {}
+
+  private async author(login: string): Promise<Parsed<{ name: string; email: string }>> {
+    let id = this.ids.get(lc(login));
+    if (id === undefined) {
+      const r = await this.d.gh.userId(login);
+      if (!r.ok) return r;
+      id = r.value;
+      this.ids.set(lc(login), id);
+    }
+    return { ok: true, value: { name: login, email: `${id}+${login}@users.noreply.github.com` } };
+  }
+
+  /**
+   * read `path`, apply `change`, validate with `validate`, commit as `login`. A request the change refuses is returned as
+   * it is and touches nothing; everything that goes wrong talking to GitHub is a FIRE.
+   */
+  async edit(hive: string, login: string, path: string, change: (cur: unknown) => WriteResult<unknown>, validate: (v: unknown) => Parsed<unknown>, what: string): Promise<WriteResult> {
+    const fail = async (status: 409 | 502, error: string): Promise<WriteResult> => {
+      await this.d.failed(hive, path, login, error);
+      return { ok: false, status, error };
+    };
+    const author = await this.author(login);
+    if (!author.ok) return fail(502, author.error);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const f = await this.d.gh.fileWithSha(hive, path);
+      if (!f.ok) return fail(502, f.error);
+      let cur: unknown = undefined;
+      if (f.value) {
+        const parsed = json(path, f.value.text);
+        if (!parsed.ok) return stale(`${parsed.error}; fix it in git first`);
+        cur = parsed.value;
+      }
+      const next = change(cur);
+      if (!next.ok) return next;
+      const valid = validate(next.value);
+      if (!valid.ok) return stale(`the change would leave ${path} invalid: ${valid.error}`);
+      const text = `${JSON.stringify(next.value, null, 2)}\n`;
+      if (f.value && text === f.value.text) {
+        this.d.succeeded(hive, path);
+        return { ok: true, value: undefined };
+      }
+      const put = await this.d.gh.putFile(hive, path, text, f.value?.sha ?? null, `hub: ${login} ${what}`, author.value);
+      if (!put.ok) return fail(502, put.error);
+      if (put.value === "conflict") continue;
+      this.d.succeeded(hive, path);
+      this.d.written(hive);
+      return { ok: true, value: undefined };
+    }
+    return fail(409, `${path} kept changing while the hub wrote it; try again`);
+  }
+
+  addProject(hive: string, login: string, repo: unknown): Promise<WriteResult> {
+    return this.projects(hive, login, `added project ${String(repo)}`, async () => {
+      if (typeof repo !== "string" || !PROJECT_RE.test(repo)) return bad("repo must be owner/name");
+      const seen = await this.d.gh.repoVisible(repo);
+      if (!seen.ok) return { ok: false, status: 502, error: seen.error };
+      if (!seen.value) return bad(`the hub cannot see ${repo}: check the name, and that the hub's GitHub token can read it`);
+      return { ok: true, value: (cur: unknown) => addProject(cur, repo) };
+    });
+  }
+
+  removeProject(hive: string, login: string, repo: unknown): Promise<WriteResult> {
+    return this.projects(hive, login, `removed project ${String(repo)}`, async () =>
+      typeof repo === "string" ? { ok: true, value: (cur: unknown) => removeProject(cur, repo) } : bad("repo must be owner/name"),
+    );
+  }
+
+  orderProjects(hive: string, login: string, repos: unknown): Promise<WriteResult> {
+    return this.projects(hive, login, "reordered projects", async () => ({ ok: true, value: (cur: unknown) => orderProjects(cur, repos) }));
+  }
+
+  updateProject(hive: string, login: string, repo: unknown, update: unknown): Promise<WriteResult> {
+    const what = isObj(update) ? Object.entries(update).filter(([k]) => k !== "repo").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ") : "";
+    return this.projects(hive, login, `set ${String(repo)} ${what}`, async () =>
+      typeof repo === "string" ? { ok: true, value: (cur: unknown) => updateProject(cur, repo, update) } : bad("repo must be owner/name"),
+    );
+  }
+
+  private async projects(hive: string, login: string, what: string, prepare: () => Promise<WriteResult<(cur: unknown) => WriteResult<unknown>>>): Promise<WriteResult> {
+    const p = await prepare();
+    if (!p.ok) return p;
+    return this.edit(hive, login, "projects.json", p.value, parseProjects, what);
+  }
+
+  async updateAccount(hive: string, login: string, account: string, update: unknown): Promise<WriteResult> {
+    if (!LOGIN_RE.test(account)) return bad(`${account} is not a GitHub login`);
+    const m = await this.d.membership.isMember(hive, account);
+    if (!m.ok) return { ok: false, status: 502, error: m.error };
+    if (!m.value) return bad(`${account} is not a member of this hive (a collaborator on its config repo)`);
+    // keep the spelling of an existing file, so two files never differ only in case
+    const names = await this.d.gh.dir(hive, "accounts");
+    if (!names.ok) return { ok: false, status: 502, error: names.error };
+    const existing = (names.value ?? []).find((n) => lc(n) === `${lc(account)}.json`);
+    const file = existing ?? `${account}.json`;
+    const fileLogin = file.slice(0, -5);
+    const what = isObj(update) ? `set ${account} ${Object.entries(update).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ")}` : `set ${account}`;
+    return this.edit(hive, login, `accounts/${file}`, (cur) => updateAccount(cur, update), (v) => parseAccount(fileLogin, v), what);
+  }
+
+  updateSettings(hive: string, login: string, update: unknown): Promise<WriteResult> {
+    const what = isObj(update) ? `set ${Object.entries(update).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ")}` : "changed settings";
+    return this.edit(hive, login, "hive.json", (cur) => updateSettings(cur, update), parseHive, what);
+  }
+}

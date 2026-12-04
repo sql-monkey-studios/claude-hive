@@ -15,10 +15,77 @@ export class HiveGitHub {
     private fetchImpl: Fetch = fetch,
   ) {}
 
-  private call(path: string, accept = "application/vnd.github+json"): Promise<Response> {
+  private call(path: string, accept = "application/vnd.github+json", init: { method?: string; body?: unknown } = {}): Promise<Response> {
     return this.fetchImpl(`https://api.github.com${path}`, {
-      headers: { Accept: accept, Authorization: `Bearer ${this.token}`, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "hive-hub" },
+      method: init.method ?? "GET",
+      headers: {
+        Accept: accept,
+        Authorization: `Bearer ${this.token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "hive-hub",
+        ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
+  }
+
+  /** a file's text and blob sha (for a write that must not overwrite someone else's); null when it does not exist */
+  async fileWithSha(hive: string, path: string): Promise<Parsed<{ text: string; sha: string } | null>> {
+    try {
+      const res = await this.call(`/repos/${hive}/contents/${path}`);
+      if (res.status === 404) return { ok: true, value: null };
+      if (!res.ok) return { ok: false, error: `GitHub answered ${res.status} for ${hive}/${path}` };
+      const j = (await res.json()) as { content?: unknown; sha?: unknown; encoding?: unknown };
+      if (typeof j.content !== "string" || typeof j.sha !== "string") return { ok: false, error: `${hive}/${path} is not a file` };
+      return { ok: true, value: { text: Buffer.from(j.content, "base64").toString("utf8"), sha: j.sha } };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable reading ${hive}/${path}: ${errorText(e)}` };
+    }
+  }
+
+  /**
+   * commit a text file over blob `sha` (null: create it), authored by the member who made the change. "conflict": the
+   * file changed since it was read (GitHub 409, or 422 for a create over an existing file).
+   */
+  async putFile(hive: string, path: string, text: string, sha: string | null, message: string, author: { name: string; email: string }): Promise<Parsed<"done" | "conflict">> {
+    try {
+      const res = await this.call(`/repos/${hive}/contents/${path}`, undefined, {
+        method: "PUT",
+        body: { message, content: Buffer.from(text, "utf8").toString("base64"), author, ...(sha ? { sha } : {}) },
+      });
+      if (res.ok) return { ok: true, value: "done" };
+      if (res.status === 409 || (res.status === 422 && !sha)) return { ok: true, value: "conflict" };
+      const why = ((await res.json().catch(() => ({}))) as { message?: unknown }).message;
+      return { ok: false, error: `GitHub answered ${res.status} writing ${hive}/${path}${typeof why === "string" ? `: ${why}` : ""}` };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable writing ${hive}/${path}: ${errorText(e)}` };
+    }
+  }
+
+  /** a login's GitHub user id, for its noreply commit address */
+  async userId(login: string): Promise<Parsed<number>> {
+    if (!LOGIN_RE.test(login)) return { ok: false, error: `${login} is not a GitHub login` };
+    try {
+      const res = await this.call(`/users/${encodeURIComponent(login)}`);
+      if (!res.ok) return { ok: false, error: `GitHub answered ${res.status} looking up ${login}` };
+      const j = (await res.json()) as { id?: unknown };
+      return typeof j.id === "number" ? { ok: true, value: j.id } : { ok: false, error: `GitHub gave no id for ${login}` };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable looking up ${login}: ${errorText(e)}` };
+    }
+  }
+
+  /** whether the hub can see a repo: true, false (404), or an error */
+  async repoVisible(repo: string): Promise<Parsed<boolean>> {
+    if (!REPO_RE.test(repo)) return { ok: true, value: false };
+    try {
+      const res = await this.call(`/repos/${repo}`);
+      if (res.ok) return { ok: true, value: true };
+      if (res.status === 404) return { ok: true, value: false };
+      return { ok: false, error: `GitHub answered ${res.status} for ${repo}` };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable checking ${repo}: ${errorText(e)}` };
+    }
   }
 
   /** 204: a collaborator. 404: not one (or the repo is not visible to the hub). Anything else is an error. */

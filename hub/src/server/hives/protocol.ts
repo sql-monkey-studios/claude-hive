@@ -302,6 +302,15 @@ export class HiveProtocol {
     if (changed.length) this.d.changed?.(changed);
   }
 
+  /** a config-repo write failed (#327): a FIRE for that file, until a write of it succeeds */
+  async writeFailed(hive: string, path: string, login: string, error: string): Promise<void> {
+    await this.raise(hive, writeKey(path), "hub", `${login}'s change to ${path} in ${hive} was not saved: ${error}`);
+  }
+
+  writeSucceeded(hive: string, path: string): void {
+    if (this.d.store.clearFire(lc(hive), writeKey(path), this.now())) this.log(`${hive}: ${path} written again; its FIRE is cleared`);
+  }
+
   private async raise(hive: string, key: string, source: string, text: string): Promise<void> {
     const fire = this.d.store.raiseFire(lc(hive), key, source, text, this.now());
     if (!fire) return;
@@ -374,6 +383,7 @@ const CONFIG_KEY = "config-unreadable";
 const silentKey = (machineId: string) => `machine-silent:${machineId}`;
 const checkKey = (c: { machineId: string; id: string; scope: string }) => `check:${c.machineId}:${c.id}:${c.scope}`;
 const claimKey = (login: string) => `claim-refused:${lc(login)}`;
+const writeKey = (path: string) => `config-write:${path}`;
 
 /** post a FIRE to the hive's ntfy topic */
 export function ntfyDeliver(fetchImpl: typeof fetch = fetch, server = "https://ntfy.sh") {

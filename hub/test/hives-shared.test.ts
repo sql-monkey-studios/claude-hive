@@ -68,7 +68,18 @@ describe("reading a hive's decisions from its config repo", () => {
   it("reads hive.json, projects.json and every accounts/<login>.json", async () => {
     expect(await readDecisions(fakeGitHub(base), "acme/hive")).toEqual({
       ok: true,
-      value: { name: "Acme", release: "v2.0.0", ntfyTopic: "t", projects: [{ repo: "acme/game", paused: true }, { repo: "acme/web", paused: false }], accounts: { ann: { succession: 1, paused: false } } },
+      value: {
+        name: "Acme",
+        hubUrl: "https://hub",
+        release: "v2.0.0",
+        autoUpgrade: true,
+        ntfyTopic: "t",
+        projects: [
+          { repo: "acme/game", paused: true, ticketMaker: "auto", rules: {} },
+          { repo: "acme/web", paused: false, ticketMaker: "auto", rules: {} },
+        ],
+        accounts: { ann: { succession: 1, paused: false, maxWorkers: null, limits: {} } },
+      },
     });
   });
 
@@ -84,8 +95,12 @@ describe("reading a hive's decisions from its config repo", () => {
       [{ ...base, accounts: 403 }, /GitHub answered 403 listing/],
       [{ ...base, "accounts/ann.json": "{oops" }, /accounts\/ann\.json: not valid JSON/],
       [{ ...base, "accounts/ann.json": JSON.stringify({ succession: "first" }) }, /succession must be/],
-      [{ ...base, "hive.json": JSON.stringify({ name: "Acme", release: "latest" }) }, /release must be/],
-      [{ ...base, "projects.json": JSON.stringify([{ repo: "nope" }]) }, /repo must be owner\/name/],
+      [{ ...base, "hive.json": JSON.stringify({ name: "Acme", hubUrl: "https://hub", release: "latest" }) }, /release must be/],
+      [{ ...base, "hive.json": JSON.stringify({ name: "Acme", release: "v2.0.0" }) }, /hubUrl must be/],
+      [{ ...base, "projects.json": JSON.stringify([{ repo: "nope" }]) }, /\[0\]\.repo must be a string matching/],
+      [{ ...base, "projects.json": JSON.stringify([{ repo: "a/b" }, { repo: "A/B" }]) }, /listed once/],
+      [{ ...base, "projects.json": JSON.stringify([{ repo: "a/b", ticketMaker: "maybe" }]) }, /ticketMaker must be/],
+      [{ ...base, "accounts/ann.json": JSON.stringify({ limits: { weekly: "lots" } }) }, /limits\.weekly must be a number/],
       [{ ...base, "hive.json": new Error("socket hang up") }, /unreachable.*socket hang up/],
     ];
     for (const [files, want] of cases) {

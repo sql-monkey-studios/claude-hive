@@ -131,11 +131,11 @@ describe("sign-in for hive members", () => {
     return { status: res.status, location: res.headers.get("location"), cookie: res.headers.get("set-cookie") ?? "", text: res.status >= 400 ? await res.text() : "" };
   };
 
-  it("signs in a hive member who is not on the old roster and sends them to /h, but the old API stays roster-only", async () => {
+  it("signs in a hive member who is not on the old roster and sends them to their hive's page, but the old API stays roster-only", async () => {
     const app = makeApp();
     const r = await callback(app, "ann");
     expect(r.status).toBe(302);
-    expect(r.location).toBe("/h");
+    expect(r.location).toBe(`/h/${HIVE}/`);
     expect(r.cookie).toMatch(/hub_session=ann\./);
     expect((await app.request("/api/me", as("ann"))).status).toBe(401);
   });
