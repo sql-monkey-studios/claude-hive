@@ -3,7 +3,7 @@
 // being stopped; then screens and processes; then crontab lines; last, the old state folder is archived (kept 30 days,
 // never read) and removed. Without --apply it only lists what it would do.
 import { basename, join } from "node:path";
-import { runOk, type Io } from "./io/types.js";
+import { runOk, type Io, type ProcessInfo } from "./io/types.js";
 import { describe, findRemnants, oldProcesses, type Remnant } from "./remnants.js";
 import { err, ok, type Result } from "./result.js";
 
@@ -114,13 +114,28 @@ export async function cutover(io: Io, o: { apply: boolean; archiveDir: string })
     if (x.ok) report.done.push(x.value);
     else report.failed.push(`${describe(r)}: ${x.error}`);
   };
+  // An old process's children hold the old state's logs open through inherited handles, and on Windows a child whose
+  // parent is stopped is not stopped with it (2026-12-05 in CI: orphaned Git-Bash sleep.exe kept automerge.log open, so
+  // the folder could not be removed). So every descendant counts, found while its parent is still alive, and an old
+  // supervisor's new child (started between the scan and its own stop) is found by the rounds below.
+  const tree = new Set<number>();
+  const widen = (procs: ProcessInfo[]) => {
+    for (const p of oldProcesses(procs)) tree.add(p.pid);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const p of procs) if (!tree.has(p.pid) && tree.has(p.ppid)) grew = !!tree.add(p.pid);
+    }
+    return procs.filter((p) => tree.has(p.pid));
+  };
+  const first = await io.processes();
+  const firstTree = first.ok ? widen(first.value) : [];
   for (const r of items.filter((i) => i.kind !== "state-dir")) await run(r);
-  // an old supervisor can start a new child between the scan and its own stop, and that child holds the old state's
-  // logs open (2026-12-05 in CI on Windows: EPERM on automerge.log): stop old processes until none is left
+  const listed = new Set(items.flatMap((i) => (i.kind === "process" ? [i.pid] : [])));
+  for (const p of firstTree) if (!listed.has(p.pid) && io.alive(p.pid)) await run({ kind: "process", pid: p.pid, command: p.command });
   for (let round = 0; round < 5; round++) {
     const procs = await io.processes();
     if (!procs.ok) break;
-    const more = oldProcesses(procs.value);
+    const more = widen(procs.value).filter((p) => io.alive(p.pid));
     if (!more.length) break;
     for (const p of more) await run({ kind: "process", pid: p.pid, command: p.command });
   }

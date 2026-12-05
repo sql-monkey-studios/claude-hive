@@ -27,6 +27,18 @@ function oldMachine() {
 }
 
 describe("hive cutover", () => {
+  // 2026-12-05 in CI on Windows: a sleep.exe under the old automerger outlived it and kept automerge.log open
+  it("stops every descendant of an old process, not just the process", async () => {
+    const io = oldMachine();
+    io.procs.set(7000, { pid: 7000, ppid: 6325, command: "bash" });
+    io.procs.set(7001, { pid: 7001, ppid: 7000, command: "sleep 60" });
+    io.procs.set(8000, { pid: 8000, ppid: 1, command: "sleep 60" });
+    const r = await cutover(io, { apply: true, archiveDir: "/home/me/.claude-hive" });
+    expect(r.ok).toBe(true);
+    expect(io.procs.has(7000) || io.procs.has(7001)).toBe(false);
+    expect(io.procs.has(8000)).toBe(true);
+  });
+
   it("lists everything without --apply and changes nothing", async () => {
     const io = oldMachine();
     const r = await cutover(io, { apply: false, archiveDir: "/home/me/.claude-hive" });
