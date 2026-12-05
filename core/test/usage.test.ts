@@ -228,6 +228,21 @@ describe("the daemon tick", () => {
     expect(s.actions).toContain("usage alice: usage endpoint answered HTTP 401");
     expect(s.results.find((r) => r.id === "A03")?.status).toBe("UNKNOWN");
   });
+  it("logs a failed read even when the clock moves during the tick, and only on the tick that tried (#352 review)", async () => {
+    const io = world(hiveFiles());
+    io.on(`HTTP GET ${USAGE_URL}`, out("", 401));
+    // a real clock: every reading is a little later than the one before (the remnant scan, the keychain and the
+    // earlier accounts' reads all take time between tick()'s start and this account's read)
+    const base = io.now;
+    let ticks = 0;
+    io.now = () => base() + ticks++ * 250;
+    const s = await tick(io, P, opts);
+    expect(s.actions).toContain("usage alice: usage endpoint answered HTTP 401");
+    // the next tick, a minute on, does not read again (every 5 min) and so does not log the same failure again
+    io.setNow(io.now() + 60_000);
+    const s2 = await tick(io, P, opts);
+    expect(s2.actions.filter((a) => a.startsWith("usage alice:"))).toEqual([]);
+  });
 });
 
 describe("usage in the hub report and pace for an account", () => {

@@ -74,7 +74,7 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       const u = await refreshUsage(io, p, a);
       if (!u.ok) extra.push({ id: "D05", scope: `account:${a.login}`, status: "FAIL", detail: u.error });
       // a failed read keeps the last good numbers; A03 FAILs once they are 30 min old
-      else if (u.value.error && u.value.attemptedAt === at) actions.push(`usage ${a.login}: ${u.value.error}`);
+      else if (u.value.error && u.value.attempted) actions.push(`usage ${a.login}: ${u.value.error}`);
     }
     const thr = await tickThrottle(io, p);
     if (!thr.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: thr.error });

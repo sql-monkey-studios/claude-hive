@@ -159,9 +159,19 @@ export const throttleFile = (p: Paths) => join(p.cache, "throttle.json");
 export async function tickThrottle(io: Io, p: Paths): Promise<Result<ThrottleState>> {
   const prev = readJson<ThrottleState>(io, throttleFile(p));
   const s = await sampleMachine(io);
-  const next = throttleStep(prev.ok ? prev.value : null, s.ok ? ok(badSignals(s.value)) : s, io.now());
+  // a file that parses but is not a throttle state starts over rather than carrying junk forward (#352 review)
+  const last = prev.ok && wellFormed(prev.value) ? prev.value : null;
+  const next = throttleStep(last, s.ok ? ok(badSignals(s.value)) : s, io.now());
   const w = writeJson(io, throttleFile(p), next);
   return w.ok ? ok(next) : err(`cannot write the throttle state: ${w.error}`);
+}
+
+const numOrNull = (v: unknown) => v === null || typeof v === "number";
+const strOrNull = (v: unknown) => v === null || typeof v === "string";
+function wellFormed(s: unknown): s is ThrottleState {
+  if (typeof s !== "object" || s === null) return false;
+  const t = s as Record<string, unknown>;
+  return typeof t.sampledAt === "number" && strOrNull(t.reason) && numOrNull(t.since) && numOrNull(t.healthySince) && strOrNull(t.error);
 }
 
 /** the throttle as pace takes it: the reason, null when fine, an error when it is not known now */
@@ -169,7 +179,7 @@ export function readThrottle(io: Io, p: Paths): Result<string | null> {
   const r = readJson<ThrottleState>(io, throttleFile(p));
   if (!r.ok) return err(`machine throttle never sampled (${r.error})`);
   const s = r.value;
-  if (typeof s !== "object" || s === null || typeof s.sampledAt !== "number") return err("the throttle state is malformed");
+  if (!wellFormed(s)) return err("the throttle state is malformed");
   if (io.now() - s.sampledAt >= THROTTLE.staleMs) return err(`machine throttle last sampled ${Math.floor((io.now() - s.sampledAt) / 60_000)} min ago`);
   // a throttle that was on stays on while sampling fails; a machine that was fine is unknown now
   if (s.error) return s.reason !== null ? ok(`${s.reason} (last known; sampling now fails: ${s.error})`) : err(`machine sample failed: ${s.error}`);

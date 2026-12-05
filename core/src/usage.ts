@@ -160,21 +160,24 @@ function readFile(io: Io, p: Paths, login: string): UsageFile | null {
   return r.ok && typeof r.value === "object" && r.value !== null && r.value.version === 1 ? r.value : null;
 }
 
+/** what refreshUsage left in the file, and whether this call read the endpoint (not stored) */
+export type RefreshedUsage = UsageFile & { attempted: boolean };
+
 /**
  * Refresh one account's snapshot when the last attempt is USAGE_REFRESH_MS old (the daemon is the only caller). A
  * failure keeps the last good snapshot and records why; the result is what the file now holds, or an error when it
  * could not be written.
  */
-export async function refreshUsage(io: Io, p: Paths, a: MachineAccount, everyMs = USAGE_REFRESH_MS): Promise<Result<UsageFile>> {
+export async function refreshUsage(io: Io, p: Paths, a: MachineAccount, everyMs = USAGE_REFRESH_MS): Promise<Result<RefreshedUsage>> {
   const prev = readFile(io, p, a.login);
   const now = io.now();
-  if (prev && now - prev.attemptedAt < everyMs && now >= prev.attemptedAt) return ok(prev);
-  const write = (snapshot: UsageSnapshot | null, error: string | null): Result<UsageFile> => {
+  if (prev && now - prev.attemptedAt < everyMs && now >= prev.attemptedAt) return ok({ ...prev, attempted: false });
+  const write = (snapshot: UsageSnapshot | null, error: string | null): Result<RefreshedUsage> => {
     const file: UsageFile = { version: 1, login: a.login, snapshot, attemptedAt: now, error };
     const w = io.mkdirp(p.cache);
     if (!w.ok) return err(`usage ${a.login}: ${w.error}`);
     const r = writeJson(io, usageFile(p, a.login), file);
-    return r.ok ? ok(file) : err(`usage ${a.login}: cannot write the snapshot: ${r.error}`);
+    return r.ok ? ok({ ...file, attempted: true }) : err(`usage ${a.login}: cannot write the snapshot: ${r.error}`);
   };
   const keep = prev?.snapshot ?? null;
   const creds = await readCredentials(io, a);

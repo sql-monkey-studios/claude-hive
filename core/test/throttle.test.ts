@@ -72,6 +72,13 @@ describe("readThrottle: what pace sees", () => {
     const io = world({ [throttleFile(P)]: "[]" });
     expect(readThrottle(io, P).ok).toBe(false);
   });
+
+  it("a state file that parses but is malformed starts over at the next tick (#352 review)", async () => {
+    const io = world({ [throttleFile(P)]: JSON.stringify({ reason: 7, since: "x", healthySince: null, sampledAt: 1, error: null }) });
+    await tickThrottle(io, P);
+    expect(JSON.parse(io.files.get(throttleFile(P))!)).toEqual({ reason: null, since: null, healthySince: null, sampledAt: io.now(), error: null });
+    expect(readThrottle(io, P)).toEqual(ok(null));
+  });
 });
 
 describe("sampling the machine", () => {

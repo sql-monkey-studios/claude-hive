@@ -309,7 +309,9 @@ export function modeLabel(p: Pace): string {
 export function promptUsage(p: Pace, u: UsageRead): string {
   if (p.stop === "paused") return "paused";
   const at = p.stop === "weekly" ? "at its weekly stop" : p.stop === "five-hour" ? "at its 5-hour stop" : p.stop === "throttled" ? "machine throttled" : "no stop";
-  if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${p.why ?? "unreadable"}), ${at}`;
+  // a stale snapshot is plain "stale" here: its age moves every minute, and a prompt change ends the pass (#352 review)
+  const why = p.why?.startsWith("stale-") ? "stale" : (p.why ?? "unreadable");
+  if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${why}), ${at}`;
   const w = u.snapshot.weekly.usedPct;
   return `${w === null ? "weekly headroom unknown" : `weekly headroom ~${Math.floor((100 - Math.min(100, w)) / 10) * 10}%`}, ${at}`;
 }

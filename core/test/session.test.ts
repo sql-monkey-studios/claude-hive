@@ -10,7 +10,7 @@ import { writeJson } from "../src/io/types.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
@@ -177,6 +177,17 @@ describe("session runner", () => {
     expect(tm).toContain("Your max workers: 0.");
     expect(tm).toContain("- bob: max workers 2; weekly headroom ~60%, at its 5-hour stop");
     expect(tm).toContain("- carol: max workers 3; usage not reported yet (unknown)");
+  });
+
+  it("#352 review: a stale snapshot's prompt does not change as it ages, so it does not end every pass", () => {
+    const withAccounts: HiveConfig = { ...hive, accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} } } };
+    const at = Date.UTC(2026, 11, 4, 12);
+    const u: UsageRead = { ok: true, error: null, snapshot: { at, fiveHour: { usedPct: 20, resetsAt: at + 150 * 60_000 }, weekly: { usedPct: 33, resetsAt: at + 96 * 3600_000 } } };
+    const promptAt = (now: number) =>
+      buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob: { usage: u, pace: pace({ now, usage: u, limits: { ...paceLimits(undefined), maxWorkers: 2 }, ready: 1, throttle: ok(null) }) } } });
+    const p30 = promptAt(at + 30 * 60_000);
+    expect(p30).toContain("- bob: max workers 2; usage unknown (stale), no stop");
+    for (const min of [31, 45, 59, 60, 61, 130]) expect(fingerprint(promptAt(at + min * 60_000))).toBe(fingerprint(p30));
   });
 
   it("runs no pass without the plugin's rules or its guard, and says why", async () => {
