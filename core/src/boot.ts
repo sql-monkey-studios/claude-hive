@@ -1,6 +1,6 @@
 // The one boot entry per machine (spec module 8): a launchd agent on macOS, a systemd user unit on Linux, a Task
-// Scheduler task on Windows. Each runs `node <release>/core/dist/cli.js daemon` at login, and the first two restart it
-// if it dies. Check M01 reads `inspectBoot`.
+// Scheduler task on Windows. Each runs `node <release>/core/dist/cli.js daemon` at login and restarts it if it dies
+// (the Windows task by running again every 5 minutes). Check M01 reads `inspectBoot`.
 import { join, posix, win32 } from "node:path";
 import { ok, type Result } from "./result.js";
 import { runOk, type Io } from "./io/types.js";
@@ -107,12 +107,33 @@ export async function installBoot(io: Io, t: BootTarget): Promise<Result<string>
     const e = await runOk(io, "systemctl", ["--user", "enable", "--now", SYSTEMD_UNIT]);
     return e.ok ? ok(`systemd user unit ${SYSTEMD_UNIT}`) : e;
   }
-  const tr = `"${t.node}" "${t.cli}" daemon`;
-  const r = await runOk(io, "schtasks", ["/Create", "/F", "/TN", WIN_TASK, "/SC", "ONLOGON", "/RL", "LIMITED", "/TR", tr]);
-  if (!r.ok) return r;
-  // ONLOGON waits for the next sign-in; start it now too, as launchd and systemd do (a running daemon holds the lock)
-  const now = await runOk(io, "schtasks", ["/Run", "/TN", WIN_TASK]);
-  return now.ok ? ok(`scheduled task "${WIN_TASK}"`) : now;
+  // from a file: Windows PowerShell 5.1 mangles double quotes in arguments to native programs
+  const file = join(io.home, ".claude-hive", "boot-task.ps1");
+  const w = io.writeFile(file, windowsTaskScript(t));
+  if (!w.ok) return w;
+  const r = await runOk(io, "powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file]);
+  return r.ok ? ok(`scheduled task "${WIN_TASK}"`) : r;
+}
+
+const psq = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+/**
+ * The Windows task, registered the way the old hive's tasks were (they ran on every member machine): a per-user logon
+ * trigger needs no elevated shell, where `schtasks /SC ONLOGON` is refused without one; conhost --headless shows no
+ * window, so nobody can close the daemon by closing a console; and a run every 5 minutes brings back a daemon that died
+ * (launchd's KeepAlive, systemd's Restart): a second copy finds the lock taken and exits.
+ */
+export function windowsTaskScript(t: BootTarget): string {
+  return [
+    `$ErrorActionPreference = "Stop"`,
+    `$a = New-ScheduledTaskAction -Execute "conhost.exe" -Argument ${psq(`--headless "${t.node}" "${t.cli}" daemon`)}`,
+    `$logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME`,
+    `$every5 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)`,
+    `$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)`,
+    `Register-ScheduledTask -TaskName ${psq(WIN_TASK)} -Action $a -Trigger @($logon, $every5) -Settings $s -Description "Claude Hive daemon: at logon and every 5 minutes, so one that died is back" -Force | Out-Null`,
+    `Start-ScheduledTask -TaskName ${psq(WIN_TASK)}`,
+    "",
+  ].join("\r\n");
 }
 
 export async function removeBoot(io: Io): Promise<Result<void>> {
@@ -166,7 +187,7 @@ export async function inspectBoot(io: Io): Promise<Result<BootEntry[]>> {
   if (q.value.code !== 0) return ok([]);
   const cols = q.value.stdout.split(/\r?\n/)[0]?.split('","') ?? [];
   const cmd = cols.find((c) => c.includes("cli.js")) ?? "";
-  return ok([{ where: `Task Scheduler: ${WIN_TASK}`, command: cmd.replace(/"/g, ""), active: true }]);
+  return ok([{ where: `Task Scheduler: ${WIN_TASK}`, command: cmd.replace(/"/g, "").replace(/^\S*conhost(\.exe)? --headless /i, ""), active: true }]);
 }
 
 export const bootCommand = commandOf;

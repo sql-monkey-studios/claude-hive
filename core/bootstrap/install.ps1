@@ -3,7 +3,8 @@
 # Needs git, Node 20+ and a gh login (`gh auth login`); nothing else is copied by hand. It builds the newest release
 # in a scratch folder only to run `hive install`, which installs the release properly under %USERPROFILE%\.claude-hive.
 $ErrorActionPreference = "Stop"
-$Repo = "https://github.com/tkneeland/claude-hive.git"
+# CLAUDE_HIVE_GIT_URL replaces it only in tests (the Windows CI job installs a local tag)
+$Repo = if ($env:CLAUDE_HIVE_GIT_URL) { $env:CLAUDE_HIVE_GIT_URL } else { "https://github.com/tkneeland/claude-hive.git" }
 
 function Fail($msg) { Write-Error "claude-hive: $msg"; exit 1 }
 

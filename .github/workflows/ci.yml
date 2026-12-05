@@ -132,3 +132,97 @@ jobs:
             bash "template/tools/agents/tests/$t.sh" || { echo "FAILED: $t"; rc=1; }
           done
           exit $rc
+  windows-install:
+    # The new core's one-line install on Windows, end to end (2026-12-05: both remote members run Windows, and the boot entry had only
+    # ever run in unit tests). An old hive is set up the way members had it (scheduled tasks, running daemons, ~/.claude/hive); then
+    # the real bootstrap runs in Windows PowerShell 5.1, against a release tagged from this commit, and must cut the old hive over,
+    # install the release behind a junction, and register a daemon task that runs it with no window and brings it back if it dies.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: An old hive, as members had it
+        run: |
+          set -e
+          G="$RUNNER_TEMP/game"; mkdir -p "$G/tools/agents/accounts"
+          git init -q -b main "$G"; git -C "$G" remote add origin https://github.com/acme/game.git
+          printf 'REPO="acme/game"\n' > "$G/hive.conf"
+          printf 'ROLE=triagemaster\nSUCCESSION_RANK=1\n' > "$G/tools/agents/accounts/ci-bot.conf"
+          HIVE_INSTALL_NO_WATCHDOG=1 bash ./install.sh "$G"
+          cd "$G" && HIVE_ACCOUNT=ci-bot bash tools/agents/hive-install-watchdog.sh ci-bot
+      - name: A release tagged from this commit, in a local repo
+        run: |
+          set -e
+          R="$RUNNER_TEMP/claude-hive.git"
+          git init -q --bare "$R"
+          git tag v9.9.9-ci HEAD
+          git push -q "$R" v9.9.9-ci
+          echo "CLAUDE_HIVE_GIT_URL=file:///$(cygpath -m "$R")" >> "$GITHUB_ENV"
+      - name: The one-line install (Windows PowerShell 5.1)
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $before = @(Get-ScheduledTask | Where-Object { $_.TaskName -like "hive AT*" }).Count
+          "old scheduled tasks before: $before"
+          if ($before -eq 0) { throw "the old hive's tasks were not set up" }
+          & ([scriptblock]::Create((Get-Content -Raw core\bootstrap\install.ps1))) --account ci-bot
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited $LASTEXITCODE" }
+      - name: The old hive is gone and switched off
+        shell: pwsh
+        run: |
+          $left = @(Get-ScheduledTask | Where-Object { $_.TaskName -like "hive AT*" })
+          if ($left) { $left | Format-Table TaskName; throw "old scheduled tasks are left" }
+          $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'tools[\\/]agents[\\/](windows[\\/])?hive-|\.claude[\\/]hive[\\/]' })
+          if ($procs) { $procs | Format-Table ProcessId, CommandLine -Wrap; throw "old hive processes are left" }
+          if (Test-Path "$HOME\.claude\hive") { throw "~/.claude/hive is still there" }
+          if (-not (Get-ChildItem "$HOME\.claude-hive\old-system-*.tar.gz")) { throw "the old state was not archived" }
+          if (-not (Test-Path "$HOME\.claude-hive\old-system-off")) { throw "no old-system-off marker" }
+      - name: The release is behind the current junction
+        shell: pwsh
+        run: |
+          $c = Get-Item "$HOME\.claude-hive\current"
+          "$($c.LinkType) -> $($c.Target)"
+          if ($c.LinkType -ne "Junction" -or "$($c.Target)" -notmatch "v9\.9\.9-ci") { throw "current is not a junction to the release" }
+          if (-not (Test-Path "$HOME\.claude-hive\releases\v9.9.9-ci\.ready")) { throw "the release is not marked ready" }
+      - name: The daemon task runs it with no window, at logon and every 5 minutes, without admin
+        shell: pwsh
+        run: |
+          $t = Get-ScheduledTask -TaskName "Claude Hive daemon"
+          $t.Actions | Format-List Execute, Arguments
+          $t.Triggers | Format-List CimClass, UserId, Repetition
+          if ($t.Actions[0].Execute -ne "conhost.exe" -or $t.Actions[0].Arguments -notmatch '^--headless ".*node\.exe" ".*\\\.claude-hive\\current\\core\\dist\\cli\.js" daemon$') { throw "unexpected action" }
+          if ($t.Principal.RunLevel -ne "Limited") { throw "the task runs elevated" }
+          if ($t.Triggers.Count -ne 2) { throw "want a logon trigger and a 5-minute repeat" }
+      - name: The daemon runs, ticks, and one that dies comes back
+        shell: pwsh
+        run: |
+          function Daemons { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "node.exe" -and $_.CommandLine -match 'cli\.js"? daemon' }) }
+          function WaitFor($n) { for ($i = 0; $i -lt 60; $i++) { $d = Daemons; if ($d.Count -eq $n) { return $d }; Start-Sleep 1 }; throw "want $n daemon(s), have $((Daemons).Count)" }
+          $d = WaitFor 1
+          "daemon pid $($d[0].ProcessId): $($d[0].CommandLine)"
+          $cli = "$HOME\.claude-hive\current\core\dist\cli.js"
+          for ($i = 0; $i -lt 90; $i++) { $st = (node $cli status) -join "`n"; if ($st -match "last tick") { break }; Start-Sleep 1 }
+          $st
+          if ($st -notmatch "last tick") { throw "the daemon never finished a tick" }
+          # a second copy finds the lock taken and exits
+          $p = Start-Process -PassThru -NoNewWindow node -ArgumentList "`"$HOME\.claude-hive\current\core\dist\cli.js`"", "daemon"
+          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "a second daemon kept running" }
+          WaitFor 1 | Out-Null
+          # what the 5-minute repeat does for a daemon that died
+          Stop-Process -Id $d[0].ProcessId -Force
+          WaitFor 0 | Out-Null
+          Start-ScheduledTask -TaskName "Claude Hive daemon"
+          $again = WaitFor 1
+          "back as pid $($again[0].ProcessId)"
+      - name: Daemon log
+        if: always()
+        shell: pwsh
+        run: Get-Content "$HOME\.claude-hive\logs\daemon.log" -ErrorAction SilentlyContinue

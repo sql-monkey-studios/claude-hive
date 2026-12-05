@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { launchdPlist, systemdUnit, toolPath } from "../src/boot.js";
+import { launchdPlist, systemdUnit, toolPath, windowsTaskScript } from "../src/boot.js";
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { out } from "../src/io/fake.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
@@ -157,5 +157,14 @@ describe("boot", () => {
     expect(launchdPlist({ ...t, path })).toContain(`<key>EnvironmentVariables</key>\n  <dict><key>PATH</key><string>${path}</string></dict>`);
     expect(systemdUnit({ ...t, path })).toContain(`Environment="PATH=${path}"\n`);
     expect(toolPath("C:\\Users\\me", "C:\\node\\node.exe", "C:\\Windows", "win32")).toBe("C:\\Windows;C:\\node");
+  });
+  // 2026-12-05: `schtasks /SC ONLOGON` needs an elevated shell, opened a console window, and never restarted a dead daemon
+  it("the Windows task needs no admin, shows no window, and comes back every 5 minutes", () => {
+    const x = windowsTaskScript({ node: "C:\\Program Files\\nodejs\\node.exe", cli: "C:\\Users\\o'brien\\.claude-hive\\current\\core\\dist\\cli.js", logFile: "l" });
+    expect(x).toContain(`-Execute "conhost.exe" -Argument '--headless "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\o''brien\\.claude-hive\\current\\core\\dist\\cli.js" daemon'`);
+    expect(x).toContain("New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME");
+    expect(x).toContain("-RepetitionInterval (New-TimeSpan -Minutes 5)");
+    expect(x).toContain("-MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)");
+    expect(x).not.toMatch(/schtasks|RunLevel Highest/);
   });
 });
