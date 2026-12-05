@@ -15,7 +15,15 @@ export function oldProcesses(procs: ProcessInfo[]): ProcessInfo[] {
 
 /** any launchd label or plist with "hive" in it, except the new daemon's own (the old system used several namings,
  * e.g. local.hive-<studio>-<acct>-boot and, by hand on one machine, com.tkneeland.hive-derelict-login) */
-export const isOldLaunchd = (label: string) => /hive/i.test(label) && !label.startsWith("dev.claude-hive.");
+export const isOldLaunchd = (label: string) => HIVE_WORD.test(label) && !label.startsWith("dev.claude-hive.");
+/** "hive" as a name part (local.hive-x, hive-x.service), never inside another word such as "archive" */
+const HIVE_WORD = /(^|[._-])hive([._-]|$)/i;
+
+/**
+ * the old hive's scheduled tasks: every one it made was "hive AT <watchers|watchdog|session> (...)" in the root folder.
+ * 2026-12-05: matching any "hive" deleted Windows' own Microsoft\Windows\User Profile Service\HiveUploadTask in CI.
+ */
+export const isOldWinTask = (name: string) => !name.includes("\\") && /^hive\b/i.test(name) && name !== WIN_TASK;
 
 export type Remnant =
   | { kind: "state-dir"; path: string }
@@ -105,7 +113,7 @@ export async function findRemnants(io: Io): Promise<Result<Remnant[]>> {
     if (units.ok)
       for (const line of units.value.stdout.split("\n")) {
         const u = line.trim().split(/\s+/)[0] ?? "";
-        if (/hive/i.test(u) && u !== SYSTEMD_UNIT) found.push({ kind: "systemd-unit", unit: u });
+        if (HIVE_WORD.test(u) && u !== SYSTEMD_UNIT) found.push({ kind: "systemd-unit", unit: u });
       }
   }
 
@@ -115,7 +123,7 @@ export async function findRemnants(io: Io): Promise<Result<Remnant[]>> {
     const seen = new Set<string>();
     for (const line of q.value.stdout.split(/\r?\n/)) {
       const name = line.split('","')[0]?.replace(/^"/, "").replace(/^\\/, "") ?? "";
-      if (/hive/i.test(name) && name !== WIN_TASK && !seen.has(name)) {
+      if (isOldWinTask(name) && !seen.has(name)) {
         seen.add(name);
         found.push({ kind: "scheduled-task", name });
       }

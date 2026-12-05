@@ -4,7 +4,7 @@ import { installBoot, launchdPlist, systemdUnit, toolPath, windowsTaskScript } f
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { fakeIo, out } from "../src/io/fake.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
-import { oldProcesses, scanRemnants } from "../src/remnants.js";
+import { isOldLaunchd, isOldWinTask, oldProcesses, scanRemnants } from "../src/remnants.js";
 import { resolve, servedHives, type ChildSpec } from "../src/resolve.js";
 import { ok } from "../src/result.js";
 import { CRASH_LOOP_STARTS, readChildren, supervise } from "../src/supervise.js";
@@ -133,6 +133,19 @@ describe("remnants", () => {
     const io = world();
     io.on("launchctl list", { ok: false, error: "launchctl: timed out" });
     expect((await scanRemnants(io)).ok).toBe(false);
+  });
+
+  // 2026-12-05: matching any "hive" deleted Windows' own HiveUploadTask on the CI runner
+  it("takes only the old hive's own Windows tasks, never a system one", () => {
+    expect(isOldWinTask("hive AT watchers (derelict, agage-JG)")).toBe(true);
+    expect(isOldWinTask("hive AT session (sam)")).toBe(true);
+    expect(isOldWinTask("Microsoft\\Windows\\User Profile Service\\HiveUploadTask")).toBe(false);
+    expect(isOldWinTask("HiveUploadTask")).toBe(false);
+    expect(isOldWinTask("Claude Hive daemon")).toBe(false);
+    expect(isOldLaunchd("local.hive-studio-tkneeland-boot")).toBe(true);
+    expect(isOldLaunchd("com.tkneeland.hive-derelict-login")).toBe(true);
+    expect(isOldLaunchd("com.apple.ArchiveService")).toBe(false);
+    expect(isOldLaunchd("dev.claude-hive.daemon")).toBe(false);
   });
 
   it("ignores the new daemon and grep", () => {

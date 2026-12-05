@@ -59,6 +59,13 @@ async function remove(io: Io, r: Remnant, archiveDir: string, stamp: string): Pr
     }
     case "process": {
       if (!io.alive(r.pid)) return ok(`process ${r.pid} already gone`);
+      if (io.platform === "win32") {
+        // the whole tree: a child left behind keeps the old state's log files open, and the folder cannot be removed
+        // (2026-12-05 in CI: EBUSY on beacon-supervisor.err after its bash was stopped alone)
+        await io.run("taskkill", ["/PID", String(r.pid), "/T", "/F"]);
+        for (let i = 0; i < 10 && io.alive(r.pid); i++) await io.sleep(500);
+        return io.alive(r.pid) ? err(`process ${r.pid} survived taskkill /T /F`) : ok(`stopped process ${r.pid} and its children`);
+      }
       const k = io.kill(r.pid);
       if (!k.ok) return k;
       for (let i = 0; i < 10 && io.alive(r.pid); i++) await io.sleep(500);
@@ -84,7 +91,12 @@ async function remove(io: Io, r: Remnant, archiveDir: string, stamp: string): Pr
       const t = await io.run("tar", ["-czf", file, "-C", join(r.path, ".."), basename(r.path)], { timeoutMs: 600_000 });
       if (!t.ok) return t;
       if (t.value.code !== 0) return err(`could not archive ${r.path} (${t.value.stderr.trim()}); left in place`);
-      const x = io.remove(r.path);
+      // Windows frees a stopped process's files a moment after it exits
+      let x = io.remove(r.path);
+      for (let i = 0; i < 10 && !x.ok && /EBUSY|EPERM/.test(x.error); i++) {
+        await io.sleep(1000);
+        x = io.remove(r.path);
+      }
       return x.ok ? ok(`archived ${r.path} to ${file} and removed it`) : x;
     }
   }
