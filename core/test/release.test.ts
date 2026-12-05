@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fakeIo, out, type FakeIo } from "../src/io/fake.js";
 import { paths } from "../src/paths.js";
-import { currentRelease, installRelease, maybeUpgrade, pinOf, RETRY_MS, switchTo, WAIT_FOR_PASSES_MS } from "../src/release.js";
+import { currentRelease, installRelease, maybeUpgrade, npmCli, pinOf, RETRY_MS, switchTo, WAIT_FOR_PASSES_MS } from "../src/release.js";
 import type { HiveConfig } from "../src/shared/config.js";
 import { ok, type Result } from "../src/result.js";
 
@@ -33,6 +33,20 @@ function machine(breakAt?: "clone" | "ci" | "build" | "smoke" | "plugin"): FakeI
 
 const cfg = (release: string): Result<HiveConfig> =>
   ok({ id: "a/h", settings: { name: "h", hubUrl: "https://h", release, autoUpgrade: false, ntfyTopic: null }, projects: [], accounts: {} });
+
+describe("npm beside node", () => {
+  // claude-hive #365: Homebrew's node runs from its Cellar folder, and npm is only linked from beside it
+  it("follows Homebrew's npm link out of the Cellar", () => {
+    const real = "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js";
+    const io = fakeIo({ home: "/home/me", files: { [real]: "" } });
+    io.link("../../../../lib/node_modules/npm/bin/npm-cli.js", "/opt/homebrew/Cellar/node/26.13.0_2/bin/npm");
+    expect(npmCli(io, "/opt/homebrew/Cellar/node/26.13.0_2/bin/node")).toEqual({ ok: true, value: real });
+  });
+  it("says where it looked when there is none", () => {
+    const r = npmCli(fakeIo({ home: "/home/me" }), "/x/bin/node");
+    expect(!r.ok && r.error).toMatch(/npm is not installed beside \/x\/bin\/node \(looked for/);
+  });
+});
 
 describe("installing a release", () => {
   it("clones the tag, builds it, checks it starts, then moves it into releases/<tag> marked ready", async () => {

@@ -4,7 +4,7 @@
 // unloading the daemon's own launchd job from inside the daemon would kill it halfway). An upgrade installs the
 // pinned tag beside the old one, checks that it starts, switches the link in one step and restarts the daemon. Any
 // failure leaves the link on the old release, keeps M05 failing and shows why (check D06); nothing is half-switched.
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { HiveConfig } from "./shared/config.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
@@ -22,7 +22,17 @@ export const WAIT_FOR_PASSES_MS = 2 * 3600_000;
 /** npm's own script beside this node, so npm runs the same way on every platform (no npm.cmd shell on Windows) */
 export function npmCli(io: Io, node: string): Result<string> {
   const dir = dirname(node);
-  const candidates = [join(dir, "node_modules", "npm", "bin", "npm-cli.js"), join(dir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js")];
+  // Homebrew keeps npm outside node's Cellar folder, linked from beside node (claude-hive #365):
+  // Cellar/node/<v>/bin/npm -> /opt/homebrew/lib/node_modules/npm/bin/npm-cli.js
+  const link = io.readLink(join(dir, "npm"));
+  const linked = link.ok ? (isAbsolute(link.value) ? link.value : resolve(dir, link.value)) : null;
+  const candidates = [
+    ...(linked && basename(linked) === "npm-cli.js" ? [linked] : []),
+    join(dir, "node_modules", "npm", "bin", "npm-cli.js"),
+    join(dir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+    "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
+    "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
+  ];
   const found = candidates.find((c) => io.exists(c));
   return found ? ok(found) : err(`npm is not installed beside ${node} (looked for ${candidates.join(", ")})`);
 }
