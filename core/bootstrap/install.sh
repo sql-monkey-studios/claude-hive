@@ -5,7 +5,7 @@
 # in a scratch folder only to run `hive install`, which installs the release properly under ~/.claude-hive.
 set -euo pipefail
 
-REPO=https://github.com/tkneeland/claude-hive.git
+REPO=${CLAUDE_HIVE_GIT_URL:-https://github.com/tkneeland/claude-hive.git}  # the override is only for tests
 
 fail() { echo "claude-hive: $*" >&2; exit 1; }
 

@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { launchdPlist, systemdUnit, toolPath } from "../src/boot.js";
+import { installBoot, launchdPlist, systemdUnit, toolPath, windowsTaskScript } from "../src/boot.js";
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
-import { out } from "../src/io/fake.js";
+import { fakeIo, out } from "../src/io/fake.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
-import { oldProcesses, scanRemnants } from "../src/remnants.js";
+import { isOldLaunchd, isOldWinTask, oldProcesses, scanRemnants } from "../src/remnants.js";
 import { resolve, servedHives, type ChildSpec } from "../src/resolve.js";
 import { ok } from "../src/result.js";
 import { CRASH_LOOP_STARTS, readChildren, supervise } from "../src/supervise.js";
@@ -135,6 +135,19 @@ describe("remnants", () => {
     expect((await scanRemnants(io)).ok).toBe(false);
   });
 
+  // 2026-12-05: matching any "hive" deleted Windows' own HiveUploadTask on the CI runner
+  it("takes only the old hive's own Windows tasks, never a system one", () => {
+    expect(isOldWinTask("hive AT watchers (derelict, agage-JG)")).toBe(true);
+    expect(isOldWinTask("hive AT session (sam)")).toBe(true);
+    expect(isOldWinTask("Microsoft\\Windows\\User Profile Service\\HiveUploadTask")).toBe(false);
+    expect(isOldWinTask("HiveUploadTask")).toBe(false);
+    expect(isOldWinTask("Claude Hive daemon")).toBe(false);
+    expect(isOldLaunchd("local.hive-studio-tkneeland-boot")).toBe(true);
+    expect(isOldLaunchd("com.tkneeland.hive-derelict-login")).toBe(true);
+    expect(isOldLaunchd("com.apple.ArchiveService")).toBe(false);
+    expect(isOldLaunchd("dev.claude-hive.daemon")).toBe(false);
+  });
+
   it("ignores the new daemon and grep", () => {
     expect(oldProcesses([{ pid: 1, ppid: 0, command: "node /home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js daemon" }])).toEqual([]);
   });
@@ -157,5 +170,24 @@ describe("boot", () => {
     expect(launchdPlist({ ...t, path })).toContain(`<key>EnvironmentVariables</key>\n  <dict><key>PATH</key><string>${path}</string></dict>`);
     expect(systemdUnit({ ...t, path })).toContain(`Environment="PATH=${path}"\n`);
     expect(toolPath("C:\\Users\\me", "C:\\node\\node.exe", "C:\\Windows", "win32")).toBe("C:\\Windows;C:\\node");
+  });
+  // 2026-12-05: `schtasks /SC ONLOGON` needs an elevated shell, opened a console window, and never restarted a dead daemon
+  it("the Windows task needs no admin, shows no window, and comes back every 5 minutes", () => {
+    const x = windowsTaskScript({ node: "C:\\Program Files\\nodejs\\node.exe", cli: "C:\\Users\\o'brien\\.claude-hive\\current\\core\\dist\\cli.js", logFile: "l" });
+    expect(x).toContain(`-Execute "conhost.exe" -Argument '--headless "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\o''brien\\.claude-hive\\current\\core\\dist\\cli.js" daemon'`);
+    expect(x).toContain("New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME");
+    expect(x).toContain("-RepetitionInterval (New-TimeSpan -Minutes 5)");
+    expect(x).toContain("-MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)");
+    expect(x).not.toMatch(/schtasks|RunLevel Highest/);
+  });
+  // 2026-12-05: PowerShell 5.1 reads a BOM-less script in the ANSI code page, so C:\Users\José became JosÃ©
+  it("writes the Windows task script with a BOM, so a non-ASCII profile path survives", async () => {
+    const io = fakeIo({ platform: "win32", home: "C:\\Users\\José" });
+    io.on("powershell", out(""));
+    const r = await installBoot(io, { node: "C:\\node\\node.exe", cli: "C:\\Users\\José\\.claude-hive\\current\\core\\dist\\cli.js", logFile: "l" });
+    expect(r.ok).toBe(true);
+    const f = io.readFile(join("C:\\Users\\José", ".claude-hive", "boot-task.ps1"));
+    expect(f.ok && f.value.startsWith("\uFEFF$ErrorActionPreference")).toBe(true);
+    expect(f.ok && f.value).toContain("José");
   });
 });

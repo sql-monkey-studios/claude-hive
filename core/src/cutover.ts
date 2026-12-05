@@ -3,8 +3,8 @@
 // being stopped; then screens and processes; then crontab lines; last, the old state folder is archived (kept 30 days,
 // never read) and removed. Without --apply it only lists what it would do.
 import { basename, join } from "node:path";
-import { runOk, type Io } from "./io/types.js";
-import { describe, findRemnants, type Remnant } from "./remnants.js";
+import { runOk, type Io, type ProcessInfo } from "./io/types.js";
+import { describe, findRemnants, oldProcesses, type Remnant } from "./remnants.js";
 import { err, ok, type Result } from "./result.js";
 
 export interface CutoverReport {
@@ -59,6 +59,13 @@ async function remove(io: Io, r: Remnant, archiveDir: string, stamp: string): Pr
     }
     case "process": {
       if (!io.alive(r.pid)) return ok(`process ${r.pid} already gone`);
+      if (io.platform === "win32") {
+        // the whole tree: a child left behind keeps the old state's log files open, and the folder cannot be removed
+        // (2026-12-05 in CI: EBUSY on beacon-supervisor.err after its bash was stopped alone)
+        await io.run("taskkill", ["/PID", String(r.pid), "/T", "/F"]);
+        for (let i = 0; i < 10 && io.alive(r.pid); i++) await io.sleep(500);
+        return io.alive(r.pid) ? err(`process ${r.pid} survived taskkill /T /F`) : ok(`stopped process ${r.pid} and its children`);
+      }
       const k = io.kill(r.pid);
       if (!k.ok) return k;
       for (let i = 0; i < 10 && io.alive(r.pid); i++) await io.sleep(500);
@@ -84,10 +91,29 @@ async function remove(io: Io, r: Remnant, archiveDir: string, stamp: string): Pr
       const t = await io.run("tar", ["-czf", file, "-C", join(r.path, ".."), basename(r.path)], { timeoutMs: 600_000 });
       if (!t.ok) return t;
       if (t.value.code !== 0) return err(`could not archive ${r.path} (${t.value.stderr.trim()}); left in place`);
-      const x = io.remove(r.path);
+      // Windows frees a stopped process's files a moment after it exits
+      let x = io.remove(r.path);
+      if (!x.ok && io.platform === "win32" && /EBUSY|EPERM/.test(x.error)) await stopOrphanSleeps(io);
+      for (let i = 0; i < 10 && !x.ok && /EBUSY|EPERM/.test(x.error); i++) {
+        await io.sleep(1000);
+        x = io.remove(r.path);
+      }
       return x.ok ? ok(`archived ${r.path} to ${file} and removed it`) : x;
     }
   }
+}
+
+/**
+ * Git-Bash `sleep` processes whose parent is gone. The old daemons' loops slept between passes; a sleep that was
+ * already orphaned when the cutover began is linked to nothing, yet holds the old logs open through inherited handles
+ * for up to 5 minutes (2026-12-05 in CI on Windows: EPERM on automerge.log). Nothing waits on an orphaned sleep, so
+ * stopping one is always safe.
+ */
+async function stopOrphanSleeps(io: Io): Promise<void> {
+  const procs = await io.processes();
+  if (!procs.ok) return;
+  for (const p of procs.value)
+    if (/[\\/]usr[\\/]bin[\\/]sleep\.exe"?(\s|$)/i.test(p.command) && !io.alive(p.ppid)) await io.run("taskkill", ["/PID", String(p.pid), "/F"]);
 }
 
 export async function cutover(io: Io, o: { apply: boolean; archiveDir: string }): Promise<Result<CutoverReport>> {
@@ -97,11 +123,37 @@ export async function cutover(io: Io, o: { apply: boolean; archiveDir: string })
   const report: CutoverReport = { planned: items.map(describe), done: [], failed: [], left: [] };
   if (!o.apply) return ok(report);
   const stamp = new Date(io.now()).toISOString().slice(0, 10);
-  for (const r of items) {
+  const run = async (r: Remnant) => {
     const x = await remove(io, r, o.archiveDir, stamp);
     if (x.ok) report.done.push(x.value);
     else report.failed.push(`${describe(r)}: ${x.error}`);
+  };
+  // An old process's children hold the old state's logs open through inherited handles, and on Windows a child whose
+  // parent is stopped is not stopped with it (2026-12-05 in CI: orphaned Git-Bash sleep.exe kept automerge.log open, so
+  // the folder could not be removed). So every descendant counts, found while its parent is still alive, and an old
+  // supervisor's new child (started between the scan and its own stop) is found by the rounds below.
+  const tree = new Set<number>();
+  const widen = (procs: ProcessInfo[]) => {
+    for (const p of oldProcesses(procs)) tree.add(p.pid);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const p of procs) if (!tree.has(p.pid) && tree.has(p.ppid)) grew = !!tree.add(p.pid);
+    }
+    return procs.filter((p) => tree.has(p.pid));
+  };
+  const first = await io.processes();
+  const firstTree = first.ok ? widen(first.value) : [];
+  for (const r of items.filter((i) => i.kind !== "state-dir")) await run(r);
+  const listed = new Set(items.flatMap((i) => (i.kind === "process" ? [i.pid] : [])));
+  for (const p of firstTree) if (!listed.has(p.pid) && io.alive(p.pid)) await run({ kind: "process", pid: p.pid, command: p.command });
+  for (let round = 0; round < 5; round++) {
+    const procs = await io.processes();
+    if (!procs.ok) break;
+    const more = widen(procs.value).filter((p) => io.alive(p.pid));
+    if (!more.length) break;
+    for (const p of more) await run({ kind: "process", pid: p.pid, command: p.command });
   }
+  for (const r of items.filter((i) => i.kind === "state-dir")) await run(r);
   const again = await findRemnants(io);
   if (!again.ok) return err(`removal ran, but the re-scan failed, so the machine is not known to be clean: ${again.error}`);
   report.left = again.value.map(describe);

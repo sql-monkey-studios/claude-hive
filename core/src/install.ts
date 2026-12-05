@@ -7,7 +7,7 @@ import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, runOk, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { installRelease, switchTo, TAG_RE, CLAUDE_HIVE_GIT } from "./release.js";
+import { installRelease, releaseGit, switchTo, TAG_RE } from "./release.js";
 import { parseHiveSettings, parseMachine, REPO_RE, type HiveSettings, type MachineConfig } from "./shared/config.js";
 import { err, ok, type Result } from "./result.js";
 
@@ -72,7 +72,7 @@ export async function joinHive(io: Io, p: Paths, gh: GhAs, o: { login: string; c
 
 /** the newest release tag of claude-hive: the newest stable one, or the newest pre-release when there is none yet */
 export async function latestTag(io: Io): Promise<Result<string>> {
-  const r = await runOk(io, "git", ["ls-remote", "--tags", "--refs", CLAUDE_HIVE_GIT]);
+  const r = await runOk(io, "git", ["ls-remote", "--tags", "--refs", releaseGit()]);
   if (!r.ok) return err(`could not list claude-hive's tags: ${r.error}`);
   const tags = r.value
     .split("\n")

@@ -32,7 +32,8 @@ export function realIo(): Io {
       }, `write ${p}`),
     exists: (p) => existsSync(p),
     mkdirp: (p) => attempt(() => void mkdirSync(p, { recursive: true }), `mkdir ${p}`),
-    remove: (p) => attempt(() => rmSync(p, { recursive: true, force: true }), `remove ${p}`),
+    // Windows keeps a file locked for a moment after the process holding it is stopped (EBUSY/EPERM), so retry
+    remove: (p) => attempt(() => rmSync(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }), `remove ${p}`),
     list: (d) => attempt(() => readdirSync(d), `list ${d}`),
     rename: (from, to) =>
       attempt(() => {

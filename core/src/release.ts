@@ -11,6 +11,8 @@ import type { Paths } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 
 export const CLAUDE_HIVE_GIT = "https://github.com/tkneeland/claude-hive.git";
+/** where releases come from: CLAUDE_HIVE_GIT_URL replaces it only in tests (the Windows CI job installs a local tag) */
+export const releaseGit = (): string => process.env.CLAUDE_HIVE_GIT_URL || CLAUDE_HIVE_GIT;
 export const TAG_RE = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;
 /** a failed upgrade is retried after this long, not every tick */
 export const RETRY_MS = 30 * 60_000;
@@ -50,7 +52,7 @@ export async function installRelease(io: Io, p: Paths, tag: string, node: string
   if (!mk.ok) return fail(mk.error);
   const core = join(tmp, "core");
   const steps: [string, string, string[], string | undefined, number][] = [
-    [`git clone ${tag}`, "git", ["clone", "-c", "advice.detachedHead=false", "--quiet", "--depth", "1", "--branch", tag, CLAUDE_HIVE_GIT, tmp], undefined, 300_000],
+    [`git clone ${tag}`, "git", ["clone", "-c", "advice.detachedHead=false", "--quiet", "--depth", "1", "--branch", tag, releaseGit(), tmp], undefined, 300_000],
     ["npm ci", node, [npm.value, "ci", "--no-audit", "--no-fund"], core, 600_000],
     ["npm run build", node, [npm.value, "run", "build"], core, 600_000],
   ];
