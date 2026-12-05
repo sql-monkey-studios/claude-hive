@@ -11,7 +11,8 @@ function Fail($msg) { Write-Error "claude-hive: $msg"; exit 1 }
 foreach ($tool in "git", "node", "gh") {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Fail "$tool is not installed" }
 }
-$major = [int](node -p 'process.versions.node.split(".")[0]')
+# parsed here, not with `node -p`: Windows PowerShell 5.1 strips the double quotes from a native argument
+$major = [int]((node -v).TrimStart("v").Split(".")[0])
 if ($major -lt 20) { Fail "Node $(node -v) is too old: Claude Hive needs Node 20 or newer" }
 gh auth status *> $null
 if ($LASTEXITCODE -ne 0) { Fail "gh is not logged in: run ``gh auth login`` first" }
