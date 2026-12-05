@@ -7,7 +7,7 @@ import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, runOk, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { installRelease, releaseGit, switchTo, TAG_RE } from "./release.js";
+import { installRelease, npmCli, releaseGit, switchTo, TAG_RE } from "./release.js";
 import { parseHiveSettings, parseMachine, REPO_RE, type HiveSettings, type MachineConfig } from "./shared/config.js";
 import { err, ok, type Result } from "./result.js";
 
@@ -114,6 +114,11 @@ export interface InstallOptions {
 }
 
 export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Promise<Result<void>> {
+  // 0. what installing a release needs, checked before anything is removed: a failure after the cutover left a machine
+  // with no hive at all (claude-hive #365: npm not found beside Homebrew's node)
+  const npm = npmCli(io, o.node);
+  if (!npm.ok) return err(`${npm.error}. Nothing was changed.`);
+
   // 1. the old system goes first: the daemon does nothing while any of it is left (M03)
   if (!o.keepOldSystem) {
     const c = await cutover(io, { apply: true, archiveDir: p.root });

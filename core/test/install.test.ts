@@ -85,6 +85,18 @@ describe("hive install", () => {
     expect(o.booted).toBe(0);
   });
 
+  // claude-hive #365: the old hive was removed, then npm was not found, and the machine was left with no hive
+  it("checks npm before it removes anything: with none, the old system is left running", async () => {
+    const io = fresh();
+    io.remove(NPM);
+    io.mkdirp("/home/me/.claude/hive");
+    const o = opts({ node: "/opt/homebrew/Cellar/node/26.13.0_2/bin/node" });
+    const r = await install(io, P, new GhAs(io), o);
+    expect(!r.ok && r.error).toMatch(/npm is not installed beside .*Nothing was changed/);
+    expect(io.exists("/home/me/.claude/hive")).toBe(true);
+    expect(io.calls.some((c) => c.startsWith("tar") || c.startsWith("launchctl bootout"))).toBe(false);
+  });
+
   it("--keep-old-system skips cutover and the boot entry, for a test machine", async () => {
     const io = fresh();
     io.mkdirp("/home/me/.claude/hive");
