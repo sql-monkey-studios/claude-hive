@@ -93,6 +93,7 @@ async function remove(io: Io, r: Remnant, archiveDir: string, stamp: string): Pr
       if (t.value.code !== 0) return err(`could not archive ${r.path} (${t.value.stderr.trim()}); left in place`);
       // Windows frees a stopped process's files a moment after it exits
       let x = io.remove(r.path);
+      if (!x.ok && io.platform === "win32" && /EBUSY|EPERM/.test(x.error)) await stopOrphanSleeps(io);
       for (let i = 0; i < 10 && !x.ok && /EBUSY|EPERM/.test(x.error); i++) {
         await io.sleep(1000);
         x = io.remove(r.path);
@@ -100,6 +101,19 @@ async function remove(io: Io, r: Remnant, archiveDir: string, stamp: string): Pr
       return x.ok ? ok(`archived ${r.path} to ${file} and removed it`) : x;
     }
   }
+}
+
+/**
+ * Git-Bash `sleep` processes whose parent is gone. The old daemons' loops slept between passes; a sleep that was
+ * already orphaned when the cutover began is linked to nothing, yet holds the old logs open through inherited handles
+ * for up to 5 minutes (2026-12-05 in CI on Windows: EPERM on automerge.log). Nothing waits on an orphaned sleep, so
+ * stopping one is always safe.
+ */
+async function stopOrphanSleeps(io: Io): Promise<void> {
+  const procs = await io.processes();
+  if (!procs.ok) return;
+  for (const p of procs.value)
+    if (/[\\/]usr[\\/]bin[\\/]sleep\.exe"?(\s|$)/i.test(p.command) && !io.alive(p.ppid)) await io.run("taskkill", ["/PID", String(p.pid), "/F"]);
 }
 
 export async function cutover(io: Io, o: { apply: boolean; archiveDir: string }): Promise<Result<CutoverReport>> {
