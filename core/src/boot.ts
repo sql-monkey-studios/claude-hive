@@ -109,7 +109,8 @@ export async function installBoot(io: Io, t: BootTarget): Promise<Result<string>
   }
   // from a file: Windows PowerShell 5.1 mangles double quotes in arguments to native programs
   const file = join(io.home, ".claude-hive", "boot-task.ps1");
-  const w = io.writeFile(file, windowsTaskScript(t));
+  // with a BOM: Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page, so a path like C:\Users\José breaks
+  const w = io.writeFile(file, `\uFEFF${windowsTaskScript(t)}`);
   if (!w.ok) return w;
   const r = await runOk(io, "powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file]);
   return r.ok ? ok(`scheduled task "${WIN_TASK}"`) : r;

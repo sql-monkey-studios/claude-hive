@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { launchdPlist, systemdUnit, toolPath, windowsTaskScript } from "../src/boot.js";
+import { installBoot, launchdPlist, systemdUnit, toolPath, windowsTaskScript } from "../src/boot.js";
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
-import { out } from "../src/io/fake.js";
+import { fakeIo, out } from "../src/io/fake.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
 import { oldProcesses, scanRemnants } from "../src/remnants.js";
 import { resolve, servedHives, type ChildSpec } from "../src/resolve.js";
@@ -166,5 +166,15 @@ describe("boot", () => {
     expect(x).toContain("-RepetitionInterval (New-TimeSpan -Minutes 5)");
     expect(x).toContain("-MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)");
     expect(x).not.toMatch(/schtasks|RunLevel Highest/);
+  });
+  // 2026-12-05: PowerShell 5.1 reads a BOM-less script in the ANSI code page, so C:\Users\José became JosÃ©
+  it("writes the Windows task script with a BOM, so a non-ASCII profile path survives", async () => {
+    const io = fakeIo({ platform: "win32", home: "C:\\Users\\José" });
+    io.on("powershell", out(""));
+    const r = await installBoot(io, { node: "C:\\node\\node.exe", cli: "C:\\Users\\José\\.claude-hive\\current\\core\\dist\\cli.js", logFile: "l" });
+    expect(r.ok).toBe(true);
+    const f = io.readFile(join("C:\\Users\\José", ".claude-hive", "boot-task.ps1"));
+    expect(f.ok && f.value.startsWith("\uFEFF$ErrorActionPreference")).toBe(true);
+    expect(f.ok && f.value).toContain("José");
   });
 });
