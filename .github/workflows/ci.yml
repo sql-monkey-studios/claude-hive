@@ -222,7 +222,9 @@ jobs:
           Start-ScheduledTask -TaskName "Claude Hive daemon"
           $again = WaitFor 1
           "back as pid $($again[0].ProcessId)"
-      - name: Daemon log
+      - name: Daemon log and processes
         if: always()
         shell: pwsh
-        run: Get-Content "$HOME\.claude-hive\logs\daemon.log" -ErrorAction SilentlyContinue
+        run: |
+          Get-Content "$HOME\.claude-hive\logs\daemon.log" -ErrorAction SilentlyContinue
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(bash|sh|node|powershell|pwsh|gh|sleep|conhost|claude)\.exe$' } | Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap -AutoSize

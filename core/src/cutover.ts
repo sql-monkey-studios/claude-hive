@@ -4,7 +4,7 @@
 // never read) and removed. Without --apply it only lists what it would do.
 import { basename, join } from "node:path";
 import { runOk, type Io } from "./io/types.js";
-import { describe, findRemnants, type Remnant } from "./remnants.js";
+import { describe, findRemnants, oldProcesses, type Remnant } from "./remnants.js";
 import { err, ok, type Result } from "./result.js";
 
 export interface CutoverReport {
@@ -109,11 +109,22 @@ export async function cutover(io: Io, o: { apply: boolean; archiveDir: string })
   const report: CutoverReport = { planned: items.map(describe), done: [], failed: [], left: [] };
   if (!o.apply) return ok(report);
   const stamp = new Date(io.now()).toISOString().slice(0, 10);
-  for (const r of items) {
+  const run = async (r: Remnant) => {
     const x = await remove(io, r, o.archiveDir, stamp);
     if (x.ok) report.done.push(x.value);
     else report.failed.push(`${describe(r)}: ${x.error}`);
+  };
+  for (const r of items.filter((i) => i.kind !== "state-dir")) await run(r);
+  // an old supervisor can start a new child between the scan and its own stop, and that child holds the old state's
+  // logs open (2026-12-05 in CI on Windows: EPERM on automerge.log): stop old processes until none is left
+  for (let round = 0; round < 5; round++) {
+    const procs = await io.processes();
+    if (!procs.ok) break;
+    const more = oldProcesses(procs.value);
+    if (!more.length) break;
+    for (const p of more) await run({ kind: "process", pid: p.pid, command: p.command });
   }
+  for (const r of items.filter((i) => i.kind === "state-dir")) await run(r);
   const again = await findRemnants(io);
   if (!again.ok) return err(`removal ran, but the re-scan failed, so the machine is not known to be clean: ${again.error}`);
   report.left = again.value.map(describe);
