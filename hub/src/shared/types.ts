@@ -154,8 +154,8 @@ export interface AccountLimits {
   maxWorkers?: number | null;
 }
 
-/** the PUT .../limits body: autoFile left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
-export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { autoFile?: boolean | null; maxWorkers?: number | null };
+/** the PUT .../limits body: maxWorkers left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
+export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { maxWorkers?: number | null };
 
 /** an account with no line in the limits file */
 /** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */
@@ -641,3 +641,6 @@ export interface EpicDetail {
   url: string;
   tickets: EpicTicket[];
 }
+
+/** a release tag the hive can pin: v2.0.0, v2.0.0-rc.1 (the hub checks it again when it writes hive.json) */
+export const RELEASE_RE = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;
