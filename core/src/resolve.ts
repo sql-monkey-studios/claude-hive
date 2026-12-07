@@ -14,6 +14,8 @@ export interface Live {
   upgradeTarget?: string | null;
   /** why the hub could not read the hive's config; the rest is its last good state */
   error?: string | null;
+  /** every account's last reported usage, by login (see LiveHive.usage) */
+  usage?: Record<string, import("./shared/protocol.js").UsageSnapshot>;
 }
 
 export interface ChildSpec {

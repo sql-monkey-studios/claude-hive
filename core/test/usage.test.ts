@@ -20,6 +20,7 @@ import {
   usageCheck,
   usageFile,
   usageReport,
+  writePeerUsage,
 } from "../src/usage.js";
 import { loadHive } from "../src/config/load.js";
 import { HIVE, HOME, P, claudeCreds, hiveFiles, usageBody, world } from "./helpers.js";
@@ -249,10 +250,7 @@ describe("usage in the hub report and pace for an account", () => {
   it("the report carries the snapshot's time and percentages, or null without one", async () => {
     const io = world();
     await refreshUsage(io, P, ALICE);
-    expect(usageReport(readUsage(io, P, "alice"))).toMatchObject({ at: io.now(), fiveHour: 42, weekly: 30 });
-    const r = usageReport(readUsage(io, P, "alice"));
-    expect(r).toHaveProperty("fiveHourResetsAt");
-    expect(r).toHaveProperty("weeklyResetsAt");
+    expect(usageReport(readUsage(io, P, "alice"))).toEqual({ at: io.now(), fiveHour: 42, weekly: 30, fiveHourResetsAt: 1796392800123, weeklyResetsAt: 1796720400500 });
     expect(usageReport({ ok: false, why: "missing", error: "" })).toBeNull();
   });
   it("paceFor reads the snapshot, the account's limits from the config repo and the throttle", async () => {
@@ -281,5 +279,26 @@ describe("usage in the session prompt (#330's placeholders)", () => {
     u = promptUsages(io, P, cfg.value, "alice");
     expect(Object.keys(u).sort()).toEqual(["alice", "bob"]);
     expect(u.bob!.usage.ok).toBe(true);
+  });
+});
+
+// 2026-12-07: a machine saw only its own accounts' usage, so the TM read every peer as unknown and assigned them nothing
+describe("peers' usage from the hub", () => {
+  const peer = { at: 1000, fiveHour: 20, weekly: 40, fiveHourResetsAt: 5000, weeklyResetsAt: 9000 };
+  it("writes a peer's last report where pace reads it, never over this machine's own account or a newer snapshot", () => {
+    const io = world();
+    expect(writePeerUsage(io, P, { bob: peer, alice: { ...peer, weekly: 99 } }, ["alice"])).toEqual({ ok: true, value: ["bob"] });
+    const bob = readUsage(io, P, "bob");
+    expect(bob.ok && bob.snapshot).toEqual({ at: 1000, fiveHour: { usedPct: 20, resetsAt: 5000 }, weekly: { usedPct: 40, resetsAt: 9000 } });
+    expect(readUsage(io, P, "alice").ok).toBe(false);
+    expect(writePeerUsage(io, P, { bob: { ...peer, at: 500, weekly: 1 } }, [])).toEqual({ ok: true, value: [] });
+    const still = readUsage(io, P, "bob");
+    expect(still.ok && still.snapshot.weekly.usedPct).toBe(40);
+  });
+  it("takes a report from an older machine with no reset times", () => {
+    const io = world();
+    writePeerUsage(io, P, { bob: { at: 1000, fiveHour: 20, weekly: 40 } }, []);
+    const bob = readUsage(io, P, "bob");
+    expect(bob.ok && bob.snapshot.weekly).toEqual({ usedPct: 40, resetsAt: null });
   });
 });

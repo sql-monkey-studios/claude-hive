@@ -107,6 +107,11 @@ export interface LiveHive {
   upgradeTarget: string | null;
   /** why the hub could not read the hive's config; the rest is then the last good state, not a fresh one */
   error: string | null;
+  /**
+   * every account's last reported usage, by login: a machine sees its peers' usage only through the hub, and the TM
+   * assigns by headroom (absent from hubs before v2.0.0-alpha.7)
+   */
+  usage?: Record<string, UsageSnapshot>;
 }
 
 /** hub → machine, on change and every tick: the hives the signed-in login is a member of and the machine serves */
