@@ -9,7 +9,8 @@
 // protocol-error the hub sends all make the next report an error (check H02).
 import { readChildren } from "./supervise.js";
 import type { HiveConfig, MachineConfig } from "./shared/config.js";
-import { scopeHive, type ClaimMsg, type FireMsg, type HubToMachine, type LiveHive, type ReportMsg } from "./shared/protocol.js";
+import type { Asker } from "./ask.js";
+import { scopeHive, type AnswerMsg, type ClaimMsg, type FireMsg, type HubToMachine, type LiveHive, type ReportMsg } from "./shared/protocol.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
@@ -70,6 +71,8 @@ export class HubLink {
   private conns = new Map<string, Conn>();
   private lives = new Map<string, Live>();
   private machineId = "";
+  /** answers the hub's chat asks (#376); without one an ask is answered with an error */
+  private asker: Asker | null = null;
 
   constructor(
     private io: Io,
@@ -158,12 +161,32 @@ export class HubLink {
     if (timer) clearTimeout(timer);
   }
 
+  setAsker(a: Asker): void {
+    this.asker = a;
+  }
+
+  /** this machine is the hive's elected TM for `login`, by the hub's live state received this run */
+  isTm(hive: string, login: string): boolean {
+    const tm = this.lives.get(hive.toLowerCase())?.tm;
+    return !!tm && tm.login.toLowerCase() === login.toLowerCase() && tm.machineId === this.machineId;
+  }
+
   private onMessage(c: Conn, data: string): void {
     let m: HubToMachine;
     try {
       m = JSON.parse(data) as HubToMachine;
     } catch {
       c.problems.push(`the hub sent something that is not JSON`);
+      return;
+    }
+    if (m.type === "ask") {
+      // the answer goes back on the connection the ask came on
+      const send = (a: AnswerMsg) => c.sock?.send(JSON.stringify(a)) ?? err("the connection is not open");
+      if (!this.asker) {
+        if (typeof m.id === "string") send({ type: "answer", id: m.id, error: "this machine cannot answer chat questions" });
+        return;
+      }
+      this.asker.handle(m, c.login, c.hives, send);
       return;
     }
     if (m.type === "claim-result") {

@@ -32,6 +32,7 @@ import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
 import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } from "./session.js";
 import { cutover } from "./cutover.js";
+import { Asker } from "./ask.js";
 import { HubLink, wsConnect } from "./hublink.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
@@ -180,6 +181,8 @@ async function main(argv: string[]): Promise<number> {
         for (let i = 0; i < 120 && Number.isInteger(pid) && io.alive(pid); i++) await io.sleep(1000);
       }
       const link = new HubLink(io, p, new GhAs(io), await wsConnect());
+      // the site's chat is answered here when this machine holds the TM (#376)
+      link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), log }));
       const code = await runDaemon(io, p, {
         release: await release(),
         bootTarget,

@@ -5,13 +5,27 @@
 // talking about two games never wait on each other. A tab with no host that can answer is asleep and its asks wait in
 // the queue. An ask that errors is retried once on the next host, and the host that failed is the last choice for
 // SICK_MS. One whose Claude said it is out of usage never speaks for LIMIT_MS; that ask waits for a host with usage.
+// The new core (#376): the chat's hive's elected TM answers every tab from its machine, on the TM account's own machine
+// connection (`ask` out, `answer` back), whenever that machine is connected; the old runners above are only a fallback.
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import type { AnsweredBy, AskAttachment, AskContext, Attachment, ChatMessage, ChatState, HostToHub, HubToHost, VoiceStatus } from "../shared/types.js";
-import { isMachineType, parseMachineMessage, type HubToMachine, type LiveMsg, type MachineToHub, type Parsed } from "../shared/core/protocol.js";
+import {
+  ASK_TIMEOUT_MS,
+  MAX_ASK_CONTEXT,
+  MAX_SUMMARY_PROMPT,
+  isMachineType,
+  parseMachineMessage,
+  type AnswerMsg,
+  type AskMsg,
+  type HubToMachine,
+  type LiveMsg,
+  type MachineToHub,
+  type Parsed,
+} from "../shared/core/protocol.js";
 import type { ChatLog } from "./chat.js";
 import { scrub } from "./scrub.js";
 
@@ -24,6 +38,8 @@ export const SICK_MS = 30 * 60_000;
 export const LIMIT_MS = 5 * 60 * 60_000;
 /** an ask error that means the host's Claude is out of usage (5-hour, weekly or spend limit), not a bug */
 export const LIMIT_ERROR = /\b(?:usage|spend|spending|weekly|session|5-hour) limit\b|limit reached|credit balance is too low|out of (?:extra )?usage/i;
+/** an ask in flight with no answer this long is given up on: the machine's own deadline, and a minute for the network */
+export const ASK_DEADLINE_MS = ASK_TIMEOUT_MS + 60_000;
 /** the tab for talking about the hive and the studio as a whole */
 export const STUDIO_TAB = "studio";
 
@@ -95,6 +111,13 @@ export interface VoiceOptions {
     handle(login: string, msg: MachineToHub): Promise<HubToMachine[]>;
     live(login: string, machineId: string): Promise<LiveMsg>;
   };
+  /**
+   * the chat's hive and its elected TM (#376): the TM's machine answers every tab while its connection (signed in as the
+   * TM, reporting as the TM's machine) is open. null: no TM, or this hub has no hive for the chat.
+   */
+  chatTm?: () => { hive: string; login: string; machineId: string } | null;
+  /** the context a chat ask to the TM's machine carries: everything the hub knows (default: `context`) */
+  machineContext?: (tab: string, replyId: string) => Record<string, unknown>;
   /** every account's newest tick, for the presence frame (lowercased handle -> epoch s) */
   ticks?: () => Record<string, number>;
   /** the hub's triagemaster per repo, for the presence frame */
@@ -107,6 +130,8 @@ export type MachineResult =
 
 interface Ask {
   tab: string;
+  /** epoch ms it was sent (ASK_DEADLINE_MS) */
+  sentAt: number;
   /** unscrubbed text streamed so far, and the scrubbed prefix already relayed */
   raw: string;
   sent: string;
@@ -144,6 +169,10 @@ export interface VoiceEvents {
 }
 
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+/** who a host is in the chat: its hello handle, else the GitHub login its machine connection signed in as */
+const who = (h: Host) => h.handle ?? h.verified ?? "a machine";
+/** a hive machine connection (#376): it reported, so it speaks the machine protocol (`ask` / `answer`) */
+const isMachine = (h: Host) => !h.handle && !!h.verified && !!h.machineId;
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
 /** digits, spaces and dashes at the end of a stream may be the start of a number the scrubber can't judge yet */
@@ -181,12 +210,12 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   status(): VoiceStatus {
     const speakers: Record<string, string> = {};
-    for (const [tab, h] of [...this.speakers].sort(([a], [b]) => a.localeCompare(b))) speakers[tab] = h.handle!;
+    for (const [tab, h] of [...this.speakers].sort(([a], [b]) => a.localeCompare(b))) speakers[tab] = who(h);
     const speaking = new Set(this.speakers.values());
     const first = this.speakers.get(STUDIO_TAB) ?? [...this.speakers.values()][0] ?? null;
     return {
       state: this.speakers.size ? "awake" : "asleep",
-      host: first?.handle ?? null,
+      host: first ? who(first) : null,
       standby: [...this.hosts]
         .filter((h) => h.handle && !speaking.has(h))
         .map((h) => h.handle!)
@@ -194,6 +223,11 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       queued: this.opts.chat.queued().length,
       speakers,
     };
+  }
+
+  /** replies waiting for a host */
+  queuedCount(): number {
+    return this.opts.chat.queued().length;
   }
 
   /** the last `n` messages of every tab, and the voice status */
@@ -438,6 +472,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       clearTimeout(host.helloTimer);
       host.helloTimer = null;
     }
+    if (msg.type === "answer") return this.machineAnswer(host, msg);
     if (msg.type === "report" && host.machineId !== msg.machineId) {
       host.machineId = msg.machineId;
       this.opts.log?.(`machine: ${host.verified} reporting as machine ${msg.machineId}`);
@@ -445,6 +480,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     try {
       for (const out of await this.opts.machines.handle(host.verified, msg)) this.send(host, out);
       if (msg.type !== "fire" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
+      // a machine that reports may be the TM's: it takes the chat's tabs now, not at the next re-rank (#376)
+      if (msg.type === "report") this.refresh();
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       this.opts.log?.(`machine: ${msg.type} from ${host.verified} failed: ${why}`);
@@ -475,7 +512,9 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
    * Rejects at once when no host can answer, and after `timeoutMs` (default 60 s) or when the host drops or errors.
    */
   summarize(tab: string, prompt: string, timeoutMs = 60_000): Promise<string> {
-    const host = this.ranked(tab).find((h) => this.usable(h) && h.ws.readyState === WebSocket.OPEN);
+    // the TM's machine first (#376), then the old runners
+    const tm = this.tmHost();
+    const host = tm && this.usable(tm) ? tm : this.ranked(tab).find((h) => this.usable(h) && h.ws.readyState === WebSocket.OPEN);
     if (!host) return Promise.reject(new Error("no voice host connected"));
     const id = this.newId();
     return new Promise<string>((resolve, reject) => {
@@ -484,8 +523,43 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
         reject(new Error("the voice host did not answer in time"));
       }, timeoutMs);
       this.summaries.set(id, { host, resolve, reject, timer });
-      this.send(host, { type: "summarize", id, prompt });
+      if (host === tm) {
+        const hive = this.opts.chatTm?.()?.hive ?? "";
+        this.send(host, { type: "ask", id, hive, kind: "summary", tab: "", from: "hub", text: prompt.slice(0, MAX_SUMMARY_PROMPT), context: {} } satisfies AskMsg);
+      } else this.send(host, { type: "summarize", id, prompt });
     });
+  }
+
+  /**
+   * the TM's machine connection for the chat's hive (#376): signed in as the elected TM and reporting as its machine, and
+   * open. The newest such connection when there are several (a reconnect before the old one dropped).
+   */
+  private tmHost(): Host | null {
+    const tm = this.opts.chatTm?.();
+    if (!tm) return null;
+    let found: Host | null = null;
+    for (const h of this.hosts)
+      if (isMachine(h) && h.verified!.toLowerCase() === tm.login.toLowerCase() && h.machineId === tm.machineId && h.ws.readyState === WebSocket.OPEN) found = h;
+    return found;
+  }
+
+  /**
+   * an `answer` from a machine (#376): only for an ask sent to that very connection; an id it was not asked (one given up
+   * on, or sent to another machine) is dropped and logged, never shown in the chat
+   */
+  private machineAnswer(host: Host, msg: AnswerMsg): void {
+    const s = this.summaries.get(msg.id);
+    if (s && s.host === host) {
+      if ("delta" in msg) return;
+      return this.summaryDone(host, "done" in msg ? { id: msg.id, text: msg.done } : { id: msg.id, error: msg.error });
+    }
+    if (!host.asks.has(msg.id)) {
+      this.opts.log?.(`voice: answer ${msg.id} from ${who(host)}@${host.machineId ?? "?"} is for no ask in flight on that connection; dropped`);
+      return;
+    }
+    if ("delta" in msg) this.delta(host, msg.id, msg.delta);
+    else if ("done" in msg) this.finish(host, msg.id, "done", msg.done || host.asks.get(msg.id)!.raw);
+    else this.finish(host, msg.id, "error", msg.error || "error");
   }
 
   private summaryDone(host: Host, msg: { id: string; text?: string; error?: string }) {
@@ -528,7 +602,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /** out of usage: its beacon shows a window used up, or its Claude said so within LIMIT_MS. Never speaks. */
   private spentNow(h: Host, spent = this.opts.spent?.() ?? new Set<string>()): boolean {
-    return h.limitUntil > this.now() || spent.has(h.handle!.toLowerCase());
+    // the usage beacons name old runners' handles; a TM machine's usage stops are the hub election's to weigh
+    return h.limitUntil > this.now() || (!!h.handle && spent.has(h.handle.toLowerCase()));
   }
 
   /** 0: can answer. 1: its last ask errored within SICK_MS (last choice). 2: out of usage (never) */
@@ -579,8 +654,15 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     const set = (h: Host | null) => {
       if (h) this.speakers.set(tab, h);
       else this.speakers.delete(tab);
-      if (h !== (cur ?? null)) this.opts.log?.(h ? `voice: ${h.handle} speaks for ${tab}` : `voice: nobody can answer ${tab}; asleep`);
+      if (h !== (cur ?? null)) this.opts.log?.(h ? `voice: ${who(h)}${isMachine(h) ? ` (the TM's machine ${h.machineId})` : ""} speaks for ${tab}` : `voice: nobody can answer ${tab}; asleep`);
     };
+    // the TM's machine speaks for every tab (#376) unless it is out of usage, or its last answer failed and an old
+    // runner can answer meanwhile
+    const tm = this.tmHost();
+    if (tm && !this.spentNow(tm) && (tm.sickUntil <= this.now() || !best || !this.usable(best))) return set(tm);
+    // a machine that is no longer the TM (or reconnected) never keeps a tab
+    const stale = cur && isMachine(cur) ? cur : null;
+    if (stale) return set(best && !this.spentNow(best) ? best : null);
     if (!best || this.spentNow(best)) return set(cur && !this.spentNow(cur) ? cur : null);
     if (!cur || cur === best || this.spentNow(cur)) return set(best);
     const lc = this.level(cur), lb = this.level(best);
@@ -623,6 +705,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /** liveness: drop any host that sent nothing and answered no ping since the last check */
   ping(): void {
+    this.expireAsks();
     for (const h of [...this.hosts]) {
       if (!h.alive) {
         this.drop(h);
@@ -689,8 +772,12 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
         if (m) this.emit("message", m);
         continue;
       }
+      if (isMachine(host)) {
+        this.askMachine(host, next, question!);
+        continue;
+      }
       const m = this.opts.chat.update(next.id, { status: "answering", text: "", host: host.handle, redacted: false })!;
-      host.asks.set(next.id, { tab: next.tab, raw: "", sent: "" });
+      host.asks.set(next.id, { tab: next.tab, raw: "", sent: "", sentAt: this.now() });
       this.emit("message", m);
       // a project tab's host is told whether it is the project's triagemaster; a stand-in says so in its reply (issue #168)
       const pref = this.opts.preferred?.(next.tab) ?? [];
@@ -700,6 +787,41 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       this.opts.log?.(`voice: ask ${next.id} on ${next.tab} answered by ${host.handle}: ${answeredBy.isTm ? "host == TM" : answeredBy.tm ? `stand-in for TM ${answeredBy.tm} (${answeredBy.standInReason})` : "no single TM for this tab"}`);
       this.send(host, { type: "ask", id: next.id, from: question!.author, tab: next.tab, text: question!.text, ...this.askAttachment(question!), context: { ...context, answeredBy }, ...(tm === undefined ? {} : { tm }) });
     }
+  }
+
+  /**
+   * send one queued chat reply to the TM's machine as an `ask` (#376): the question, who asked, and everything the hub
+   * knows, trimmed to MAX_ASK_CONTEXT. A context that cannot be built is the reply's error, never a silent drop.
+   */
+  private askMachine(host: Host, reply: ChatMessage, question: ChatMessage): void {
+    const hive = this.opts.chatTm?.()?.hive;
+    let context: Record<string, unknown>;
+    try {
+      if (!hive) throw new Error("the chat has no hive");
+      const built = this.opts.machineContext ? this.opts.machineContext(reply.tab, reply.id) : (this.opts.context(reply.tab, reply.id) as unknown as Record<string, unknown>);
+      const a = this.askAttachment(question).attachment;
+      context = fitContext(a ? { ...built, attachment: a } : built, MAX_ASK_CONTEXT);
+    } catch (e) {
+      const m = this.opts.chat.update(reply.id, { status: "error", text: `the hub could not build the question's context: ${e instanceof Error ? e.message : String(e)}` });
+      if (m) this.emit("message", m);
+      return;
+    }
+    const m = this.opts.chat.update(reply.id, { status: "answering", text: "", host: who(host), redacted: false })!;
+    host.asks.set(reply.id, { tab: reply.tab, raw: "", sent: "", sentAt: this.now() });
+    this.emit("message", m);
+    this.opts.log?.(`voice: ask ${reply.id} on ${reply.tab} sent to the TM ${who(host)} on machine ${host.machineId}`);
+    this.send(host, { type: "ask", id: reply.id, hive, kind: "chat", tab: reply.tab, from: question.author, text: question.text, context } satisfies AskMsg);
+  }
+
+  /** asks in flight past ASK_DEADLINE_MS are given up on as errors (a machine that took one and went quiet) */
+  expireAsks(): void {
+    const now = this.now();
+    for (const h of [...this.hosts])
+      for (const [id, a] of [...h.asks])
+        if (now - a.sentAt >= ASK_DEADLINE_MS) {
+          this.opts.log?.(`voice: ask ${id} on ${a.tab}: no answer from ${who(h)} in ${ASK_DEADLINE_MS / 60_000} min; given up`);
+          this.finish(h, id, "error", `no answer from ${who(h)}'s machine in ${ASK_DEADLINE_MS / 60_000} minutes`);
+        }
   }
 
   /** the question's attachment as the ask carries it: name, type, size and member-only link; the voice cannot view images (issue #249) */
@@ -729,8 +851,9 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       const out = limit ? LIMIT_MS : SICK_MS;
       if (limit) host.limitUntil = this.now() + out;
       else host.sickUntil = this.now() + out;
-      this.opts.log?.(`voice: ${host.handle}'s ask failed${limit ? " (out of usage)" : ""}; passed over for ${out / 60_000} min`);
-      const other = [...this.hosts].some((h) => h !== host && h.handle && this.usable(h));
+      this.opts.log?.(`voice: ${who(host)}'s ask failed${limit ? " (out of usage)" : ""}; passed over for ${out / 60_000} min`);
+      const tm = this.tmHost();
+      const other = [...this.hosts].some((h) => h !== host && (h.handle || h === tm) && this.usable(h));
       if (limit || (other && !this.retried.has(id))) {
         // a limit is never the answer: the ask waits for a host with usage (the tab sleeps until there is one). Any
         // other error is asked again once on the next host. Either way it goes back to the front of the queue.
@@ -772,4 +895,34 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   private newId(): string {
     return `${this.now().toString(36)}-${randomBytes(4).toString("hex")}`;
   }
+}
+
+/**
+ * the context as it fits in `max` characters of JSON (#376): the longest list anywhere in it is halved, oldest entries
+ * first, until it fits; `trimmed` then says so. Lists are histories and feeds, so the newest entries are the ones kept.
+ */
+export function fitContext(ctx: Record<string, unknown>, max: number): Record<string, unknown> {
+  let c = JSON.parse(JSON.stringify(ctx)) as Record<string, unknown>;
+  let size = JSON.stringify(c).length;
+  let trimmed = false;
+  for (let round = 0; size > max && round < 200; round++) {
+    let longest: { list: unknown[]; size: number } | null = null;
+    const walk = (v: unknown) => {
+      if (Array.isArray(v)) {
+        if (v.length > 1) {
+          const n = JSON.stringify(v).length;
+          if (!longest || n > longest.size) longest = { list: v, size: n };
+        }
+        v.forEach(walk);
+      } else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x);
+    };
+    walk(c);
+    const l = longest as { list: unknown[]; size: number } | null;
+    if (!l) break;
+    l.list.splice(0, Math.ceil(l.list.length / 2));
+    trimmed = true;
+    size = JSON.stringify(c).length;
+  }
+  if (size > max) c = { note: "the hub's context was too large to send; look things up with the tools instead" };
+  return trimmed || size > max ? { ...c, trimmed: "the hub's context was cut to fit: the oldest entries of its longest lists are left out" } : c;
 }
