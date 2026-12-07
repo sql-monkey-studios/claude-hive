@@ -91,7 +91,7 @@ export async function syncAccess(io: Io, p: Paths, gh: GhAs, hive: string, confi
   const projects: ProjectAccess[] = [];
 
   const members = await gh.api(reader, `repos/${hive}/collaborators`, "--paginate", "--jq", ".[].login");
-  const pending = await gh.api(reader, `repos/${hive}/invitations`, "--paginate", "--jq", ".[].invitee.login");
+  const pending = await gh.api(reader, `repos/${hive}/invitations`, "--paginate", "--jq", ".[] | .invitee.login // empty");
   let why: string | null = null;
   if (!members.ok) why = `cannot read the members of ${hive}: ${members.error}`;
   else if (!pending.ok) why = `cannot read the pending invitations of ${hive}: ${pending.error}`;
@@ -128,7 +128,7 @@ async function syncProject(gh: GhAs, repo: string, members: string[], pendingMem
 
   const direct = await gh.api(actor, `repos/${repo}/collaborators?affiliation=direct`, "--paginate", "--jq", ".[].login");
   if (!direct.ok) return fail(`cannot read ${repo}'s collaborators: ${direct.error}`, actor);
-  const inv = await gh.api(actor, `repos/${repo}/invitations`, "--paginate", "--jq", '.[] | "\\(.id) \\(.invitee.login)"');
+  const inv = await gh.api(actor, `repos/${repo}/invitations`, "--paginate", "--jq", '.[] | select(.invitee.login) | "\\(.id) \\(.invitee.login)"');
   if (!inv.ok) return fail(`cannot read ${repo}'s invitations: ${inv.error}`, actor);
   const invitations = lines(inv.value).map((l) => {
     const [id, login] = l.split(/\s+/);
