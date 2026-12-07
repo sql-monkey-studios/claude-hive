@@ -217,8 +217,13 @@ export interface StudioState {
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
   accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];
-  /** studio-wide hive settings (defaults filled in) */
+  /** studio-wide hive settings (defaults filled in); the old hive's, unused while `hive` is set */
   settings: StudioSettings;
+  /**
+   * the new hive the site shows (#379): when set, every control on the page writes to its config repo (accounts in/out,
+   * stops, order, ticket-maker, project priority, projects, release). Absent from an older hub.
+   */
+  hive?: { id: string; release: string; autoUpgrade: boolean; projects: { repo: string; name: string; paused: boolean }[] };
   /** each game's ticket-maker mode, in stack order ("full" when the file names none) */
   ticketMaker: { repo: string; name: string; mode: TicketMakerMode }[];
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */

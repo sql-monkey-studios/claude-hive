@@ -43,6 +43,8 @@ export interface StoreView {
   healthFor(scope: string): Health | null;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown }): Promise<void>;
+  changeProject(login: string, action: "add" | "remove" | "pause", repo: unknown, paused?: unknown): Promise<void>;
   /** an account's ticket limits; 403 unless the login is a studio member */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
   /** studio-wide settings; 403 unless a studio member, 400 for an unknown key or out-of-range value */
@@ -347,6 +349,34 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }
   });
+
+  /** the site's hive's settings (#379): {release?, autoUpgrade?}; any member */
+  app.put("/api/studio/hive", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { release?: unknown; autoUpgrade?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be {release?, autoUpgrade?}" }, 400);
+    try {
+      await store.setHiveSettings(c.get("login"), body);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** the site's hive's projects (#379): POST {repo} adds, DELETE {repo} removes, PATCH {repo, paused} pauses or unpauses */
+  const project = (action: "add" | "remove" | "pause") => async (c: Context<Vars>) => {
+    const body = (await c.req.json().catch(() => null)) as { repo?: unknown; paused?: unknown } | null;
+    if (typeof body?.repo !== "string") return c.json({ error: "body must be {repo}" }, 400);
+    if (action === "pause" && typeof body.paused !== "boolean") return c.json({ error: "body must be {repo, paused: boolean}" }, 400);
+    try {
+      await store.changeProject(c.get("login"), action, body.repo, body.paused);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  };
+  app.post("/api/studio/projects", project("add"));
+  app.delete("/api/studio/projects", project("remove"));
+  app.patch("/api/studio/projects", project("pause"));
 
   app.put("/api/studio/stack", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
