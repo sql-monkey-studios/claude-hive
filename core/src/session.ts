@@ -289,7 +289,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const s = readSession(io, f);
     // a pass that exits at once because the account ran out of usage (the snapshot was behind) is a limit, not a crash
     const limit = usageStop(promptUsages(io, p, cur.hive, o.login)[o.login]?.pace ?? null, endedAt);
+    let limited = false;
     if (endedAt - startedAt < SHORT_PASS_MS && !why && !worked && limit) {
+      limited = true;
       s.short = 0;
       s.backoffMs = 0;
       o.log(`session ${o.login}: pass exited after ${seconds} s (exit ${code}): out of usage: ${limit}`);
@@ -304,7 +306,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     s.crashLoop = s.short >= SHORT_PASS_MAX;
     s.passStartedAt = null;
     s.last = { endedAt, code, why, seconds };
-    s.idleWhy = limit ? `out of usage: ${limit}` : "between passes";
+    s.idleWhy = limited ? `out of usage: ${limit}` : "between passes";
     writeJson(io, f.state, s);
     await io.sleep(BETWEEN_PASSES_MS);
   }
