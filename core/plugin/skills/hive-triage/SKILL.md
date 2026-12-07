@@ -39,6 +39,16 @@ filing, search for a duplicate (`gh issue list -R <owner>/<repo> --state all --s
 ticket against the project's glossary, feature docs and ADRs: a ticket that would replace or bypass something already
 decided is not filed; it becomes a `ready-for-human` question at most. Filing nothing is fine.
 
+### When the queue runs dry
+
+A project in **full** mode (never paused, never suggestions or off) with no open `ready-for-agent` ticket and at least
+one open issue labelled `epic` is never left idle: read each open epic (`gh issue list -R <owner>/<repo> --label epic
+--state open`), its sub-issues and any plan it links, and file the next one to three concrete tickets that move it
+forward. File each as in Triage above (`ready-for-agent`, one priority, a **Touches** list, `Depends on:` where it
+needs another, `Part of #<epic>` in the body, and add it as a sub-issue of the epic). Before each, search open and
+closed issues so nothing duplicates. Skip an epic whose open sub-issues already cover what is next, and stop when the
+epic's work is done: comment that it looks complete and label it `ready-for-human` to close. Filing nothing is fine.
+
 ## Assigning
 
 Assign every `ready-for-agent` ticket nobody holds, in the order of the session rules (priority, then project, then

@@ -97,4 +97,5 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    on the ticket or PR saying what you saw and what should happen next; reassign an unstarted ticket (no claim, no
    branch, no PR) whose account has not touched it in a day.
 6. **Never idle while work is ready.** Ready work and no worker running, with no stop reached, is a problem to fix,
-   not a state to report.
+   not a state to report. As TM, an empty ready queue in a full-mode project with open epics is that problem: file
+   the next tickets from the epics (the triage skill's "When the queue runs dry").
