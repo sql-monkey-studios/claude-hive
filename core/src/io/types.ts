@@ -87,11 +87,14 @@ export async function runOk(io: Io, cmd: string, args: string[], opts?: RunOptio
   return { ok: true, value: r.value.stdout };
 }
 
+/** a leading byte-order mark, which Windows PowerShell writes and JSON.parse rejects (it stopped the whole hive, 2026-12-07) */
+export const stripBom = (s: string) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+
 export function readJson<T = unknown>(io: Io, path: string): Result<T> {
   const r = io.readFile(path);
   if (!r.ok) return r;
   try {
-    return { ok: true, value: JSON.parse(r.value) as T };
+    return { ok: true, value: JSON.parse(stripBom(r.value)) as T };
   } catch (e) {
     return { ok: false, error: `${path}: not valid JSON (${e instanceof Error ? e.message : String(e)})` };
   }
