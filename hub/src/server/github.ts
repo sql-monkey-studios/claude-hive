@@ -177,10 +177,9 @@ export class GitHub {
     await this.write(`/repos/${repo}/issues/${n}/labels`, "POST", { labels: [name] });
   }
 
-  /** takes a label off an issue; a label the issue does not carry is not an error */
-  async removeLabel(repo: string, n: number, name: string): Promise<void> {
-    const res = await this.call(`/repos/${repo}/issues/${n}/labels/${encodeURIComponent(name)}`, { method: "DELETE" });
-    if (!res.ok && res.status !== 404) throw new GitHubError(res.status, `GitHub ${res.status} removing label ${name} from ${repo}#${n}`);
+  /** replaces an issue's whole label set in one call (labels that do not exist yet are created by GitHub) */
+  async setLabels(repo: string, n: number, labels: string[]): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { labels });
   }
 
   /** the paths a PR changed (up to 300) */

@@ -259,8 +259,10 @@ export function decisionNote(d: {
   }
   return {
     chat: `🚫 **${d.login} declined** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}${d.reason ? `\n\nReason: ${d.reason}` : ""}`,
-    ask: d.reason
-      ? `#${s.number} declined in the hub and closed. The reason is on the ticket; do NOT reply on Discord (issue #273).`
-      : `#${s.number} declined in the hub and closed. Say "not planned for now" on the ticket; do NOT reply on Discord (issue #273).`,
+    ask: s.kind === "question"
+      ? `#${s.number} declined in the hub by ${d.login} and closed${d.reason ? "; the reason is on the ticket" : ""}. Nothing more to do.`
+      : d.reason
+        ? `#${s.number} declined in the hub and closed. The reason is on the ticket; do NOT reply on Discord (issue #273).`
+        : `#${s.number} declined in the hub and closed. Say "not planned for now" on the ticket; do NOT reply on Discord (issue #273).`,
   };
 }

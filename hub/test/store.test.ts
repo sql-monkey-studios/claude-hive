@@ -272,14 +272,15 @@ describe("HubStore", () => {
       [22, labelled(22, ["ready-for-human", "p1"], "Which port should it use?\n\nOptions: a or b")],
       [23, labelled(23, ["ready-for-agent"])],
       [24, labelled(24, ["needs-triage"], "Found it myself, no Discord")],
+      [25, labelled(25, ["needs-triage", "approved"])],
+      [26, labelled(26, ["ready-for-human", "epic"], "an epic")],
     ]);
     const writes: string[] = [];
     const gh = {
       ...fakeGitHub,
       openIssues: async () => [...issues, ...live.values()],
       issue: async (_r: string, n: number) => live.get(n) ?? null,
-      addLabel: async (repo: string, n: number, name: string) => void writes.push(`label ${repo}#${n} +${name}`),
-      removeLabel: async (repo: string, n: number, name: string) => void writes.push(`label ${repo}#${n} -${name}`),
+      setLabels: async (repo: string, n: number, labels: string[]) => void writes.push(`labels ${repo}#${n} ${labels.join(",")}`),
       comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
       closeNotPlanned: async (repo: string, n: number) => void writes.push(`close ${repo}#${n}`),
     } as unknown as GitHub;
@@ -295,6 +296,8 @@ describe("HubStore", () => {
     await expect(store.decide("stranger", "a", 22, "approve", "a")).rejects.toMatchObject({ status: 403 });
     await expect(store.decide("tk", "a", 23, "approve", null)).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "a", 24, "approve", null)).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "a", 25, "approve", null)).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "a", 26, "approve", "x")).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "a", 99, "approve", null)).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "nope", 22, "approve", "a")).rejects.toMatchObject({ status: 404 });
     live.set(21, { ...live.get(21)!, state: "closed" });
@@ -302,20 +305,19 @@ describe("HubStore", () => {
     live.set(21, labelled(21, ["needs-triage"]));
     expect(writes).toEqual([]);
 
-    await store.decide("tk", "a", 22, "approve", "Use port b.\nIt is free.");
+    // two members answering at once: the second is refused, not duplicated
+    const first = store.decide("tk", "a", 22, "approve", "Use port b.\nIt is free.");
+    await expect(store.decide("tk", "a", 22, "approve", "other")).rejects.toMatchObject({ status: 409 });
+    await first;
     expect(writes).toEqual([
       "comment o/a#22 **Answered** by @tk.\n\n> Use port b.\n> It is free.\n\n_via the hive hub, as signed in by @tk_",
-      "label o/a#22 +ready-for-agent",
-      "label o/a#22 -ready-for-human",
-      "label o/a#22 -needs-triage",
+      "labels o/a#22 p1,ready-for-agent",
     ]);
     writes.length = 0;
     await store.decide("tk", "a", 20, "approve", null);
     expect(writes).toEqual([
       "comment o/a#20 **Approved** by @tk.\n\n_via the hive hub, as signed in by @tk_",
-      "label o/a#20 +ready-for-agent",
-      "label o/a#20 -ready-for-human",
-      "label o/a#20 -needs-triage",
+      "labels o/a#20 ready-for-agent",
     ]);
     writes.length = 0;
     await store.decide("tk", "a", 21, "deny", "not our game");
@@ -332,8 +334,7 @@ describe("HubStore", () => {
       ...fakeGitHub,
       openIssues: async () => [q],
       issue: async () => q,
-      addLabel: async () => void writes.push("label"),
-      removeLabel: async () => void writes.push("unlabel"),
+      setLabels: async () => void writes.push("labels"),
       comment: async () => { throw new GitHubError(403, "no"); },
     } as unknown as GitHub;
     const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {} });

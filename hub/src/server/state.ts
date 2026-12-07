@@ -221,11 +221,13 @@ export function decisionItems(issues: GhIssue[]): DecisionItem[] {
       const body = i.body ?? "";
       const labels = i.labels.map((l) => l.name);
       const base = { number: i.number, title: i.title, url: i.html_url, labels };
+      if (has(i, "epic")) return [];
       if (has(i, "ready-for-human")) {
         const first = body.split(/\n\s*\n/).map((p) => p.trim()).find(Boolean) ?? "";
         return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null }];
       }
-      const id = has(i, "needs-triage") ? DISCORD_ID.exec(body) : null;
+      // "approved" is a report a member approved before the hub relabelled it itself: the triagemaster has it
+      const id = has(i, "needs-triage") && !has(i, "approved") && !has(i, "ready-for-agent") ? DISCORD_ID.exec(body) : null;
       if (!id) return [];
       const src = SOURCE.exec(body);
       const firstPara = body

@@ -419,7 +419,7 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
     setBusy(verdict);
     setError(null);
     try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict, text: text.trim() || undefined });
+      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict, text: writing && text.trim() ? text.trim() : undefined });
     } catch (e) {
       if (e instanceof LoginRequired) location.reload();
       setError(e instanceof Error ? e.message : String(e));
@@ -459,16 +459,26 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
           <button type="submit" className={writing === "deny" ? "btn deny" : "btn approve"} disabled={busy !== null || (needText && !text.trim())}>
             {busy ? "Sending…" : writing === "deny" ? "Decline" : question ? "Answer" : "Approve"}
           </button>
-          <button type="button" className="btn ghost" onClick={() => setWriting(null)} disabled={busy !== null}>
+          <button type="button" className="btn ghost" onClick={() => {
+              setText("");
+              setWriting(null);
+            }} disabled={busy !== null}>
             Cancel
           </button>
         </form>
       ) : (
         <div className="sugg-actions">
-          <button className="btn approve" onClick={() => (question ? setWriting("approve") : void send("approve"))} disabled={busy !== null}>
+          <button className="btn approve" onClick={() => {
+              setText("");
+              if (question) setWriting("approve");
+              else void send("approve");
+            }} disabled={busy !== null}>
             {busy === "approve" ? "Approving…" : question ? "✓ Answer" : "✓ Approve"}
           </button>
-          <button className="btn deny" onClick={() => setWriting("deny")} disabled={busy !== null}>
+          <button className="btn deny" onClick={() => {
+              setText("");
+              setWriting("deny");
+            }} disabled={busy !== null}>
             ✕ Deny
           </button>
           <button className="btn ghost" onClick={() => compose(`About ${project} #${d.number} (${d.title}): `)}>

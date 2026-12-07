@@ -164,6 +164,8 @@ export class HubStore {
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
+    // the decisions-issue tables (#380) are gone with their feature
+    deps.db.raw.exec("DROP TABLE IF EXISTS owner_answers; DROP TABLE IF EXISTS decision_clock;");
     deps.db.raw.exec(`CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tm_ticks (handle TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
     for (const r of deps.db.raw.prepare("SELECT handle, at FROM tm_ticks").all() as { handle: string; at: number }[]) this.tmTicks.set(r.handle, r.at);
@@ -653,7 +655,7 @@ export class HubStore {
    * A member's answer to something waiting on a human (a ready-for-human issue or a Discord suggestion). The hub holds one
    * shared GitHub token, so the comment is posted by the hub's account and names the signed-in member in its body.
    * The issue is re-read from GitHub first: it must still be open, still wait on a human, and belong to this project's repo.
-   * Approve: comment, then ready-for-agent on, ready-for-human and needs-triage off. Deny: comment, then close as not planned.
+   * Approve: comment, then one relabel (ready-for-agent on, ready-for-human and needs-triage off). Deny: comment, then close as not planned.
    * A question needs an answer text; a suggestion's note is optional.
    */
   async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null): Promise<void> {
@@ -662,6 +664,20 @@ export class HubStore {
     if (!d) throw new StudioError(404, `no project ${id}`);
     if (verdict !== "approve" && verdict !== "deny") throw new StudioError(400, "verdict must be approve or deny");
     if (!Number.isInteger(n) || n <= 0) throw new StudioError(400, "bad issue number");
+    const gh = this.deps.github;
+    const key = `${id}#${n}`;
+    if (this.deciding.has(key)) throw new StudioError(409, `#${n} is being answered by someone else`);
+    this.deciding.add(key);
+    try {
+      await this.decideNow(login, id, d, n, verdict, text);
+    } finally {
+      this.deciding.delete(key);
+    }
+  }
+
+  private deciding = new Set<string>();
+
+  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null): Promise<void> {
     const gh = this.deps.github;
     const fresh = await gh.issue(d.cfg.repo, n).catch(() => undefined);
     if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
@@ -674,8 +690,8 @@ export class HubStore {
     try {
       if (verdict === "approve") {
         await gh.comment(d.cfg.repo, n, `${item.kind === "question" ? "**Answered**" : "**Approved**"} by @${login}.${quoted}\n\n${signed}`);
-        await gh.addLabel(d.cfg.repo, n, "ready-for-agent", "0e8a16", "Ready for an agent to pick up");
-        for (const l of ["ready-for-human", "needs-triage"]) await gh.removeLabel(d.cfg.repo, n, l);
+        // one call, so a failure cannot leave the issue half relabelled
+        await gh.setLabels(d.cfg.repo, n, [...fresh!.labels.map((l) => l.name).filter((l) => l !== "ready-for-human" && l !== "needs-triage"), "ready-for-agent"]);
       } else {
         await gh.comment(d.cfg.repo, n, `**Declined** by @${login}.${quoted}\n\n${signed}`);
         await gh.closeNotPlanned(d.cfg.repo, n);

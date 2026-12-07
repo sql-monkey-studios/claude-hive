@@ -368,7 +368,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (verdict !== "approve" && verdict !== "deny") return c.json({ error: "verdict must be approve or deny" }, 400);
     if (body?.text !== undefined && body.text !== null && typeof body.text !== "string") return c.json({ error: "text must be a string" }, 400);
     const text = typeof body?.text === "string" ? body.text : null;
-    if (text && text.length > DECISION_TEXT_MAX) return c.json({ error: `text is limited to ${DECISION_TEXT_MAX} characters` }, 413);
+    if (text && text.trim().length > DECISION_TEXT_MAX) return c.json({ error: `text is limited to ${DECISION_TEXT_MAX} characters` }, 413);
     try {
       await store.decide(c.get("login"), c.req.param("id"), n, verdict, text);
       return c.body(null, 204);
