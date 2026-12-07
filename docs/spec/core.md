@@ -73,7 +73,7 @@ commit it has and says which commit that is.
 
 ```
 hive.json            { "name": "SQL Monkey Studios", "hubUrl": "https://…", "release": "v2.0.0", "autoUpgrade": true,
-                       "ntfyTopic": null }
+                       "ntfyTopic": null, "drill": true }
 projects.json        [ { "repo": "tkneeland/derelict", "paused": false, "ticketMaker": "suggestions", "rules": {} }, … ]  # order = priority
 accounts/<login>.json { "succession": 1, "paused": false, "limits": { … }, "maxWorkers": 2 }
 decisions/           free-form markdown the team keeps (grill logs and the like); the core never reads it
@@ -131,7 +131,7 @@ merged: independent, each in its own issue and branch.
 | 17 | `access-sync` | P | Keep each project's collaborators equal to the config repo's (round 9 item 1), run by the TM's daemon with an admin member's login; whatever it cannot do is a FAIL. | (new) |
 | 18 | `install` | P | `hive install` (new machine), `hive create` (new hive: config repo, hub deploy to the creator's Fly account, round 9 item 6), `hive join` (lists hives the gh login can see), `hive upgrade`. A one-line bootstrap script per platform (`core/bootstrap/install.sh`, `install.ps1`) clones claude-hive at the latest tag and runs `hive install`. `hive install [<config-repo>]` runs `hive cutover --apply`, installs the hive's pinned release (or the newest tag), links `current`, writes `machine.json` for the active gh login and installs the boot entry, which starts the daemon; `--keep-old-system` skips cutover and the boot entry on a test machine. `hive join` lists the config repos the login can see by their `claude-hive-config` topic, or joins one. | `install.sh`, `hive-join.sh`, `hive-home-studio.sh` |
 | 19 | `cutover` | P | `hive cutover`: find and remove every old-system remnant (section 11), refuse to start the daemon until clean; the old system's final kill-switch release; the per-project removal PRs. | (new) |
-| 20 | `drill` | P | Weekly recovery drill against the new core (round 7 item 3): break one thing, check it heals or FIREs. | `hive-drill.sh` |
+| 20 | `drill` | P | Weekly recovery drill against the new core (round 7 item 3): break one thing, check it heals or FIREs (section 8a). | `hive-drill.sh` |
 
 Not ported: `hive-failover.sh`, `hive-resume.sh`, `hive-priority-migrate.sh`, `hive-ticketmaker.sh` (folded into
 config), keepalive plists, systemd keepalive service, `hive-drift.sh` and `MANIFEST` (nothing is copied any more),
@@ -178,6 +178,29 @@ scope) and drives the health light from them.
 | P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out |
 | P07 | project | no open non-draft PR waiting on the gate > 2 h |
 | P08 | project | collaborators equal the config repo's (access-sync) |
+
+### 8a. The recovery drill (module 20, `core/src/drill.ts`)
+
+Once a week the core breaks one thing and checks that the core heals it, or raises a FIRE, in time. A drill that fails
+files one high-priority issue in `tkneeland/claude-hive` ("Recovery drill failed: <fault>"; an open issue of the same
+title gets a comment instead, and a gh failure is retried every 10 min while D07 FAILs).
+
+- **Where:** only the machine the hub elected TM for a hive (`live.tm.machineId`), on live state under 3 min old, and only
+  after it has been TM for 6 h. The hive setting `"drill": false` in `hive.json` (hub: settings) turns it off.
+- **When:** a week after the last drill began (a week after first sight on a new machine), recorded in
+  `cache/drill.json` before anything is broken, so restarts never repeat it. One drill at a time (the same file).
+- **Which fault:** rotates with the week: kill a child, delete a project checkout, block the hub connection. A fault
+  that is not safe now is skipped for the next; if none is, it looks again in 15 min (D07 FAILs after 2 weeks without a drill).
+- **Safe:** never while a session pass runs on the machine, the previous tick had a plumbing FAIL (D00-D03, D06, H02,
+  M02, M06, P01), or a FIRE is open. A child is killed only after its pid is checked against its command line and when
+  it has at most 2 recent starts. A checkout is moved aside, not deleted, and only if it is clean (ignored files too),
+  at the remote head, has no stash, no unpushed commit, no linked worktree and no `work/` worktree, its `origin` is the
+  project and gh can reach it; the aside goes when the core has cloned it again, or comes back if it has not. The hub is
+  blocked for 30 s, under the hub's 3-tick stale limit.
+- **Pass/fail:** healed within 4 ticks (checkout: 8) passes. Not healed in that time passes only if the machine raised a
+  FIRE for it; otherwise, after the FIRE wait (7 min), it fails. Healing late with no FIRE fails.
+- **Called off, not failed:** the daemon was not ticking, or the drill was turned off mid-way. Everything is put back and
+  it is retried in a day.
 
 ## 9. Sessions and rules
 
