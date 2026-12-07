@@ -1,0 +1,222 @@
+// The site at / on the new hive: tabs from the hive's projects.json (added and removed without a restart), accounts,
+// usage, the TM and FIREs from the machines' reports, the health light from the hive's view, and the activity feed.
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { HubConfig } from "../src/server/config.js";
+import { HubDb } from "../src/server/db.js";
+import type { GhIssue, GitHub } from "../src/server/github.js";
+import type { HiveDecisions, ProjectDecision } from "../src/server/hives/decisions.js";
+import { LiveStore } from "../src/server/hives/live-store.js";
+import { HiveProtocol, STALE_MS } from "../src/server/hives/protocol.js";
+import { SiteHive, siteProjects } from "../src/server/sitehive.js";
+import { HubStore } from "../src/server/store.js";
+import type { CheckReport, ReportMsg, UsageSnapshot } from "../src/shared/core/protocol.js";
+import { FAIL_FIRE_MS } from "../src/shared/core/protocol.js";
+
+const HIVE = "acme/acme-hive";
+const config: HubConfig = {
+  hiveName: "the hive",
+  studioName: "Acme",
+  studio: { repo: "acme/studio" },
+  projects: [
+    { id: "pickfight", name: "Pickfight", repo: "acme/pickfight", topicEnv: "T1" },
+    { id: "hive", name: "The hive", repo: "acme/claude-hive", topicEnv: "T2" },
+  ],
+  hives: [HIVE],
+};
+
+const entry = (repo: string, paused = false): ProjectDecision => ({ repo, paused, ticketMaker: "suggestions", mergeMethod: "squash", rules: {} });
+
+describe("siteProjects", () => {
+  it("follows projects.json's order, keeps known ids and names, names new repos after themselves, never tabs the studio repo", () => {
+    const d = {
+      name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null, accounts: {},
+      projects: [entry("acme/Space-Game"), entry("acme/studio"), entry("ACME/pickfight", true), entry("other/hive"), entry("acme/claude-hive")],
+    } satisfies HiveDecisions;
+    expect(siteProjects(config, d).map((p) => [p.id, p.name, p.repo, p.paused])).toEqual([
+      ["space-game", "Space-Game", "acme/Space-Game", false],
+      ["pickfight", "Pickfight", "ACME/pickfight", true],
+      ["hive-2", "hive", "other/hive", false],
+      ["hive", "The hive", "acme/claude-hive", false],
+    ]);
+  });
+
+  it("uses hub.config.json's projects until the config repo has been read", () => {
+    expect(siteProjects(config, null).map((p) => p.id)).toEqual(["pickfight", "hive"]);
+  });
+});
+
+describe("the site on the new hive", () => {
+  let now: number;
+  let decisions: HiveDecisions;
+  let decisionError: string | null;
+  let db: HubDb;
+  let protocol: HiveProtocol;
+  let site: SiteHive;
+  let store: HubStore;
+  let reads: string[];
+  const issues: Record<string, GhIssue[]> = {};
+
+  const github = {
+    roster: async () => [],
+    openIssues: async (repo: string) => {
+      reads.push(repo);
+      return issues[repo] ?? [];
+    },
+    epics: async () => [],
+    recentMerges: async (repo: string) =>
+      repo === "acme/pickfight" ? [{ number: 41, title: "Faster saves", html_url: "u41", user: { login: "sam" }, merged_at: new Date(now - 3_600_000).toISOString() }] : [],
+    file: async () => null,
+    markdownDocs: async () => [],
+    issue: async () => null,
+  } as unknown as GitHub;
+
+  const usage = (fiveHour: number, weekly: number): UsageSnapshot => ({ at: now, fiveHour, weekly });
+  function report(machineId: string, accounts: { login: string; live?: boolean; usage?: UsageSnapshot | null }[], checks: CheckReport[] = []): ReportMsg {
+    return {
+      type: "report", machineId, release: "v2.0.0", at: now, children: [], checks,
+      accounts: accounts.map((a) => ({ login: a.login, hives: [HIVE], live: a.live ?? true, usage: a.usage ?? null })),
+    };
+  }
+  const read = async () => {
+    const s = await site.refresh();
+    store.syncProjects(siteProjects(config, s.decisions));
+    store.siteChanged();
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  beforeEach(async () => {
+    now = Date.now();
+    reads = [];
+    decisionError = null;
+    decisions = {
+      name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null,
+      projects: [entry("acme/pickfight")],
+      accounts: {
+        tk: { succession: 1, paused: false, maxWorkers: 3, limits: { fiveHourStop: 80 } },
+        sam: { succession: 2, paused: false, maxWorkers: null, limits: {} },
+        ann: { succession: 3, paused: true, maxWorkers: null, limits: {} },
+      },
+    };
+    db = new HubDb(":memory:");
+    const dec = { get: async () => ({ decisions, error: decisionError }) };
+    protocol = new HiveProtocol({
+      hives: [HIVE],
+      store: new LiveStore(db.raw),
+      now: () => now,
+      membership: { isMember: async () => ({ ok: true, value: true }) },
+      decisions: dec,
+    });
+    site = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), decisions: dec, db: db.raw, now: () => now });
+    store = new HubStore({ config, db, github, topics: {}, site, now: () => Math.floor(now / 1000) });
+    await read();
+    await store.start();
+  });
+  afterEach(() => store.stop());
+
+  it("shows the hive's projects.json as the tabs, adding and dropping projects without a restart", async () => {
+    expect(store.projects()).toEqual([{ id: "pickfight", name: "Pickfight", repo: "acme/pickfight", paused: false }]);
+    expect(store.state("hive")).toBeNull();
+    decisions = { ...decisions, projects: [entry("acme/pickfight", true), entry("acme/space-game")] };
+    reads = [];
+    await read();
+    await settle();
+    expect(store.projects().map((p) => [p.id, p.paused])).toEqual([["pickfight", true], ["space-game", false]]);
+    expect(reads).toContain("acme/space-game");
+    expect(store.state("space-game")?.repo).toBe("acme/space-game");
+    decisions = { ...decisions, projects: [entry("acme/space-game")] };
+    await read();
+    expect(store.projects().map((p) => p.id)).toEqual(["space-game"]);
+    expect(store.state("pickfight")).toBeNull();
+    expect(store.healthFor("pickfight")).toBeNull();
+    // the studio page's priority list and ticket-makers follow the hive too
+    expect(store.studioState().stack.map((s) => s.repo)).toEqual(["acme/space-game"]);
+    expect(store.studioState().ticketMaker.map((t) => t.mode)).toEqual(["suggestions"]);
+  });
+
+  it("takes accounts, usage, online, paused, max workers and the TM from the machines' reports", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk", usage: usage(42, 17) }, { login: "sam", live: false }]));
+    await read();
+    const s = store.state("pickfight")!;
+    expect(s.triagemaster).toBe("tk");
+    expect(s.accounts.map((a) => [a.handle, a.role, a.online, a.active, a.paused, a.maxWorkers])).toEqual([
+      ["tk", "triagemaster", true, true, false, 3],
+      ["sam", "dev", true, true, false, null],
+      ["ann", "dev", false, false, true, null],
+    ]);
+    expect(s.accounts[0].usage).toMatchObject({ fiveHour: 42, weekly: 17, fiveHourReset: null, weeklyReset: null, at: Math.floor(now / 1000) });
+    expect(s.accounts[0].machines).toEqual(["m1"]);
+    expect(s.accounts[0].lastSeen).toBe(Math.floor(now / 1000));
+    expect(s.accounts[2].usage).toBeNull();
+    expect(s.sources.hive?.ok).toBe(true);
+    // the studio page's members are the hive's accounts with its stops
+    expect(store.studioState().accounts.map((a) => [a.handle, a.active, a.limits.fiveHour, a.limits.weekly, a.limits.maxWorkers])).toEqual([
+      ["tk", true, 80, 100, 3],
+      ["sam", true, 90, 100, null],
+      ["ann", false, 90, 100, null],
+    ]);
+    expect(store.studioState().triagemasters).toEqual([{ projectId: "pickfight", name: "Pickfight", handle: "tk" }]);
+    // a machine gone quiet: its accounts go offline
+    now += STALE_MS + 1;
+    await read();
+    expect(store.state("pickfight")!.accounts[0].online).toBe(false);
+  });
+
+  it("counts an assigned ticket as in dev", async () => {
+    issues["acme/pickfight"] = [
+      { number: 7, title: "Save bug", html_url: "u7", body: null, labels: [{ name: "ready-for-agent" }], assignees: [{ login: "sam" }], user: null },
+      { number: 8, title: "Menu", html_url: "u8", body: null, labels: [{ name: "ready-for-agent" }], assignees: [], user: null },
+    ];
+    await store.refreshAll();
+    expect(store.state("pickfight")!.tickets.map((t) => [t.number, t.state, t.claimedBy])).toEqual([
+      [7, "working", "sam"],
+      [8, "queued", null],
+    ]);
+    delete issues["acme/pickfight"];
+  });
+
+  it("lights health from the hive's view: no TM, open FIREs, silent machines, failing checks, an unreadable config", async () => {
+    expect(store.healthFor("studio")).toMatchObject({ level: "red", reasons: [{ key: "tm-down" }] });
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
+    await read();
+    let h = store.healthFor("pickfight")!;
+    expect(h.level).toBe("amber");
+    expect(h.reasons.map((r) => r.key)).toEqual(["check:m1:A03:account:tk"]);
+    // five minutes on: the check's FIRE says it once, in red
+    now += FAIL_FIRE_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
+    await read();
+    h = store.healthFor("pickfight")!;
+    expect(h.level).toBe("red");
+    expect(h.reasons.map((r) => r.key)).toEqual([expect.stringMatching(/^fire:/)]);
+    expect(store.state("pickfight")!.fires.map((f) => [f.type, f.from])).toEqual([["FIRE", "hub"]]);
+    // the machine goes quiet: silent (red) until the hub's own FIRE for it takes over the reason
+    now += STALE_MS + 1;
+    await read();
+    expect(store.healthFor("pickfight")!.reasons.map((r) => r.key)).toContain("machine-silent:m1");
+    await protocol.tick();
+    await read();
+    expect(store.healthFor("pickfight")!.reasons.map((r) => r.key)).not.toContain("machine-silent:m1");
+    decisionError = "GitHub answered 502 for acme/acme-hive/hive.json";
+    await read();
+    expect(store.healthFor("studio")!.reasons.map((r) => r.key)).toContain("config");
+    expect(store.state("pickfight")!.sources.hive).toMatchObject({ ok: false, error: decisionError });
+  });
+
+  it("feeds the activity panel with merges, FIREs raised and cleared, checks failing and passing, and TM changes", async () => {
+    const failing = [{ id: "A03", scope: "account:tk", status: "FAIL" as const, detail: "usage stale" }];
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], failing));
+    await read();
+    now += FAIL_FIRE_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], failing));
+    await read();
+    now += 60_000;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ ...failing[0], status: "PASS", detail: "ok" }]));
+    await read();
+    const kinds = store.state("pickfight")!.stream.map((m) => `${m.type} ${m.from}`);
+    expect(kinds).toEqual(["MERGE sam", "FAILING m1", "TM tk", "FIRE hub", "PASSING m1", "CLEARED hub"]);
+    // the feed survives a hub restart: transitions are in the hub DB, FIREs in hive_fire
+    const again = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), decisions: { get: async () => ({ decisions, error: null }) }, db: db.raw, now: () => now });
+    await again.refresh();
+    expect(again.events(0).map((m) => m.type)).toEqual(["FAILING", "TM", "FIRE", "PASSING", "CLEARED"]);
+  });
+});

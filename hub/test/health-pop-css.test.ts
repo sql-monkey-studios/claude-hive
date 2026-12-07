@@ -31,6 +31,14 @@ describe("fire/health popup never covers the project tabs (#268)", () => {
     expect(css).toMatch(/\.health:has\(\.health-pop\)\s*\{[^}]*flex-basis:\s*100%/);
   });
 
+  it("at every width the tabs wrap instead of scrolling under the health light, and the health line gives way first", () => {
+    const top = (sel: string) => new RegExp(`(?:^|\\n)${sel.replace(".", "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    expect(top(".tabs")).toMatch(/flex-wrap:\s*wrap/);
+    expect(top(".tabs")).not.toMatch(/overflow-x:\s*auto/);
+    expect(top(".health")).toMatch(/flex:\s*0\s+1000\s+auto/);
+    expect(top(".health")).toMatch(/min-width:\s*0/);
+  });
+
   it("the in-page fire banner is in normal flow (not fixed/absolute)", () => {
     for (const sel of [".fires", ".alerts", ".banner"]) {
       const m = new RegExp(`(?:^|\\n)${sel.replace(".", "\\.")}\\s*\\{([^}]*)\\}`).exec(css);

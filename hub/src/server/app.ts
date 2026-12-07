@@ -96,6 +96,11 @@ export interface AppDeps {
   attachments?: { dir: string; find(id: string): Attachment | null };
   /** the multi-hive routes under /h/ (issue #326); missing: none */
   hives?: Pick<HiveRoutesDeps, "protocol" | "membership" | "log" | "decisions" | "writer">;
+  /**
+   * the hive the site at / shows (config.ts siteHive): a collaborator on its config repo may use / and /api/*, checked
+   * through `hives.membership` (cached there). The old roster still lets its handles in during the move.
+   */
+  siteHive?: string | null;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -107,11 +112,30 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   const secure = env.baseUrl.startsWith("https://");
   const app = new Hono<Vars>();
 
-  const sessionLogin = (c: Context) => {
+  const site = deps.hives && deps.siteHive ? { hive: deps.siteHive, membership: deps.hives.membership } : null;
+  /** a member of the site's hive: true, false, or the check failed (never a yes) */
+  const siteMember = async (login: string): Promise<boolean | "error"> => {
+    if (!site) return false;
+    const m = await site.membership.isMember(site.hive, login);
+    if (!m.ok) {
+      deps.hives?.log?.(`site: membership check for ${login} on ${site.hive} failed: ${m.error}`);
+      return "error";
+    }
+    return m.value;
+  };
+
+  /**
+   * the signed-in login when it may use the site: a collaborator on the site's hive config repo (cached 5 minutes by
+   * the membership check), else a handle on the old roster. Access is re-checked on every request, so someone removed
+   * loses it within the cache time.
+   */
+  const sessionLogin = async (c: Context): Promise<string | null | "error"> => {
     if (env.devUser) return env.devUser;
     const login = verifySession(getCookie(c, SESSION_COOKIE), env.sessionSecret);
-    // the roster can change: a handle removed from every project loses access on its next request
-    return login && store.allowedHandles().has(login.toLowerCase()) ? login : null;
+    if (!login) return null;
+    if (store.allowedHandles().has(login.toLowerCase())) return login;
+    const m = await siteMember(login);
+    return m === true ? login : m === "error" ? "error" : null;
   };
 
   app.get("/healthz", (c) => c.text("ok"));
@@ -134,11 +158,13 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.text("GitHub login failed. Go back and try again.", 502);
     }
     let landing = "/";
-    if (!store.allowedHandles().has(login.toLowerCase())) {
-      // not on the old roster: a member of a hive this hub serves still signs in, for the /h/ routes only (#326)
+    // a member of the site's hive, or a handle on the old roster, lands on the site
+    const onSite = store.allowedHandles().has(login.toLowerCase()) || (await siteMember(login)) === true;
+    if (!onSite) {
+      // a member of another hive this hub serves still signs in, for the /h/ routes only (#326)
       const member = deps.hives ? await deps.hives.protocol.memberHives(login) : { hives: [], errors: [] };
       if (!member.hives.length && member.errors.length) return c.text("Could not check your hive membership with GitHub. Go back and try again.", 503);
-      if (!member.hives.length) return c.text(`${login} is not in this hive's roster (no account conf for ${login} in the studio roster).`, 403);
+      if (!member.hives.length) return c.text(`${login} is not a member of this hive (no collaborator access to its config repo).`, 403);
       // their first hive's page (#327); /h lists them all
       landing = `/h/${member.hives[0]}/`;
     }
@@ -165,7 +191,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   app.use("/api/*", async (c, next) => {
-    const login = sessionLogin(c);
+    const login = await sessionLogin(c);
+    if (login === "error") return c.json({ error: "cannot check membership right now; try again" }, 503);
     if (!login) return c.json({ error: "login required" }, 401);
     c.set("login", login);
     await next();

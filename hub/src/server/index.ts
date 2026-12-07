@@ -5,7 +5,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { existsSync, readFileSync } from "node:fs";
 import { createApp } from "./app.js";
 import { WhatsNew, anthropicSummarizer, voiceSummarizer } from "./whatsnew.js";
-import { loadConfig, loadEnv } from "./config.js";
+import { loadConfig, loadEnv, siteHive } from "./config.js";
 import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
@@ -24,14 +24,13 @@ import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { ConfigWriter } from "./hives/writes.js";
+import { SiteHive, siteProjects } from "./sitehive.js";
 
 const config = loadConfig();
 const env = loadEnv();
 const db = new HubDb(env.dbPath);
 const topics = Object.fromEntries(config.projects.map((p) => [p.id, process.env[p.topicEnv]]));
 const github = new GitHub(env.githubToken);
-// store and voice reference each other; the explicit types break the inference cycle
-const store: HubStore = new HubStore({ config, db, github, topics });
 let relay: Relay | null = null;
 /** the member-only link a ticket or relay carries for a chat attachment (issue #249): the hub's address plus the login-gated route */
 const attachmentUrl = (a: Attachment) => attachmentLink(env.baseUrl, a.id);
@@ -52,6 +51,19 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
     })
   : null;
 // writes to a hive's config repo (#327), committed as the signed-in member; a failed write is a FIRE
+// the hive the site at / shows: its projects.json gives the tabs, its machines the live account data
+const siteName = hiveProtocol ? siteHive(config) : null;
+const site = hiveProtocol && siteName ? new SiteHive({ hive: siteName, view: (h) => hiveProtocol.view(h), decisions: hiveDecisions, db: db.raw }) : null;
+// store and voice reference each other; the explicit types break the inference cycle
+const store: HubStore = new HubStore({ config, db, github, topics, ...(site ? { site } : {}) });
+/** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
+const readSite = async () => {
+  if (!site) return;
+  const s = await site.refresh();
+  store.syncProjects(siteProjects(config, s.decisions));
+  store.siteChanged();
+};
+const readSiteLogged = () => readSite().catch((e: unknown) => console.log(`hub: site: reading ${siteName} failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
 const hiveWriter: ConfigWriter | null = hiveProtocol
   ? new ConfigWriter({
       gh: hiveGitHub,
@@ -63,6 +75,7 @@ const hiveWriter: ConfigWriter | null = hiveProtocol
         hiveProtocol
           .tick()
           .then(() => voice.pushLive())
+          .then(readSite)
           .catch((e: unknown) => console.log(`hub: hives: after a write to ${h}: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
       },
     })
@@ -84,7 +97,7 @@ const voice: VoiceHub = new VoiceHub({
   // (a reading that can differ from the machine's, or be unset after a restart), which left context.tm null for good.
   // context.tm serves the report of whoever the hub calls the TM; a mismatch is logged, never silent.
   onTmState: (handle, msg) => {
-    const p = config.projects.find((x) => x.repo.toLowerCase() === msg.repo.toLowerCase());
+    const p = store.projectConfigs().find((x) => x.repo.toLowerCase() === msg.repo.toLowerCase());
     if (!p) return console.log(`hub: tm-state from ${handle} for ${msg.repo}: no such project, dropped`);
     if (!store.allowedHandles().has(handle.toLowerCase())) return console.log(`hub: tm-state from ${handle} for ${p.id}: not a member, dropped`);
     const holder = (msg.state as { holder?: unknown } | null)?.holder;
@@ -108,7 +121,7 @@ const voice: VoiceHub = new VoiceHub({
   ticks: () => store.ticks(),
   verdicts: () => store.verdicts(),
   weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
-  tabs: () => ["studio", ...config.projects.map((p) => p.id)],
+  tabs: () => ["studio", ...store.projects().map((p) => p.id)],
   preferred: (tab) => {
     // a game's tab: its triagemaster. The studio: the triagemasters, the one holding the most games first (ties: the first game's)
     const tms = store.studioState().triagemasters;
@@ -131,7 +144,7 @@ const voice: VoiceHub = new VoiceHub({
       {
         state: (id) => store.state(id),
         studioState: () => store.studioState(),
-        projectIds: () => config.projects.map((p) => p.id),
+        projectIds: () => store.projects().map((p) => p.id),
         tm: (id) => tmStore.context(id, store.state(id)?.accounts ?? [], store.triagemaster(id)),
         runnerConnected: (handle) => voice.connected(handle),
         health: () => {
@@ -174,7 +187,7 @@ store.controlsFor = (id) => controls.forProject(id);
 setInterval(() => controls.expire(), 10 * 60_000).unref();
 relay = new Relay({
   db: db.raw,
-  projects: () => config.projects.map((p) => ({ id: p.id, name: p.name })),
+  projects: () => store.projects().map((p) => ({ id: p.id, name: p.name })),
   triagemaster: (id) => store.triagemaster(id),
   handles: () => new Set(store.roster().accounts.map((a) => a.handle)),
   noChannel: (id) => store.noChannel(id),
@@ -191,14 +204,14 @@ store.onChannelMessage((id, m) => relay?.onChannel(id, m));
 // unanswered relays are asked again, then reported in their chat thread (issue #272)
 setInterval(() => void relay?.check(), 60_000).unref();
 store.onDecision((d) => {
-  const projectName = config.projects.find((p) => p.id === d.project)?.name ?? d.project;
+  const projectName = store.projects().find((p) => p.id === d.project)?.name ?? d.project;
   const note = decisionNote({ ...d, projectName });
   const msg = voice.post({ author: d.login, text: note.chat, tab: d.project, status: "done", replyTo: null, host: null, redacted: false });
   const sent = relay?.send({ project: d.project, to: "tm", text: note.ask }, msg, d.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: d.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
 store.onOwnerAnswer((a) => {
-  const projectName = config.projects.find((p) => p.id === a.project)?.name ?? a.project;
+  const projectName = store.projects().find((p) => p.id === a.project)?.name ?? a.project;
   const verb = a.overrides ? `overrode ${a.overrides.by} on` : a.revises ? "revised their answer on" : "decided";
   const was = a.overrides?.answer ?? a.revises?.answer;
   const chat = `🧭 **${a.login} ${verb}** ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}${was !== undefined ? ` (was: ${was}; any member may override within 24h of the first answer)` : ""}`;
@@ -208,13 +221,13 @@ store.onOwnerAnswer((a) => {
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
 store.onDecisionOverdue((o) => {
-  const projectName = config.projects.find((p) => p.id === o.project)?.name ?? o.project;
+  const projectName = store.projects().find((p) => p.id === o.project)?.name ?? o.project;
   const text = `⏰ ${o.members.map((m) => `@${m}`).join(" ")}: a decision on ${projectName} has waited 24 hours: **${o.label}** ([decisions #${o.issue}](${o.url})). Any studio member can answer it from the Decisions tab.`;
   voice.post({ author: "hive", text, tab: o.project, status: "done", replyTo: null, host: null, redacted: false });
 });
 const followups = new Followups({
   db: db.raw,
-  projects: () => config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo })),
+  projects: () => store.projects().map((p) => ({ id: p.id, name: p.name, repo: p.repo })),
   studioRepo: () => config.studio?.repo ?? null,
   github,
   setting: (key) => {
@@ -233,15 +246,16 @@ store.onRefresh(() => {
   void followups.check();
 });
 // fix verification (verify.ts): a merged hive fix is tracked until it runs on every machine and its live check stays quiet
-const hiveProject = config.projects.find((p) => isHiveRepo(p.repo)) ?? null;
+/** the hive's own repo among the tabs (claude-hive), looked up each time: the tabs follow the hive's projects.json */
+const hiveProject = () => store.projects().find((p) => isHiveRepo(p.repo)) ?? null;
 const verifier = new FixVerifier({
   db: db.raw,
-  hiveRepo: () => hiveProject?.repo ?? null,
+  hiveRepo: () => hiveProject()?.repo ?? null,
   github,
   checkouts: () => store.liveCheckouts(),
   reasons: () => (store.healthFor("studio")?.reasons ?? []).filter((r) => !r.key.startsWith("fix-")),
   post: (m) => void voice.post(m),
-  tab: hiveProject?.id ?? "studio",
+  tab: hiveProject()?.id ?? "studio",
 });
 store.extraReasons = () => verifier.reasons();
 let verifiedAt = 0;
@@ -269,13 +283,14 @@ if (hiveProtocol)
     hiveProtocol
       .tick()
       .then(() => voice.pushLive())
+      .then(readSite)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
 const app = createApp({
   config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol && hiveWriter
-    ? { hives: { protocol: hiveProtocol, membership: hiveMembership, decisions: hiveDecisions, writer: hiveWriter, log: (line: string) => console.log(`hub: ${line}`) } }
+    ? { hives: { protocol: hiveProtocol, membership: hiveMembership, decisions: hiveDecisions, writer: hiveWriter, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName }
     : {}),
 });
 
@@ -287,6 +302,11 @@ if (existsSync(web)) {
 }
 
 if (env.devUser) console.log(`hub: dev mode, logged in as ${env.devUser} without GitHub`);
+// the site's hive first, so the first GitHub reads are of its projects
+if (site) {
+  await readSiteLogged();
+  setInterval(() => void readSiteLogged(), 30_000).unref();
+}
 await store.start();
 const server = serve({ fetch: app.fetch, port: env.port }, () => console.log(`hub: listening on :${env.port}`));
 voice.attach(server as Server);

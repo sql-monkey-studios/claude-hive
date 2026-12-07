@@ -27,7 +27,7 @@ let githubDown: boolean;
 let calls: number;
 let now: number;
 
-function makeApp() {
+function makeApp(siteHive?: string) {
   const membership = new Membership(
     {
       isCollaborator: async (hive, login): Promise<Parsed<boolean>> => {
@@ -45,7 +45,7 @@ function makeApp() {
     now: () => now,
     decisions: { get: async () => ({ decisions: { name: "Acme Secret Project", release: "v2.0.0", ntfyTopic: null, projects: [], accounts: {} }, error: null }) },
   });
-  return createApp({ config, env, store, voice, hives: { protocol, membership }, loginForCode: async (code) => code });
+  return createApp({ config, env, store, voice, hives: { protocol, membership }, loginForCode: async (code) => code, ...(siteHive ? { siteHive } : {}) });
 }
 
 const as = (login: string) => ({ headers: { Cookie: `hub_session=${signSession(login, env.sessionSecret)}` } });
@@ -140,13 +140,38 @@ describe("sign-in for hive members", () => {
     expect((await app.request("/api/me", as("ann"))).status).toBe(401);
   });
 
-  it("still signs in an old roster member to / and still refuses everyone else with the old message", async () => {
+  it("still signs in an old roster member to / and still refuses everyone else", async () => {
     const app = makeApp();
     expect(await callback(app, "tk")).toMatchObject({ status: 302, location: "/" });
     const no = await callback(app, "mallory");
     expect(no.status).toBe(403);
-    expect(no.text).toBe("mallory is not in this hive's roster (no account conf for mallory in the studio roster).");
+    expect(no.text).toBe("mallory is not a member of this hive (no collaborator access to its config repo).");
     githubDown = true;
     expect((await callback(app, "ann")).status).toBe(503);
+  });
+
+  it("lets a member of the site's hive use / and /api/*, landing on /, with the old roster as a fallback", async () => {
+    const app = makeApp(HIVE);
+    expect(await callback(app, "ann")).toMatchObject({ status: 302, location: "/" });
+    expect((await app.request("/api/me", as("ann"))).status).toBe(200);
+    expect((await app.request("/api/me", as("mallory"))).status).toBe(401);
+    expect((await callback(app, "mallory")).status).toBe(403);
+    // the old roster still gets in, without asking GitHub, even while GitHub is down
+    githubDown = true;
+    expect((await app.request("/api/me", as("tk"))).status).toBe(200);
+  });
+
+  it("caches the site membership check briefly, never caches a failure, and drops a removed collaborator", async () => {
+    const app = makeApp(HIVE);
+    expect((await app.request("/api/me", as("ann"))).status).toBe(200);
+    const asked = calls;
+    expect((await app.request("/api/projects", as("ann"))).status).toBe(200);
+    expect(calls).toBe(asked);
+    collaborators.delete("ann");
+    now += 5 * 60_000 + 1;
+    githubDown = true;
+    expect((await app.request("/api/me", as("ann"))).status).toBe(503);
+    githubDown = false;
+    expect((await app.request("/api/me", as("ann"))).status).toBe(401);
   });
 });

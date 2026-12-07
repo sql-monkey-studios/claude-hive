@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DECISION_RULES } from "../shared/types";
-import type { Epic, AccountLimits, AccountState, ChannelMessage, Control, ControlAction, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
+import type { Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
@@ -30,6 +30,20 @@ export function App() {
       })
       .catch((e) => (e instanceof LoginRequired ? setNeedLogin(true) : setError(String(e))));
   }, []);
+
+  // the tabs follow the hive's projects.json: a project added there appears, one removed disappears, without a reload
+  useEffect(() => {
+    if (!me) return;
+    const t = setInterval(() => {
+      getJson<ProjectSummary[]>("/api/projects")
+        .then((p) => {
+          setProjects(p);
+          setActive((a) => (a && (a === STUDIO_TAB || p.some((x) => x.id === a)) ? a : (p[0]?.id ?? STUDIO_TAB)));
+        })
+        .catch(() => {});
+    }, 60_000);
+    return () => clearInterval(t);
+  }, [me]);
 
   // the chat column sits sticky right under the header; publish the header's height for it
   const top = useRef<HTMLElement>(null);
@@ -71,8 +85,9 @@ export function App() {
         </div>
         <nav className="tabs" aria-label="Projects">
           {projects.map((p) => (
-            <button key={p.id} className={p.id === active ? "tab on" : "tab"} onClick={() => setActive(p.id)}>
+            <button key={p.id} className={p.id === active ? "tab on" : "tab"} onClick={() => setActive(p.id)} title={p.paused ? `${p.name} is paused: the hive starts no new work there` : undefined}>
               {p.name}
+              {p.paused && <span className="tab-paused">paused</span>}
             </button>
           ))}
           <button className={active === STUDIO_TAB ? "tab on" : "tab"} onClick={() => setActive(STUDIO_TAB)}>
@@ -106,7 +121,7 @@ function Login() {
     <div className="center login">
       <Hex size={48} />
       <h1>The hive</h1>
-      <p className="muted">Sign in with the GitHub account in your hive's roster.</p>
+      <p className="muted">Sign in with a GitHub account that is a member of your hive.</p>
       <a className="btn" href="/auth/login">
         Sign in with GitHub
       </a>
@@ -118,6 +133,8 @@ function Project({ id }: { id: string }) {
   const { state, connected } = useProjectState(id);
   const now = useNow();
   if (!state) return <div className="center muted">Loading…</div>;
+  // on the new hive (its config repo is a source) the fires are its open ones and the log is what the hive did
+  const onHive = !!state.sources.hive;
   return (
     <main className="grid">
       <div className="alerts">
@@ -125,7 +142,7 @@ function Project({ id }: { id: string }) {
       {state.fires.length > 0 && (
         <section className="fires" role="alert">
           <h2>
-            🔥 {state.fires.length === 1 ? "1 fire" : `${state.fires.length} fires`} <span className="small">in the last 24h</span>
+            🔥 {state.fires.length === 1 ? "1 fire" : `${state.fires.length} fires`} <span className="small">{onHive ? "open" : "in the last 24h"}</span>
           </h2>
           <ul className="list">
             {[...state.fires].reverse().map((f) => (
@@ -140,9 +157,9 @@ function Project({ id }: { id: string }) {
       <section className="panel accounts">
         <h2>Accounts</h2>
         <div className="cards">
-          {state.accounts.length === 0 && <p className="muted">No account confs found in {state.repo}.</p>}
+          {state.accounts.length === 0 && <p className="muted">{onHive ? "No accounts in the hive yet." : `No account confs found in ${state.repo}.`}</p>}
           {state.accounts.map((a) => (
-            <AccountCard key={a.handle} a={a} now={now} project={state.id} projectName={state.name} controls={state.controls ?? []} />
+            <AccountCard key={a.handle} a={a} now={now} />
           ))}
         </div>
       </section>
@@ -184,10 +201,18 @@ function Project({ id }: { id: string }) {
       <details className="panel stream">
         <summary>
           <h2>
-            Hive log <span className="muted small">what the sessions said to each other, last 24h</span>
+            {onHive ? (
+              <>
+                Activity <span className="muted small">what the hive did: merges, FIREs, checks, triagemaster changes, last 7 days</span>
+              </>
+            ) : (
+              <>
+                Hive log <span className="muted small">what the sessions said to each other, last 24h</span>
+              </>
+            )}
           </h2>
         </summary>
-        <Stream messages={state.stream} />
+        <Stream messages={state.stream} empty={onHive ? "Quiet. Nothing merged, raised or changed in the last 7 days." : undefined} />
       </details>
     </main>
   );
@@ -198,6 +223,7 @@ function Sources({ state, connected, now }: { state: ProjectState; connected: bo
     !connected && "Reconnecting to the hub…",
     !state.sources.github.ok && `GitHub: ${state.sources.github.error}`,
     !state.sources.channel.ok && `Channel: ${state.sources.channel.error}`,
+    state.sources.hive && !state.sources.hive.ok && `Hive config: ${state.sources.hive.error}`,
   ].filter(Boolean) as string[];
   if (bad.length === 0) return null;
   return (
@@ -227,7 +253,7 @@ function Bar({ label, pct, reset }: { label: string; pct: number | null; reset: 
   );
 }
 
-function AccountCard({ a, now, project, projectName, controls }: { a: AccountState; now: number; project: string; projectName: string; controls: Control[] }) {
+function AccountCard({ a, now }: { a: AccountState; now: number }) {
   const u = a.usage;
   const stale = u?.at ? now - u.at >= BEACON_STALE_SEC : false;
   const pc = paceChip(u, a.lastSeen, now);
@@ -241,10 +267,12 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
         </div>
         {a.role === "triagemaster" && <span className="chip honey">Triagemaster</span>}
         {a.role === "reserve" && <span className="chip">Reserve</span>}
-        {a.active === false && <span className="chip warn">Switched out</span>}
+        {a.paused ? <span className="chip warn">Paused</span> : a.active === false && <span className="chip warn">Switched out</span>}
       </div>
       <div className="chips">
         {pc && <span className={pc.cls}>{pc.label}</span>}
+        {a.maxWorkers != null && <span className="chip">up to {a.maxWorkers} worker{a.maxWorkers === 1 ? "" : "s"}</span>}
+        {a.machines && a.machines.length > 0 && <span className="muted small">on {a.machines.join(", ")}</span>}
         {u?.ticketMaker && u.ticketMaker !== "full" && <span className="chip">ticket-maker {u.ticketMaker === "off" ? "off" : "suggestions only"}</span>}
         {u?.agents != null && (
           <span className="chip">
@@ -258,9 +286,8 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
           <Bar label="Weekly" pct={u.weekly} reset={resetLabel(u.weeklyReset, true)} />
         </>
       ) : (
-        <p className="muted small">No usage beacon yet.</p>
+        <p className="muted small">{a.machines ? "No usage report yet." : "No usage beacon yet."}</p>
       )}
-      <Controls a={a} project={project} projectName={projectName} controls={controls} />
       <div className="muted small">
         {a.lastSeen ? `Seen ${ago(now - a.lastSeen)}` : "Never heard from"}
         {u?.lastWindow && ` · last 5h window ${u.lastWindow.used}%${u.lastWindow.idleMinutes ? `, ${u.lastWindow.idleMinutes}m idle with work ready` : ""}`}
@@ -269,66 +296,6 @@ function AccountCard({ a, now, project, projectName, controls }: { a: AccountSta
     </article>
   );
 }
-
-/** the account's buttons: the ticket-maker on the triagemaster. They run on that member's machine
- * (hive-control.sh through the voice runner), at once or when it next comes online, and each press is announced in the chat. */
-function Controls({ a, project, projectName, controls }: { a: AccountState; project: string; projectName: string; controls: Control[] }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mine = controls.filter((c) => c.target.toLowerCase() === a.handle.toLowerCase());
-  const press = async (action: ControlAction, value: string, ask: string | null) => {
-    if (ask && !window.confirm(ask)) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/control`, { action, value });
-    } catch (e) {
-      if (e instanceof LoginRequired) location.reload();
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const name = a.displayName;
-  const rows: { action: ControlAction; label: string; values: [string, string][]; beacon: string | null; ask: Record<string, string> }[] = [];
-  if (rows.length === 0) return null;
-  return (
-    <div className="ctl">
-      {rows.map((r) => {
-        const last = mine.filter((c) => c.action === r.action).at(-1);
-        const waiting = last && (last.status === "queued" || last.status === "sent") ? last : null;
-        const cur = last?.status === "done" ? last.value : r.beacon;
-        return (
-          <div className="ctl-row" key={r.action}>
-            <span className="ctl-label">{r.label}</span>
-            <div className="ctl-seg" role="group" aria-label={`${r.label} for ${name}`}>
-              {r.values.map(([v, text]) => (
-                <button
-                  key={v}
-                  className={cur === v ? "on" : waiting?.value === v ? "wait" : ""}
-                  aria-pressed={cur === v}
-                  disabled={busy || !!waiting}
-                  onClick={() => cur !== v && void press(r.action, v, r.ask[v] ?? null)}
-                >
-                  {text}
-                </button>
-              ))}
-            </div>
-            {waiting && (
-              <span className="muted small">
-                {waiting.status === "queued" ? `${waiting.value} waits for ${name}'s machine` : `sending ${waiting.value}…`}
-              </span>
-            )}
-            {last?.status === "failed" && <span className="ctl-err small">failed: {last.error}</span>}
-            {last?.status === "expired" && <span className="ctl-err small">dropped: machine stayed offline</span>}
-          </div>
-        );
-      })}
-      {error && <p className="ctl-err small">{error}</p>}
-    </div>
-  );
-}
-
 
 const stateClass: Record<Ticket["state"], string> = {
   queued: "chip",
@@ -629,8 +596,8 @@ function SuggestionCard({ project, s }: { project: string; s: Suggestion }) {
   );
 }
 
-function Stream({ messages }: { messages: ChannelMessage[] }) {
-  if (messages.length === 0) return <p className="calm">Quiet. Nothing on the channel in the last 24h but heartbeats.</p>;
+function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: string }) {
+  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet. Nothing on the channel in the last 24h but heartbeats."}</p>;
   return (
     <ol className="list stream-list">
       {[...messages].reverse().map((m) => (

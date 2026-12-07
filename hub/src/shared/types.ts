@@ -59,6 +59,12 @@ export interface AccountState {
   /** switched into the studio hive (studio/hive/accounts-active.conf); null when there is no studio repo */
   active: boolean | null;
   usage: Usage | null;
+  /** the new hive (accounts/<login>.json): paused, so it starts nothing; absent from the old hive */
+  paused?: boolean;
+  /** the new hive: the most workers its machine runs at once; null = the hive default; absent from the old hive */
+  maxWorkers?: number | null;
+  /** the new hive: the machines it reports from; absent from the old hive */
+  machines?: string[];
 }
 
 export type TicketState = "queued" | "working" | "in review" | "review passed" | "review blocked";
@@ -111,7 +117,8 @@ export interface ProjectState {
   controls: Control[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
   epics: Epic[];
-  sources: { github: SourceStatus; channel: SourceStatus };
+  /** hive: the new hive's config repo read (projects.json, accounts/), present when the site shows a new hive */
+  sources: { github: SourceStatus; channel: SourceStatus; hive?: SourceStatus };
 }
 
 export interface SourceStatus {
@@ -125,6 +132,8 @@ export interface ProjectSummary {
   id: string;
   name: string;
   repo: string;
+  /** paused in the hive's projects.json: the hive starts no new work there */
+  paused?: boolean;
 }
 
 export interface Me {

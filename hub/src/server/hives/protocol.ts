@@ -18,6 +18,7 @@ import {
   type Parsed,
   type ReportMsg,
   type TmHolder,
+  type UsageSnapshot,
 } from "../../shared/core/protocol.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./decisions.js";
 import { elect, type LiveAccount } from "./election.js";
@@ -46,7 +47,7 @@ export interface HiveView {
   release: string | null;
   tm: TmHolder | null;
   machines: (MachineRow & { stale: boolean })[];
-  accounts: { login: string; machineId: string; live: boolean; reportedAt: number }[];
+  accounts: { login: string; machineId: string; live: boolean; usage: UsageSnapshot | null; reportedAt: number }[];
   /** every check that is not PASS */
   failing: CheckRow[];
   passing: number;
@@ -370,7 +371,7 @@ export class HiveProtocol {
       release: decisions?.release ?? null,
       tm: this.d.store.tm(key),
       machines: this.d.store.machines(key).map((m) => ({ ...m, hive, stale: !this.fresh(m) })),
-      accounts: this.d.store.accounts(key).map(({ login, machineId, live, reportedAt }) => ({ login, machineId, live, reportedAt })),
+      accounts: this.d.store.accounts(key).map(({ login, machineId, live, usage, reportedAt }) => ({ login, machineId, live, usage, reportedAt })),
       failing: checks.filter((c) => c.status !== "PASS").map((c) => ({ ...c, hive })),
       passing: checks.filter((c) => c.status === "PASS").length,
       fires: this.d.store.fires(key).map((f) => ({ ...f, hive })),
