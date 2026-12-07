@@ -26,6 +26,8 @@ export interface Paths {
   configSync(hive: string): string;
   /** the hub's last `live` for a hive, as the daemon received it */
   live(hive: string): string;
+  /** the TM's last access sync for a hive (access.ts, check P08) */
+  access(hive: string): string;
   project(hive: string, repo: string): string;
   work(hive: string, account: string, repo: string): string;
 }
@@ -50,6 +52,7 @@ export function paths(home: string): Paths {
     config: (h) => join(hive(h), "config"),
     configSync: (h) => join(root, "cache", `${slugDir(h)}.config-sync.json`),
     live: (h) => join(root, "cache", `${slugDir(h)}.live.json`),
+    access: (h) => join(root, "cache", `${slugDir(h)}.access.json`),
     project: (h, r) => join(hive(h), "projects", slugDir(r)),
     work: (h, a, r) => join(hive(h), "work", a, slugDir(r)),
   };

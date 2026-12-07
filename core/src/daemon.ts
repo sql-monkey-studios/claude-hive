@@ -17,6 +17,8 @@ import { processFires, type FireRecord } from "./notify.js";
 import type { UpgradeOutcome } from "./release.js";
 import { tickThrottle } from "./throttle.js";
 import { refreshUsage } from "./usage.js";
+import { accessDue, syncAccess } from "./access.js";
+import { GhAs } from "./io/ghas.js";
 
 export const TICK_MS = 60_000;
 
@@ -92,6 +94,16 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
         const w = writeJson(io, p.live(id), l);
         if (!w.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: `could not cache live state: ${w.error}` });
       }
+    }
+    // access sync (#334): only the TM's machine keeps each project's collaborators equal to the config repo's members
+    const gh = new GhAs(io);
+    for (const [id, accounts] of servedHives(machine.value)) {
+      const cfg = configs.get(id);
+      const tm = live.get(id)?.tm;
+      if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accessDue(io, p, id)) continue;
+      const order = [...accounts.filter((a) => a === tm.login), ...accounts.filter((a) => a !== tm.login)];
+      const s = await syncAccess(io, p, gh, id, cfg.value, order);
+      for (const x of s.projects) if (x.invited.length || x.removed.length || x.withdrawn.length) actions.push(`access ${x.repo}: ${x.detail}`);
     }
     const desired = resolve(machine.value, configs, live, o.launchers, p);
     const rec = await reconcileCheckouts(io, desired);
