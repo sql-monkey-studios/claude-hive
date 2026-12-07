@@ -236,15 +236,15 @@ async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Pr
 export const mergerId = (hive: string, repo: string) => `merger:${hive}:${repo}`;
 
 /**
- * Children for the merger: one per unpaused project, only on the machine the hub names as the TM's, run as the TM's
- * account. With no live state from the hub there is no merger anywhere: machines never elect themselves (spec section 5).
+ * Children for the merger: one per project, paused ones included, only on the machine the hub names as the TM's, run as
+ * the TM's account. Pausing stops new work, not finished work: a PR that passed review still merges (#367; otherwise it
+ * goes stale and picks up conflicts). With no live state from the hub there is no merger anywhere: machines never elect
+ * themselves (spec section 5).
  */
 export function mergerLauncher(node: string, cli: string): Launcher {
   return (ctx) => {
     const tm = ctx.live?.tm;
     if (!tm || tm.machineId !== ctx.machine.machineId || !ctx.accounts.includes(tm.login)) return [];
-    return ctx.hive.projects
-      .filter((x) => !x.paused)
-      .map((x) => ({ id: mergerId(ctx.hive.id, x.repo), kind: "merger", hive: ctx.hive.id, account: tm.login, project: x.repo, cmd: node, args: [cli, "merger", ctx.hive.id, x.repo, tm.login] }));
+    return ctx.hive.projects.map((x) => ({ id: mergerId(ctx.hive.id, x.repo), kind: "merger", hive: ctx.hive.id, account: tm.login, project: x.repo, cmd: node, args: [cli, "merger", ctx.hive.id, x.repo, tm.login] }));
   };
 }

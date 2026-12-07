@@ -279,8 +279,8 @@ async function main(argv: string[]): Promise<number> {
         if (!cfg.ok) log(`merger ${repo}: config unreadable, no pass: ${cfg.error}`);
         else {
           const entry = cfg.value.projects.find((x) => x.repo === repo);
-          if (!entry || entry.paused) {
-            log(`merger ${repo}: no longer an unpaused project of ${hive}; exiting`);
+          if (!entry) {
+            log(`merger ${repo}: no longer a project of ${hive}; exiting`);
             return 0;
           }
           const gh = new GhAs(io);

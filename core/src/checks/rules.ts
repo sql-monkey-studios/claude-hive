@@ -172,9 +172,9 @@ const P02: ProjectCheck = (f, h, p) => {
   if (!h.live) return [r("P02", scope, "UNKNOWN", "no live state from the hub, so no TM is known and nothing merges")];
   const tm = h.live.tm;
   if (!tm) return [r("P02", scope, "FAIL", "the hub has no TM for this hive, so nothing merges")];
-  const paused = h.config.ok && h.config.value.projects.find((x) => x.repo === p.repo)?.paused;
-  if (tm.machineId !== f.machineId || paused)
-    return [running ? r("P02", scope, "FAIL", "a merger runs here but this machine is not the TM's (or the project is paused)") : r("P02", scope, "PASS", paused ? "paused" : `merged on ${tm.login}'s machine`)];
+  // a paused project still merges what passed review (#367), so it gets a merger like any other
+  if (tm.machineId !== f.machineId)
+    return [running ? r("P02", scope, "FAIL", "a merger runs here but this machine is not the TM's") : r("P02", scope, "PASS", `merged on ${tm.login}'s machine`)];
   return [running === 1 ? r("P02", scope, "PASS", `merger running as ${tm.login}`) : r("P02", scope, "FAIL", `this is the TM's machine but ${running} mergers run for it`)];
 };
 

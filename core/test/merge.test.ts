@@ -175,9 +175,10 @@ describe("merger launcher and P02", () => {
     expect(launch(ctx({ tm: { login: "alice", machineId: "m-2", since: 0 } }))).toEqual([]);
   });
 
-  it("on the TM's machine: one merger per unpaused project, as the TM", () => {
+  // #367: pausing stops new work, not finished work; claude-hive #352 passed review and sat unmerged while paused
+  it("on the TM's machine: one merger per project, paused ones included, as the TM", () => {
     const c = launch(ctx({ tm: { login: "alice", machineId: "m-1", since: 0 } }));
-    expect(c.map((x) => x.id)).toEqual([`merger:${HIVE}:${PROJ}`]);
+    expect(c.map((x) => x.id)).toEqual([`merger:${HIVE}:${PROJ}`, `merger:${HIVE}:acme/paused`]);
     expect(c[0]!.args).toEqual(["/cli.js", "merger", HIVE, PROJ, "alice"]);
   });
 
