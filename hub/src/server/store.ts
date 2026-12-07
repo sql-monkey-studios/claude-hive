@@ -1,7 +1,9 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { AccountLimits, ChannelMessage, Control, EpicDetail, OwnerDecisions, Gate, IssueRef, Merge, ProjectState, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
+import type { AccountLimits, ChannelMessage, Control, EpicDetail, OwnerDecisions, Gate, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, Suggestion, Usage, Verdict } from "../shared/types.js";
+import { ACTIVITY_S } from "./state.js";
+import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
@@ -152,7 +154,15 @@ export interface StoreDeps {
   fetchImpl?: typeof fetch;
   /** for tests: the clock, epoch seconds */
   now?: () => number;
+  /**
+   * the new hive the site shows (sitehive.ts): when set, accounts, the TM, FIREs, the activity feed and the health light
+   * come from it instead of the old channel. The tabs follow its projects.json through syncProjects.
+   */
+  site?: SiteReader;
 }
+
+/** a tab: a project of the site's hive (or of hub.config.json) */
+export type LiveProject = ProjectConfig & { paused?: boolean; ticketMaker?: TicketMakerMode | null };
 
 /** a TM handover with its cause (issue #272): the rule that picked the new holder and why each account above it was passed over */
 export interface TmHandover { project: string; at: number; from: string | null; to: string | null; reason: string; skipped: { handle: string; why: string }[] }
@@ -162,6 +172,11 @@ export class HubStore {
   private events = new EventEmitter();
   private abort = new AbortController();
   private timers: NodeJS.Timeout[] = [];
+  /** the tabs, in order: hub.config.json's projects until syncProjects gives the hive's */
+  private list: LiveProject[];
+  /** per project: its GitHub poll and its channel stream, so a project leaving the list stops both */
+  private projectTimers = new Map<string, NodeJS.Timeout>();
+  private projectAbort = new Map<string, AbortController>();
   /** project id -> ntfy topic: from the hub's env, else reported by a member's voice runner (offerTopic) */
   private topics: Record<string, string | undefined>;
   private started = false;
@@ -197,12 +212,73 @@ export class HubStore {
     this.topics = { ...deps.topics };
     const saved = deps.db.raw.prepare("SELECT project, topic FROM channel_topics").all() as { project: string; topic: string }[];
     for (const r of saved) if (!this.topics[r.project]) this.topics[r.project] = r.topic;
-    for (const cfg of deps.config.projects)
-      this.data.set(cfg.id, { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null, hiveVersion: null });
+    this.list = [...deps.config.projects];
+    for (const cfg of deps.config.projects) this.data.set(cfg.id, this.blank(cfg));
   }
 
-  projects() {
-    return this.deps.config.projects.map(({ id, name, repo }) => ({ id, name, repo }));
+  private blank(cfg: ProjectConfig): ProjectData {
+    return { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, decisions: null, hiveVersion: null };
+  }
+
+  projects(): ProjectSummary[] {
+    return this.list.map(({ id, name, repo, paused }) => ({ id, name, repo, ...(paused === undefined ? {} : { paused }) }));
+  }
+
+  /** the tabs' configs, in order */
+  projectConfigs(): LiveProject[] {
+    return [...this.list];
+  }
+
+  /**
+   * Make the tabs this list (the site's hive's projects.json, sitehive.ts siteProjects): a new project is read from
+   * GitHub and polled from now on, one that left stops being polled and disappears. No restart needed.
+   */
+  syncProjects(list: LiveProject[]): void {
+    const want = new Set(list.map((p) => p.id));
+    let changed = list.length !== this.list.length || list.some((p, i) => {
+      const was = this.list[i];
+      return !was || was.id !== p.id || was.repo !== p.repo || was.paused !== p.paused || was.ticketMaker !== p.ticketMaker;
+    });
+    for (const id of [...this.data.keys()]) {
+      if (want.has(id)) continue;
+      this.data.delete(id);
+      clearInterval(this.projectTimers.get(id));
+      this.projectTimers.delete(id);
+      this.projectAbort.get(id)?.abort();
+      this.projectAbort.delete(id);
+      this.lastTm.delete(id);
+      console.log(`hub: project ${id} left the hive's projects.json; its tab is gone`);
+    }
+    this.list = [...list];
+    for (const p of list) {
+      const d = this.data.get(p.id);
+      if (d) {
+        d.cfg = p;
+        continue;
+      }
+      changed = true;
+      this.data.set(p.id, this.blank(p));
+      console.log(`hub: project ${p.id} (${p.repo}) joined from the hive's projects.json`);
+      if (this.started) this.watch(p.id);
+    }
+    if (changed) this.changedAll();
+  }
+
+  /** a project's first GitHub read, its poll and (when it has a topic) its channel stream */
+  private watch(id: string): void {
+    void this.refreshGitHub(id, true);
+    this.projectTimers.set(id, setInterval(() => void this.refreshGitHub(id), ISSUES_EVERY_MS));
+    this.follow(id);
+  }
+
+  /** the site's hive, when the store shows one and it has been read */
+  private site(): SiteSnapshot | null {
+    return this.deps.site?.snapshot() ?? null;
+  }
+
+  /** the site's hive was read again: every dashboard re-reads */
+  siteChanged(): void {
+    this.changedAll();
   }
 
   /** the one studio roster: the studio repo's accounts, or until it has any, the union of the game repos' rosters */
@@ -255,26 +331,30 @@ export class HubStore {
   studioState(): StudioState {
     const { accounts, from } = this.roster();
     const now = nowS();
+    const site = this.site();
     return {
       repo: this.deps.config.studio?.repo ?? null,
       members: this.members(),
       rosterFrom: from,
-      accounts: accounts.map((a) => ({
-        handle: a.handle,
-        displayName: a.displayName,
-        active: this.isActive(a.handle) ?? true,
-        reserve: a.reserve,
-        limits: this.limitsOf(a.handle),
-      })),
+      // the site's hive: its accounts in succession order, in = not paused, with its stops
+      accounts: site
+        ? siteAccounts(site, accounts).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused, reserve: a.role === "reserve", limits: siteLimits(site, a.handle) }))
+        : accounts.map((a) => ({
+            handle: a.handle,
+            displayName: a.displayName,
+            active: this.isActive(a.handle) ?? true,
+            reserve: a.reserve,
+            limits: this.limitsOf(a.handle),
+          })),
       settings: this.settings(),
       ticketMaker: this.stackRepos().map((repo) => ({
         repo,
-        name: this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]),
-        mode: this.ticketMakerOf(repo),
+        name: this.list.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]),
+        mode: (site && this.list.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.ticketMaker) || this.ticketMakerOf(repo),
       })),
-      triagemasters: this.deps.config.projects.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
+      triagemasters: this.list.map((p) => ({ projectId: p.id, name: p.name, handle: this.state(p.id)?.triagemaster ?? null })),
       stack: this.stackRepos().map((repo) => {
-        const p = this.deps.config.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
+        const p = this.list.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
         // the hive's own repo is listed by name so it reads as "The hive", not a repo slug
         return { repo, projectId: p?.id ?? null, name: p?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]) };
       }),
@@ -295,8 +375,10 @@ export class HubStore {
 
   /** the stack file's order, with configured projects it doesn't list appended in config order */
   private stackRepos(): string[] {
+    // the site's hive: projects.json's order is the priority order
+    if (this.site()) return this.list.map((p) => p.repo);
     const out = [...this.studio.stack];
-    for (const p of this.deps.config.projects)
+    for (const p of this.list)
       if (!out.some((r) => r.toLowerCase() === p.repo.toLowerCase())) out.push(p.repo);
     return out;
   }
@@ -315,11 +397,12 @@ export class HubStore {
   }
 
   /** what deriveState and the health light both read for one project */
-  private stateInput(id: string): StateInput | null {
+  private stateInput(id: string, legacy = false): StateInput | null {
     const d = this.data.get(id);
     if (!d) return null;
     const now = nowS();
     const roster = this.roster().accounts;
+    const site = legacy ? null : this.site();
     const recent = [...this.deps.db.messagesSince(id, now - 24 * 3600), ...this.deps.db.messagesSince(STUDIO, now - 24 * 3600)];
     return {
       id,
@@ -339,9 +422,20 @@ export class HubStore {
       limits: (h) => this.limitsOf(h),
       settings: this.settings(),
       ticks: (h) => this.tmTicks.get(h.toLowerCase()) ?? null,
-      sources: { github: d.github, channel: d.channel },
+      // on the site's hive the old channel is not a source: the config repo read is
+      sources: site ? { github: d.github, channel: { ok: true, at: null, error: null }, hive: siteSource(site) } : { github: d.github, channel: d.channel },
       controls: this.controlsFor(id),
       decisions: this.decisionsOf(id, d),
+      ...(site
+        ? {
+            site: {
+              accounts: siteAccounts(site, roster),
+              tm: site.view.tm?.login ?? null,
+              fires: openFires(site),
+              events: this.deps.site!.events(now - ACTIVITY_S),
+            },
+          }
+        : {}),
     };
   }
 
@@ -354,7 +448,7 @@ export class HubStore {
    * null for an unknown tab.
    */
   healthFor(scope: string): Health | null {
-    const ids = scope === STUDIO || scope === "studio" ? this.deps.config.projects.map((p) => p.id) : this.data.has(scope) ? [scope] : [];
+    const ids = scope === STUDIO || scope === "studio" ? this.list.map((p) => p.id) : this.data.has(scope) ? [scope] : [];
     if (!ids.length) return null;
     const now = this.now();
     const inputs = ids.flatMap((id) => {
@@ -362,6 +456,26 @@ export class HubStore {
       return input ? [{ id, input, state: deriveState(input) }] : [];
     });
     if (!inputs.length) return null;
+    // fix verification (verify.ts) is about the hive, so only the studio light and the hive's own tab show it
+    const extra = ids.length > 1 || (this.data.get(ids[0]) && isHiveRepo(this.data.get(ids[0])!.cfg.repo)) ? this.extraReasons() : [];
+    const site = this.site();
+    if (site) {
+      // the site's hive: its machines, checks, FIREs, TM and config read are hive-wide, so every tab shows them; stuck
+      // merges stay each project's own. One TM serves the whole hive, so "no TM" is one hive reason, not one per project.
+      return rollup({
+        now,
+        machines: [],
+        extra: [...siteReasons(site, now * 1000), ...extra],
+        projects: inputs.map(({ id, state }) => ({
+          id,
+          name: state.name,
+          tm: { holder: state.triagemaster, reason: "leased" as const },
+          fires: [],
+          prs: state.prs.map((p) => ({ number: p.number, title: p.title, state: p.state, draft: p.draft, updatedAt: p.updatedAt ?? null })),
+          stalls: [],
+        })),
+      });
+    }
     const machines = inputs[0].state.accounts
       .filter((a) => a.active !== false && a.role !== "reserve")
       .map((a) => ({ handle: a.handle, lastSeen: a.lastSeen, usage: a.usage }));
@@ -377,8 +491,7 @@ export class HubStore {
       backoff,
       // a game's tab shows only its own checkouts; the studio light shows every machine
       code: this.codeFacts(machines, this.games(), now).filter((c) => ids.length > 1 || !c.gameId || c.gameId === ids[0]),
-      // fix verification (verify.ts) is about the hive, so only the studio light and the hive's own tab show it
-      extra: ids.length > 1 || this.data.get(ids[0]) && isHiveRepo(this.data.get(ids[0])!.cfg.repo) ? this.extraReasons() : [],
+      extra,
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
@@ -396,7 +509,8 @@ export class HubStore {
   /** every machine with a fresh beacon, with the hive version and game checkout it reports (fix verification waits until all run a fix) */
   liveCheckouts(now = this.now()): { handle: string; game: string; version: string | null; modified: boolean }[] {
     const first = this.data.keys().next().value;
-    const input = first === undefined ? null : this.stateInput(first);
+    // the old hive's beacons (hive= version and checkout): a new hive machine reports neither, so it is not tracked here
+    const input = first === undefined ? null : this.stateInput(first, true);
     if (!input) return [];
     const games = this.games();
     return deriveState(input).accounts
@@ -809,7 +923,7 @@ export class HubStore {
     if (!clean && type !== "HELLO") return { ok: false, error: "empty" };
     const want = String(repo ?? "").toLowerCase();
     const studioRepo = this.deps.config.studio?.repo.toLowerCase();
-    const project = studioRepo && want === studioRepo ? STUDIO : this.deps.config.projects.find((p) => p.repo.toLowerCase() === want)?.id;
+    const project = studioRepo && want === studioRepo ? STUDIO : this.list.find((p) => p.repo.toLowerCase() === want)?.id;
     if (!project) return { ok: false, error: "unknown repo" };
     const msg: ChannelMessage = { id: `hv-${handle.toLowerCase()}-${id}`, time: nowS(), from: handle, type, text: clean };
     const legacy = this.legacyCount(handle, want);
@@ -861,7 +975,7 @@ export class HubStore {
    */
   verdicts(): Record<string, string | null> {
     const out: Record<string, string | null> = {};
-    for (const p of this.deps.config.projects) {
+    for (const p of this.list) {
       const tm = this.state(p.id)?.triagemaster ?? null;
       out[p.repo] = tm;
       if (this.lastTm.has(p.id) && this.lastTm.get(p.id) !== tm) { this.changed(p.id); this.recordHandover(p.id, this.lastTm.get(p.id) ?? null, tm); }
@@ -871,7 +985,7 @@ export class HubStore {
     // studio, so the studio gets the same verdict as the games (the first project's that names one). Without it a studio-home
     // machine had no hub verdict and elected locally.
     const studio = this.deps.config.studio?.repo;
-    if (studio && !(studio in out)) out[studio] = this.deps.config.projects.map((p) => out[p.repo]).find((v) => !!v) ?? null;
+    if (studio && !(studio in out)) out[studio] = this.list.map((p) => out[p.repo]).find((v) => !!v) ?? null;
     return out;
   }
 
@@ -884,8 +998,10 @@ export class HubStore {
     const input = this.stateInput(project);
     if (!input) return;
     const facts = tmFacts(input.accounts, input.latest, this.now(), input.hasStudio ? input.active : undefined, input.limits, input.settings, input.ticks);
-    const v = tmHolder(facts);
-    const h: TmHandover = { project, at: this.now(), from, to, reason: v.reason, skipped: tmSkips(facts, to) };
+    // on the site's hive the hub elected the holder (hives/election.ts): the old channel's facts say nothing about why
+    const h: TmHandover = this.site()
+      ? { project, at: this.now(), from, to, reason: "elected by the hub (succession order, live and unpaused)", skipped: [] }
+      : { project, at: this.now(), from, to, reason: tmHolder(facts).reason, skipped: tmSkips(facts, to) };
     this.handoverLog.push(h);
     if (this.handoverLog.length > 50) this.handoverLog.shift();
     this.deps.db.raw.prepare("INSERT INTO tm_handovers (project, at, from_h, to_h, reason, skipped) VALUES (?, ?, ?, ?, ?, ?)")
@@ -1039,7 +1155,7 @@ export class HubStore {
     if (!r) throw new StudioError(400, `${repo} is not a studio game`);
     if (!isTicketMakerMode(mode)) throw new StudioError(400, "mode must be full, suggestions or off");
     if (this.ticketMakerOf(r) === mode) return;
-    const name = this.deps.config.projects.find((x) => x.repo.toLowerCase() === r.toLowerCase())?.name ?? r.split("/")[1];
+    const name = this.list.find((x) => x.repo.toLowerCase() === r.toLowerCase())?.name ?? r.split("/")[1];
     await this.commitStudio(TICKET_MAKER_PATH, TICKET_MAKER_HEADER, (t) => setConfLines(t, [[r, mode]]), `hub: ${login} set ${name} ticket-maker ${mode}`);
     this.studio.ticketMaker.set(r.toLowerCase(), mode);
     this.announce(login, `set the ${name} ticket-maker to ${TICKET_MAKER_LABEL[mode]}`);
@@ -1105,7 +1221,8 @@ export class HubStore {
   }
 
   async refreshGitHub(id: string, force = false): Promise<void> {
-    const d = this.data.get(id)!;
+    const d = this.data.get(id);
+    if (!d) return; // it left the hive's projects.json
     try {
       if (force || Date.now() - d.rosterAt >= ROSTER_EVERY_MS) {
         // a repo without its own roster (the hive's) is fine once there is a studio roster
@@ -1165,7 +1282,7 @@ export class HubStore {
     await Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)]);
     if (this.deps.config.studio) this.timers.push(setInterval(() => void this.refreshStudio(), ISSUES_EVERY_MS));
     for (const id of this.data.keys()) {
-      this.timers.push(setInterval(() => void this.refreshGitHub(id), ISSUES_EVERY_MS));
+      this.projectTimers.set(id, setInterval(() => void this.refreshGitHub(id), ISSUES_EVERY_MS));
       this.follow(id);
     }
     this.started = true;
@@ -1189,11 +1306,17 @@ export class HubStore {
   }
 
   private follow(id: string) {
-    const d = this.data.get(id)!;
+    const d = this.data.get(id);
+    if (!d) return;
     const topic = this.topics[id];
     if (!topic) {
-      d.channel = { ok: false, at: null, error: `no channel yet: set ${d.cfg.topicEnv} on the hub, or it connects when a member's voice runner reports it` };
+      d.channel = { ok: false, at: null, error: d.cfg.topicEnv ? `no channel yet: set ${d.cfg.topicEnv} on the hub, or it connects when a member's voice runner reports it` : "no channel: a project of the new hive has none" };
       return;
+    }
+    let stop = this.projectAbort.get(id);
+    if (!stop) {
+      stop = new AbortController();
+      this.projectAbort.set(id, stop);
     }
     void followChannel(
       d.cfg.ntfyServer ?? "https://ntfy.sh",
@@ -1214,7 +1337,7 @@ export class HubStore {
           this.changed(id);
         },
       },
-      this.abort.signal,
+      AbortSignal.any([this.abort.signal, stop.signal]),
       this.deps.fetchImpl,
     );
   }
@@ -1222,5 +1345,6 @@ export class HubStore {
   stop() {
     this.abort.abort();
     for (const t of this.timers) clearInterval(t);
+    for (const t of this.projectTimers.values()) clearInterval(t);
   }
 }

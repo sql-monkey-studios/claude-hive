@@ -25,6 +25,16 @@ export interface HubConfig {
    * empty: the multi-hive routes and the hive machine protocol serve nothing.
    */
   hives?: string[];
+  /**
+   * the hive the site at / shows (owner/name of its config repo): its members sign in, its projects.json gives the
+   * tabs and its machine reports give the live account data. Must be one of `hives`; missing: the first of `hives`.
+   */
+  hive?: string;
+}
+
+/** the hive the site at / shows, or null when the hub serves none */
+export function siteHive(c: HubConfig): string | null {
+  return c.hive ?? c.hives?.[0] ?? null;
 }
 
 export interface HubEnv {
@@ -65,6 +75,8 @@ export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): 
       seen.add(h.toLowerCase());
     }
   }
+  if (c.hive !== undefined && !(c.hives ?? []).some((h) => h.toLowerCase() === String(c.hive).toLowerCase()))
+    throw new Error(`${path}: hive "${String(c.hive)}" must be one of hives`);
   return c;
 }
 

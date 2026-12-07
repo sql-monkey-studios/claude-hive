@@ -41,7 +41,12 @@ export interface StateInput {
   settings?: StudioSettings;
   /** handle -> epoch seconds of its newest tick the hub recorded (hive-tm-tick.sh over its voice runner); null = none */
   ticks?: (handle: string) => number | null;
-  sources: { github: SourceStatus; channel: SourceStatus };
+  sources: { github: SourceStatus; channel: SourceStatus; hive?: SourceStatus };
+  /**
+   * the new hive (sitehive.ts), when the site shows one: its accounts, elected TM, open FIREs and events replace what
+   * the old channel said; a ticket is in dev when it is assigned (the TM assigns, the holder claims on the issue)
+   */
+  site?: { accounts: AccountState[]; tm: string | null; fires: ChannelMessage[]; events: ChannelMessage[] };
 }
 
 const has = (i: GhIssue, label: string) => i.labels.some((l) => l.name === label);
@@ -138,6 +143,13 @@ export function claims(recent: ChannelMessage[], now: number): Map<number, strin
     if (m.type === "CLAIM") out.set(n, m.from);
     else if (m.type === "RELEASE" && out.get(n) === m.from) out.delete(n);
   }
+  return out;
+}
+
+/** issue number -> its first assignee, for open tickets (the new hive: the TM assigns, and only the assignee works it) */
+export function assigneeClaims(issues: GhIssue[]): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const i of issues) if (!i.pull_request && i.state !== "closed" && i.assignees[0]) out.set(i.number, i.assignees[0].login);
   return out;
 }
 
@@ -313,7 +325,15 @@ export function progressOf(id: string, name: string, epics: Epic[]): ProjectProg
   };
 }
 
+/** merges as activity-feed entries */
+export const mergeEvents = (merges: Merge[]): ChannelMessage[] =>
+  merges.map((m) => ({ id: `merge-${m.number}`, time: m.mergedAt, from: m.author ?? "", type: "MERGE", text: `#${m.number} ${m.title}` }));
+
+/** the activity feed covers this long: as far back as the merges go */
+export const ACTIVITY_S = 7 * DAY;
+
 export function deriveState(s: StateInput): ProjectState {
+  if (s.site) return deriveSiteState(s, s.site);
   const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits, s.settings, s.ticks);
   const accounts: AccountState[] = s.accounts.map((a) => {
     const mine = s.latest.filter((m) => m.from === a.handle);
@@ -347,6 +367,34 @@ export function deriveState(s: StateInput): ProjectState {
     suggestions: suggestions(s.issues),
     gates: s.gates ?? [],
     controls: s.controls ?? [],
+    decisions: s.decisions ?? null,
+    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
+    sources: s.sources,
+  };
+}
+
+/** a project on the new hive: the same dashboard, with the hive's accounts, TM, FIREs and activity feed */
+function deriveSiteState(s: StateInput, site: NonNullable<StateInput["site"]>): ProjectState {
+  const flight = tickets(s.issues, assigneeClaims(s.issues));
+  const stream = [...mergeEvents(s.merges ?? []), ...site.events]
+    .filter((m) => m.time + ACTIVITY_S >= s.now)
+    .sort((a, b) => a.time - b.time)
+    .slice(-STREAM_MAX);
+  return {
+    id: s.id,
+    name: s.name,
+    repo: s.repo,
+    now: s.now,
+    triagemaster: site.tm,
+    accounts: site.accounts,
+    tickets: flight,
+    fires: site.fires,
+    stream,
+    prs: pullRequests(s.issues),
+    merges: s.merges ?? [],
+    suggestions: suggestions(s.issues),
+    gates: s.gates ?? [],
+    controls: [],
     decisions: s.decisions ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,
