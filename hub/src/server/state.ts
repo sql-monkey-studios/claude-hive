@@ -2,8 +2,8 @@
 // Mirrors the hive scripts' rules: online = HELLO/USAGE within 1 h (hive.sh), claims = CLAIM without RELEASE in 24 h
 // (hive-msg.sh claimed), triagemaster = the one rule in shared/tmliveness.ts (issue #185) over the roster's order of accounts
 // that are in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
-import { DECISION_RULES, PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type DecidedItem, type DecisionRule, type StudioSettings } from "../shared/types.js";
-import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, Suggestion, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control, OwnerDecision, OwnerDecisions } from "../shared/types.js";
+import { PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type StudioSettings } from "../shared/types.js";
+import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IssueRef, ProjectProgress, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
@@ -30,7 +30,6 @@ export interface StateInput {
   /** plain tickets the epics depend on */
   gates?: Gate[];
   controls?: Control[];
-  decisions?: OwnerDecisions | null;
   /** channel messages from the last 24 h, oldest first */
   recent: ChannelMessage[];
   /** the newest message per sender and type, any age */
@@ -214,13 +213,19 @@ const DISCORD_ID = /Discord message:\s*(\d{5,})/i;
 const SOURCE = /Source:\s*([^,\n]+?)\s+in\s+#([\w-]+)/i;
 const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
 
-/** open needs-triage issues filed from a Discord report and not yet approved in the hub */
-export function suggestions(issues: GhIssue[]): Suggestion[] {
+/** what waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report */
+export function decisionItems(issues: GhIssue[]): DecisionItem[] {
   return issues
-    .filter((i) => !i.pull_request && has(i, "needs-triage") && !has(i, "approved"))
-    .flatMap((i) => {
+    .filter((i) => !i.pull_request && (i.state ?? "open") === "open")
+    .flatMap((i): DecisionItem[] => {
       const body = i.body ?? "";
-      const id = DISCORD_ID.exec(body);
+      const labels = i.labels.map((l) => l.name);
+      const base = { number: i.number, title: i.title, url: i.html_url, labels };
+      if (has(i, "ready-for-human")) {
+        const first = body.split(/\n\s*\n/).map((p) => p.trim()).find(Boolean) ?? "";
+        return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null }];
+      }
+      const id = has(i, "needs-triage") ? DISCORD_ID.exec(body) : null;
       if (!id) return [];
       const src = SOURCE.exec(body);
       const firstPara = body
@@ -228,16 +233,7 @@ export function suggestions(issues: GhIssue[]): Suggestion[] {
         .map((p) => p.trim())
         .find((p) => p && !DISCORD_ID.test(p) && !/^source:/i.test(p));
       const quote = (QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
-      return [{
-        number: i.number,
-        title: i.title,
-        url: i.html_url,
-        author: src?.[1]?.trim() ?? null,
-        channel: src?.[2] ?? null,
-        quote,
-        discordId: id[1],
-        labels: i.labels.map((l) => l.name),
-      }];
+      return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id[1] }];
     })
     .sort((a, b) => a.number - b.number);
 }
@@ -364,10 +360,9 @@ export function deriveState(s: StateInput): ProjectState {
     stream: day.filter((m) => m.type !== "HELLO" && m.type !== "USAGE" && m.type !== "TICK").slice(-STREAM_MAX),
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
-    suggestions: suggestions(s.issues),
     gates: s.gates ?? [],
     controls: s.controls ?? [],
-    decisions: s.decisions ?? null,
+    decisions: decisionItems(s.issues),
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,
   };
@@ -392,91 +387,10 @@ function deriveSiteState(s: StateInput, site: NonNullable<StateInput["site"]>): 
     stream,
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
-    suggestions: suggestions(s.issues),
     gates: s.gates ?? [],
     controls: [],
-    decisions: s.decisions ?? null,
+    decisions: decisionItems(s.issues),
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,
   };
-}
-
-/** OWNER and DECISIONS_ISSUE from a hive.conf (KEY=value, optional quotes, # comments) */
-export function parseHiveConf(text: string): { owner: string | null; decisionsIssue: number | null } {
-  const get = (k: string) => {
-    const m = new RegExp(`^\\s*(?:export\\s+)?${k}=(?:"([^"]*)"|'([^']*)'|([^\\s#]*))`, "m").exec(text);
-    const v = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
-    return v || null;
-  };
-  const n = Number(get("DECISIONS_ISSUE"));
-  return { owner: get("OWNER"), decisionsIssue: Number.isInteger(n) && n > 0 ? n : null };
-}
-
-// a tag counts only at the start of the item or after sentence-ending punctuation, exactly cased, optionally in bold
-const TAG_RE = /(?:^|(?<=[.?!;])\s+)(?:\*\*)?(Options|Recommended|Next|Rule)\s*(?:\*\*)?:(?:\*\*)?\s*/g;
-
-/** why the hive asks, inferred from the label when the item has no `Rule:` tag */
-export function inferRule(label: string): DecisionRule {
-  if (/\[review-bug\]|\breview[- ]bug\b/i.test(label)) return "review-bug";
-  if (/\b(api keys?|credentials?|passwords?|store submission)\b/i.test(label)) return "secret";
-  if (/\b(contradicts?|supersede[sd]?)\b/i.test(label)) return "contradiction";
-  if (/\bticket-maker\b|\bfile as (a )?tickets?\b/i.test(label)) return "ticket-maker";
-  return "owner-call";
-}
-
-/** split a decision line into its question and optional Options/Recommended/Next/Rule tags */
-export function parseQuestion(label: string, text: string): Omit<OwnerDecision, "key" | "label" | "answered"> {
-  const marks = [...text.matchAll(TAG_RE)];
-  const tags: Record<string, string> = {};
-  marks.forEach((m, i) => {
-    const start = m.index! + m[0].length;
-    const end = i + 1 < marks.length ? marks[i + 1].index! : text.length;
-    const name = m[1].toLowerCase();
-    if (!(name in tags)) tags[name] = text.slice(start, end).trim().replace(/[.;!?]+$/, "").trim();
-  });
-  const question = (marks.length ? text.slice(0, marks[0].index!) : text).trim();
-  const rule = tags.rule?.toLowerCase() as DecisionRule | undefined;
-  return {
-    text: question,
-    options: tags.options ? tags.options.split(/\s*;\s*/).filter(Boolean) : [],
-    recommended: tags.recommended || null,
-    next: tags.next || null,
-    rule: rule && rule in DECISION_RULES ? rule : inferRule(label),
-  };
-}
-
-function itemsUnder(body: string, heading: RegExp, box: " " | "x"): { label: string; text: string }[] {
-  const out: { label: string; text: string }[] = [];
-  let on = false;
-  for (const line of body.split(/\r?\n/)) {
-    const h = /^#{1,6}\s+(.*)$/.exec(line);
-    if (h) {
-      on = heading.test(h[1].trim());
-      continue;
-    }
-    const m = on && (box === "x" ? /^\s*[-*]\s+\[[xX]\]\s+(.+)$/ : /^\s*[-*]\s+\[ \]\s+(.+)$/).exec(line);
-    if (!m) continue;
-    const item = m[1].trim();
-    const b = /^\*\*(.+?)\*\*\s*:?\s*(.*)$/.exec(item);
-    const label = (b ? b[1] : item.split(/\s+/).slice(0, 8).join(" ")).replace(/:$/, "").trim();
-    if (label) out.push({ label, text: b ? b[2].replace(/^:\s*/, "") : item });
-  }
-  return out;
-}
-
-/** the unchecked "- [ ]" items under the decisions issue's "## Open" heading, up to the next heading */
-export function openDecisions(body: string): Omit<OwnerDecision, "answered">[] {
-  const out: Omit<OwnerDecision, "answered">[] = [];
-  for (const { label, text } of itemsUnder(body, /^open\b/i, " ")) {
-    if (!out.some((o) => o.key === label)) out.push({ key: label, label, ...parseQuestion(label, text) });
-  }
-  return out;
-}
-
-/** the checked "- [x]" items under "## Decided" */
-export function decidedDecisions(body: string): DecidedItem[] {
-  return itemsUnder(body, /^decided\b/i, "x").map(({ label, text }) => {
-    const q = parseQuestion(label, text);
-    return { label, text: q.text, rule: q.rule };
-  });
 }

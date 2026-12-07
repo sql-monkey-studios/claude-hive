@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { Relay, parseRelays } from "../src/server/relay.js";
-import { answerAsk, decisionNote, RELAY_MAX as MAX } from "../src/server/relay.js";
+import { decisionNote, RELAY_MAX as MAX } from "../src/server/relay.js";
 import type { ChatMessage } from "../src/shared/types.js";
 
 function setup(publish: (p: string, t: string) => Promise<void> = async () => {}, noChannel?: (p: string) => string | null, members: string[] = ["sam", "tkneeland"]) {
@@ -197,17 +197,19 @@ describe("orders to the triagemaster", () => {
 });
 
 describe("decisionNote", () => {
-  const sug = { number: 12, title: "Bigger hooks", url: "u12", author: "owner" };
+  const sug = { kind: "suggestion" as const, number: 12, title: "Bigger hooks", url: "u12", author: "owner" };
   it("tells the chat and hands the triagemaster a short instruction", () => {
-    const a = decisionNote({ login: "tk", verdict: "approve", reason: null, projectName: "Pickfight", suggestion: sug });
+    const a = decisionNote({ login: "tk", verdict: "approve", reason: null, projectName: "Pickfight", item: sug });
     expect(a.chat).toContain("tk approved");
     expect(a.ask).toContain("ready-for-agent");
-    const d = decisionNote({ login: "tk", verdict: "deny", reason: null, projectName: "Pickfight", suggestion: sug });
+    const d = decisionNote({ login: "tk", verdict: "deny", reason: null, projectName: "Pickfight", item: sug });
     expect(d.ask).toContain("not planned for now");
     expect(d.chat).not.toContain("Reason");
-    const r = decisionNote({ login: "tk", verdict: "deny", reason: "out of scope", projectName: "Pickfight", suggestion: sug });
+    const r = decisionNote({ login: "tk", verdict: "deny", reason: "out of scope", projectName: "Pickfight", item: sug });
     expect(r.chat).toContain("Reason: out of scope");
-    for (const n of [a, d, r]) expect(n.ask.length).toBeLessThanOrEqual(MAX);
+    const q = decisionNote({ login: "tk", verdict: "approve", reason: null, projectName: "Pickfight", item: { ...sug, kind: "question" } });
+    expect(q.chat).toContain("tk answered");
+    for (const n of [a, d, r, q]) expect(n.ask.length).toBeLessThanOrEqual(MAX);
   });
 });
 
@@ -219,14 +221,5 @@ describe("relay to a project with no channel", () => {
     expect(sent).toEqual([]);
     relay.handleReply(reply("@relay derelict tm still fine"), "sam");
     expect(sent.map((x) => x.project)).toEqual(["derelict"]);
-  });
-});
-
-describe("answerAsk", () => {
-  const base = { issue: 1, login: "pat", label: "Hold Q", answer: "no" };
-  it("says apply, replaces or revises", () => {
-    expect(answerAsk({ ...base, overrides: null, revises: null })).toContain("Apply it and move the item");
-    expect(answerAsk({ ...base, overrides: { by: "sam", answer: "yes" }, revises: null })).toContain("replaces yes by sam; update the decision");
-    expect(answerAsk({ ...base, overrides: null, revises: { answer: "yes" } })).toContain("revises their earlier answer yes; update the decision");
   });
 });

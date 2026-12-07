@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STUDIO_SETTINGS_DEFAULTS, priorityOf, type ChannelMessage, type StudioSettings } from "../src/shared/types.js";
 import type { Account, GhIssue } from "../src/server/github.js";
-import { claims, deriveState, progressOf, suggestions, tickets, toEpics, triagemaster, openDecisions, decidedDecisions, parseQuestion, inferRule, parseHiveConf } from "../src/server/state.js";
+import { claims, deriveState, progressOf, decisionItems, tickets, toEpics, triagemaster } from "../src/server/state.js";
 
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
@@ -183,92 +183,28 @@ describe("epics", () => {
 });
 });
 
-describe("suggestions", () => {
-  const issue = (number: number, labels: string[], body: string | null): GhIssue => ({
-    number, title: `T${number}`, html_url: `u${number}`, body, labels: labels.map((name) => ({ name })), assignees: [], user: null,
+describe("decision items", () => {
+  const issue = (number: number, labels: string[], body: string | null, extra: Partial<GhIssue> = {}): GhIssue => ({
+    number, title: `T${number}`, html_url: `u${number}`, body, labels: labels.map((name) => ({ name })), assignees: [], user: { login: "bot" }, ...extra,
   });
   const discord = 'Owner: "Fishing rod hook & grapple hook should do more damage."\n\nSource: owner in #hive, 2026-11-15 (ET), Discord message: 1571555231433752707';
 
-  it("lists Discord reports waiting for a decision, with the poster and their words", () => {
-    const s = suggestions([
+  it("lists Discord reports and ready-for-human issues, oldest first, with the poster and their words", () => {
+    const s = decisionItems([
+      issue(9, ["ready-for-human"], "Which port?\n\nOptions: a; b"),
       issue(3, ["needs-triage"], discord),
       issue(2, ["needs-triage"], "Found it myself. No Discord here."),
-      issue(4, ["needs-triage", "approved"], discord),
       issue(5, ["ready-for-agent"], discord),
       issue(6, ["needs-triage"], "Players can fall through the floor on level 2\n\nSource: sam_p in #suggestions, 2026-11-18, Discord message: 12345678"),
+      issue(7, ["ready-for-human"], "a PR", { pull_request: {} }),
+      issue(8, ["ready-for-human"], "closed", { state: "closed" }),
+      issue(10, ["ready-for-human", "needs-triage"], discord),
     ]);
-    expect(s.map((x) => [x.number, x.author, x.channel, x.quote, x.discordId])).toEqual([
-      [3, "owner", "hive", "Fishing rod hook & grapple hook should do more damage.", "1571555231433752707"],
-      [6, "sam_p", "suggestions", "Players can fall through the floor on level 2", "12345678"],
-    ]);
-  });
-});
-
-
-describe("owner decisions", () => {
-  it("reads OWNER and DECISIONS_ISSUE from hive.conf", () => {
-    expect(parseHiveConf('REPO="o/d"\nDECISIONS_ISSUE=1              # where decisions go\nOWNER="tkneeland"           # handle\n')).toEqual({ owner: "tkneeland", decisionsIssue: 1 });
-    expect(parseHiveConf("# OWNER=x\nDECISIONS_ISSUE=\n")).toEqual({ owner: null, decisionsIssue: null });
-  });
-  it("lists the unchecked items under Open, labelled by their bold lead", () => {
-    const body = [
-      "Decisions that need a human.",
-      "## Open",
-      "- [ ] **#182/#183 Hold Q:** pick one. Recommended: #182.",
-      "- [ ] **#154 H1** Server default port 24600?",
-      "- [x] **done one** already settled",
-      "",
-      "- [ ] Stash upgrades with no bold lead at all, and a long tail of words",
-      "## Decided",
-      "- [ ] **old** not open",
-    ].join("\n");
-    expect(openDecisions(body)).toEqual([
-      { key: "#182/#183 Hold Q", label: "#182/#183 Hold Q", text: "pick one.", options: [], recommended: "#182", next: null, rule: "owner-call" },
-      { key: "#154 H1", label: "#154 H1", text: "Server default port 24600?", options: [], recommended: null, next: null, rule: "owner-call" },
-      { key: "Stash upgrades with no bold lead at all,", label: "Stash upgrades with no bold lead at all,", text: "Stash upgrades with no bold lead at all, and a long tail of words", options: [], recommended: null, next: null, rule: "owner-call" },
-    ]);
-  });
-
-  it("parses the structured question tags and the rule", () => {
-    const q = parseQuestion("Port", "Which port? Options: 24600; 8080. Recommended: 24600. Next: update hive.conf. Rule: Secret");
-    expect(q).toEqual({ text: "Which port?", options: ["24600", "8080"], recommended: "24600", next: "update hive.conf", rule: "secret" });
-    expect(parseQuestion("x", "q. Rule: contradiction").rule).toBe("contradiction");
-    expect(parseQuestion("Review bug PR #4", "file as a ticket?").rule).toBe("review-bug");
-    expect(parseQuestion("Need API key", "q").rule).toBe("secret");
-  });
-
-  it("does not parse tags out of prose", () => {
-    for (const t of ["what is next: ship or hold?", "the rule: be nice", "pick options: a or b", "NEXT: x", "Has options: yes? ok"]) {
-      expect(parseQuestion("Q", t)).toEqual({ text: t, options: [], recommended: null, next: null, rule: "owner-call" });
-    }
-  });
-
-  it("handles odd spacing and bold tags", () => {
-    expect(parseQuestion("Q", "Pick?   Options:a;b ;  c.\tRecommended:  b (cheap)! **Next:** ship. **Rule**: secret")).toEqual({
-      text: "Pick?", options: ["a", "b", "c"], recommended: "b (cheap)", next: "ship", rule: "secret",
-    });
-    expect(parseQuestion("Q", "**Options:** x; y").options).toEqual(["x", "y"]);
-    expect(parseQuestion("Q", "Options: x; y").text).toBe("");
-  });
-
-  it("infers rules only from explicit phrases", () => {
-    expect(inferRule("how many tokens per run?")).toBe("owner-call");
-    expect(inferRule("Token economy")).toBe("owner-call");
-    expect(inferRule("Ticket 5")).toBe("owner-call");
-    expect(inferRule("Need api key")).toBe("secret");
-    expect(inferRule("[REVIEW-BUG] PR 3")).toBe("review-bug");
-    expect(inferRule("ticket-maker mode")).toBe("ticket-maker");
-  });
-
-  it("keeps duplicate Decided labels", () => {
-    expect(decidedDecisions("## Decided\n- [x] **A** one\n- [x] **A** two").map((d) => d.text)).toEqual(["one", "two"]);
-  });
-
-  it("lists checked items under Decided", () => {
-    const body = ["## Open", "- [ ] **a** open", "## Decided", "- [x] **Port** Chose 24600. Rule: owner-call", "- [ ] **no** unchecked", "- [x] plain settled line"].join("\n");
-    expect(decidedDecisions(body)).toEqual([
-      { label: "Port", text: "Chose 24600.", rule: "owner-call" },
-      { label: "plain settled line", text: "plain settled line", rule: "owner-call" },
+    expect(s.map((x) => [x.number, x.kind, x.author, x.channel, x.quote, x.discordId])).toEqual([
+      [3, "suggestion", "owner", "hive", "Fishing rod hook & grapple hook should do more damage.", "1571555231433752707"],
+      [6, "suggestion", "sam_p", "suggestions", "Players can fall through the floor on level 2", "12345678"],
+      [9, "question", "bot", null, "Which port?", null],
+      [10, "question", "bot", null, 'Owner: "Fishing rod hook & grapple hook should do more damage."', null],
     ]);
   });
 });

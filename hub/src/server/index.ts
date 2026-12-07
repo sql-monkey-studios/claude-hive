@@ -10,7 +10,7 @@ import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { askContext } from "./chat.js";
 import { HubStore, isHiveRepo } from "./store.js";
-import { answerAsk, decisionNote, Relay } from "./relay.js";
+import { decisionNote, Relay } from "./relay.js";
 import { VoiceHub, type VoiceOptions } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Controls } from "./control.js";
@@ -211,21 +211,6 @@ store.onDecision((d) => {
   const msg = voice.post({ author: d.login, text: note.chat, tab: d.project, status: "done", replyTo: null, host: null, redacted: false });
   const sent = relay?.send({ project: d.project, to: "tm", text: note.ask }, msg, d.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: d.project, status: "done", replyTo: msg.id, host: null, redacted: false });
-});
-store.onOwnerAnswer((a) => {
-  const projectName = store.projects().find((p) => p.id === a.project)?.name ?? a.project;
-  const verb = a.overrides ? `overrode ${a.overrides.by} on` : a.revises ? "revised their answer on" : "decided";
-  const was = a.overrides?.answer ?? a.revises?.answer;
-  const chat = `🧭 **${a.login} ${verb}** ${projectName} ([decisions #${a.issue}](${a.url})): **${a.label}**: ${a.answer}${was !== undefined ? ` (was: ${was}; any member may override within 24h of the first answer)` : ""}`;
-  const msg = voice.post({ author: a.login, text: chat, tab: a.project, status: "done", replyTo: null, host: null, redacted: false });
-  const ask = answerAsk(a);
-  const sent = relay?.send({ project: a.project, to: "tm", text: ask }, msg, a.login);
-  if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: a.project, status: "done", replyTo: msg.id, host: null, redacted: false });
-});
-store.onDecisionOverdue((o) => {
-  const projectName = store.projects().find((p) => p.id === o.project)?.name ?? o.project;
-  const text = `⏰ ${o.members.map((m) => `@${m}`).join(" ")}: a decision on ${projectName} has waited 24 hours: **${o.label}** ([decisions #${o.issue}](${o.url})). Any studio member can answer it from the Decisions tab.`;
-  voice.post({ author: "hive", text, tab: o.project, status: "done", replyTo: null, host: null, redacted: false });
 });
 const followups = new Followups({
   db: db.raw,
