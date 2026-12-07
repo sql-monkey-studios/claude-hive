@@ -1,7 +1,7 @@
 // TM election (spec section 5): the hub alone elects, from the config repo's succession order and liveness from
 // machine reports. Machines never elect. An account at its usage stop, or whose session check A04 FAILs, is skipped
 // while another is eligible, with hysteresis both ways. Pure apart from the memory it is handed to update.
-import type { TmHolder, UsageSnapshot } from "../../shared/core/protocol.js";
+import { PROTOCOL_TICK_MS, type TmHolder, type UsageSnapshot } from "../../shared/core/protocol.js";
 import { fiveHourStopped, stopLimits, weeklyStopped } from "../../shared/core/stops.js";
 import type { AccountDecision } from "./decisions.js";
 
@@ -9,8 +9,11 @@ import type { AccountDecision } from "./decisions.js";
 export const USAGE_FRESH_MS = 30 * 60_000;
 /** a skipped account must be eligible this long, without a break, before it takes the role back from a sitting holder */
 export const HANDBACK_MS = 10 * 60_000;
-/** consecutive elections a sitting holder may be ineligible before it is replaced */
-export const SKIP_TICKS = 2;
+/**
+ * a sitting holder is replaced once it has been ineligible this long without a break (2 protocol ticks). Time, not a
+ * count of elections: the hub also elects on every report and claim, so two elections can be a second apart.
+ */
+export const SKIP_MS = 2 * PROTOCOL_TICK_MS;
 
 export interface LiveAccount {
   login: string;
@@ -24,13 +27,13 @@ export interface LiveAccount {
 
 /** hysteresis state for one hive, keyed by lowercase login */
 export interface ElectionMemory {
-  /** consecutive elections the account has been ineligible */
-  ineligibleTicks: Record<string, number>;
+  /** when the account's current run of ineligibility began */
+  ineligibleSince: Record<string, number>;
   /** when an account that was ineligible became eligible again, held while it stays eligible */
   eligibleSince: Record<string, number>;
 }
 
-export const newElectionMemory = (): ElectionMemory => ({ ineligibleTicks: {}, eligibleSince: {} });
+export const newElectionMemory = (): ElectionMemory => ({ ineligibleSince: {}, eligibleSince: {} });
 
 /** succession ascending, unnumbered accounts after numbered ones, then by login so ties break the same way everywhere */
 export function successionOrder(a: { login: string; succession: number | null }, b: { login: string; succession: number | null }): number {
@@ -44,7 +47,7 @@ export function successionOrder(a: { login: string; succession: number | null },
 
 /** why this account should be skipped now, or null when it is eligible */
 function skipReason(c: LiveAccount & AccountDecision, now: number): string | null {
-  const l = stopLimits(c.limits);
+  const l = stopLimits(c.limits ?? {});
   const u = c.usage;
   if (u && now - u.at < USAGE_FRESH_MS) {
     if (u.fiveHour !== null && fiveHourStopped(u.fiveHour, null, l.fiveHourStop, now)) return `${c.login} at its 5-hour stop (${u.fiveHour}% >= ${l.fiveHourStop}%)`;
@@ -57,7 +60,7 @@ function skipReason(c: LiveAccount & AccountDecision, now: number): string | nul
 /**
  * The best eligible live, unpaused account in succession order holds the TM role. The holder keeps its `since` while it
  * stays the one; any change of account or machine is a new term. Nobody live: no TM. A sitting holder that turns
- * ineligible keeps the role for one election and is replaced on the second; a skipped account takes the role back only
+ * ineligible keeps the role until it has been ineligible for SKIP_MS; a skipped account takes the role back only
  * after HANDBACK_MS of continuous eligibility. When no one is eligible the best live account holds, as before.
  * `memory` is updated in place.
  */
@@ -75,15 +78,15 @@ export function elect(
     .sort(successionOrder)
     .map((c) => ({ c, key: c.login.toLowerCase(), reason: null as string | null }));
   const present = new Set(ranked.map((r) => r.key));
-  for (const k of Object.keys(memory.ineligibleTicks)) if (!present.has(k)) delete memory.ineligibleTicks[k];
+  for (const k of Object.keys(memory.ineligibleSince)) if (!present.has(k)) delete memory.ineligibleSince[k];
   for (const k of Object.keys(memory.eligibleSince)) if (!present.has(k)) delete memory.eligibleSince[k];
   for (const r of ranked) {
     r.reason = skipReason(r.c, now);
     if (r.reason) {
-      memory.ineligibleTicks[r.key] = (memory.ineligibleTicks[r.key] ?? 0) + 1;
+      memory.ineligibleSince[r.key] ??= now;
       delete memory.eligibleSince[r.key];
-    } else if (memory.ineligibleTicks[r.key]) {
-      delete memory.ineligibleTicks[r.key];
+    } else if (memory.ineligibleSince[r.key] !== undefined) {
+      delete memory.ineligibleSince[r.key];
       memory.eligibleSince[r.key] = now;
     }
   }
@@ -94,15 +97,15 @@ export function elect(
   };
   const first = ranked[0];
   if (!first) return null;
-  const eligible = ranked.filter((r) => r.reason === null);
-  const best = eligible[0];
-  if (!best) return term(first, "succession; every live account is at a stop or failing");
-
   const holder = current ? ranked.find((r) => r.key === current.login.toLowerCase() && r.c.machineId === current.machineId) : undefined;
+  const best = ranked.find((r) => r.reason === null);
+  // nobody eligible: a live holder stays (moving the role would not help), else plain succession
+  if (!best) return holder ? current : term(first, "succession; every live account is at a stop or failing");
+
   const skipped = ranked.slice(0, ranked.indexOf(best)).find((r) => r.reason !== null)?.reason;
   if (!holder) return term(best, skipped ?? "succession");
   if (holder === best) return current;
-  const holderOut = holder.reason !== null && (memory.ineligibleTicks[holder.key] ?? 0) >= SKIP_TICKS;
+  const holderOut = holder.reason !== null && now - (memory.ineligibleSince[holder.key] ?? now) >= SKIP_MS;
   if (holderOut) return term(best, holder.reason!);
   if (ranked.indexOf(best) < ranked.indexOf(holder)) {
     const since = memory.eligibleSince[best.key];

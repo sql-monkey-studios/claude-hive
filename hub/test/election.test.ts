@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_ACCOUNT } from "../src/server/hives/decisions.js";
-import { HANDBACK_MS, elect, newElectionMemory, type LiveAccount } from "../src/server/hives/election.js";
+import { HANDBACK_MS, SKIP_MS, elect, newElectionMemory, type LiveAccount } from "../src/server/hives/election.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { HubDb } from "../src/server/db.js";
 
@@ -42,12 +42,30 @@ describe("election skips", () => {
 
 describe("election hysteresis", () => {
   const holder = { login: "b", machineId: "m-b", since: 1 };
-  it("keeps a sitting TM through the first ineligible election and replaces it on the second", () => {
+  it("keeps a sitting TM until it has been ineligible for two ticks, however many elections run meanwhile", () => {
     const mem = newElectionMemory();
     const cur = { login: "a", machineId: "m-a", since: 1 };
     const live = [acct("a", { usage: use(95, 0) }), acct("b")];
     expect(run(live, cur, NOW, mem)).toBe(cur);
-    expect(run(live, cur, NOW + 1000, mem)).toEqual({ login: "b", machineId: "m-b", since: NOW + 1000, why: "a at its 5-hour stop (95% >= 90%)" });
+    expect(run(live, cur, NOW + 1000, mem)).toBe(cur);
+    expect(run(live, cur, NOW + SKIP_MS - 1, mem)).toBe(cur);
+    expect(run(live, cur, NOW + SKIP_MS, mem)).toEqual({ login: "b", machineId: "m-b", since: NOW + SKIP_MS, why: "a at its 5-hour stop (95% >= 90%)" });
+  });
+  it("restarts the grace when a sitting TM recovers in between", () => {
+    const mem = newElectionMemory();
+    const cur = { login: "a", machineId: "m-a", since: 1 };
+    const bad = [acct("a", { a04Fail: "x" }), acct("b")];
+    run(bad, cur, NOW, mem);
+    expect(run([acct("a"), acct("b")], cur, NOW + 1000, mem)).toBe(cur);
+    expect(run(bad, cur, NOW + SKIP_MS, mem)).toBe(cur);
+    expect(run(bad, cur, NOW + 2 * SKIP_MS, mem)?.login).toBe("b");
+  });
+  it("keeps a sitting TM when nobody is eligible", () => {
+    const cur = { login: "b", machineId: "m-b", since: 1 };
+    const live = [acct("a", { usage: use(95, 0) }), acct("b", { a04Fail: "x" })];
+    const mem = newElectionMemory();
+    expect(run(live, cur, NOW, mem)).toBe(cur);
+    expect(run(live, cur, NOW + 10 * SKIP_MS, mem)).toBe(cur);
   });
   it("hands back only after ten minutes of continuous eligibility, and the timer resets", () => {
     const mem = newElectionMemory();

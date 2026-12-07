@@ -253,7 +253,8 @@ export class HiveProtocol {
     }
     const checks = this.d.store.checks(key);
     return [...best.values()].map(({ login, machineId, usage }) => {
-      const f = checks.find((c) => c.id === "A04" && c.scope === `account:${lc(login)}` && c.status === "FAIL");
+      // the A04 of the machine it is live on: a FAIL left behind on a machine it moved off says nothing about it now
+      const f = checks.find((c) => c.id === "A04" && c.machineId === machineId && lc(c.scope) === `account:${lc(login)}` && c.status === "FAIL");
       return { login, machineId, usage, a04Fail: f ? f.detail : null };
     });
   }
