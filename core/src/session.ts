@@ -9,6 +9,8 @@
 //  - inherited CLAUDE* variables are dropped, so a runner started from inside a Claude session never inherits its config;
 //  - the account's own gh login is the session's GitHub identity (no secret passing);
 //  - a paused account runs no passes, and nothing runs without the hub's live state (machines never decide on their own);
+//  - an account at its 5-hour or weekly stop starts no pass (claude -p exits at once when out of usage); a short pass
+//    while the latest usage is at a stop is a limit, not a crash, and clears the crash state (#374);
 //  - a session runs no pass without work (#373): every CHECK_MS it asks wake.ts whether the account has any, and starts a
 //    pass the tick work appears; what it cannot tell (no fresh tracker snapshot) counts as work.
 import { createHash } from "node:crypto";
@@ -22,7 +24,7 @@ import type { Launcher, Live } from "./resolve.js";
 import { DEFAULT_MAX_WORKERS, promptUsage, type Pace, type UsageRead } from "./pace.js";
 import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
-import { workFor } from "./wake.js";
+import { usageStop, workFor } from "./wake.js";
 import { err, ok, type Result } from "./result.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
@@ -170,6 +172,17 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
+    // out of usage (#374): claude -p would exit at once, which is no crash. Start nothing, and forget old short passes.
+    const outOfUsage = usageStop(promptUsages(io, p, cur.hive, o.login)[o.login]?.pace ?? null, io.now());
+    if (outOfUsage) {
+      const why = `out of usage: ${outOfUsage}`;
+      const changed = st.idleWhy !== why;
+      Object.assign(st, { short: 0, crashLoop: false, backoffMs: 0, idleWhy: why });
+      writeJson(io, f.state, st);
+      if (changed) o.log(`session ${o.login}: no pass: ${why}`);
+      await io.sleep(CHECK_MS);
+      continue;
+    }
     if (st.backoffMs > 0) {
       st.idleWhy = `backing off ${Math.round(st.backoffMs / 1000)} s after ${st.short} short pass(es)`;
       writeJson(io, f.state, st);
@@ -274,7 +287,15 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const doneAt = readJson<number>(io, f.done);
     const worked = doneAt.ok && typeof doneAt.value === "number" && doneAt.value >= startedAt;
     const s = readSession(io, f);
-    if (endedAt - startedAt < SHORT_PASS_MS && !why && !worked) {
+    // a pass that exits at once because the account ran out of usage (the snapshot was behind) is a limit, not a crash
+    const limit = usageStop(promptUsages(io, p, cur.hive, o.login)[o.login]?.pace ?? null, endedAt);
+    let limited = false;
+    if (endedAt - startedAt < SHORT_PASS_MS && !why && !worked && limit) {
+      limited = true;
+      s.short = 0;
+      s.backoffMs = 0;
+      o.log(`session ${o.login}: pass exited after ${seconds} s (exit ${code}): out of usage: ${limit}`);
+    } else if (endedAt - startedAt < SHORT_PASS_MS && !why && !worked) {
       s.short += 1;
       s.backoffMs = Math.min(BACKOFF_MAX_MS, BETWEEN_PASSES_MS * 2 ** s.short);
       o.log(`session ${o.login}: short pass #${s.short} (${seconds} s, exit ${code}): claude is exiting at once`);
@@ -285,7 +306,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     s.crashLoop = s.short >= SHORT_PASS_MAX;
     s.passStartedAt = null;
     s.last = { endedAt, code, why, seconds };
-    s.idleWhy = "between passes";
+    s.idleWhy = limited ? `out of usage: ${limit}` : "between passes";
     writeJson(io, f.state, s);
     await io.sleep(BETWEEN_PASSES_MS);
   }
