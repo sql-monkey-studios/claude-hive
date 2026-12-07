@@ -6,6 +6,7 @@ import { HubDb } from "../src/server/db.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "../src/server/hives/decisions.js";
 import { elect } from "../src/server/hives/election.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
+import { studioActivity } from "../src/server/hives/activity.js";
 import { HiveProtocol, STALE_MS } from "../src/server/hives/protocol.js";
 import type { CheckReport, HubToMachine, ReportMsg } from "../src/shared/core/protocol.js";
 import { FAIL_FIRE_MS, PROTOCOL_TICK_MS } from "../src/shared/core/protocol.js";
@@ -36,6 +37,8 @@ const decide = (accounts: HiveDecisions["accounts"], more: Partial<HiveDecisions
 
 let db: HubDb;
 /** a new hub process; `restart` keeps the database, as a hub restart on Fly does */
+const activity: [string, string][] = [];
+
 function make(restart = false) {
   if (!restart) db = new HubDb(":memory:");
   store = new LiveStore(db.raw);
@@ -43,6 +46,10 @@ function make(restart = false) {
     hives: [HIVE, OTHER],
     store,
     now: () => now,
+    activity: (hive, line) => {
+      activity.push([hive, line]);
+      studioActivity(db, () => now)(hive, line);
+    },
     membership: {
       isMember: async (hive, login) =>
         membershipDown ? { ok: false, error: "GitHub answered 502" } : { ok: true, value: members.get(hive.toLowerCase())?.has(login.toLowerCase()) ?? false },
@@ -145,6 +152,18 @@ describe("TM election", () => {
     msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10, fiveHourResetsAt: now - 1000, weeklyResetsAt: null };
     await protocol.handle("tk", msg);
     expect(store.tm(HIVE)).toMatchObject({ login: "tk" });
+  });
+
+  it("records a TM change and its reason in the activity feed and the studio messages", async () => {
+    activity.length = 0;
+    const msg = report("m1", [{ login: "tk" }, { login: "sam" }]);
+    msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10 };
+    await protocol.handle("tk", msg);
+    const line = "acme/acme-hive: TM nobody -> sam@m1 (tk at its 5-hour stop (95% >= 90%))";
+    expect(activity).toContainEqual([HIVE, line]);
+    const posted = db.messagesSince("_studio", Math.floor(now / 1000));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ from: "hub", type: "INFO", text: line, time: Math.floor(now / 1000) });
   });
 
   it("skips an account whose session check A04 FAILs", async () => {

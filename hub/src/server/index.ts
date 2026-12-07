@@ -22,6 +22,7 @@ import { FixVerifier } from "./verify.js";
 import { HiveGitHub, Membership } from "./hives/github.js";
 import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
+import { studioActivity } from "./hives/activity.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { ConfigWriter } from "./hives/writes.js";
 
@@ -49,6 +50,7 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
       deliver: ntfyDeliver(),
       changed: () => void voice.pushLive(),
       log: (line) => console.log(`hub: ${line}`),
+      activity: studioActivity(db),
     })
   : null;
 // writes to a hive's config repo (#327), committed as the signed-in member; a failed write is a FIRE

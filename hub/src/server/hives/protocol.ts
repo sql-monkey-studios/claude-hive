@@ -34,6 +34,8 @@ export interface HiveProtocolDeps {
   /** epoch ms */
   now?: () => number;
   log?: (line: string) => void;
+  /** a hive event worth the site's activity feed (a TM change and why), the line naming the hive */
+  activity?: (hive: string, line: string) => void;
   /** send a FIRE to the hive's ntfy topic; resolves to a note on how it went, or the error */
   deliver?: (hive: string, fire: FireRow, topic: string) => Promise<Parsed<string>>;
   /** these hives' live state changed: push `live` to their machines now */
@@ -274,7 +276,9 @@ export class HiveProtocol {
     const next = elect(this.electionFacts(hive), decisions.accounts, current, this.now(), DEFAULT_ACCOUNT, memory);
     if (next === current) return false;
     this.d.store.setTm(key, next);
-    this.log(`${hive}: TM ${current ? `${current.login}@${current.machineId}` : "nobody"} -> ${next ? `${next.login}@${next.machineId}` : "nobody"}${next?.why ? ` (${next.why})` : ""}`);
+    const line = `${hive}: TM ${current ? `${current.login}@${current.machineId}` : "nobody"} -> ${next ? `${next.login}@${next.machineId}` : "nobody"}${next?.why ? ` (${next.why})` : ""}`;
+    this.log(line);
+    this.d.activity?.(hive, line);
     return true;
   }
 
