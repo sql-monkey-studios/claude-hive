@@ -10,6 +10,7 @@ import { resolve } from "../src/resolve.js";
 import { loadHive } from "../src/config/load.js";
 import { ok } from "../src/result.js";
 import { supervise } from "../src/supervise.js";
+import { AWAKE_ID } from "../src/awake.js";
 import { refreshUsage } from "../src/usage.js";
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
@@ -28,7 +29,13 @@ async function healthy() {
   if (!m.ok) throw new Error(m.error);
   await reconcileCheckouts(io, resolve(m.value, new Map([[HIVE, loadHive(io, P, HIVE)]]), new Map(), [], P));
   // the account's session runner is up
-  supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "node", args: [] }]);
+  supervise(io, P, [
+    { id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "node", args: [] },
+    { id: AWAKE_ID, kind: AWAKE_ID, hive: HIVE, cmd: "caffeinate", args: ["-is", "-w", "4242"] },
+  ]);
+  // macOS reports the keep-awake child's assertion (M08)
+  const awake = io.spawned.find((s) => s.cmd === "caffeinate")!.pid;
+  io.on("pmset -g assertions", out(`Listed by owning process:\n   pid ${awake}(caffeinate): [0x0001] 00:10:00 PreventUserIdleSystemSleep named: "caffeinate command-line tool"\n`));
   // the daemon has read the account's usage (A03)
   await refreshUsage(io, P, m.value.accounts[0]!);
   return io;
@@ -41,7 +48,7 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "A05", "P06", "P07"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M08", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "A05", "P06", "P07"]));
   });
 
   it("M02 counts node running cli.js daemon, not a shell or a grep that mentions it", () => {

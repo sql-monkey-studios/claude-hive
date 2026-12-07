@@ -2,6 +2,7 @@
 // tick becomes a FAIL in that tick's status (check D00), never a silent restart.
 import type { BootTarget } from "./boot.js";
 import { gatherFacts } from "./checks/gather.js";
+import { keepWindowsAwake } from "./awake.js";
 import { runChecks } from "./checks/rules.js";
 import type { CheckResult } from "./checks/types.js";
 import { loadHive, loadMachine, syncConfig } from "./config/load.js";
@@ -75,6 +76,12 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       if (!u.ok) extra.push({ id: "D05", scope: `account:${a.login}`, status: "FAIL", detail: u.error });
       // a failed read keeps the last good numbers; A03 FAILs once they are 30 min old
       else if (u.value.error && u.value.attempted) actions.push(`usage ${a.login}: ${u.value.error}`);
+    }
+    // Windows keeps the machine awake through a setting, not a child (#375): put it back if someone changed it
+    if (io.platform === "win32") {
+      const k = await keepWindowsAwake(io);
+      if (k.ok) actions.push(...k.value);
+      else extra.push({ id: "D07", scope: "machine", status: "FAIL", detail: `could not keep the machine awake: ${k.error}` });
     }
     const thr = await tickThrottle(io, p);
     if (!thr.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: thr.error });

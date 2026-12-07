@@ -194,7 +194,13 @@ const A04: HiveCheck = (f, h) =>
 /** A03 (#333): the usage snapshot is under 30 min old; missing or unreadable is UNKNOWN */
 const A03: MachineCheck = (f) => (f.machine.ok ? f.machine.value.accounts.map((a) => usageCheck(a.login, f.usage[a.login], f.now)) : []);
 
-export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, A03, A06];
+/** the machine does not sleep while the hive runs (#375) */
+const M08: MachineCheck = (f) => {
+  if (!f.awake.ok) return [unknown("M08", "machine", f.awake)];
+  return [r("M08", "machine", f.awake.value.prevented ? "PASS" : "FAIL", f.awake.value.detail)];
+};
+
+export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M08, A03, A06];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
 export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, A05, P06, P07];
 
