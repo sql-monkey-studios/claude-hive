@@ -108,7 +108,8 @@ export interface LiveHive {
   /** why the hub could not read the hive's config; the rest is then the last good state, not a fresh one */
   error: string | null;
   /**
-   * every account's last reported usage, by login: a machine sees its peers' usage only through the hub, and the TM
+   * the last reported usage of every account live in the hive, by lower-cased login (newest snapshot per login): a
+   * machine sees its peers' usage only through the hub, and the TM
    * assigns by headroom (absent from hubs before v2.0.0-alpha.7)
    */
   usage?: Record<string, UsageSnapshot>;

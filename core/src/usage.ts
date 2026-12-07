@@ -224,20 +224,29 @@ export function usageReport(u: UsageRead): ReportUsage | null {
  * Peers' usage from the hub's `live` into this machine's cache, so pace and the session prompt see every account of
  * the hive, not only this machine's (the TM assigns by headroom; without peers they all read as unknown and got no
  * tickets, 2026-12-07). This machine's own accounts are never written here: their snapshot has one producer,
- * refreshUsage. An older report never replaces a newer snapshot, and one stamped beyond USAGE_FUTURE_MS ahead (a
- * fast clock) is skipped, since it would block every later correct report. A failed write is collected and the other
- * peers are still written.
+ * refreshUsage. An older report never replaces a newer snapshot. One stamped beyond USAGE_FUTURE_MS ahead of this
+ * machine's clock (a fast peer clock, or this machine's slow one) is skipped and reported as an error, so D05 shows the
+ * skew instead of every peer silently reading as unknown; a stored snapshot stamped that far ahead never blocks a newer
+ * report. A failed write is collected and the other peers are still written.
  */
 export function writePeerUsage(io: Io, p: Paths, peers: Record<string, ReportUsage> | undefined, own: string[]): Result<string[]> {
   const mine = new Set(own.map((l) => l.toLowerCase()));
   const wrote: string[] = [];
   const errors: string[] = [];
-  for (const [name, u] of Object.entries(peers ?? {})) {
+  const todo = Object.entries(peers ?? {});
+  if (!todo.length) return ok(wrote);
+  const d = io.mkdirp(p.cache);
+  if (!d.ok) return err(`peer usage: ${d.error}`);
+  const horizon = io.now() + USAGE_FUTURE_MS;
+  for (const [name, u] of todo) {
     const login = name.toLowerCase();
     if (mine.has(login) || !/^[a-z0-9-]+$/.test(login)) continue;
-    if (u.at > io.now() + USAGE_FUTURE_MS) continue;
+    if (u.at > horizon) {
+      errors.push(`peer usage ${login}: stamped ${Math.round((u.at - io.now()) / 1000)}s ahead of this machine's clock (a peer's clock is fast or this one is slow)`);
+      continue;
+    }
     const prev = readFile(io, p, login);
-    if (prev?.snapshot && prev.snapshot.at >= u.at) continue;
+    if (prev?.snapshot && prev.snapshot.at <= horizon && prev.snapshot.at >= u.at) continue;
     const file: UsageFile = {
       version: 1,
       login,
@@ -245,11 +254,6 @@ export function writePeerUsage(io: Io, p: Paths, peers: Record<string, ReportUsa
       attemptedAt: u.at,
       error: null,
     };
-    const d = io.mkdirp(p.cache);
-    if (!d.ok) {
-      errors.push(`peer usage ${login}: ${d.error}`);
-      continue;
-    }
     const w = writeJson(io, usageFile(p, login), file);
     if (!w.ok) {
       errors.push(`peer usage ${login}: ${w.error}`);

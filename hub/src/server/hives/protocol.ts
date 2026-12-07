@@ -366,8 +366,9 @@ export class HiveProtocol {
         : null,
       upgradeTarget: decisions?.release ?? null,
       error,
-      // every account's last report, so each machine (above all the TM's) sees its peers' usage
-      // (an account that moved machines leaves a frozen row behind: per login the newest snapshot wins, not the last row)
+      // the last report of every account live in the hive (the rows liveAccounts counts), so each machine (above all
+      // the TM's) sees its peers' usage. An account that moved machines leaves a frozen row behind, so per login the
+      // newest snapshot wins, not the last row. A machine keeps its last copy of an account that drops out.
       usage: this.peerUsage(key),
     };
   }
