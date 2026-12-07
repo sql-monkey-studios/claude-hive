@@ -83,6 +83,8 @@ export interface TmHolder {
   machineId: string;
   /** epoch ms the hub elected it */
   since: number;
+  /** why the hub elected it, e.g. succession or a skip reason (an account at its stop, or failing A04) */
+  why?: string;
 }
 
 /** which account runs on which machine (its accepted claim) */

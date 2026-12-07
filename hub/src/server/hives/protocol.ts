@@ -20,7 +20,7 @@ import {
   type TmHolder,
 } from "../../shared/core/protocol.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./decisions.js";
-import { elect, type LiveAccount } from "./election.js";
+import { elect, newElectionMemory, type ElectionMemory, type LiveAccount } from "./election.js";
 import type { CheckRow, FireRow, LiveStore, MachineRow } from "./live-store.js";
 
 export const STALE_MS = STALE_TICKS * PROTOCOL_TICK_MS;
@@ -65,6 +65,8 @@ export class HiveProtocol {
   private served = new Map<string, string>();
   /** lowercased hive -> when its config first failed to read, in the current run of failures */
   private configErrorSince = new Map<string, number>();
+  /** per hive (lowercase): the election's hysteresis memory, in process only */
+  private memory = new Map<string, ElectionMemory>();
 
   constructor(private d: HiveProtocolDeps) {
     this.now = d.now ?? Date.now;
@@ -232,7 +234,12 @@ export class HiveProtocol {
   // ---- election and the hub's own FIREs ----
 
   /** the accounts live in this hive: listed live by a fresh machine, and on their claimed machine when they have a claim */
-  liveAccounts(hive: string): LiveAccount[] {
+  liveAccounts(hive: string): { login: string; machineId: string }[] {
+    return this.electionFacts(hive).map(({ login, machineId }) => ({ login, machineId }));
+  }
+
+  /** liveAccounts with the facts the election weighs: the chosen report's usage and any A04 FAIL for the account */
+  private electionFacts(hive: string): LiveAccount[] {
     const key = lc(hive);
     const machines = new Map(this.d.store.machines(key).map((m) => [m.machineId, m]));
     const best = new Map<string, LiveAccount & { at: number }>();
@@ -242,9 +249,13 @@ export class HiveProtocol {
       const claim = this.d.store.claim(a.login);
       if (claim && claim.machineId !== a.machineId) continue;
       const prev = best.get(lc(a.login));
-      if (!prev || a.reportedAt > prev.at) best.set(lc(a.login), { login: a.login, machineId: a.machineId, at: a.reportedAt });
+      if (!prev || a.reportedAt > prev.at) best.set(lc(a.login), { login: a.login, machineId: a.machineId, at: a.reportedAt, usage: a.usage, a04Fail: null });
     }
-    return [...best.values()].map(({ login, machineId }) => ({ login, machineId }));
+    const checks = this.d.store.checks(key);
+    return [...best.values()].map(({ login, machineId, usage }) => {
+      const f = checks.find((c) => c.id === "A04" && c.scope === `account:${lc(login)}` && c.status === "FAIL");
+      return { login, machineId, usage, a04Fail: f ? f.detail : null };
+    });
   }
 
   /**
@@ -257,10 +268,12 @@ export class HiveProtocol {
     await this.configFire(hive, error);
     const current = this.d.store.tm(key);
     if (!decisions) return false;
-    const next = elect(this.liveAccounts(hive), decisions.accounts, current, this.now(), DEFAULT_ACCOUNT);
+    let memory = this.memory.get(key);
+    if (!memory) this.memory.set(key, (memory = newElectionMemory()));
+    const next = elect(this.electionFacts(hive), decisions.accounts, current, this.now(), DEFAULT_ACCOUNT, memory);
     if (next === current) return false;
     this.d.store.setTm(key, next);
-    this.log(`${hive}: TM ${current ? `${current.login}@${current.machineId}` : "nobody"} -> ${next ? `${next.login}@${next.machineId}` : "nobody"}`);
+    this.log(`${hive}: TM ${current ? `${current.login}@${current.machineId}` : "nobody"} -> ${next ? `${next.login}@${next.machineId}` : "nobody"}${next?.why ? ` (${next.why})` : ""}`);
     return true;
   }
 

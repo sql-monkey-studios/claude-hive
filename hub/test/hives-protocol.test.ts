@@ -23,6 +23,7 @@ let decisionErrors: Map<string, string | null>;
 let membershipDown: boolean;
 let changed: string[][];
 let delivered: { hive: string; text: string; topic: string }[];
+let logs: string[];
 
 const decide = (accounts: HiveDecisions["accounts"], more: Partial<HiveDecisions> = {}): HiveDecisions => ({
   name: "Acme",
@@ -47,6 +48,7 @@ function make(restart = false) {
         membershipDown ? { ok: false, error: "GitHub answered 502" } : { ok: true, value: members.get(hive.toLowerCase())?.has(login.toLowerCase()) ?? false },
     },
     decisions: { get: async (hive) => ({ decisions: decisions.get(hive.toLowerCase()) ?? null, error: decisionErrors.get(hive.toLowerCase()) ?? null }) },
+    log: (l) => logs.push(l),
     changed: (h) => changed.push(h),
     deliver: async (hive, fire, topic) => {
       delivered.push({ hive, text: fire.text, topic });
@@ -69,6 +71,7 @@ beforeEach(() => {
   membershipDown = false;
   changed = [];
   delivered = [];
+  logs = [];
   make();
 });
 
@@ -127,6 +130,20 @@ describe("TM election", () => {
     expect(store.tm(HIVE)).toMatchObject({ login: "sam" });
     const live = await protocol.live(HIVE);
     expect(live).toMatchObject({ hive: HIVE, tm: { login: "sam", machineId: "m1" }, pausedNow: { projects: [], accounts: ["tk"] }, upgradeTarget: "v2.0.0", error: null });
+  });
+
+  it("skips an account at its 5-hour stop and logs the reason", async () => {
+    const msg = report("m1", [{ login: "tk" }, { login: "sam" }]);
+    msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10 };
+    await protocol.handle("tk", msg);
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam", why: "tk at its 5-hour stop (95% >= 90%)" });
+    expect(logs).toContain("hives: acme/acme-hive: TM nobody -> sam@m1 (tk at its 5-hour stop (95% >= 90%))");
+  });
+
+  it("skips an account whose session check A04 FAILs", async () => {
+    const a04: CheckReport = { id: "A04", scope: "account:tk", status: "FAIL", detail: "logged out" };
+    await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam" }], [a04]));
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam", why: "tk's session FAILs A04: logged out" });
   });
 
   it("keeps the TM and elects nobody new while the config repo was never read, and says why", async () => {

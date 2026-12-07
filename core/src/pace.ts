@@ -10,7 +10,10 @@
 import type { AccountSettings, ProjectEntry } from "./shared/config.js";
 import type { Result } from "./result.js";
 import type { TrackerSnapshot } from "./tracker.js";
+import { LIMITS, type LimitKey, fiveHourStopped, weeklyCapped, weeklyStopped } from "./shared/stops.js";
 import type { UsageSnapshot } from "./usage.js";
+
+export { LIMITS, type LimitKey, weeklyStopped, fiveHourStopped } from "./shared/stops.js";
 
 export const FIVE_HOURS_MS = 5 * 3600_000;
 export const WEEK_MS = 7 * 86_400_000;
@@ -38,20 +41,6 @@ export type UnknownWhy = string;
 /** an account's usage as read from its cache file: the last good snapshot (and the latest refresh error), or why none */
 export type UsageRead = { ok: true; snapshot: UsageSnapshot; error: string | null } | { ok: false; why: "missing" | "unreadable"; error: string };
 
-/** the keys of accounts/<login>.json "limits", with their defaults and allowed ranges */
-export const LIMITS = {
-  /** 5-hour stop: at this % of the 5-hour window the account starts nothing until the window resets */
-  fiveHourStop: { dflt: 90, min: 1, max: 100 },
-  /** weekly stop: at this % of the week the account starts nothing, except in the resetSpendHours before the reset */
-  weeklyStop: { dflt: 100, min: 1, max: 100 },
-  /** the hours before the weekly reset in which the weekly stop does not apply (that window spends what is left) */
-  resetSpendHours: { dflt: 24, min: 0, max: 72 },
-  /** AHEAD when the 5-hour use is this many points over the target */
-  paceMargin: { dflt: 10, min: 5, max: 20 },
-  /** 1: a reserve account, which takes new tickets only while a regular account cannot work */
-  reserve: { dflt: 0, min: 0, max: 1 },
-} as const;
-export type LimitKey = keyof typeof LIMITS;
 export const DEFAULT_MAX_WORKERS = 3;
 export const MAX_WORKERS_RANGE = { min: 1, max: 6 } as const;
 
@@ -131,26 +120,6 @@ export function elapsed(resetsAt: number | null, windowMs: number, now: number):
   if (resetsAt === null || resetsAt <= now) return null;
   const e = Math.min(1, Math.max(0, (windowMs - (resetsAt - now)) / windowMs));
   return Math.round(e * 1000) / 1000;
-}
-
-/**
- * At the weekly stop, so start no work at all: used ≥ the account's weekly stop outside the resetSpendHours before the
- * reset (an unknown reset counts as outside), or at 100% with the reset ahead or unknown, grace or not. Unknown use: no.
- */
-export function weeklyStopped(used: number | null, resetsAt: number | null, l: Pick<PaceLimits, "weeklyStop" | "resetSpendHours">, now: number): boolean {
-  if (used === null) return false;
-  if (used >= 100 && (resetsAt === null || resetsAt > now)) return true;
-  return weeklyCapped(used, resetsAt, l, now);
-}
-
-function weeklyCapped(used: number, resetsAt: number | null, l: Pick<PaceLimits, "weeklyStop" | "resetSpendHours">, now: number): boolean {
-  if (used < l.weeklyStop) return false;
-  return resetsAt === null || resetsAt - now > l.resetSpendHours * 3600_000;
-}
-
-/** at the 5-hour stop with the window still open (an unknown reset counts as open) */
-export function fiveHourStopped(used: number | null, resetsAt: number | null, stop: number, now: number): boolean {
-  return used !== null && used >= stop && (resetsAt === null || resetsAt > now);
 }
 
 /** UNKNOWN's why token for a snapshot, or null when it is fresh and has data */

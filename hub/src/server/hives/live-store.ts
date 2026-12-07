@@ -62,6 +62,7 @@ export class LiveStore {
         text TEXT NOT NULL, raised_at INTEGER NOT NULL, cleared_at INTEGER, delivery TEXT);
       CREATE UNIQUE INDEX IF NOT EXISTS hive_fire_open ON hive_fire (hive, key) WHERE cleared_at IS NULL;
       CREATE INDEX IF NOT EXISTS hive_fire_time ON hive_fire (hive, raised_at);`);
+    if (!(db.prepare("PRAGMA table_info(hive_tm)").all() as { name: string }[]).some((c) => c.name === "why")) db.exec("ALTER TABLE hive_tm ADD COLUMN why TEXT");
   }
 
   putMachine(m: MachineRow): void {
@@ -129,15 +130,18 @@ export class LiveStore {
   }
 
   tm(hive: string): TmHolder | null {
-    return (this.db.prepare("SELECT login, machine_id AS machineId, since FROM hive_tm WHERE hive = ?").get(hive) as TmHolder | undefined) ?? null;
+    const r = this.db.prepare("SELECT login, machine_id AS machineId, since, why FROM hive_tm WHERE hive = ?").get(hive) as (Omit<TmHolder, "why"> & { why: string | null }) | undefined;
+    if (!r) return null;
+    const { why, ...tm } = r;
+    return why === null ? tm : { ...tm, why };
   }
 
   setTm(hive: string, tm: TmHolder | null): void {
     if (!tm) this.db.prepare("DELETE FROM hive_tm WHERE hive = ?").run(hive);
     else
       this.db
-        .prepare("INSERT INTO hive_tm (hive, login, machine_id, since) VALUES (?, ?, ?, ?) ON CONFLICT(hive) DO UPDATE SET login = excluded.login, machine_id = excluded.machine_id, since = excluded.since")
-        .run(hive, tm.login, tm.machineId, tm.since);
+        .prepare("INSERT INTO hive_tm (hive, login, machine_id, since, why) VALUES (?, ?, ?, ?, ?) ON CONFLICT(hive) DO UPDATE SET login = excluded.login, machine_id = excluded.machine_id, since = excluded.since, why = excluded.why")
+        .run(hive, tm.login, tm.machineId, tm.since, tm.why ?? null);
   }
 
   /** an account's claim: the one machine it runs on (grill round 10 item 3) */
