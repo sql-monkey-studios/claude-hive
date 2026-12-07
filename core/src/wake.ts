@@ -1,0 +1,110 @@
+// The wake gate (#373): a session starts a `claude -p` pass only when the account has work. Pure: the runner reads the
+// tracker snapshot and pace and asks `workFor`. Anything unreadable fails open (a pass runs, as before this gate).
+//
+// Two kinds of work:
+//  - events: something happened since the last pass ended (activity on the account's ticket or PR, a ticket or PR the
+//    TM has not seen, a stall threshold crossed). They wake at once.
+//  - standing work: the state says there is something to do (an assigned ticket with no PR, an own PR with failing
+//    checks, an issue to triage, a PR to review, a ticket to assign). Its keys are kept at each pass start. It wakes at
+//    once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
+//    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
+//    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
+import type { HiveConfig } from "./shared/config.js";
+import { READY_LABEL, type Pace } from "./pace.js";
+import { checksDoneAndGreen, type TrackerSnapshot } from "./tracker.js";
+import { READY_FRESH_MS } from "./usage.js";
+
+/** a ready ticket or a blocked PR untouched this long is a stall the TM chases */
+export const STALL_MS = 2 * 3600_000;
+/** standing work that the last pass did not change is tried again after this long */
+export const RETRY_MS = 3600_000;
+
+export interface WakeInput {
+  login: string;
+  role: "triagemaster" | "developer";
+  hive: HiveConfig;
+  tracker: TrackerSnapshot | null;
+  pace: Pace | null;
+  /** the last pass: when it ended, whether it ended cleanly (exit 0, not cut short), and the standing keys at its start */
+  last: { endedAt: number; clean: boolean; keys: string[] | null } | null;
+  now: number;
+}
+
+export interface Wake {
+  work: boolean;
+  why: string;
+  /** the standing work now, for the runner to keep at the pass start */
+  keys: string[];
+}
+
+export function workFor(i: WakeInput): Wake {
+  const yes = (why: string, keys: string[] = []): Wake => ({ work: true, why, keys });
+  const me = i.login.toLowerCase();
+  const mine = (s: string) => s.toLowerCase() === me;
+  if (i.pace && i.pace.maxWorkers === 0) return { work: false, why: `at its ${i.pace.stop ?? "usage"} stop`, keys: [] };
+  const t = i.tracker;
+  if (!t) return yes("the tracker snapshot is missing");
+  if (i.now - t.fetchedAt >= READY_FRESH_MS) return yes("the tracker snapshot is stale");
+  for (const p of i.hive.projects) {
+    const s = t.projects[p.repo];
+    if (!s) return yes(`the tracker snapshot has no ${p.repo}`);
+    if (!s.ok) return yes(`the tracker snapshot of ${p.repo} is unreadable`);
+  }
+  const tm = i.role === "triagemaster";
+  const lastEnd = i.last?.endedAt ?? null;
+  const since = (at: string) => lastEnd === null || Date.parse(at) > lastEnd;
+  /** went quiet for STALL_MS, and crossed that line after the last pass ended (each stall wakes the TM once) */
+  const stalled = (at: string) => i.now - Date.parse(at) > STALL_MS && (lastEnd === null || Date.parse(at) + STALL_MS > lastEnd);
+  const events: string[] = [];
+  const keys: { key: string; why: string }[] = [];
+  for (const p of i.hive.projects) {
+    const s = t.projects[p.repo];
+    if (!s || !s.ok) continue;
+    const { prs, issues } = s.value;
+    const ownPrs = prs.filter((pr) => mine(pr.author));
+    for (const pr of ownPrs) {
+      const c = checksDoneAndGreen(pr);
+      const bad = pr.labels.includes("review-blocked") ? "review-blocked" : pr.mergeable === "CONFLICTING" ? "conflicting" : c.failed.length > 0 ? "failing checks" : null;
+      if (bad) keys.push({ key: `pr:${p.repo}#${pr.number}:${bad}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs action: ${bad}` });
+      if (since(pr.updatedAt)) events.push(`activity on ${p.repo}#${pr.number} since the last pass`);
+    }
+    for (const is of issues) {
+      if (!is.assignees.some(mine)) continue;
+      if (since(is.updatedAt)) events.push(`activity on ${p.repo}#${is.number} since the last pass`);
+      if (!p.paused && is.labels.includes(READY_LABEL) && !ownPrs.some((pr) => pr.headRef.startsWith(`${is.number}-`)))
+        keys.push({ key: `ticket:${p.repo}#${is.number}`, why: `assigned ticket ${p.repo}#${is.number}` });
+    }
+    if (!tm) continue;
+    for (const is of issues) {
+      if (is.labels.includes("needs-triage") || is.labels.length === 0) {
+        keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });
+        if (since(is.updatedAt)) events.push(`new untriaged ${p.repo}#${is.number}`);
+      }
+      if (!p.paused && is.labels.includes(READY_LABEL) && is.assignees.length === 0) {
+        keys.push({ key: `assign:${p.repo}#${is.number}`, why: `ready ticket ${p.repo}#${is.number} to assign` });
+        if (since(is.updatedAt)) events.push(`new ready ticket ${p.repo}#${is.number} to assign`);
+      }
+      if (is.labels.includes(READY_LABEL) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
+    }
+    for (const pr of prs) {
+      if (!pr.isDraft && !pr.labels.includes("review-passed") && !pr.labels.includes("review-blocked")) {
+        keys.push({ key: `review:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs review` });
+        if (since(pr.updatedAt)) events.push(`PR ${p.repo}#${pr.number} needs review`);
+      }
+      if (pr.labels.includes("review-blocked") && stalled(pr.updatedAt)) events.push(`stall on ${p.repo}#${pr.number}`);
+    }
+  }
+  const now = keys.map((k) => k.key).sort();
+  if (events.length) return yes(events[0]!, now);
+  if (keys.length) {
+    const first = keys[0]!.why;
+    const l = i.last;
+    if (!l || l.keys === null) return yes(first, now);
+    if (!l.clean) return yes(`${first} (the last pass did not end cleanly)`, now);
+    if (now.join("\n") !== [...l.keys].sort().join("\n")) return yes(first, now);
+    if (i.now - l.endedAt >= RETRY_MS) return yes(`${first} (trying again)`, now);
+    const mins = Math.ceil((RETRY_MS - (i.now - l.endedAt)) / 60_000);
+    return { work: false, why: `waiting: the last pass left the same work (${first}); trying again in ${mins} min`, keys: now };
+  }
+  return { work: false, why: tm ? "idle: nothing to triage, review, assign or chase" : "idle: no assigned ticket or own PR needing action", keys: now };
+}

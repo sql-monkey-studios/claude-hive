@@ -12,7 +12,8 @@ import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
 import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
-import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
+import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
+import { out } from "../src/io/fake.js";
 
 const hive: HiveConfig = {
   id: HIVE,
@@ -43,8 +44,13 @@ function installPlugin(io: FakeIo, dir = PLUGIN, skip?: string) {
   }
 }
 
+/** alice has an assigned ready ticket, so the wake gate (#373) lets her passes run */
+const ALICE_TICKET = graphqlRepo({ issues: [{ number: 7, labels: ["ready-for-agent"], assignees: ["alice"] }] });
+
 async function loop(io: FakeIo, passes: number, behave: (n: number, elapsedMs: number, end: (code: number) => void) => void, over: Partial<LoopOptions> = {}, atStart?: (end: (code: number) => void) => void) {
   if (!io.exists(join(PLUGIN, "rules/hive.md")) && !over.pluginDir) installPlugin(io);
+  // a test that wants another GitHub answers on the longer prefix "gh api graphql -f"
+  io.on("gh api graphql", out(JSON.stringify(ALICE_TICKET)));
   let n = -1;
   let started = 0;
   io.onSleep = () => {
@@ -219,6 +225,48 @@ describe("session runner", () => {
       }
     });
     expect(readSession(io, files).last?.why).toBe("the hive's rules, config or role changed");
+  });
+});
+
+describe("wake gate in the runner (#373)", () => {
+  it("runs no pass with nothing to do, says why, and starts one within a tick of a ticket being assigned", async () => {
+    const io = world();
+    installPlugin(io);
+    let answer = graphqlRepo({ issues: [{ number: 7, labels: ["ready-for-agent"], assignees: ["bob"] }] });
+    io.on("gh api graphql -f", () => out(JSON.stringify(answer)));
+    const logs: string[] = [];
+    let ticks = 0;
+    let spawnedAtTick = -1;
+    io.onSleep = () => {
+      ticks++;
+      if (spawnedAtTick < 0 && io.spawned.length) spawnedAtTick = ticks;
+      // 40 idle minutes (CHECK_MS ticks): no pass, then a ticket for alice arrives
+      if (ticks === 40) {
+        expect(io.spawned).toEqual([]);
+        expect(readSession(io, files).idleWhy).toBe("idle: no assigned ticket or own PR needing action");
+        answer = graphqlRepo({ issues: [{ number: 7, labels: ["ready-for-agent"], assignees: ["alice"], updatedAt: new Date(io.now()).toISOString() }] });
+      }
+      const last = io.spawned[io.spawned.length - 1];
+      if (last && io.procs.has(last.pid)) io.exits.get(last.pid)?.(0);
+    };
+    await runSessionLoop(io, P, {
+      hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: PLUGIN, cliCmd: ["hive"], gh: new GhAs(io),
+      log: (l) => logs.push(l), current: () => ({ hive, live, why: null }), maxPasses: 1,
+    });
+    expect(io.spawned.length).toBe(1);
+    // the snapshot is at most TRACKER_FRESH_MS old, so the pass starts within a few ticks, never at a 30 s idle cadence
+    expect(spawnedAtTick - 40).toBeLessThanOrEqual(4);
+    expect(logs.filter((l) => l.includes("no pass: idle"))).toHaveLength(1);
+    expect(logs.some((l) => l.includes("starting pass: activity on acme/game#7"))).toBe(true);
+  });
+
+  it("A04 PASSes with the idle reason", async () => {
+    const io = world(hiveFiles());
+    writeJson(io, P.live(HIVE), live);
+    supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "n", args: [] }]);
+    writeJson(io, files.state, { passStartedAt: null, short: 0, crashLoop: false, backoffMs: 0, last: null, idleWhy: "idle: no assigned ticket or own PR needing action" });
+    const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", { node: "/n", cli: "/c", logFile: "/l" }));
+    expect(rs.find((x) => x.id === "A04")).toMatchObject({ status: "PASS", detail: "idle: no assigned ticket or own PR needing action" });
   });
 });
 

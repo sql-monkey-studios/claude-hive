@@ -62,11 +62,14 @@ export interface FakePr {
   labels?: string[];
   isDraft?: boolean;
   author?: string;
+  updatedAt?: string;
+  headRef?: string;
+  mergeable?: string;
   checks?: { name: string; status: string; conclusion: string | null }[];
 }
 
 /** a GitHub GraphQL answer for one repository page */
-export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[] }[]; morePrs?: boolean } = {}) {
+export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string }[]; morePrs?: boolean } = {}) {
   return {
     data: {
       repository: {
@@ -78,10 +81,10 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             title: `PR ${p.number}`,
             isDraft: !!p.isDraft,
             createdAt: p.createdAt ?? "2026-12-04T11:00:00Z",
-            updatedAt: p.createdAt ?? "2026-12-04T11:00:00Z",
-            headRefName: `b${p.number}`,
+            updatedAt: p.updatedAt ?? p.createdAt ?? "2026-12-04T11:00:00Z",
+            headRefName: p.headRef ?? `b${p.number}`,
             baseRefName: "main",
-            mergeable: "MERGEABLE",
+            mergeable: p.mergeable ?? "MERGEABLE",
             reviewDecision: null,
             author: { login: p.author ?? "alice" },
             labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
@@ -109,9 +112,9 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             number: i.number,
             title: `I ${i.number}`,
             createdAt: "2026-12-01T00:00:00Z",
-            updatedAt: "2026-12-01T00:00:00Z",
+            updatedAt: i.updatedAt ?? "2026-12-01T00:00:00Z",
             labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
-            assignees: { nodes: [] },
+            assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) },
           })),
         },
       },
