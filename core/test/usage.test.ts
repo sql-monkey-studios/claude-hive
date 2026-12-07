@@ -6,7 +6,7 @@ import type { MachineAccount } from "../src/shared/config.js";
 import { tick } from "../src/daemon.js";
 import { out } from "../src/io/fake.js";
 import type { HttpRequest } from "../src/io/types.js";
-import { ok } from "../src/result.js";
+import { err, ok } from "../src/result.js";
 import {
   accessToken,
   keychainServices,
@@ -15,6 +15,7 @@ import {
   promptUsages,
   readUsage,
   refreshUsage,
+  USAGE_FUTURE_MS,
   USAGE_REFRESH_MS,
   USAGE_URL,
   usageCheck,
@@ -294,6 +295,50 @@ describe("peers' usage from the hub", () => {
     expect(writePeerUsage(io, P, { bob: { ...peer, at: 500, weekly: 1 } }, [])).toEqual({ ok: true, value: [] });
     const still = readUsage(io, P, "bob");
     expect(still.ok && still.snapshot.weekly.usedPct).toBe(40);
+  });
+  it("skips a peer stamped beyond the future tolerance, so a later correct report still lands", () => {
+    const io = world();
+    const now = io.now();
+    const r = writePeerUsage(io, P, { bob: { ...peer, at: now + USAGE_FUTURE_MS + 1 }, carol: { ...peer, at: now } }, []);
+    // the skew is reported (D05), not dropped silently, and the other peers still land
+    expect(!r.ok && r.error).toContain("peer usage bob: stamped");
+    expect(readUsage(io, P, "bob").ok).toBe(false);
+    expect(readUsage(io, P, "carol").ok).toBe(true);
+    expect(writePeerUsage(io, P, { bob: { ...peer, at: now } }, [])).toEqual({ ok: true, value: ["bob"] });
+  });
+  it("replaces a stored snapshot stamped beyond the future tolerance with a correct report", () => {
+    const io = world();
+    const now = io.now();
+    io.files.set(
+      usageFile(P, "bob"),
+      JSON.stringify({ version: 1, login: "bob", snapshot: { at: now + 2 * 3600_000, fiveHour: { usedPct: 90, resetsAt: null }, weekly: { usedPct: 90, resetsAt: null } }, attemptedAt: now, error: null }),
+    );
+    expect(writePeerUsage(io, P, { bob: { ...peer, at: now } }, [])).toEqual({ ok: true, value: ["bob"] });
+    const r = readUsage(io, P, "bob");
+    expect(r.ok && r.snapshot.at).toBe(now);
+  });
+  it("reports a cache directory it cannot create once, not once per peer", () => {
+    const io = world();
+    io.mkdirp = () => err("mkdir cache: EACCES");
+    const r = writePeerUsage(io, P, { bob: peer, carol: peer }, []);
+    expect(!r.ok && r.error).toBe("peer usage: mkdir cache: EACCES");
+  });
+  it("normalises a mixed-case login to the file readUsage reads, and still skips this machine's own", () => {
+    const io = world();
+    expect(writePeerUsage(io, P, { Bob: peer, ALICE: peer }, ["alice"])).toEqual({ ok: true, value: ["bob"] });
+    expect(io.files.has(usageFile(P, "bob"))).toBe(true);
+    const r = readUsage(io, P, "Bob");
+    expect(r.ok && r.snapshot.at).toBe(1000);
+  });
+  it("collects a failed write and still writes the other peers", () => {
+    const io = world();
+    const inner = io.writeFile;
+    io.writeFile = (path, data) => (path === usageFile(P, "bob") ? err(`write ${path}: EACCES`) : inner(path, data));
+    const r = writePeerUsage(io, P, { bob: peer, carol: peer, dave: peer }, []);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toContain("peer usage bob");
+    expect(readUsage(io, P, "carol").ok).toBe(true);
+    expect(readUsage(io, P, "dave").ok).toBe(true);
   });
   it("takes a report from an older machine with no reset times", () => {
     const io = world();
