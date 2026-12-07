@@ -61,6 +61,9 @@ jobs:
           done
           exit $rc
   windows:
+    # The old scripts are tested as they were; the old-system-off tag on claude-hive (set 2026-12-07) would stop them here
+    env:
+      HIVE_OFF_REMOTE: ${{ github.workspace }}/no-claude-hive.git
     # The real Windows path end to end (2026-12-01: both remote machines run Windows and nothing had ever run these scripts there):
     # install into a game whose hive.conf carries the template's commented REPO= line, register the scheduled tasks the way a
     # member does (hive-install-watchdog.sh -> hive-install-task.ps1), then run the watchdog once and check it starts the beacon
