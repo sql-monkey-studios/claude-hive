@@ -30,7 +30,7 @@ export function clock(at: number, now: number): string {
 export function usageStop(pace: Pace | null, now: number): string | null {
   if (!pace || pace.maxWorkers !== 0 || (pace.stop !== "five-hour" && pace.stop !== "weekly")) return null;
   const name = pace.stop === "five-hour" ? "5-hour" : "weekly";
-  return `at its ${name} stop${pace.stopUntil !== null ? ` until ${clock(pace.stopUntil, now)}` : ""}`;
+  return `at its ${name} stop${typeof pace.stopUntil === "number" ? ` until ${clock(pace.stopUntil, now)}` : ""}`;
 }
 
 export interface WakeInput {
