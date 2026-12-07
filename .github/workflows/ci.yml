@@ -45,6 +45,9 @@ jobs:
       - run: npm run build
   scripts:
     runs-on: ubuntu-latest
+    # the old scripts are tested as they were; the old-system-off tag on claude-hive (set 2026-12-07) would stop them here
+    env:
+      HIVE_OFF_REMOTE: ${{ github.workspace }}/no-claude-hive.git
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
