@@ -241,16 +241,22 @@ export class HiveProtocol {
     return this.electionFacts(hive).map(({ login, machineId }) => ({ login, machineId }));
   }
 
+  /** the account rows liveAccounts counts: live on a fresh machine, and on their claimed machine when they have a claim */
+  private liveRows(key: string) {
+    const machines = new Map(this.d.store.machines(key).map((m) => [m.machineId, m]));
+    return this.d.store.accounts(key).filter((a) => {
+      const m = machines.get(a.machineId);
+      if (!a.live || !m || !this.fresh(m)) return false;
+      const claim = this.d.store.claim(a.login);
+      return !claim || claim.machineId === a.machineId;
+    });
+  }
+
   /** liveAccounts with the facts the election weighs: the chosen report's usage and any A04 FAIL for the account */
   private electionFacts(hive: string): LiveAccount[] {
     const key = lc(hive);
-    const machines = new Map(this.d.store.machines(key).map((m) => [m.machineId, m]));
     const best = new Map<string, LiveAccount & { at: number }>();
-    for (const a of this.d.store.accounts(key)) {
-      const m = machines.get(a.machineId);
-      if (!a.live || !m || !this.fresh(m)) continue;
-      const claim = this.d.store.claim(a.login);
-      if (claim && claim.machineId !== a.machineId) continue;
+    for (const a of this.liveRows(key)) {
       const prev = best.get(lc(a.login));
       if (!prev || a.reportedAt > prev.at) best.set(lc(a.login), { login: a.login, machineId: a.machineId, at: a.reportedAt, usage: a.usage, a04Fail: null });
     }
@@ -361,8 +367,19 @@ export class HiveProtocol {
       upgradeTarget: decisions?.release ?? null,
       error,
       // every account's last report, so each machine (above all the TM's) sees its peers' usage
-      usage: Object.fromEntries(this.d.store.accounts(key).flatMap((a) => (a.usage ? [[a.login, a.usage] as const] : []))),
+      // (an account that moved machines leaves a frozen row behind: per login the newest snapshot wins, not the last row)
+      usage: this.peerUsage(key),
     };
+  }
+
+  /** per lower-cased login, the newest usage snapshot among the rows liveAccounts counts */
+  private peerUsage(key: string): Record<string, UsageSnapshot> {
+    const out: Record<string, UsageSnapshot> = {};
+    for (const a of this.liveRows(key)) {
+      const l = lc(a.login);
+      if (a.usage && (!out[l] || a.usage.at > out[l].at)) out[l] = a.usage;
+    }
+    return out;
   }
 
   /** the `live` frame for one machine: the hives it reports in whose membership the signed-in login has */

@@ -1,6 +1,7 @@
-// The usage snapshot per account (spec module 16, #333). The daemon is its only producer: every tick it calls
+// The usage snapshot per account (spec module 16, #333). The daemon is its main producer: every tick it calls
 // refreshUsage for each account in machine.json, which reads Anthropic's OAuth usage endpoint with that account's own
-// Claude Code login at most every USAGE_REFRESH_MS and writes cache/usage.<login>.json. Everything else (pace, check
+// Claude Code login at most every USAGE_REFRESH_MS and writes cache/usage.<login>.json. The one other producer is
+// writePeerUsage, which copies the hub's last report of the hive's other accounts into the same files. Everything else (pace, check
 // A03, the hub report, the session prompt) reads that file. Lessons carried over from hive-usage.sh:
 //  - the access token is read from the macOS keychain or <claudeConfigDir>/.credentials.json and is never printed,
 //    logged or put on a command line: it goes only into the request's Authorization header;
@@ -55,7 +56,8 @@ export interface UsageFile {
   error: string | null;
 }
 
-export const usageFile = (p: Paths, login: string) => join(p.cache, `usage.${login}.json`);
+/** the login is lower-cased so the hub's spelling, the config's key and machine.json's login all name one file */
+export const usageFile = (p: Paths, login: string) => join(p.cache, `usage.${login.toLowerCase()}.json`);
 
 const expandHome = (io: Io, d: string) => (d === "~" || d.startsWith("~/") ? join(io.home, d.slice(1)) : d);
 
@@ -222,13 +224,18 @@ export function usageReport(u: UsageRead): ReportUsage | null {
  * Peers' usage from the hub's `live` into this machine's cache, so pace and the session prompt see every account of
  * the hive, not only this machine's (the TM assigns by headroom; without peers they all read as unknown and got no
  * tickets, 2026-12-07). This machine's own accounts are never written here: their snapshot has one producer,
- * refreshUsage. An older report never replaces a newer snapshot.
+ * refreshUsage. An older report never replaces a newer snapshot, and one stamped beyond USAGE_FUTURE_MS ahead (a
+ * fast clock) is skipped, since it would block every later correct report. A failed write is collected and the other
+ * peers are still written.
  */
 export function writePeerUsage(io: Io, p: Paths, peers: Record<string, ReportUsage> | undefined, own: string[]): Result<string[]> {
   const mine = new Set(own.map((l) => l.toLowerCase()));
   const wrote: string[] = [];
-  for (const [login, u] of Object.entries(peers ?? {})) {
-    if (mine.has(login.toLowerCase()) || !/^[A-Za-z0-9-]+$/.test(login)) continue;
+  const errors: string[] = [];
+  for (const [name, u] of Object.entries(peers ?? {})) {
+    const login = name.toLowerCase();
+    if (mine.has(login) || !/^[a-z0-9-]+$/.test(login)) continue;
+    if (u.at > io.now() + USAGE_FUTURE_MS) continue;
     const prev = readFile(io, p, login);
     if (prev?.snapshot && prev.snapshot.at >= u.at) continue;
     const file: UsageFile = {
@@ -239,12 +246,18 @@ export function writePeerUsage(io: Io, p: Paths, peers: Record<string, ReportUsa
       error: null,
     };
     const d = io.mkdirp(p.cache);
-    if (!d.ok) return err(`peer usage ${login}: ${d.error}`);
+    if (!d.ok) {
+      errors.push(`peer usage ${login}: ${d.error}`);
+      continue;
+    }
     const w = writeJson(io, usageFile(p, login), file);
-    if (!w.ok) return err(`peer usage ${login}: ${w.error}`);
+    if (!w.ok) {
+      errors.push(`peer usage ${login}: ${w.error}`);
+      continue;
+    }
     wrote.push(login);
   }
-  return ok(wrote);
+  return errors.length ? err(errors.join("; ")) : ok(wrote);
 }
 
 /** this account's pace now, from its snapshot, its limits in the config repo, the hive's tracker and the machine throttle */
@@ -255,7 +268,7 @@ export function paceFor(io: Io, p: Paths, hive: HiveConfig, login: string, track
     limits: paceLimits(hive.accounts[login]),
     ready: readyCount(tracker, hive.projects, login),
     throttle: readThrottle(io, p),
-    // reserve accounts need their peers' usage, which reaches a machine only through the hub (not delivered yet)
+    // reserve accounts need their peers' usage, which reaches a machine through the hub's `live` frame (writePeerUsage)
     needed: null,
   });
 }

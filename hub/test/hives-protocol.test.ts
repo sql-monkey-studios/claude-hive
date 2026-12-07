@@ -166,6 +166,18 @@ describe("TM election", () => {
     expect(posted[0]).toMatchObject({ from: "hub", type: "INFO", text: line, time: Math.floor(now / 1000) });
   });
 
+  it("sends one usage entry per login in `live`: the newest snapshot wins, not the row that sorts last", async () => {
+    const old = report("m2", [{ login: "sam" }]);
+    old.accounts[0].usage = { at: now - 600_000, fiveHour: 10, weekly: 10 };
+    await protocol.handle("tk", old);
+    // sam moved to m1 (sorts before m2); m2's frozen row stays behind
+    const fresh = report("m1", [{ login: "Sam" }]);
+    fresh.accounts[0].usage = { at: now, fiveHour: 55, weekly: 20 };
+    await protocol.handle("tk", fresh);
+    const live = await protocol.live(HIVE);
+    expect(live.usage).toEqual({ sam: { at: now, fiveHour: 55, weekly: 20 } });
+  });
+
   it("skips an account whose session check A04 FAILs", async () => {
     const a04: CheckReport = { id: "A04", scope: "account:tk", status: "FAIL", detail: "logged out" };
     await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam" }], [a04]));
