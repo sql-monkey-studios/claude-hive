@@ -102,6 +102,11 @@ export function workFor(i: WakeInput): Wake {
       }
       if (is.labels.includes(READY_LABEL) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
     }
+    // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket. One stable key per
+    // project, so RETRY_MS throttles it when an epic has nothing fileable.
+    const isEpic = (is: { labels: string[] }) => is.labels.includes("epic");
+    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => is.labels.includes(READY_LABEL) && !isEpic(is)) && issues.some(isEpic))
+      keys.push({ key: `epics:${p.repo}`, why: `${p.repo} has open epics and no ready ticket: file the next ones` });
     for (const pr of prs) {
       if (!pr.isDraft && !pr.labels.includes("review-passed") && !pr.labels.includes("review-blocked")) {
         keys.push({ key: `review:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs review` });
