@@ -218,6 +218,35 @@ export function usageReport(u: UsageRead): ReportUsage | null {
   return u.ok ? { at: u.snapshot.at, fiveHour: u.snapshot.fiveHour.usedPct, weekly: u.snapshot.weekly.usedPct, fiveHourResetsAt: u.snapshot.fiveHour.resetsAt, weeklyResetsAt: u.snapshot.weekly.resetsAt } : null;
 }
 
+/**
+ * Peers' usage from the hub's `live` into this machine's cache, so pace and the session prompt see every account of
+ * the hive, not only this machine's (the TM assigns by headroom; without peers they all read as unknown and got no
+ * tickets, 2026-12-07). This machine's own accounts are never written here: their snapshot has one producer,
+ * refreshUsage. An older report never replaces a newer snapshot.
+ */
+export function writePeerUsage(io: Io, p: Paths, peers: Record<string, ReportUsage> | undefined, own: string[]): Result<string[]> {
+  const mine = new Set(own.map((l) => l.toLowerCase()));
+  const wrote: string[] = [];
+  for (const [login, u] of Object.entries(peers ?? {})) {
+    if (mine.has(login.toLowerCase()) || !/^[A-Za-z0-9-]+$/.test(login)) continue;
+    const prev = readFile(io, p, login);
+    if (prev?.snapshot && prev.snapshot.at >= u.at) continue;
+    const file: UsageFile = {
+      version: 1,
+      login,
+      snapshot: { at: u.at, fiveHour: { usedPct: u.fiveHour, resetsAt: u.fiveHourResetsAt ?? null }, weekly: { usedPct: u.weekly, resetsAt: u.weeklyResetsAt ?? null } },
+      attemptedAt: u.at,
+      error: null,
+    };
+    const d = io.mkdirp(p.cache);
+    if (!d.ok) return err(`peer usage ${login}: ${d.error}`);
+    const w = writeJson(io, usageFile(p, login), file);
+    if (!w.ok) return err(`peer usage ${login}: ${w.error}`);
+    wrote.push(login);
+  }
+  return ok(wrote);
+}
+
 /** this account's pace now, from its snapshot, its limits in the config repo, the hive's tracker and the machine throttle */
 export function paceFor(io: Io, p: Paths, hive: HiveConfig, login: string, tracker: TrackerSnapshot | null): Pace {
   return pace({

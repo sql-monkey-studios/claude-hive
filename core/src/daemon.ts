@@ -16,7 +16,7 @@ import { readChildren, stopAll, supervise } from "./supervise.js";
 import { processFires, type FireRecord } from "./notify.js";
 import type { UpgradeOutcome } from "./release.js";
 import { tickThrottle } from "./throttle.js";
-import { refreshUsage } from "./usage.js";
+import { refreshUsage, writePeerUsage } from "./usage.js";
 
 export const TICK_MS = 60_000;
 
@@ -91,6 +91,8 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       if (l) {
         const w = writeJson(io, p.live(id), l);
         if (!w.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: `could not cache live state: ${w.error}` });
+        const pu = writePeerUsage(io, p, l.usage, machine.value.accounts.map((a) => a.login));
+        if (!pu.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: pu.error });
       }
     }
     const desired = resolve(machine.value, configs, live, o.launchers, p);
