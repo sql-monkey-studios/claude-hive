@@ -28,7 +28,7 @@ import { paths } from "./paths.js";
 import type { Live } from "./resolve.js";
 import { GhAs } from "./io/ghas.js";
 import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
-import { keepAwakeLauncher } from "./awake.js";
+import { keepAwakeLauncher, linuxInhibitError } from "./awake.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
 import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } from "./session.js";
@@ -184,7 +184,7 @@ async function main(argv: string[]): Promise<number> {
       const code = await runDaemon(io, p, {
         release: await release(),
         bootTarget,
-        launchers: [mergerLauncher(process.execPath, cli), sessionLauncher(process.execPath, cli), keepAwakeLauncher(io.platform, process.pid)],
+        launchers: [mergerLauncher(process.execPath, cli), sessionLauncher(process.execPath, cli), keepAwakeLauncher(io.platform, process.pid, io.platform !== "linux" || (await linuxInhibitError(io)) === null)],
         coexist: rest.includes("--coexist-with-old-system"),
         once: rest.includes("--once"),
         log,
