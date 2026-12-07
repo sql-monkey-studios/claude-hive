@@ -8,7 +8,9 @@
 //    a crash loop: check A04 FAILs and the runner backs off instead of spinning;
 //  - inherited CLAUDE* variables are dropped, so a runner started from inside a Claude session never inherits its config;
 //  - the account's own gh login is the session's GitHub identity (no secret passing);
-//  - a paused account runs no passes, and nothing runs without the hub's live state (machines never decide on their own).
+//  - a paused account runs no passes, and nothing runs without the hub's live state (machines never decide on their own);
+//  - a session runs no pass without work (#373): every CHECK_MS it asks wake.ts whether the account has any, and starts a
+//    pass the tick work appears; what it cannot tell (no fresh tracker snapshot) counts as work.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { HiveConfig } from "./shared/config.js";
@@ -19,6 +21,8 @@ import { slugDir } from "./paths.js";
 import type { Launcher, Live } from "./resolve.js";
 import { DEFAULT_MAX_WORKERS, promptUsage, type Pace, type UsageRead } from "./pace.js";
 import { promptUsages } from "./usage.js";
+import { trackerFor } from "./tracker.js";
+import { workFor } from "./wake.js";
 import { err, ok, type Result } from "./result.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
@@ -39,6 +43,8 @@ export interface SessionState {
   last: { endedAt: number; code: number | null; why: string | null; seconds: number } | null;
   /** why no pass is running right now, when none is */
   idleWhy: string | null;
+  /** the standing work (wake.ts keys) when the last pass started (#373); absent in older state files */
+  wakeKeys?: string[] | null;
 }
 
 export interface SessionFiles {
@@ -176,8 +182,29 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
+    // keep the snapshot fresh ourselves: an idle session must not depend on anything else refreshing it (stale = fail open = a pass)
+    const tracker = await trackerFor(io, p, o.hive, cur.hive.projects.map((x) => x.repo), o.login);
+    const usage = promptUsages(io, p, cur.hive, o.login);
+    const wake = workFor({
+      login: o.login,
+      role: cur.live?.tm?.login === o.login ? "triagemaster" : "developer",
+      hive: cur.hive,
+      tracker,
+      pace: usage[o.login]?.pace ?? null,
+      last: st.last ? { endedAt: st.last.endedAt, clean: st.last.code === 0 && st.last.why === null, keys: st.wakeKeys ?? null } : null,
+      now: io.now(),
+    });
+    if (!wake.work) {
+      const changed = st.idleWhy !== wake.why;
+      st.idleWhy = wake.why;
+      writeJson(io, f.state, st);
+      if (changed) o.log(`session ${o.login}: no pass: ${wake.why}`);
+      await io.sleep(CHECK_MS);
+      continue;
+    }
+    o.log(`session ${o.login}: starting pass: ${wake.why}`);
     const doneCmd = [...o.cliCmd, "pass-done", o.hive, o.login].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, rules: plugin.value, usage: promptUsages(io, p, cur.hive, o.login) });
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, rules: plugin.value, usage });
     const fp0 = fingerprint(prompt);
     const wrote = io.writeFile(f.prompt, prompt);
     if (!wrote.ok) {
@@ -196,6 +223,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const startedAt = io.now();
     st.passStartedAt = startedAt;
     st.idleWhy = null;
+    st.wakeKeys = wake.keys;
     writeJson(io, f.state, st);
     const run = io.start(
       "claude",

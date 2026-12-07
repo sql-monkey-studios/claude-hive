@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import type { HiveConfig } from "../src/shared/config.js";
+import type { Pace } from "../src/pace.js";
+import { err, ok } from "../src/result.js";
+import type { Issue, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
+import { RETRY_MS, STALL_MS, workFor, type WakeInput } from "../src/wake.js";
+
+const NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
+const REPO = "acme/game";
+const iso = (ms: number) => new Date(ms).toISOString();
+const LONG_AGO = iso(NOW - 24 * 3600_000);
+
+const hive: HiveConfig = {
+  id: "acme/acme-hive",
+  settings: { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
+  projects: [{ repo: REPO, paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} }],
+  accounts: {},
+};
+
+const issue = (o: Partial<Issue> & { number: number }): Issue => ({ title: "t", labels: [], assignees: [], createdAt: LONG_AGO, updatedAt: LONG_AGO, ...o });
+const pr = (o: Partial<Pr> & { number: number }): Pr => ({
+  title: "p",
+  author: "alice",
+  isDraft: false,
+  labels: ["review-passed"],
+  createdAt: LONG_AGO,
+  updatedAt: LONG_AGO,
+  headRef: `b${o.number}`,
+  headSha: `sha${o.number}`,
+  baseRef: "main",
+  mergeable: "MERGEABLE",
+  reviewDecision: null,
+  checks: [],
+  ...o,
+});
+const snap = (o: { prs?: Pr[]; issues?: Issue[] } = {}, fetchedAt = NOW - 30_000): TrackerSnapshot => ({
+  hive: hive.id,
+  fetchedAt,
+  projects: { [REPO]: ok<ProjectSnapshot>({ repo: REPO, defaultBranch: "main", mainState: "SUCCESS", mainSha: "x", prs: o.prs ?? [], issues: o.issues ?? [] }) },
+});
+/** the last pass ended cleanly an hour minus a minute ago (inside RETRY_MS), with these standing keys */
+const lastPass = (keys: string[] | null = [], over: Partial<NonNullable<WakeInput["last"]>> = {}) => ({ endedAt: NOW - RETRY_MS + 60_000, clean: true, keys, ...over });
+
+const wake = (o: Partial<WakeInput>) => workFor({ login: "alice", role: "developer", hive, tracker: snap(), pace: null, last: lastPass(), now: NOW, ...o });
+const READY = "ready-for-agent";
+
+describe("wake gate (#373)", () => {
+  it("a developer with nothing assigned and no PR of its own runs no pass, and says why", () => {
+    const w = wake({ tracker: snap({ issues: [issue({ number: 1, labels: [READY], assignees: ["bob"] })], prs: [pr({ number: 2, author: "bob" })] }) });
+    expect(w).toMatchObject({ work: false, why: "idle: no assigned ticket or own PR needing action" });
+  });
+
+  it("fails open: a missing, stale or unreadable snapshot is work", () => {
+    expect(wake({ tracker: null })).toMatchObject({ work: true, why: "the tracker snapshot is missing" });
+    expect(wake({ tracker: snap({}, NOW - 11 * 60_000) })).toMatchObject({ work: true, why: "the tracker snapshot is stale" });
+    expect(wake({ tracker: { hive: hive.id, fetchedAt: NOW, projects: {} } }).work).toBe(true);
+    expect(wake({ tracker: { hive: hive.id, fetchedAt: NOW, projects: { [REPO]: err("rate limited") } } }).why).toContain("unreadable");
+  });
+
+  it("no pass at a usage stop, even with work", () => {
+    const pace = { maxWorkers: 0, stop: "weekly" } as Pace;
+    expect(wake({ pace, tracker: snap({ issues: [issue({ number: 1, labels: [READY], assignees: ["alice"] })] }) })).toMatchObject({ work: false, why: "at its weekly stop" });
+  });
+
+  it("an assigned ready ticket with no PR wakes a developer; one with its PR open does not", () => {
+    const t = issue({ number: 5, labels: [READY], assignees: ["Alice"] });
+    expect(wake({ tracker: snap({ issues: [t] }), last: lastPass(null) })).toMatchObject({ work: true, why: `assigned ticket ${REPO}#5` });
+    expect(wake({ tracker: snap({ issues: [t], prs: [pr({ number: 9, headRef: "5-fix-it" })] }), last: lastPass([]) }).work).toBe(false);
+  });
+
+  it("a ready ticket in a paused project is not work to start", () => {
+    const paused = { ...hive, projects: [{ ...hive.projects[0]!, paused: true }] };
+    expect(wake({ hive: paused, tracker: snap({ issues: [issue({ number: 5, labels: [READY], assignees: ["alice"] })] }) }).work).toBe(false);
+  });
+
+  it("an own PR that is review-blocked, conflicting or red wakes its author", () => {
+    for (const [p, why] of [
+      [pr({ number: 3, labels: ["review-blocked"] }), "review-blocked"],
+      [pr({ number: 3, mergeable: "CONFLICTING" }), "conflicting"],
+      [pr({ number: 3, checks: [{ name: "core", status: "COMPLETED", conclusion: "FAILURE" }] }), "failing checks"],
+    ] as const)
+      expect(wake({ tracker: snap({ prs: [p] }) })).toMatchObject({ work: true, why: `PR ${REPO}#3 needs action: ${why}` });
+    // still running checks are not a failure
+    expect(wake({ tracker: snap({ prs: [pr({ number: 3, checks: [{ name: "core", status: "IN_PROGRESS", conclusion: null }] })] }) }).work).toBe(false);
+  });
+
+  it("activity on an own PR or assigned issue since the last pass wakes the developer (a question, an [INTEGRATOR] rebase ask)", () => {
+    const fresh = iso(NOW - 60_000);
+    expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: fresh })] }) })).toMatchObject({ work: true, why: `activity on ${REPO}#3 since the last pass` });
+    expect(wake({ tracker: snap({ issues: [issue({ number: 4, labels: ["ready-for-human"], assignees: ["alice"], updatedAt: fresh })] }) }).work).toBe(true);
+    // activity before the last pass ended was that pass's own
+    expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: iso(NOW - RETRY_MS) })] }) }).work).toBe(false);
+  });
+
+  it("standing work the last pass left unchanged waits RETRY_MS; changed work, an unclean end or no record wakes at once", () => {
+    const blocked = snap({ issues: [issue({ number: 5, labels: [READY], assignees: ["alice"] })] });
+    const keys = [`ticket:${REPO}#5`];
+    const waiting = wake({ tracker: blocked, last: lastPass(keys) });
+    expect(waiting.work).toBe(false);
+    expect(waiting.why).toMatch(/^waiting: the last pass left the same work \(assigned ticket acme\/game#5\); trying again in 1 min$/);
+    expect(wake({ tracker: blocked, last: lastPass(keys, { endedAt: NOW - RETRY_MS }) })).toMatchObject({ work: true, why: `assigned ticket ${REPO}#5 (trying again)` });
+    expect(wake({ tracker: blocked, last: lastPass(keys, { clean: false }) }).why).toContain("did not end cleanly");
+    // the last pass opened a PR for #4 and #5 is next: the keys changed
+    expect(wake({ tracker: blocked, last: lastPass([`ticket:${REPO}#4`, ...keys]) }).work).toBe(true);
+    expect(wake({ tracker: blocked, last: lastPass(null) }).work).toBe(true);
+    expect(wake({ tracker: blocked, last: null }).work).toBe(true);
+    expect(wake({ tracker: blocked }).keys).toEqual(keys);
+  });
+
+  it("a new push on a red own PR is new standing work (its key carries the head commit)", () => {
+    const red = (sha: string) => snap({ prs: [pr({ number: 3, headSha: sha, checks: [{ name: "core", status: "COMPLETED", conclusion: "FAILURE" }] })] });
+    const k = wake({ tracker: red("s1") }).keys;
+    expect(wake({ tracker: red("s1"), last: lastPass(k) }).work).toBe(false);
+    expect(wake({ tracker: red("s2"), last: lastPass(k) }).work).toBe(true);
+  });
+
+  describe("triagemaster", () => {
+    const tm = (o: Partial<WakeInput>) => wake({ role: "triagemaster", ...o });
+
+    it("idle with nothing to triage, review, assign or chase", () => {
+      const t = snap({ issues: [issue({ number: 1, labels: ["ready-for-human"] })], prs: [pr({ number: 2, author: "bob" }), pr({ number: 3, author: "bob", isDraft: true, labels: [] })] });
+      expect(tm({ tracker: t })).toMatchObject({ work: false, why: "idle: nothing to triage, review, assign or chase" });
+    });
+
+    it("wakes for an untriaged or unlabelled issue, a PR without a review label, and a ready ticket nobody holds", () => {
+      const fresh = iso(NOW - 60_000);
+      expect(tm({ tracker: snap({ issues: [issue({ number: 1, labels: ["needs-triage"], updatedAt: fresh })] }) })).toMatchObject({ work: true, why: `new untriaged ${REPO}#1` });
+      expect(tm({ tracker: snap({ issues: [issue({ number: 1, updatedAt: fresh })] }) }).work).toBe(true);
+      expect(tm({ tracker: snap({ prs: [pr({ number: 2, author: "bob", labels: [], updatedAt: fresh })] }) })).toMatchObject({ work: true, why: `PR ${REPO}#2 needs review` });
+      expect(tm({ tracker: snap({ issues: [issue({ number: 6, labels: [READY], updatedAt: fresh })] }) })).toMatchObject({ work: true, why: `new ready ticket ${REPO}#6 to assign` });
+      // a developer is not woken by any of these
+      expect(wake({ tracker: snap({ issues: [issue({ number: 1, labels: ["needs-triage"], updatedAt: fresh })] }) }).work).toBe(false);
+    });
+
+    it("its own PR needs its review too", () => {
+      expect(tm({ tracker: snap({ prs: [pr({ number: 2, labels: [], updatedAt: iso(NOW - 60_000) })] }) }).work).toBe(true);
+    });
+
+    it("a stall wakes the TM once, when it crosses STALL_MS after the last pass; not every tick after", () => {
+      const quiet = (ms: number) => snap({ issues: [issue({ number: 8, labels: [READY], assignees: ["bob"], updatedAt: iso(NOW - ms) })] });
+      // last pass ended RETRY_MS - 1 min ago; the ticket went quiet STALL_MS + 1 min ago: it crossed after that pass
+      expect(tm({ tracker: quiet(STALL_MS + 60_000) })).toMatchObject({ work: true, why: `stall on ${REPO}#8` });
+      // it was already stalled when the last pass ran: that pass saw it
+      expect(tm({ tracker: quiet(STALL_MS + RETRY_MS) }).work).toBe(false);
+      expect(tm({ tracker: quiet(STALL_MS - 60_000) }).work).toBe(false);
+      const blocked = snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], updatedAt: iso(NOW - STALL_MS - 60_000) })] });
+      expect(tm({ tracker: blocked })).toMatchObject({ work: true, why: `stall on ${REPO}#9` });
+    });
+
+    it("a review it already gave up on waits RETRY_MS unless the PR got a new commit", () => {
+      const t = (sha: string) => snap({ prs: [pr({ number: 2, author: "bob", labels: [], headSha: sha })] });
+      const k = tm({ tracker: t("a") }).keys;
+      expect(tm({ tracker: t("a"), last: lastPass(k) }).work).toBe(false);
+      expect(tm({ tracker: t("b"), last: lastPass(k) }).work).toBe(true);
+    });
+  });
+});
