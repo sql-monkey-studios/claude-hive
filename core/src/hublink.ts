@@ -63,7 +63,7 @@ export function wsUrl(hubUrl: string): string {
 }
 
 export function toLive(h: LiveHive, receivedAt: number): Live {
-  return { tm: h.tm, receivedAt, assignments: h.assignments, pausedNow: h.pausedNow, upgradeTarget: h.upgradeTarget, error: h.error };
+  return { tm: h.tm, receivedAt, assignments: h.assignments, pausedNow: h.pausedNow, upgradeTarget: h.upgradeTarget, error: h.error, ...(h.usage ? { usage: h.usage } : {}) };
 }
 
 export class HubLink {
