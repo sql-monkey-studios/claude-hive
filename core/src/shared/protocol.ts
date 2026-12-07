@@ -29,6 +29,9 @@ export interface UsageSnapshot {
   /** percent of the 5-hour and weekly windows used, null when unknown */
   fiveHour: number | null;
   weekly: number | null;
+  /** epoch ms each window resets, null or absent when unknown (absent from machines that predate these fields) */
+  fiveHourResetsAt?: number | null;
+  weeklyResetsAt?: number | null;
 }
 
 export interface AccountReport {
@@ -227,7 +230,14 @@ function parseReport(raw: Obj): Parsed<ReportMsg> {
     let usage: UsageSnapshot | null = null;
     if (a.usage !== null) {
       if (!isObj(a.usage)) p.bad(`${path}usage`, "an object or null", a.usage);
-      else usage = { at: p.num(a.usage, "at", `${path}usage.`), fiveHour: p.numOrNull(a.usage, "fiveHour", `${path}usage.`), weekly: p.numOrNull(a.usage, "weekly", `${path}usage.`) };
+      else {
+        const up = `${path}usage.`;
+        const u = a.usage;
+        usage = { at: p.num(u, "at", up), fiveHour: p.numOrNull(u, "fiveHour", up), weekly: p.numOrNull(u, "weekly", up) };
+        // optional: machines that predate the reset times omit them, which reads as unknown
+        if (u.fiveHourResetsAt !== undefined) usage.fiveHourResetsAt = p.numOrNull(u, "fiveHourResetsAt", up);
+        if (u.weeklyResetsAt !== undefined) usage.weeklyResetsAt = p.numOrNull(u, "weeklyResetsAt", up);
+      }
     }
     return { login, hives, live, usage };
   });

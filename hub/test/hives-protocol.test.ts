@@ -140,6 +140,13 @@ describe("TM election", () => {
     expect(logs).toContain("hives: acme/acme-hive: TM nobody -> sam@m1 (tk at its 5-hour stop (95% >= 90%))");
   });
 
+  it("accepts the optional reset times, absent or present, and uses them in the election", async () => {
+    const msg = report("m1", [{ login: "tk" }, { login: "sam" }]);
+    msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10, fiveHourResetsAt: now - 1000, weeklyResetsAt: null };
+    await protocol.handle("tk", msg);
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk" });
+  });
+
   it("skips an account whose session check A04 FAILs", async () => {
     const a04: CheckReport = { id: "A04", scope: "account:tk", status: "FAIL", detail: "logged out" };
     await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam" }], [a04]));

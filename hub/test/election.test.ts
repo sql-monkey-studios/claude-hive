@@ -12,6 +12,25 @@ const run = (live: LiveAccount[], current: ReturnType<typeof elect>, now: number
   elect(live, acc, current, now, DEFAULT_ACCOUNT, memory);
 
 describe("election skips", () => {
+  const H = 3600_000;
+  const acc80 = { ...accounts, a: { ...accounts.a, limits: { weeklyStop: 80 } } };
+  it("does not skip weekly use over the stop when the reset is inside the resetSpendHours grace", () => {
+    const u = { ...use(0, 85), weeklyResetsAt: NOW + 10 * H };
+    expect(run([acct("a", { usage: u }), acct("b")], null, NOW, newElectionMemory(), acc80)).toMatchObject({ login: "a", why: "succession" });
+  });
+  it("skips weekly use over the stop when the reset is beyond the grace", () => {
+    const u = { ...use(0, 85), weeklyResetsAt: NOW + 30 * H };
+    expect(run([acct("a", { usage: u }), acct("b")], null, NOW, newElectionMemory(), acc80)?.login).toBe("b");
+  });
+  it("does not skip a 5-hour window whose reset has passed", () => {
+    const u = { ...use(95, 0), fiveHourResetsAt: NOW - 1000 };
+    expect(run([acct("a", { usage: u }), acct("b")], null, NOW)).toMatchObject({ login: "a", why: "succession" });
+  });
+  it("skips when the 5-hour reset is still ahead, and treats absent or null resets as unknown", () => {
+    expect(run([acct("a", { usage: { ...use(95, 0), fiveHourResetsAt: NOW + H } }), acct("b")], null, NOW)?.login).toBe("b");
+    expect(run([acct("a", { usage: { ...use(95, 0), fiveHourResetsAt: null } }), acct("b")], null, NOW)?.login).toBe("b");
+    expect(run([acct("a", { usage: use(0, 85) }), acct("b")], null, NOW, newElectionMemory(), acc80)?.login).toBe("b");
+  });
   it("skips an account at its 5-hour stop", () => {
     const tm = run([acct("a", { usage: use(95, 0) }), acct("b")], null, NOW);
     expect(tm).toEqual({ login: "b", machineId: "m-b", since: NOW, why: "a at its 5-hour stop (95% >= 90%)" });

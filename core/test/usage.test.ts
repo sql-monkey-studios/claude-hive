@@ -249,7 +249,10 @@ describe("usage in the hub report and pace for an account", () => {
   it("the report carries the snapshot's time and percentages, or null without one", async () => {
     const io = world();
     await refreshUsage(io, P, ALICE);
-    expect(usageReport(readUsage(io, P, "alice"))).toEqual({ at: io.now(), fiveHour: 42, weekly: 30 });
+    expect(usageReport(readUsage(io, P, "alice"))).toMatchObject({ at: io.now(), fiveHour: 42, weekly: 30 });
+    const r = usageReport(readUsage(io, P, "alice"));
+    expect(r).toHaveProperty("fiveHourResetsAt");
+    expect(r).toHaveProperty("weeklyResetsAt");
     expect(usageReport({ ok: false, why: "missing", error: "" })).toBeNull();
   });
   it("paceFor reads the snapshot, the account's limits from the config repo and the throttle", async () => {

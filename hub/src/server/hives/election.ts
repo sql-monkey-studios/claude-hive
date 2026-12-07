@@ -50,8 +50,8 @@ function skipReason(c: LiveAccount & AccountDecision, now: number): string | nul
   const l = stopLimits(c.limits ?? {});
   const u = c.usage;
   if (u && now - u.at < USAGE_FRESH_MS) {
-    if (u.fiveHour !== null && fiveHourStopped(u.fiveHour, null, l.fiveHourStop, now)) return `${c.login} at its 5-hour stop (${u.fiveHour}% >= ${l.fiveHourStop}%)`;
-    if (u.weekly !== null && weeklyStopped(u.weekly, null, l, now)) return `${c.login} at its weekly stop (${u.weekly}% >= ${l.weeklyStop}%)`;
+    if (u.fiveHour !== null && fiveHourStopped(u.fiveHour, u.fiveHourResetsAt ?? null, l.fiveHourStop, now)) return `${c.login} at its 5-hour stop (${u.fiveHour}% >= ${l.fiveHourStop}%)`;
+    if (u.weekly !== null && weeklyStopped(u.weekly, u.weeklyResetsAt ?? null, l, now)) return `${c.login} at its weekly stop (${u.weekly}% >= ${l.weeklyStop}%)`;
   }
   if (c.a04Fail) return `${c.login}'s session FAILs A04: ${c.a04Fail}`;
   return null;
