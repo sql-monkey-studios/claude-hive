@@ -215,7 +215,7 @@ export function usageCheck(login: string, u: UsageRead | undefined, now: number)
 
 /** the `usage` of the account's hub report (spec section 5); null when there is no good snapshot */
 export function usageReport(u: UsageRead): ReportUsage | null {
-  return u.ok ? { at: u.snapshot.at, fiveHour: u.snapshot.fiveHour.usedPct, weekly: u.snapshot.weekly.usedPct } : null;
+  return u.ok ? { at: u.snapshot.at, fiveHour: u.snapshot.fiveHour.usedPct, weekly: u.snapshot.weekly.usedPct, fiveHourResetsAt: u.snapshot.fiveHour.resetsAt, weeklyResetsAt: u.snapshot.weekly.resetsAt } : null;
 }
 
 /** this account's pace now, from its snapshot, its limits in the config repo, the hive's tracker and the machine throttle */

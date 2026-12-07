@@ -113,7 +113,7 @@ describe("hub link", () => {
     await link.sync(m, configs);
     link.report(status());
     const r = hub.socks[0]!.sent.find((x) => x.type === "report") as { accounts: { usage: unknown }[] };
-    expect(r.accounts[0]!.usage).toEqual({ at: 3, fiveHour: 41, weekly: 12 });
+    expect(r.accounts[0]!.usage).toEqual({ at: 3, fiveHour: 41, weekly: 12, fiveHourResetsAt: 9, weeklyResetsAt: 9 });
   });
 
   it("a refused claim: the account is reported not live and the report is an error naming the other machine", async () => {

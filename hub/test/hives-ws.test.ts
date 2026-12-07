@@ -107,7 +107,7 @@ describe("hive machine frames on /voice/ws", () => {
     if (typeof c === "number") throw new Error(`refused ${c}`);
     c.ws.send(JSON.stringify(report("m1", "ann")));
     const live = await next(c.inbox, "live");
-    expect(live.hives).toEqual([{ hive: HIVE, tm: { login: "ann", machineId: "m1", since: expect.any(Number) }, assignments: [{ login: "ann", machineId: "m1" }], pausedNow: { projects: [], accounts: [] }, upgradeTarget: "v2.0.0", error: null }]);
+    expect(live.hives).toEqual([{ hive: HIVE, tm: { login: "ann", machineId: "m1", since: expect.any(Number), why: "succession" }, assignments: [{ login: "ann", machineId: "m1" }], pausedNow: { projects: [], accounts: [] }, upgradeTarget: "v2.0.0", error: null }]);
     // past the hello deadline: a hive machine needs no hello
     await sleep(400);
     expect(c.closed()).toBeNull();

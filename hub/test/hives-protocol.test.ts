@@ -6,6 +6,7 @@ import { HubDb } from "../src/server/db.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "../src/server/hives/decisions.js";
 import { elect } from "../src/server/hives/election.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
+import { studioActivity } from "../src/server/hives/activity.js";
 import { HiveProtocol, STALE_MS } from "../src/server/hives/protocol.js";
 import type { CheckReport, HubToMachine, ReportMsg } from "../src/shared/core/protocol.js";
 import { FAIL_FIRE_MS, PROTOCOL_TICK_MS } from "../src/shared/core/protocol.js";
@@ -23,6 +24,7 @@ let decisionErrors: Map<string, string | null>;
 let membershipDown: boolean;
 let changed: string[][];
 let delivered: { hive: string; text: string; topic: string }[];
+let logs: string[];
 
 const decide = (accounts: HiveDecisions["accounts"], more: Partial<HiveDecisions> = {}): HiveDecisions => ({
   name: "Acme",
@@ -35,6 +37,8 @@ const decide = (accounts: HiveDecisions["accounts"], more: Partial<HiveDecisions
 
 let db: HubDb;
 /** a new hub process; `restart` keeps the database, as a hub restart on Fly does */
+const activity: [string, string][] = [];
+
 function make(restart = false) {
   if (!restart) db = new HubDb(":memory:");
   store = new LiveStore(db.raw);
@@ -42,11 +46,16 @@ function make(restart = false) {
     hives: [HIVE, OTHER],
     store,
     now: () => now,
+    activity: (hive, line) => {
+      activity.push([hive, line]);
+      studioActivity(db, () => now)(hive, line);
+    },
     membership: {
       isMember: async (hive, login) =>
         membershipDown ? { ok: false, error: "GitHub answered 502" } : { ok: true, value: members.get(hive.toLowerCase())?.has(login.toLowerCase()) ?? false },
     },
     decisions: { get: async (hive) => ({ decisions: decisions.get(hive.toLowerCase()) ?? null, error: decisionErrors.get(hive.toLowerCase()) ?? null }) },
+    log: (l) => logs.push(l),
     changed: (h) => changed.push(h),
     deliver: async (hive, fire, topic) => {
       delivered.push({ hive, text: fire.text, topic });
@@ -69,6 +78,7 @@ beforeEach(() => {
   membershipDown = false;
   changed = [];
   delivered = [];
+  logs = [];
   make();
 });
 
@@ -95,17 +105,17 @@ describe("TM election", () => {
     const accounts = { a: { succession: 2, paused: false }, b: { succession: 1, paused: true }, c: { succession: null, paused: false } };
     const live = [{ login: "c", machineId: "m3" }, { login: "a", machineId: "m1" }, { login: "b", machineId: "m2" }];
     const first = elect(live, accounts, null, 5, DEFAULT_ACCOUNT);
-    expect(first).toEqual({ login: "a", machineId: "m1", since: 5 });
+    expect(first).toEqual({ login: "a", machineId: "m1", since: 5, why: "succession" });
     expect(elect(live, accounts, first, 9, DEFAULT_ACCOUNT)).toBe(first);
-    expect(elect([{ login: "c", machineId: "m3" }], accounts, first, 9, DEFAULT_ACCOUNT)).toEqual({ login: "c", machineId: "m3", since: 9 });
+    expect(elect([{ login: "c", machineId: "m3" }], accounts, first, 9, DEFAULT_ACCOUNT)).toEqual({ login: "c", machineId: "m3", since: 9, why: "succession" });
     expect(elect([], accounts, first, 9, DEFAULT_ACCOUNT)).toBeNull();
     // the same account on another machine is a new term
-    expect(elect([{ login: "a", machineId: "m9" }], accounts, first, 9, DEFAULT_ACCOUNT)).toEqual({ login: "a", machineId: "m9", since: 9 });
+    expect(elect([{ login: "a", machineId: "m9" }], accounts, first, 9, DEFAULT_ACCOUNT)).toEqual({ login: "a", machineId: "m9", since: 9, why: "succession" });
   });
 
   it("elects the first live account in the config repo's succession, and hands over when it goes silent", async () => {
     expect(errors(await protocol.handle("sam", report("m2", [{ login: "sam" }])))).toEqual([]);
-    expect(store.tm(HIVE)).toEqual({ login: "sam", machineId: "m2", since: now });
+    expect(store.tm(HIVE)).toEqual({ login: "sam", machineId: "m2", since: now, why: "succession" });
     expect(changed).toContainEqual([HIVE]);
     now += 1000;
     await protocol.handle("tk", report("m1", [{ login: "tk" }]));
@@ -127,6 +137,45 @@ describe("TM election", () => {
     expect(store.tm(HIVE)).toMatchObject({ login: "sam" });
     const live = await protocol.live(HIVE);
     expect(live).toMatchObject({ hive: HIVE, tm: { login: "sam", machineId: "m1" }, pausedNow: { projects: [], accounts: ["tk"] }, upgradeTarget: "v2.0.0", error: null });
+  });
+
+  it("skips an account at its 5-hour stop and logs the reason", async () => {
+    const msg = report("m1", [{ login: "tk" }, { login: "sam" }]);
+    msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10 };
+    await protocol.handle("tk", msg);
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam", why: "tk at its 5-hour stop (95% >= 90%)" });
+    expect(logs).toContain("hives: acme/acme-hive: TM nobody -> sam@m1 (tk at its 5-hour stop (95% >= 90%))");
+  });
+
+  it("accepts the optional reset times, absent or present, and uses them in the election", async () => {
+    const msg = report("m1", [{ login: "tk" }, { login: "sam" }]);
+    msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10, fiveHourResetsAt: now - 1000, weeklyResetsAt: null };
+    await protocol.handle("tk", msg);
+    expect(store.tm(HIVE)).toMatchObject({ login: "tk" });
+  });
+
+  it("records a TM change and its reason in the activity feed and the studio messages", async () => {
+    activity.length = 0;
+    const msg = report("m1", [{ login: "tk" }, { login: "sam" }]);
+    msg.accounts[0].usage = { at: now, fiveHour: 95, weekly: 10 };
+    await protocol.handle("tk", msg);
+    const line = "acme/acme-hive: TM nobody -> sam@m1 (tk at its 5-hour stop (95% >= 90%))";
+    expect(activity).toContainEqual([HIVE, line]);
+    const posted = db.messagesSince("_studio", Math.floor(now / 1000));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ from: "hub", type: "INFO", text: line, time: Math.floor(now / 1000) });
+  });
+
+  it("skips an account whose session check A04 FAILs", async () => {
+    const a04: CheckReport = { id: "A04", scope: "account:tk", status: "FAIL", detail: "logged out" };
+    await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam" }], [a04]));
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam", why: "tk's session FAILs A04: logged out" });
+  });
+
+  it("reads A04 case-insensitively, and only from the machine the account is live on", async () => {
+    const a04: CheckReport = { id: "A04", scope: "account:TK", status: "FAIL", detail: "logged out" };
+    await protocol.handle("tk", report("m1", [{ login: "Tk" }, { login: "sam" }], [a04]));
+    expect(store.tm(HIVE)).toMatchObject({ login: "sam" });
   });
 
   it("keeps the TM and elects nobody new while the config repo was never read, and says why", async () => {

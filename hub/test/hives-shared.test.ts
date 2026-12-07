@@ -20,6 +20,16 @@ describe("the shared protocol", () => {
     for (const want of ["release", "accounts[0].login", "accounts[0].hives[0]", "accounts[0].live", "accounts[0].usage", "checks[0].status"]) expect(error).toContain(want);
   });
 
+  it("reads the optional usage reset times: absent stays absent, a number or null is kept, anything else is refused", () => {
+    const rep = (usage: object) => ({ type: "report", machineId: "m1", release: "v2.0.0", at: 1, accounts: [{ login: "ann", hives: ["a/b"], live: true, usage }], children: [], checks: [] });
+    const u = (r: ReturnType<typeof parseMachineMessage>) => (r as { value: { accounts: { usage: object }[] } }).value.accounts[0].usage;
+    expect(u(parseMachineMessage(rep({ at: 1, fiveHour: 1, weekly: 2 })))).toEqual({ at: 1, fiveHour: 1, weekly: 2 });
+    expect(u(parseMachineMessage(rep({ at: 1, fiveHour: 1, weekly: 2, fiveHourResetsAt: 5, weeklyResetsAt: null })))).toEqual({ at: 1, fiveHour: 1, weekly: 2, fiveHourResetsAt: 5, weeklyResetsAt: null });
+    const bad = parseMachineMessage(rep({ at: 1, fiveHour: 1, weekly: 2, weeklyResetsAt: "soon" }));
+    expect(bad.ok).toBe(false);
+    expect((bad as { error: string }).error).toContain("weeklyResetsAt");
+  });
+
   it("refuses an unknown frame type and a non-object", () => {
     expect(parseMachineMessage({ type: "hello" })).toEqual({ ok: false, error: 'unknown frame type "hello"' });
     expect(parseMachineMessage([1])).toMatchObject({ ok: false });

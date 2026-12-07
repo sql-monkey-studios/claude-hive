@@ -20,7 +20,7 @@ import {
   type TmHolder,
 } from "../../shared/core/protocol.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./decisions.js";
-import { elect, type LiveAccount } from "./election.js";
+import { elect, newElectionMemory, type ElectionMemory, type LiveAccount } from "./election.js";
 import type { CheckRow, FireRow, LiveStore, MachineRow } from "./live-store.js";
 
 export const STALE_MS = STALE_TICKS * PROTOCOL_TICK_MS;
@@ -34,6 +34,8 @@ export interface HiveProtocolDeps {
   /** epoch ms */
   now?: () => number;
   log?: (line: string) => void;
+  /** a hive event worth the site's activity feed (a TM change and why), the line naming the hive */
+  activity?: (hive: string, line: string) => void;
   /** send a FIRE to the hive's ntfy topic; resolves to a note on how it went, or the error */
   deliver?: (hive: string, fire: FireRow, topic: string) => Promise<Parsed<string>>;
   /** these hives' live state changed: push `live` to their machines now */
@@ -65,6 +67,8 @@ export class HiveProtocol {
   private served = new Map<string, string>();
   /** lowercased hive -> when its config first failed to read, in the current run of failures */
   private configErrorSince = new Map<string, number>();
+  /** per hive (lowercase): the election's hysteresis memory, in process only */
+  private memory = new Map<string, ElectionMemory>();
 
   constructor(private d: HiveProtocolDeps) {
     this.now = d.now ?? Date.now;
@@ -232,7 +236,12 @@ export class HiveProtocol {
   // ---- election and the hub's own FIREs ----
 
   /** the accounts live in this hive: listed live by a fresh machine, and on their claimed machine when they have a claim */
-  liveAccounts(hive: string): LiveAccount[] {
+  liveAccounts(hive: string): { login: string; machineId: string }[] {
+    return this.electionFacts(hive).map(({ login, machineId }) => ({ login, machineId }));
+  }
+
+  /** liveAccounts with the facts the election weighs: the chosen report's usage and any A04 FAIL for the account */
+  private electionFacts(hive: string): LiveAccount[] {
     const key = lc(hive);
     const machines = new Map(this.d.store.machines(key).map((m) => [m.machineId, m]));
     const best = new Map<string, LiveAccount & { at: number }>();
@@ -242,9 +251,14 @@ export class HiveProtocol {
       const claim = this.d.store.claim(a.login);
       if (claim && claim.machineId !== a.machineId) continue;
       const prev = best.get(lc(a.login));
-      if (!prev || a.reportedAt > prev.at) best.set(lc(a.login), { login: a.login, machineId: a.machineId, at: a.reportedAt });
+      if (!prev || a.reportedAt > prev.at) best.set(lc(a.login), { login: a.login, machineId: a.machineId, at: a.reportedAt, usage: a.usage, a04Fail: null });
     }
-    return [...best.values()].map(({ login, machineId }) => ({ login, machineId }));
+    const checks = this.d.store.checks(key);
+    return [...best.values()].map(({ login, machineId, usage }) => {
+      // the A04 of the machine it is live on: a FAIL left behind on a machine it moved off says nothing about it now
+      const f = checks.find((c) => c.id === "A04" && c.machineId === machineId && lc(c.scope) === `account:${lc(login)}` && c.status === "FAIL");
+      return { login, machineId, usage, a04Fail: f ? f.detail : null };
+    });
   }
 
   /**
@@ -257,10 +271,14 @@ export class HiveProtocol {
     await this.configFire(hive, error);
     const current = this.d.store.tm(key);
     if (!decisions) return false;
-    const next = elect(this.liveAccounts(hive), decisions.accounts, current, this.now(), DEFAULT_ACCOUNT);
+    let memory = this.memory.get(key);
+    if (!memory) this.memory.set(key, (memory = newElectionMemory()));
+    const next = elect(this.electionFacts(hive), decisions.accounts, current, this.now(), DEFAULT_ACCOUNT, memory);
     if (next === current) return false;
     this.d.store.setTm(key, next);
-    this.log(`${hive}: TM ${current ? `${current.login}@${current.machineId}` : "nobody"} -> ${next ? `${next.login}@${next.machineId}` : "nobody"}`);
+    const line = `${hive}: TM ${current ? `${current.login}@${current.machineId}` : "nobody"} -> ${next ? `${next.login}@${next.machineId}` : "nobody"}${next?.why ? ` (${next.why})` : ""}`;
+    this.log(line);
+    this.d.activity?.(hive, line);
     return true;
   }
 
