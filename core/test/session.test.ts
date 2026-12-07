@@ -7,6 +7,8 @@ import { loadMachine } from "../src/config/load.js";
 import type { FakeIo } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
+import { usageFile } from "../src/usage.js";
+import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
@@ -304,5 +306,63 @@ describe("session launcher and A04", () => {
       writeJson(io, files.state, { passStartedAt: null, short: 3, crashLoop: true, backoffMs: 0, last: null, idleWhy: null });
     });
     expect(loopFail).toMatchObject({ status: "FAIL", detail: expect.stringContaining("3 short passes") });
+  });
+});
+
+describe("an account out of usage is not a crash loop (#374)", () => {
+  const HOUR = 3600_000;
+  /** alice at `pct`% of her 5-hour window, which resets in 2 h */
+  const usageAt = (io: FakeIo, pct: number) =>
+    writeJson(io, usageFile(P, "alice"), {
+      version: 1, login: "alice", attemptedAt: io.now(), error: null,
+      snapshot: { at: io.now(), fiveHour: { usedPct: pct, resetsAt: io.now() + 2 * HOUR }, weekly: { usedPct: 10, resetsAt: io.now() + 100 * HOUR } },
+    });
+
+  it("a pass that exits at once because the account just ran out of usage is a limit: no short pass, no crash loop, A04 PASS", async () => {
+    const io = world(hiveFiles());
+    writeJson(io, P.live(HIVE), live);
+    supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "n", args: [] }]);
+    usageAt(io, 40);
+    // claude -p exits at once, and by then the usage read says 100% (before the fix: short pass, 3 of them = A04 FAIL)
+    for (let i = 0; i < SHORT_PASS_MAX; i++) {
+      usageAt(io, 40);
+      await loop(io, 1, () => {}, {}, (end) => {
+        usageAt(io, 100);
+        end(1);
+      });
+    }
+    const s = readSession(io, files);
+    expect(s).toMatchObject({ short: 0, crashLoop: false, backoffMs: 0 });
+    expect(s.idleWhy).toBe(`out of usage: at its 5-hour stop until ${clock(io.now() + 2 * HOUR, io.now())}`);
+    const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", { node: "/n", cli: "/c", logFile: "/l" }));
+    expect(rs.find((x) => x.id === "A04")).toMatchObject({ status: "PASS", detail: expect.stringContaining("out of usage") });
+  });
+
+  it("starts no pass while the account is at its stop, clears an old crash loop, and resumes after the reset", async () => {
+    const io = world();
+    installPlugin(io);
+    io.on("gh api graphql", out(JSON.stringify(ALICE_TICKET)));
+    usageAt(io, 100);
+    writeJson(io, files.state, { passStartedAt: null, short: 3, crashLoop: true, backoffMs: 240_000, last: null, idleWhy: null });
+    const stop = new Error("enough");
+    let calls = 0;
+    const run = (passes: number) =>
+      runSessionLoop(io, P, {
+        hive: HIVE, login: "alice", cwd: P.hive(HIVE), claudeConfigDir: "~/.claude-alice", pluginDir: PLUGIN, cliCmd: ["/node", "/cli.js"],
+        gh: new GhAs(io), log: () => {}, maxPasses: passes,
+        current: () => {
+          if (++calls > 4) throw stop;
+          return { hive, live, why: null };
+        },
+      });
+    await expect(run(1)).rejects.toBe(stop);
+    expect(io.spawned).toHaveLength(0);
+    expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, backoffMs: 0 });
+    expect(readSession(io, files).idleWhy).toContain("out of usage: at its 5-hour stop until");
+    // the window resets: the next snapshot is low and a pass starts by itself
+    usageAt(io, 5);
+    calls = 0;
+    await loop(io, 1, (_n, t, end) => t >= 60_000 && end(0));
+    expect(io.spawned).toHaveLength(1);
   });
 });

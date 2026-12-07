@@ -19,6 +19,20 @@ export const STALL_MS = 2 * 3600_000;
 /** standing work that the last pass did not change is tried again after this long */
 export const RETRY_MS = 3600_000;
 
+/** a clock time for an idle reason: local HH:MM (with the date when it is not today) */
+export function clock(at: number, now: number): string {
+  const d = new Date(at);
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === new Date(now).toDateString() ? hm : `${d.toLocaleDateString("en-CA")} ${hm}`;
+}
+
+/** the account is out of usage (#374): at its 5-hour or weekly stop, so claude -p would exit at once. null when it is not */
+export function usageStop(pace: Pace | null, now: number): string | null {
+  if (!pace || pace.maxWorkers !== 0 || (pace.stop !== "five-hour" && pace.stop !== "weekly")) return null;
+  const name = pace.stop === "five-hour" ? "5-hour" : "weekly";
+  return `at its ${name} stop${pace.stopUntil !== null ? ` until ${clock(pace.stopUntil, now)}` : ""}`;
+}
+
 export interface WakeInput {
   login: string;
   role: "triagemaster" | "developer";
@@ -41,6 +55,8 @@ export function workFor(i: WakeInput): Wake {
   const yes = (why: string, keys: string[] = []): Wake => ({ work: true, why, keys });
   const me = i.login.toLowerCase();
   const mine = (s: string) => s.toLowerCase() === me;
+  const out = usageStop(i.pace, i.now);
+  if (out) return { work: false, why: out, keys: [] };
   if (i.pace && i.pace.maxWorkers === 0) return { work: false, why: `at its ${i.pace.stop ?? "usage"} stop`, keys: [] };
   const t = i.tracker;
   if (!t) return yes("the tracker snapshot is missing");
