@@ -360,6 +360,8 @@ export class HiveProtocol {
         : null,
       upgradeTarget: decisions?.release ?? null,
       error,
+      // every account's last report, so each machine (above all the TM's) sees its peers' usage
+      usage: Object.fromEntries(this.d.store.accounts(key).flatMap((a) => (a.usage ? [[a.login, a.usage] as const] : []))),
     };
   }
 
