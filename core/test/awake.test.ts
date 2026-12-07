@@ -108,11 +108,11 @@ describe("keep the machine awake (#375)", () => {
     expect(await awakeFact(io, [])).toEqual({ ok: true, value: { prevented: true, detail: "on AC power the machine does not sleep (STANDBYIDLE and HIBERNATEIDLE off; on battery it still may)" } });
   });
 
-  it("Windows: the daemon tick reports D07 when powercfg cannot run", async () => {
+  it("Windows: the daemon tick reports D08 when powercfg cannot run", async () => {
     const io = world(hiveFiles());
     (io as { platform: string }).platform = "win32";
     const s = await tick(io, P, { release: "v2.0.0", bootTarget: { node: "n", cli: "c", logFile: "l" }, launchers: [], coexist: true });
-    expect(s.results.find((r) => r.id === "D07")).toMatchObject({ status: "FAIL" });
+    expect(s.results.find((r) => r.id === "D08")).toMatchObject({ status: "FAIL" });
   });
   it("one keep-awake child on a machine serving two hives, also once one hive's config turns unreadable", async () => {
     const OTHER = "acme/other-hive";

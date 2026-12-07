@@ -81,7 +81,7 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     if (io.platform === "win32") {
       const k = await keepWindowsAwake(io);
       if (k.ok) actions.push(...k.value);
-      else extra.push({ id: "D07", scope: "machine", status: "FAIL", detail: `could not keep the machine awake: ${k.error}` });
+      else extra.push({ id: "D08", scope: "machine", status: "FAIL", detail: `could not keep the machine awake: ${k.error}` });
     }
     const thr = await tickThrottle(io, p);
     if (!thr.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: thr.error });
