@@ -5,7 +5,8 @@ import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { ok } from "../src/result.js";
 import { fakeIo, out } from "../src/io/fake.js";
 import type { LauncherContext } from "../src/resolve.js";
-import type { ChildRecord } from "../src/supervise.js";
+import { readChildren, type ChildRecord } from "../src/supervise.js";
+import { join } from "node:path";
 import { tick } from "../src/daemon.js";
 import { HIVE, P, hiveFiles, world } from "./helpers.js";
 
@@ -113,4 +114,21 @@ describe("keep the machine awake (#375)", () => {
     const s = await tick(io, P, { release: "v2.0.0", bootTarget: { node: "n", cli: "c", logFile: "l" }, launchers: [], coexist: true });
     expect(s.results.find((r) => r.id === "D07")).toMatchObject({ status: "FAIL" });
   });
+  it("one keep-awake child on a machine serving two hives, also once one hive's config turns unreadable", async () => {
+    const OTHER = "acme/other-hive";
+    const machine = JSON.stringify({ version: 1, machineId: "m-1", accounts: [
+      { login: "bob", claudeConfigDir: "~/.claude-bob", hives: [OTHER] },
+      { login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE] },
+    ] });
+    const other = Object.fromEntries(Object.entries(hiveFiles()).map(([k, v]) => [k.replace(P.config(HIVE), P.config(OTHER)), v]));
+    const io = world({ ...hiveFiles(), ...other, [P.machineFile]: machine });
+    const opts = { release: "v2.0.0", bootTarget: { node: "n", cli: "c", logFile: "l" }, launchers: [keepAwakeLauncher("darwin", 4242)], coexist: true };
+    await tick(io, P, opts);
+    io.writeFile(join(P.config(OTHER), "hive.json"), "{ broken");
+    await tick(io, P, opts);
+    await tick(io, P, opts);
+    expect(io.spawned.filter((x) => x.cmd === "caffeinate")).toHaveLength(1);
+    expect(readChildren(io, P).filter((c) => c.id === AWAKE_ID)).toHaveLength(1);
+  });
+
 });

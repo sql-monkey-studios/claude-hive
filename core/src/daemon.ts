@@ -107,7 +107,9 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     // a hive whose config cannot be read keeps the children it had: a bad commit must not stop its merger and sessions
     // (spec section 4: the core keeps running on the last valid config); H03 FAILs meanwhile
     const frozen = new Set(desired.hives.filter((h) => !h.configOk).map((h) => h.id));
-    const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive)).map((c) => c.spec!);
+    // a machine-wide child (keep-awake) a served hive still wants is not kept twice (#375 review)
+    const want = new Set(desired.children.map((c) => c.id));
+    const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive) && !want.has(c.id)).map((c) => c.spec!);
     const sup = supervise(io, p, [...desired.children, ...kept]);
     actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
     for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });
