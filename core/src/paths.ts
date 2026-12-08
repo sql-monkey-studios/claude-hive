@@ -21,6 +21,8 @@ export interface Paths {
   daemonPid: string;
   children: string;
   status: string;
+  /** the recovery drill's durable state (drill.ts) */
+  drill: string;
   hive(hive: string): string;
   config(hive: string): string;
   configSync(hive: string): string;
@@ -48,6 +50,7 @@ export function paths(home: string): Paths {
     daemonPid: join(root, "daemon.pid"),
     children: join(root, "children.json"),
     status: join(root, "cache", "status.json"),
+    drill: join(root, "cache", "drill.json"),
     hive,
     config: (h) => join(hive(h), "config"),
     configSync: (h) => join(root, "cache", `${slugDir(h)}.config-sync.json`),

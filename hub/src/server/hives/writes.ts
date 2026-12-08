@@ -48,6 +48,7 @@ export interface SettingsUpdate {
   release?: string;
   autoUpgrade?: boolean;
   ntfyTopic?: string | null;
+  drill?: boolean;
 }
 
 const projectList = (cur: unknown): WriteResult<Obj[]> =>
@@ -120,12 +121,13 @@ export function updateAccount(cur: unknown, update: unknown): WriteResult<unknow
 }
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?}");
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic", "drill"].includes(k)) return bad(`${k} cannot be changed from the hub`);
   if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
   if (update.autoUpgrade !== undefined && typeof update.autoUpgrade !== "boolean") return bad("autoUpgrade must be true or false");
+  if (update.drill !== undefined && typeof update.drill !== "boolean") return bad("drill must be true or false");
   if (update.ntfyTopic !== undefined && update.ntfyTopic !== null && (typeof update.ntfyTopic !== "string" || !NTFY_TOPIC_RE.test(update.ntfyTopic)))
     return bad("ntfyTopic must be letters, digits, _ or - (at most 64), or null to turn it off");
   if (cur === undefined) return stale("hive.json does not exist in the config repo");

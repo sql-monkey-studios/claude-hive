@@ -189,6 +189,7 @@ async function main(argv: string[]): Promise<number> {
         once: rest.includes("--once"),
         log,
         hub: link,
+        drill: { gh: new GhAs(io), passesRunning, hub: link },
         live: async (h) => link.live(h),
         report: async (s) => link.report(s),
         fire: async (f) => link.fire(f),

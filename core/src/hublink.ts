@@ -70,6 +70,8 @@ export class HubLink {
   private conns = new Map<string, Conn>();
   private lives = new Map<string, Live>();
   private machineId = "";
+  /** the recovery drill (drill.ts) has the hub connection blocked until this time; 0 = not blocked */
+  private blockedUntil = 0;
 
   constructor(
     private io: Io,
@@ -85,6 +87,8 @@ export class HubLink {
    */
   async sync(machine: MachineConfig, configs: Map<string, Result<HiveConfig>>): Promise<void> {
     this.machineId = machine.machineId;
+    if (this.blockedUntil && this.io.now() >= this.blockedUntil) this.blockedUntil = 0;
+    if (this.blocked()) return;
     const want = new Map<string, { hubUrl: string; login: string; hives: string[] }>();
     for (const [hive, logins] of servedHives(machine)) {
       const cfg = configs.get(hive);
@@ -113,6 +117,27 @@ export class HubLink {
       if (!c.sock) opening.push(this.open(c));
     }
     await Promise.all(opening);
+  }
+
+  /** the recovery drill's fault: close every connection and open none for `ms`; report() says so meanwhile (check H02) */
+  block(ms: number): void {
+    this.blockedUntil = this.io.now() + ms;
+    for (const c of this.conns.values()) c.sock?.close();
+    this.conns.clear();
+  }
+
+  /** lift the drill's block now; the next sync reconnects */
+  unblock(): void {
+    this.blockedUntil = 0;
+  }
+
+  blocked(): boolean {
+    return this.blockedUntil > this.io.now();
+  }
+
+  /** at least one connection, every one open with its claim answered: what the drill calls a healed hub link */
+  healthy(): boolean {
+    return !this.blocked() && this.conns.size > 0 && [...this.conns.values()].every((c) => c.open && c.sock && c.claim.state !== "pending");
   }
 
   private async open(c: Conn): Promise<void> {
@@ -188,6 +213,7 @@ export class HubLink {
 
   /** send this tick's report on every connection; an error lists every connection that is down or had a problem */
   report(status: TickStatus): Result<void> {
+    if (this.blocked()) return err("the hub connection is blocked by the recovery drill (drill.ts)");
     const problems: string[] = [];
     const children = readChildren(this.io, this.p);
     for (const c of this.conns.values()) {

@@ -2,7 +2,8 @@
 import { inspectBoot, type BootTarget } from "../boot.js";
 import { loadHive, readConfigSync } from "../config/load.js";
 import type { HiveConfig, MachineConfig } from "../shared/config.js";
-import { checkoutState } from "../io/git.js";
+import { checkoutState, git, type CheckoutState } from "../io/git.js";
+import { readThrottle } from "../throttle.js";
 import { readJson, type Io } from "../io/types.js";
 import type { Paths } from "../paths.js";
 import { scanRemnants } from "../remnants.js";
@@ -24,12 +25,25 @@ import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
  */
 export const isDaemonCommand = (command: string) => /^("[^"]*node(\.exe)?"|\S*node(\.exe)?)\s+("[^"]*cli\.js"|\S*cli\.js)\s+daemon(\s|$)/i.test(command);
 
+export const ATLAS_MANIFEST = ".atlas/manifest.json";
 export const CLAUDE_HIVE_REPO = "tkneeland/claude-hive";
 
 export function ghLoginsFrom(text: string): string[] {
   const logins = new Set<string>();
   for (const m of text.matchAll(/Logged in to \S+ (?:account|as) ([A-Za-z0-9-]+)/g)) if (m[1]) logins.add(m[1]);
   return [...logins];
+}
+
+/** the default branch's files and Atlas manifest, read from the checkout (no GitHub calls): P04, P05 */
+async function defaultBranchFiles(io: Io, dir: string, checkout: Result<CheckoutState>): Promise<Pick<ProjectFacts, "files" | "atlas">> {
+  if (!checkout.ok) return { files: checkout, atlas: checkout };
+  const ref = `origin/${checkout.value.defaultBranch}`;
+  const ls = await git(io, dir, "ls-tree", "-r", "--name-only", ref);
+  if (!ls.ok) return { files: ls, atlas: ls };
+  const files = ls.value.split("\n").map((x) => x.trim()).filter(Boolean);
+  if (!files.includes(ATLAS_MANIFEST)) return { files: ok(files), atlas: ok(null) };
+  const show = await git(io, dir, "show", `${ref}:${ATLAS_MANIFEST}`);
+  return { files: ok(files), atlas: show };
 }
 
 export async function gatherFacts(
@@ -62,9 +76,13 @@ export async function gatherFacts(
           const push: ProjectFacts["push"] = {};
           for (const a of accounts) push[a] = await gh.visible(a, `repos/${proj.repo}`, ".permissions.push");
           const labelsRaw = await gh.api(accounts[0] ?? null, `repos/${proj.repo}/labels`, "--paginate", "--jq", ".[].name");
+          const checkout = await checkoutState(io, p.project(id, proj.repo));
+          const { files, atlas } = await defaultBranchFiles(io, p.project(id, proj.repo), checkout);
           projects.push({
             repo: proj.repo,
-            checkout: await checkoutState(io, p.project(id, proj.repo)),
+            checkout,
+            files,
+            atlas,
             labels: labelsRaw.ok ? ok(labelsRaw.value.split("\n").filter(Boolean)) : labelsRaw,
             push,
             tracker: snap?.projects[proj.repo] ?? err(`${proj.repo} missing from the tracker snapshot`),
@@ -91,6 +109,7 @@ export async function gatherFacts(
     machineId: machine.ok ? machine.value.machineId : null,
     hives,
     awake,
+    throttle: readThrottle(io, p),
     usage: machine.ok ? Object.fromEntries(machine.value.accounts.map((a) => [a.login, readUsage(io, p, a.login)])) : {},
   };
 }
