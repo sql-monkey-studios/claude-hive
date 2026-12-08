@@ -77,15 +77,6 @@ export class HiveProtocol {
     for (const h of d.hives) this.served.set(lc(h), h);
   }
 
-  /** the configured spelling of a hive this hub serves, or null */
-  hive(id: string): string | null {
-    return this.served.get(lc(id)) ?? null;
-  }
-
-  hives(): string[] {
-    return [...this.served.values()];
-  }
-
   private log(line: string) {
     this.d.log?.(`hives: ${line}`);
   }
@@ -406,7 +397,7 @@ export class HiveProtocol {
     return { type: "live", at: this.now(), hives };
   }
 
-  /** what a member sees of a hive (the /h/ routes) */
+  /** what a member sees of a hive (the site's hive: sitehive.ts reads it) */
   async view(hive: string): Promise<HiveView> {
     const key = lc(hive);
     const { decisions, error } = await this.d.decisions.get(hive);

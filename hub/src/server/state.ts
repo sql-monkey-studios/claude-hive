@@ -3,7 +3,7 @@
 // (hive-msg.sh claimed), triagemaster = the one rule in shared/tmliveness.ts (issue #185) over the roster's order of accounts
 // that are in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
 import { PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type StudioSettings } from "../shared/types.js";
-import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, ProjectProgress, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState, Control } from "../shared/types.js";
+import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, ProjectProgress, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
@@ -29,7 +29,6 @@ export interface StateInput {
   epicLinks?: Map<number, number[]>;
   /** plain tickets the epics depend on */
   gates?: Gate[];
-  controls?: Control[];
   /** the Discord bug-channel intake of this project (discord.ts); null or missing: the site shows no intake line */
   intake?: IntakeStatus | null;
   /** channel messages from the last 24 h, oldest first */
@@ -365,7 +364,6 @@ export function deriveState(s: StateInput): ProjectState {
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    controls: s.controls ?? [],
     decisions: decisionItems(s.issues),
     intake: s.intake ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
@@ -393,7 +391,6 @@ function deriveSiteState(s: StateInput, site: NonNullable<StateInput["site"]>): 
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    controls: [],
     decisions: decisionItems(s.issues),
     intake: s.intake ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),

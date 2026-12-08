@@ -26,17 +26,17 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | Optional. The Discord bot token (secret) and the server id. Together they turn on the bug-channel intake (#377): each project's `#<id>-bugs` channel is read and each new player message is filed as a `needs-triage` issue in that project's repo. Without either, the intake is off and the site's Decisions panel says so |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
-Only GitHub logins in the roster can sign in, plus members of the hives listed in `hives` (below), who reach only `/h/`.
+Only GitHub logins on the roster, and collaborators on the site's hive's config repo (below), can sign in.
 
 ## Hives (the rebuilt core, issue #326)
 
 `hives` in `hub.config.json` lists the config repos (`owner/name`) this hub serves for the rebuilt core
-(`docs/spec/core.md` section 5). Without it, none of this is switched on and the hub behaves as before.
+(`docs/spec/core.md` section 5). Without it, none of this is switched on and the hub behaves as before. The site at `/`
+is the only UI: it shows the hive named by `hive` in `hub.config.json` (default: the first of `hives`).
 
-- **Routes** live under `/h/<owner>/<config-repo>/`: `api/hive` (machines, accounts, TM, failing checks, FIREs),
-  `api/live` (what machines are told) and `api/me`. `GET /h` lists the signed-in login's hives. Every request checks
-  that the login is a collaborator on the config repo, cached for 5 minutes. A non-member gets the same 404 as a hive
-  that does not exist. If GitHub cannot answer, the request gets a 503 and the failure is not cached.
+- **Access** to `/` and `/api/*` is checked against that hive's config repo: the signed-in login must be a
+  collaborator on it, cached for 5 minutes. Anyone else is refused at sign-in with a 403. If GitHub cannot answer, the
+  request gets a 503 and the failure is not cached.
 - **Machines** use the existing `/voice/ws` with `Authorization: GitHub <gh token>`, which is checked and never kept.
   They send `report` every tick, plus `fire` and `claim`, and get `live`, `claim-result` and `protocol-error` back. The
   frame types are in `src/shared/core/protocol.ts`, a copy of `core/src/shared/protocol.ts` (edit core's, then copy;

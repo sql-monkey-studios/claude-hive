@@ -34,7 +34,7 @@ const store: StoreView = {
   },
   setLimits: async (login, handle, limits) => {
     if (handle !== login) throw Object.assign(new Error("not yours"), { status: 403 });
-    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"maxWorkers" in limits ? ` workers=${limits.maxWorkers}` : ""}`);
+    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"maxWorkers" in limits ? ` workers=${limits.maxWorkers}` : ""}${"reserve" in limits ? ` reserve=${limits.reserve}` : ""}`);
   },
   refreshAll: async () => {
     calls.push("refresh");
@@ -125,26 +125,6 @@ describe("app", () => {
     expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny   not our game ", "sam pf 5 approve yes"]);
     calls.length = 0;
   });
-  it("takes a button press for the project, and refuses without controls", async () => {
-    const pressed: unknown[] = [];
-    const controls = {
-      request: (by: string, project: string, action: unknown, value: unknown) => {
-        if (action !== "ticketmaker") throw Object.assign(new Error("not an allowed control"), { status: 400 });
-        pressed.push([by, project, action, value]);
-        return { id: "c1", project, target: "tk", action: "ticketmaker" as const, value: String(value), by, status: "queued" as const, error: null, created: 1, updated: 1 };
-      },
-    };
-    const withControls = createApp({ config, env, store, voice, controls });
-    const post = (a: typeof app, body: unknown) =>
-      a.request("/api/projects/pf/control", { method: "POST", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    expect((await withControls.request("/api/projects/pf/control", { method: "POST" })).status).toBe(401);
-    const r = await post(withControls, { action: "ticketmaker", value: "off" });
-    expect(r.status).toBe(202);
-    expect(await r.json()).toMatchObject({ id: "c1", status: "queued" });
-    expect(pressed).toEqual([["sam", "pf", "ticketmaker", "off"]]);
-    expect((await post(withControls, { action: "shell", value: "ls" })).status).toBe(400);
-    expect((await post(app, { action: "ticketmaker", value: "off" })).status).toBe(404);
-  });
   it("serves an epic's ticket tree, studio included", async () => {
     expect((await app.request("/api/epics/pf/5")).status).toBe(401);
     expect(await (await app.request("/api/epics/pf/5", cookie("tk"))).json()).toMatchObject({ title: "E pf" });
@@ -214,6 +194,18 @@ describe("app", () => {
     expect((await put({ fiveHour: 90, weekly: null, autoFile: true })).status).toBe(200);
     expect(calls.at(-1)).toBe("sam limits sam 90 null");
     expect((await put({ resetSpendHours: 12 }, "/api/studio/settings")).status).toBe(404);
+  });
+
+  it("passes reserve through only when sent: true or false; anything else is a 400", async () => {
+    const put = (body: unknown) =>
+      app.request("/api/studio/accounts/sam/limits", { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    calls.length = 0;
+    expect((await put({ fiveHour: 90, weekly: null, reserve: true })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null, reserve: false })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null })).status).toBe(200);
+    expect(calls).toEqual(["sam limits sam 90 null reserve=true", "sam limits sam 90 null reserve=false", "sam limits sam 90 null"]);
+    for (const reserve of [1, "yes", null]) expect((await put({ fiveHour: 90, weekly: null, reserve })).status, String(reserve)).toBe(400);
+    expect(calls).toHaveLength(3);
   });
 
   describe("chat", () => {

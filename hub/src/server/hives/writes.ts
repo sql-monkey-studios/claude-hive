@@ -42,6 +42,8 @@ export interface AccountUpdate {
   paused?: boolean;
   maxWorkers?: number | null;
   limits?: Record<string, number>;
+  /** a reserve: written as limits reserve=1, or the key removed when false (core's pace.ts reads limits reserve === 1) */
+  reserve?: boolean;
 }
 
 export interface SettingsUpdate {
@@ -106,18 +108,28 @@ export function updateProject(cur: unknown, repo: string, update: unknown): Writ
 const numOrNull = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
 
 export function updateAccount(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {succession?, paused?, maxWorkers?, limits?}");
+  if (!isObj(update)) return bad("the change must be {succession?, paused?, maxWorkers?, limits?, reserve?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["succession", "paused", "maxWorkers", "limits"].includes(k)) return bad(`unknown account setting ${k}`);
+  for (const k of keys) if (!["succession", "paused", "maxWorkers", "limits", "reserve"].includes(k)) return bad(`unknown account setting ${k}`);
   if (update.succession !== undefined && !numOrNull(update.succession)) return bad("succession must be a number ≥ 0 or null");
   if (update.maxWorkers !== undefined && !numOrNull(update.maxWorkers)) return bad("maxWorkers must be a number ≥ 0 or null");
   if (update.paused !== undefined && typeof update.paused !== "boolean") return bad("paused must be true or false");
+  if (update.reserve !== undefined && typeof update.reserve !== "boolean") return bad("reserve must be true or false");
   if (update.limits !== undefined && (!isObj(update.limits) || !Object.values(update.limits).every((v) => typeof v === "number" && Number.isFinite(v))))
     return bad("limits must be an object of numbers");
   if (cur !== undefined && !isObj(cur)) return stale("the account file is not a JSON object; fix it in git first");
   const base: Obj = cur === undefined ? { succession: null, paused: false, maxWorkers: null, limits: {} } : cur;
-  return { ok: true, value: { ...base, ...update } };
+  const { reserve, ...rest } = update;
+  const next: Obj = { ...base, ...rest };
+  if (typeof reserve === "boolean") {
+    // a reserve lives in the account's limits, beside its stops: on sets reserve=1, off takes the key away
+    const limits: Obj = { ...(isObj(next.limits) ? next.limits : {}) };
+    if (reserve) limits.reserve = 1;
+    else delete limits.reserve;
+    next.limits = limits;
+  }
+  return { ok: true, value: next };
 }
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {

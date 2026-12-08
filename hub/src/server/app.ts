@@ -7,7 +7,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { ATTACHMENT_ID, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from "./attachments.js";
-import type { Attachment, ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { Attachment, ChatMessage, LimitsUpdate, ChatState, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -25,8 +25,8 @@ import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 import type { WhatsNew } from "./whatsnew.js";
-import { mountHiveRoutes, type HiveRoutesDeps } from "./hives/routes.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
+import type { Parsed } from "../shared/core/protocol.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
@@ -71,11 +71,6 @@ export interface VoiceView {
   queuedCount?(): number;
 }
 
-/** what the button route needs from control.ts */
-export interface ControlView {
-  request(by: string, project: string, action: unknown, value: unknown): Control;
-}
-
 export const MAX_CHAT_CHARS = 8000;
 /**
  * every chat question runs a `claude -p` on the TM's machine (#376), so a member may ask at most ASKS_PER_WINDOW in
@@ -93,7 +88,6 @@ export interface AppDeps {
   env: HubEnv;
   store: StoreView;
   voice: VoiceView;
-  controls?: ControlView;
   /** the `/follow`, `/followups` and `/unfollow` chat commands (followups.ts) */
   followups?: { command(login: string, msg: ChatMessage): Promise<string> };
   loginForCode?: typeof loginForCode;
@@ -103,8 +97,8 @@ export interface AppDeps {
   whatsnew?: WhatsNew;
   /** where chat attachments live and how a stored message's attachment is found by id (chat.ts); missing: uploads answer 404 */
   attachments?: { dir: string; find(id: string): Attachment | null };
-  /** the multi-hive routes under /h/ (issue #326); missing: none */
-  hives?: Pick<HiveRoutesDeps, "protocol" | "membership" | "log" | "decisions" | "writer">;
+  /** the site's hive's config-repo membership (hives/github.ts, cached there); missing: the site shows no hive */
+  hives?: { membership: { isMember(hive: string, login: string): Promise<Parsed<boolean>> }; log?: (line: string) => void };
   /**
    * the hive the site at / shows (config.ts siteHive): a collaborator on its config repo may use / and /api/*, checked
    * through `hives.membership` (cached there). The old roster still lets its handles in during the move.
@@ -182,16 +176,11 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     } catch {
       return c.text("GitHub login failed. Go back and try again.", 502);
     }
-    let landing = "/";
-    // a member of the site's hive, or a handle on the old roster, lands on the site
-    const onSite = store.allowedHandles().has(login.toLowerCase()) || (await siteMember(login)) === true;
-    if (!onSite) {
-      // a member of another hive this hub serves still signs in, for the /h/ routes only (#326)
-      const member = deps.hives ? await deps.hives.protocol.memberHives(login) : { hives: [], errors: [] };
-      if (!member.hives.length && member.errors.length) return c.text("Could not check your hive membership with GitHub. Go back and try again.", 503);
-      if (!member.hives.length) return c.text(`${login} is not a member of this hive (no collaborator access to its config repo).`, 403);
-      // their first hive's page (#327); /h lists them all
-      landing = `/h/${member.hives[0]}/`;
+    // a handle on the old roster, or a member of the site's hive, signs in and lands on the site
+    if (!store.allowedHandles().has(login.toLowerCase())) {
+      const m = await siteMember(login);
+      if (m === "error") return c.text("Could not check your hive membership with GitHub. Go back and try again.", 503);
+      if (m !== true) return c.text(`${login} is not a member of this hive (no collaborator access to its config repo).`, 403);
     }
     setCookie(c, SESSION_COOKIE, signSession(login, env.sessionSecret), {
       httpOnly: true,
@@ -200,15 +189,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       path: "/",
       maxAge: SESSION_DAYS * 86400,
     });
-    return c.redirect(landing);
+    return c.redirect("/");
   });
-
-  if (deps.hives)
-    mountHiveRoutes(app, {
-      ...deps.hives,
-      // a hive's own membership check decides access here, not the old roster
-      login: (c) => (env.devUser ? env.devUser : verifySession(getCookie(c, SESSION_COOKIE), env.sessionSecret)),
-    });
 
   app.post("/auth/logout", (c) => {
     deleteCookie(c, SESSION_COOKIE, { path: "/" });
@@ -315,18 +297,20 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   /**
-   * an account's limits: {fiveHour, weekly, maxWorkers?}. fiveHour/weekly: an integer 1-100 or null for core's default;
-   * maxWorkers: an integer 1-6 or null for the default; left out keeps the current value.
+   * an account's limits: {fiveHour, weekly, maxWorkers?, reserve?}. fiveHour/weekly: an integer 1-100 or null for core's
+   * default; maxWorkers: an integer 1-6 or null for the default; reserve: true or false; each left out keeps the current value.
    */
   app.put("/api/studio/accounts/:handle/limits", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; maxWorkers?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; maxWorkers?: unknown; reserve?: unknown } | null;
     const ok = (v: unknown) => v === null || isLimitPct(v);
     const okWorkers = (v: unknown) => v === undefined || v === null || isMaxWorkers(v);
-    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okWorkers(body.maxWorkers))
-      return c.json({ error: "body must be {fiveHour, weekly, maxWorkers?}: fiveHour and weekly each an integer 1-100 or null, maxWorkers an integer 1-6 or null" }, 400);
+    const okReserve = (v: unknown) => v === undefined || typeof v === "boolean";
+    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okWorkers(body.maxWorkers) || !okReserve(body.reserve))
+      return c.json({ error: "body must be {fiveHour, weekly, maxWorkers?, reserve?}: fiveHour and weekly each an integer 1-100 or null, maxWorkers an integer 1-6 or null, reserve true or false" }, 400);
     try {
       const update: LimitsUpdate = { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null };
       if (body.maxWorkers !== undefined) update.maxWorkers = body.maxWorkers as number | null;
+      if (body.reserve !== undefined) update.reserve = body.reserve as boolean;
       await store.setLimits(c.get("login"), c.req.param("handle"), update);
       return c.json(store.studioState());
     } catch (e) {
@@ -412,17 +396,6 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     try {
       await store.decide(c.get("login"), c.req.param("id"), n, verdict, text);
       return c.body(null, 204);
-    } catch (e) {
-      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
-    }
-  });
-
-  /** a button: {action: "ticketmaker", value}; runs on the triagemaster's machine now or when it comes online */
-  app.post("/api/projects/:id/control", async (c) => {
-    if (!deps.controls) return c.json({ error: "controls are off" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { action?: unknown; value?: unknown } | null;
-    try {
-      return c.json(deps.controls.request(c.get("login"), c.req.param("id"), body?.action, body?.value), 202);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }

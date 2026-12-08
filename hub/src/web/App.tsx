@@ -514,9 +514,11 @@ function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: strin
 }
 
 /** an account's ticket limits: inputs and Save on every row for any studio member, read-only for anyone else */
-function Limits({ handle, limits, editable, busy, disabled, onSave }: {
+function Limits({ handle, limits, reserve, editable, busy, disabled, onSave }: {
   handle: string;
   limits: AccountLimits;
+  /** the account is a reserve (limits reserve=1) */
+  reserve: boolean;
   editable: boolean;
   busy: boolean;
   disabled: boolean;
@@ -526,23 +528,25 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
   const [five, setFive] = useState(str(limits.fiveHour));
   const [week, setWeek] = useState(str(limits.weekly));
   const [workers, setWorkers] = useState(str(limits.maxWorkers ?? null));
+  const [reserveOn, setReserveOn] = useState(reserve);
   useEffect(() => {
     setFive(str(limits.fiveHour));
     setWeek(str(limits.weekly));
     setWorkers(str(limits.maxWorkers ?? null));
-  }, [limits.fiveHour, limits.weekly, limits.maxWorkers]);
+    setReserveOn(reserve);
+  }, [limits.fiveHour, limits.weekly, limits.maxWorkers, reserve]);
   if (!editable)
     return (
       <span className="limits muted small">
-        Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}% · up to {limits.maxWorkers ?? "?"} workers
+        Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}% · up to {limits.maxWorkers ?? "?"} workers{reserve ? " · reserve" : ""}
       </span>
     );
   const parse = (s: string) => (s.trim() === "" ? null : Number(s));
   const valid = (n: number | null) => n !== null && Number.isInteger(n) && n >= 1 && n <= 100;
-  const next = { fiveHour: parse(five), weekly: parse(week), maxWorkers: parse(workers) };
+  const next = { fiveHour: parse(five), weekly: parse(week), maxWorkers: parse(workers), reserve: reserveOn };
   const okWorkers = next.maxWorkers !== null && Number.isInteger(next.maxWorkers) && next.maxWorkers >= 1 && next.maxWorkers <= 6;
   const ok = valid(next.fiveHour) && valid(next.weekly) && okWorkers;
-  const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly || next.maxWorkers !== (limits.maxWorkers ?? null);
+  const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly || next.maxWorkers !== (limits.maxWorkers ?? null) || next.reserve !== reserve;
   return (
     <form
       className="limits"
@@ -563,12 +567,17 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
         Max workers
         <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
       </label>
+      <label>
+        <input type="checkbox" checked={reserveOn} onChange={(e) => setReserveOn(e.target.checked)} aria-label={`${handle} is a reserve`} />
+        Reserve
+      </label>
       <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
         {busy ? "Saving…" : "Save"}
       </button>
       <span className="muted small limits-hint">
         Max workers: the most this machine runs at once (fewer when the 5-hour window is going too fast). Stops: at this % used the account starts no new work and the triagemaster role passes on; 100% always stops. In the last 24 hours before the account's weekly reset the weekly stop is ignored, so leftover credits get used (the hive config's resetSpendHours).
       </span>
+      <span className="muted small limits-hint">A reserve takes new tickets only while a regular account is paused, at a stop, or not reporting.</span>
     </form>
   );
 }
@@ -760,6 +769,7 @@ function Studio({ login }: { login: string }) {
               <Limits
                 handle={a.handle}
                 limits={a.limits ?? NO_LIMITS}
+                reserve={a.reserve}
                 editable={(!!state.repo || !!state.hive) && canEdit}
                 busy={busy === `l:${a.handle}`}
                 disabled={locked}
