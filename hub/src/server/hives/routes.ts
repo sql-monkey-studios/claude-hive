@@ -92,6 +92,6 @@ export function mountHiveRoutes<V extends HiveVars>(app: Hono<V>, d: HiveRoutesD
   h.put("/h/:owner/:repo/api/projects/order", write((w, c, b) => w.orderProjects(c.get("hive"), c.get("login"), b.order)));
   /** an account's settings: {succession?, paused?, maxWorkers?, limits?} */
   h.put("/h/:owner/:repo/api/accounts/:login", write((w, c, b) => w.updateAccount(c.get("hive"), c.get("login"), c.req.param("login"), b)));
-  /** the hive's settings: {release?, autoUpgrade?, ntfyTopic?} */
+  /** the hive's settings: {release?, autoUpgrade?, ntfyTopic?, drill?} */
   h.put("/h/:owner/:repo/api/settings", write((w, c, b) => w.updateSettings(c.get("hive"), c.get("login"), b)));
 }

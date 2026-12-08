@@ -232,6 +232,12 @@ describe("the changes, pure", () => {
     expect(updateAccount([], { paused: true })).toMatchObject({ ok: false, status: 409 });
     expect(updateSettings(undefined, { release: "v2.0.0" })).toMatchObject({ ok: false, status: 409 });
   });
+
+  it("turns the weekly recovery drill off and on, and accepts nothing else for it", () => {
+    expect(updateSettings({ name: "A" }, { drill: false })).toEqual({ ok: true, value: { name: "A", drill: false } });
+    expect(updateSettings({ name: "A", drill: false }, { drill: true })).toEqual({ ok: true, value: { name: "A", drill: true } });
+    expect(updateSettings({ name: "A" }, { drill: "no" })).toMatchObject({ ok: false, status: 400 });
+  });
 });
 
 describe("the hive page's logic", () => {

@@ -104,6 +104,29 @@ export function accessToken(raw: string, now: number): Result<string> {
   return ok(o.accessToken);
 }
 
+/** the largest epoch ms Date can hold; a bigger "time" would make toISOString throw inside the checks */
+const MAX_DATE_MS = 8.64e15;
+
+/**
+ * When the account's Claude sign-in ends (check A07, #389): the refresh token's expiry in epoch ms, read from the same
+ * login refreshUsage reads. The access token's expiresAt is not this: it renews every few hours. null when the login
+ * records no such field; an error when the login cannot be read. Only the number leaves this function.
+ */
+export async function signInEnds(io: Io, a: MachineAccount): Promise<Result<number | null>> {
+  const creds = await readCredentials(io, a);
+  if (!creds.ok) return err(creds.error);
+  let c: unknown;
+  try {
+    c = JSON.parse(creds.value);
+  } catch {
+    return err("the Claude Code credentials are not valid JSON");
+  }
+  const v = (c as { claudeAiOauth?: { refreshTokenExpiresAt?: unknown } } | null)?.claudeAiOauth?.refreshTokenExpiresAt;
+  if (v === undefined || v === null) return ok(null);
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > MAX_DATE_MS) return err(`the sign-in end in the Claude Code login is not a time (${typeof v})`);
+  return ok(v);
+}
+
 /** one window of the endpoint's answer: utilization floored, resets_at (ISO with offset and fractions) to epoch ms */
 function parseWindow(w: unknown, name: string): Result<UsageWindow> {
   if (w === undefined || w === null) return ok({ usedPct: null, resetsAt: null });

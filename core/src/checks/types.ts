@@ -77,6 +77,8 @@ export interface Facts {
   hives: HiveFacts[];
   /** per account on this machine: its usage snapshot (check A03) */
   usage: Record<string, UsageRead>;
+  /** per account on this machine: when its Claude sign-in ends (check A07); null when the login records no end */
+  signIn: Record<string, Result<number | null>>;
   /** why the machine is throttled now (null when fine), or why that is not known (M07) */
   throttle: Result<string | null>;
 }

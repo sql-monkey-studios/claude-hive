@@ -126,23 +126,6 @@ export function parseActive(text: string): Map<string, boolean> {
   return out;
 }
 
-/** rewrites `key` lines in a conf, keeping comments and other lines; appends keys not present */
-export function setConfLines(text: string, values: [string, string][]): string {
-  const lines = text.replace(/\n$/, "").split(/\r?\n/);
-  for (const [k, v] of values) {
-    const i = lines.findIndex((l) => !l.trim().startsWith("#") && l.includes("=") && l.split("=")[0].trim() === k);
-    if (i >= 0) lines[i] = `${k}=${v}`;
-    else lines.push(`${k}=${v}`);
-  }
-  return lines.join("\n") + "\n";
-}
-
-/** the accounts file with its comment header kept and the handle lines rewritten in `order` */
-export function renderActive(text: string, order: [string, boolean][]): string {
-  const header = text.split(/\r?\n/).filter((l) => l.trim().startsWith("#"));
-  return [...header, ...order.map(([h, on]) => `${h}=${on ? "on" : "off"}`)].join("\n") + "\n";
-}
-
 const LIMIT_KEYS = { five_h: "fiveHour", weekly: "weekly" } as const;
 
 /** a ticket limit: an integer percent 1-100 */
@@ -166,32 +149,6 @@ export function parseLimits(text: string): Map<string, AccountLimits> {
     out.set(handle.toLowerCase(), limits);
   }
   return out;
-}
-
-/** sets one handle's line in the limits file, keeping other lines, comments and unknown keys; a line left with no keys goes */
-export function setLimitsLine(text: string, handle: string, limits: AccountLimits): string {
-  const lines = text.replace(/\n$/, "").split(/\r?\n/);
-  const words = (l: string) => l.replace(/#.*$/, "").trim().split(/\s+/);
-  const i = lines.findIndex((l) => !l.trim().startsWith("#") && words(l)[0].toLowerCase() === handle.toLowerCase());
-  const [name, ...rest] = i < 0 ? [handle] : words(lines[i]);
-  const keys = [
-    ...(limits.fiveHour === null ? [] : [`five_h=${limits.fiveHour}`]),
-    ...(limits.weekly === null ? [] : [`weekly=${limits.weekly}`]),
-    ...(limits.autoFile === null ? [] : [`auto_file=${limits.autoFile ? 1 : 0}`]),
-    ...(limits.maxWorkers == null ? [] : [`max_workers=${limits.maxWorkers}`]),
-    ...rest.filter((kv) => !/^(five_h|weekly|auto_file|max_workers)=/.test(kv)),
-  ];
-  const line = keys.length ? `${name} ${keys.join(" ")}` : null;
-  if (i >= 0 && line) lines[i] = line;
-  else if (i >= 0) lines.splice(i, 1);
-  else if (line) lines.push(line);
-  return lines.join("\n") + "\n";
-}
-
-/** the stack file with its comment header kept and the repo lines replaced */
-export function renderStack(text: string, repos: string[]): string {
-  const header = text.split(/\r?\n/).filter((l) => l.trim().startsWith("#"));
-  return [...header, ...repos].join("\n") + "\n";
 }
 
 /** Issue numbers a PR says it works on: Closes|Fixes|Resolves|Refs #N (hive-triage-watch.sh's rule). */
@@ -227,7 +184,3 @@ export function parseSettings(text: string): Partial<StudioSettings> {
   }
   return out;
 }
-
-/** is this a valid value for that setting */
-export const isSetting = (name: keyof StudioSettings, n: unknown): n is number =>
-  typeof n === "number" && Number.isInteger(n) && n >= STUDIO_SETTINGS_SPEC[name].min && n <= STUDIO_SETTINGS_SPEC[name].max;

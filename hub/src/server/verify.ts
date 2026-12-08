@@ -1,20 +1,22 @@
-// Fix verification (2026-12-01, hive.md rule 33): a hive fix is done when it works on the live hive, not when its PR merges. Fixes kept
+// Fix verification (2026-12-01, hive.md rule 33; reads the new hive's reports since #388): a hive fix is done when it works on the live hive, not when its PR merges. Fixes kept
 // merging while the same problems went on, because a merged fix never reached the machines and nothing looked afterwards. Every
 // claude-hive PR merged into the default branch with `Fixes #N` (or Closes / Resolves) after the verifier first started is tracked:
-//   deploying  merged; waiting until it runs. A PR that changes template/ (machine code) runs when every machine with a fresh beacon
-//              runs a hive version containing the merge commit (the beacon's hive=, compared on GitHub); a hand-edited checkout counts
-//              by its version (the hand edit is its own red reason). A PR that does not touch template/ (the hub, docs) runs once the
-//              hub has redeployed (HUB_DEPLOY_SEC after the merge). Still deploying after DEPLOY_AMBER_SEC: amber, naming what blocks it.
-//   watching   running everywhere, and the issue or PR names a `Live check: <health key prefix>` (e.g. tm-quiet, machine-down:<h>,
-//              backoff). A reason with that prefix counts as the problem coming back only after WATCH_GRACE_SEC (the old reason needs a
-//              beacon or two to clear) and only when it is red or has lasted HIT_PERSIST_SEC (a passing amber blip is not a failure).
-//              Quiet for WATCH_SEC: verified. `old-code` and `fix-*` are not live checks: old-code turns amber on every release by design.
-//   verified   commented on the issue and labelled `verified`. A fix with no live check is verified once it runs everywhere.
+//   deploying  merged; waiting until it runs. A PR that changes template/ (machine code) runs when every machine with a fresh report
+//              runs a release containing the merge commit (the report's release: a tag, or dev@<sha> for a checkout, compared on GitHub).
+//              A PR that does not touch template/ (the hub, docs) runs once the hub has redeployed (HUB_DEPLOY_SEC after the merge).
+//              Still deploying after DEPLOY_AMBER_SEC: amber, naming what blocks it.
+//   watching   running everywhere, and the issue or PR names a `Live check: <check id>` (e.g. H02, D06). A FAIL or UNKNOWN of that
+//              check on a fresh machine counts as the problem coming back only after WATCH_GRACE_SEC (the old result needs a report
+//              or two to clear). FAIL is a hit at once; UNKNOWN only once it has lasted HIT_PERSIST_SEC (a passing blip is not a
+//              failure). Quiet for WATCH_SEC: verified.
+//   verified   commented on the issue (with the releases it was seen on) and labelled `verified`. A fix with no live check is
+//              verified once it runs everywhere.
 //   failed     the problem came back: the issue is reopened and labelled `fix-failed`, the hive tab is told, and a red health reason
 //              stays for FAILED_RED_SEC (rule 31: file a root-cause ticket, not another patch).
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../shared/types.js";
 import type { HealthReason } from "../shared/health.js";
+import { PROTOCOL_TICK_MS, STALE_TICKS, type CheckStatus } from "../shared/core/protocol.js";
 import type { GhMergedPull } from "./github.js";
 
 export const DEPLOY_AMBER_SEC = 6 * 3600;
@@ -23,6 +25,8 @@ export const WATCH_SEC = 24 * 3600;
 export const WATCH_GRACE_SEC = 75 * 60;
 export const HIT_PERSIST_SEC = 30 * 60;
 export const FAILED_RED_SEC = 24 * 3600;
+/** a machine whose newest report is older than this runs nothing as far as the hub knows (the protocol's stale window) */
+export const MACHINE_FRESH_SEC = (STALE_TICKS * PROTOCOL_TICK_MS) / 1000;
 /** how far back merged PRs are read, and how often (the pull list is a few GitHub calls) */
 export const PULL_DAYS = 3;
 export const PULL_EVERY_SEC = 600;
@@ -36,7 +40,7 @@ export interface Fix {
   mergeSha: string;
   mergedAt: number;
   title: string;
-  /** a health reason key prefix, from `Live check: <key>` in the PR or issue body; null when none was named */
+  /** a check id, from `Live check: <id>` in the PR or issue body; null when none was named */
   liveKey: string | null;
   /** the PR changes template/ (code the machines run); false: hub or docs only, running once the hub redeploys */
   machineCode: boolean;
@@ -45,12 +49,21 @@ export interface Fix {
   doneAt: number | null;
 }
 
-/** a machine checkout's hive version, from a fresh beacon */
-export interface Checkout {
-  handle: string;
-  game: string;
-  version: string | null;
-  modified: boolean;
+/** a machine's newest report (across the hives it serves): the release it runs and when it arrived, epoch s */
+export interface MachineReport {
+  machineId: string;
+  /** a release tag (vX.Y.Z), or dev@<sha> for a checkout run from git; "" when the report names none */
+  release: string;
+  reportedAt: number;
+}
+
+/** one check result a machine reported; FAIL and UNKNOWN both count as not passing */
+export interface CheckResult {
+  machineId: string;
+  id: string;
+  scope: string;
+  status: CheckStatus;
+  detail: string;
 }
 
 export interface VerifyDeps {
@@ -67,10 +80,10 @@ export interface VerifyDeps {
     addLabel(repo: string, n: number, name: string, color?: string, description?: string): Promise<void>;
     reopen(repo: string, n: number): Promise<void>;
   };
-  /** every machine checkout with a fresh beacon (store.liveCheckouts) */
-  checkouts: () => Checkout[];
-  /** the current health reasons, studio-wide (the verifier's own are left out) */
-  reasons: () => HealthReason[];
+  /** every machine's newest report, across hives (the stale ones are left to the verifier to skip) */
+  machines: () => MachineReport[];
+  /** every check result on every machine, across hives */
+  checks: () => CheckResult[];
   /** add a hive message to a chat tab */
   post: (m: Omit<ChatMessage, "id" | "time">) => void;
   /** the chat tab that hears about hive fixes */
@@ -80,21 +93,25 @@ export interface VerifyDeps {
 
 const CLOSES = /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d{1,7})\b/gi;
 const LIVE = /^\s*(?:[-*]\s*)?live check:\s*`?([a-z][a-z0-9:@._-]{1,80})`?/im;
-/** keys that cannot be a live check: old-code turns amber on every release by design; fix-* are the verifier's own */
-const NOT_LIVE = /^(old-code|fix-)/;
 
 /** the issue numbers a PR body closes (Fixes / Closes / Resolves #N) */
 export function closedBy(body: string | null): number[] {
   return [...new Set([...(body ?? "").matchAll(CLOSES)].map((m) => Number(m[1])))];
 }
 
-/** the health key prefix a `Live check: <key>` line names, or null */
+/** the check id (lower-cased) a `Live check: <id>` line names, or null */
 export function liveKeyOf(...bodies: (string | null)[]): string | null {
   for (const b of bodies) {
     const m = LIVE.exec(b ?? "");
-    if (m && !NOT_LIVE.test(m[1].toLowerCase())) return m[1].toLowerCase();
+    if (m) return m[1].toLowerCase();
   }
   return null;
+}
+
+/** the version a release string is compared by: a dev checkout's sha, or the tag; null when there is none */
+export function versionOf(release: string): string | null {
+  const v = release.startsWith("dev@") ? release.slice(4) : release;
+  return v ? v : null;
 }
 
 interface Row {
@@ -231,7 +248,7 @@ export class FixVerifier {
       .run(status, at.deployedAt ?? null, at.doneAt ?? null, f.repo, f.issue);
   }
 
-  /** does hive version `v` contain the merge commit? cached, since the answer never changes */
+  /** does release `v` contain the merge commit? cached, since the answer never changes */
   private async includes(repo: string, merge: string, v: string): Promise<boolean> {
     const k = `${merge}...${v}`;
     const known = this.contains.get(k);
@@ -242,25 +259,31 @@ export class FixVerifier {
     return yes;
   }
 
+  /** the machines whose newest report is fresh, with their reports */
+  private freshMachines(): MachineReport[] {
+    const since = this.now() - MACHINE_FRESH_SEC;
+    return this.deps.machines().filter((m) => m.reportedAt >= since);
+  }
+
   private async checkDeployed(f: Fix): Promise<void> {
     const id = `${f.repo}#${f.issue}`;
     const now = this.now();
-    let n = 0;
+    let ms: MachineReport[] = [];
     if (!f.machineCode) {
       if (now - f.mergedAt < HUB_DEPLOY_SEC) return this.block(id, "the hub is redeploying");
     } else {
-      const cs = this.deps.checkouts();
-      if (!cs.length) return this.block(id, "no machine has a fresh beacon");
+      ms = this.freshMachines();
+      if (!ms.length) return this.block(id, "no machine has a fresh report");
       const waiting: string[] = [];
-      for (const c of cs) {
-        if (!c.version) waiting.push(`${c.handle}'s ${c.game} checkout reports no hive version`);
-        else if (!(await this.includes(f.repo, f.mergeSha, c.version))) waiting.push(`${c.handle}'s ${c.game} checkout runs ${c.version}${c.modified ? " (hand-edited)" : ""}`);
+      for (const m of ms) {
+        const v = versionOf(m.release);
+        if (!v) waiting.push(`${m.machineId} reports no release`);
+        else if (!(await this.includes(f.repo, f.mergeSha, v))) waiting.push(`${m.machineId} runs ${m.release}`);
       }
       if (waiting.length) return this.block(id, `waiting on ${waiting.join("; ")}`);
-      n = cs.length;
     }
     this.blockers.delete(id);
-    const where = f.machineCode ? `every machine (${n} checkouts)` : "the hub";
+    const where = f.machineCode ? `every machine (${ms.length} reporting ${[...new Set(ms.map((m) => m.release))].join(", ")})` : "the hub";
     if (!f.liveKey) {
       this.set(f, "verified", { deployedAt: now, doneAt: now });
       await this.deps.github.comment(f.repo, f.issue, `✅ Verified live: the fix (PR #${f.pr}) runs on ${where}. This ticket named no \`Live check:\`, so that is the whole check.`).catch(() => undefined);
@@ -274,11 +297,20 @@ export class FixVerifier {
     this.blockers.set(id, why);
   }
 
+  /** the worst result of the live check on a fresh machine: a FAIL (red) if any, else an UNKNOWN (amber); undefined when none is not PASS */
+  private liveHit(key: string): { level: "red" | "amber"; text: string } | undefined {
+    const fresh = new Set(this.freshMachines().map((m) => m.machineId));
+    const bad = this.deps.checks().filter((c) => fresh.has(c.machineId) && c.status !== "PASS" && c.id.toLowerCase() === key);
+    const red = bad.find((c) => c.status === "FAIL");
+    const c = red ?? bad[0];
+    return c ? { level: red ? "red" : "amber", text: `${c.machineId} reports ${c.id} (${c.scope}) ${c.status}: ${c.detail}` } : undefined;
+  }
+
   private async checkWatching(f: Fix): Promise<void> {
     const now = this.now();
     const id = `${f.repo}#${f.issue}`;
     const deployedAt = f.deployedAt ?? now;
-    const hit = now - deployedAt < WATCH_GRACE_SEC ? undefined : this.deps.reasons().find((r) => !NOT_LIVE.test(r.key) && r.key.toLowerCase().startsWith(f.liveKey!));
+    const hit = now - deployedAt < WATCH_GRACE_SEC ? undefined : this.liveHit(f.liveKey!);
     if (hit) {
       const since = this.hitSince.get(id) ?? now;
       this.hitSince.set(id, since);
