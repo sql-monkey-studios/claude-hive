@@ -221,4 +221,15 @@ describe("hive msg", () => {
     await msgCommand(io, P, ["inbox", "--hive", "other/hive", "--as", "alice"], { env: {}, say: (l) => none.push(l) });
     expect(none[0]).toBe("no messages for alice on other/hive in the last 2 hours");
   });
+
+  it("inbox works from a site chat session (HIVE_SESSION ask:...) when --hive and --as are given (#422)", async () => {
+    const io = world();
+    appendInbox(io, P, HIVE, { type: "channel", id: "q2", hive: HIVE, from: "bob", kind: "INFO", to: "alice", ref: null, text: "hello", at: io.now() - 60_000 }, io.now() - 60_000);
+    const env = { HIVE_SESSION: `ask:${HIVE}:alice` };
+    const bare: string[] = [];
+    expect(await msgCommand(io, P, ["inbox"], { env, say: (l) => bare.push(l) })).toBe(1);
+    const said: string[] = [];
+    expect(await msgCommand(io, P, ["inbox", "--hive", HIVE, "--as", "alice"], { env, say: (l) => said.push(l) })).toBe(0);
+    expect(said[0]).toContain("hello");
+  });
 });

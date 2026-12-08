@@ -1,7 +1,7 @@
 // The site's chat answered on the TM's machine (#376): the ask is validated, one `claude -p` runs as the TM account with
 // read-only tools, its output streams back as `answer` frames, and nothing else can steer it.
 import { describe, expect, it } from "vitest";
-import { Asker, chatAllowed, chatInboxCmd, chatDenied, chatPrompt, chatSystemPrompt, readStream } from "../src/ask.js";
+import { Asker, chatAllowed, chatDenied, chatInboxCmd, chatPrompt, chatSystemPrompt, readStream } from "../src/ask.js";
 import { HubLink, type Connect } from "../src/hublink.js";
 import { GhAs } from "../src/io/ghas.js";
 import { ok } from "../src/result.js";
@@ -13,9 +13,7 @@ const ask = (over: Partial<AskMsg> = {}): AskMsg => ({ type: "ask", id: "a-1", h
 const asst = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n";
 const result = (text: string, bad = false) => JSON.stringify({ type: "result", subtype: bad ? "error_max_turns" : "success", is_error: bad, result: text }) + "\n";
 
-function setup(isTm: boolean | { cliCmd: string[] } = true) {
-  const opt = typeof isTm === "object" ? isTm : {};
-  const tm = typeof isTm === "boolean" ? isTm : true;
+function setup(tm = true, opt: { cliCmd?: string[] } = {}) {
   const io = world(hiveFiles());
   const sent: AnswerMsg[] = [];
   const logs: string[] = [];
@@ -96,10 +94,11 @@ describe("ask: running claude", () => {
   it("quotes a path with whitespace and skips a command that would break the rule", () => {
     const cmd = chatInboxCmd(["/Program Files/node", "/x/cli.js"], "o/h", "alice");
     expect(cmd.startsWith('"/Program Files/node" /x/cli.js msg inbox')).toBe(true);
-    for (const bad of ["a)b", "a(b", "a,b", "a*b", "a\nb"]) {
-      expect(chatAllowed(["a/b"], bad)).toEqual(chatAllowed(["a/b"]));
-      expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", bad)).not.toContain(bad);
+    for (const bad of ["a)b", "a(b", "a,b", "a*b", "a\nb", 'a"b']) {
+      expect(chatInboxCmd(["node", `/x/${bad}/cli.js`], "o/h", "alice")).toBeUndefined();
+      expect(chatInboxCmd(["node", "/x/cli.js"], bad, "alice")).toBeUndefined();
     }
+    expect(chatAllowed(["a/b"], undefined)).toEqual(chatAllowed(["a/b"]));
   });
 
   it("the prompt names the inbox command only when given", () => {
@@ -109,12 +108,22 @@ describe("ask: running claude", () => {
   });
 
   it("a chat ask with a cliCmd gets the inbox rule in its allowed tools", async () => {
-    const { io, asker, sent, send } = setup({ cliCmd: ["node", "/x/cli.js"] });
+    const { io, asker, sent, send } = setup(true, { cliCmd: ["node", "/x/cli.js"] });
     drive(io, "c-9", [result("ok")]);
     asker.handle(ask({ id: "c-9" }), "alice", [HIVE], send);
     await settle(sent);
     const a = io.spawned.at(-1)!.args;
     expect(a[a.indexOf("--allowedTools") + 1]).toContain(`Bash(node /x/cli.js msg inbox --hive ${HIVE} --as alice)`);
+    for (const d of a[a.indexOf("--disallowedTools") + 1]!.split(",")) expect(d).not.toMatch(/node|msg/);
+  });
+
+  it("a chat ask without a cliCmd gets no channel rule", async () => {
+    const { io, asker, sent, send } = setup();
+    drive(io, "c-10", [result("ok")]);
+    asker.handle(ask({ id: "c-10" }), "alice", [HIVE], send);
+    await settle(sent);
+    const a = io.spawned.at(-1)!.args;
+    expect(a[a.indexOf("--allowedTools") + 1]).not.toContain("msg");
   });
 
   it("a summary runs with no tools and no plugin", async () => {
