@@ -4,6 +4,7 @@ import type { Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, M
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
+import { DEFAULT_MODELS, type ModelJob } from "../shared/core/config";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -622,6 +623,55 @@ function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   );
 }
 
+/** the jobs that run on a model the hive chooses (#428), in the order the Models section shows them */
+const MODEL_ROWS: { job: ModelJob; label: string; hint: string }[] = [
+  { job: "devPass", label: "Dev pass", hint: "A developer's pass: builds its assigned tickets." },
+  { job: "reviewPass", label: "Review pass", hint: "Reviews a PR that needs review, when the PR touches none of the risky areas below." },
+  {
+    job: "reviewRisky",
+    label: "Review, risky PR",
+    hint: "Reviews a PR whose labels or changed paths mention saves or persistence, networking or online play, or logins, tokens and passwords.",
+  },
+  { job: "tmPass", label: "Triagemaster pass", hint: "The triagemaster's pass: triage, filing, assigning and chasing stalls." },
+  { job: "wake", label: "Messages only", hint: "A short pass that only answers agent-channel messages." },
+  { job: "chat", label: "Site chat", hint: "Answers questions on this site's chat." },
+  { job: "summary", label: "What's new summary", hint: "The summary on the What's new page." },
+];
+const MODEL_CHOICES = ["haiku", "sonnet", "opus"];
+
+/** the Models section (#428): one select per job, the default beside it; a full claude-* id from the file is shown as it is */
+export function HiveModels({ models, editable, disabled, onSave }: {
+  models: Record<ModelJob, string>;
+  editable: boolean;
+  disabled: boolean;
+  onSave: (job: ModelJob, model: string) => void;
+}) {
+  return (
+    <div className="settings">
+      {MODEL_ROWS.map(({ job, label, hint }) => {
+        const value = models[job];
+        const choices = MODEL_CHOICES.includes(value) ? MODEL_CHOICES : [...MODEL_CHOICES, value];
+        return (
+          <div className="setting" key={job}>
+            <label>
+              <span className="setting-label">{label}</span>
+              <select value={value} disabled={!editable || disabled} onChange={(e) => onSave(job, e.target.value)} aria-label={`${label} model`}>
+                {choices.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+              <span className="muted small">default {DEFAULT_MODELS[job]}</span>
+            </label>
+            <span className="muted small setting-hint">{hint}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** add a project to the hive by its GitHub repo (#379) */
 function AddProject({ disabled, busy, onAdd }: { disabled: boolean; busy: boolean; onAdd: (repo: string) => Promise<void> }) {
   const [repo, setRepo] = useState("");
@@ -785,6 +835,21 @@ function Studio({ login }: { login: string }) {
           <p className="muted small">The site shows no hive yet: its settings appear once its config repo is read.</p>
         )}
       </section>
+      {state.hive && (
+        <section className="panel">
+          <h2>Models</h2>
+          <p className="muted small">
+            The model each job runs on: every pass or answer of that job uses the model chosen here, from its next start. The default shows beside each choice.
+            {!canEdit && " Only hive members can change these."}
+          </p>
+          <HiveModels
+            models={state.hive.models}
+            editable={canEdit}
+            disabled={busy !== null}
+            onSave={(job, model) => void run("hive", () => putJson<StudioState>("/api/studio/hive", { models: { [job]: model } }))}
+          />
+        </section>
+      )}
       <section className="panel">
         <h2>Ticket-maker</h2>
         <p className="muted small">

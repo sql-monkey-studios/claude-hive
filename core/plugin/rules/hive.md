@@ -38,7 +38,8 @@ owner merges"): in a hive, the merger merges.
 ## 2. Every session
 
 1. **You run headless and unattended.** Nobody can answer a question menu, so never use AskUserQuestion. A pass ends
-   by running the done command this prompt names, including a pass with nothing to do.
+   by running the done command this prompt names, including a pass with nothing to do. The hive sets this pass's own
+   model (its hive settings choose one per job); you do not switch models.
 2. **Workers.** Run at most the max workers this prompt gives you, counting every worker you start. Start none while
    the prompt says you are paused or at a stop. Every worker uses the cheapest model that can do its ticket:
    Haiku for mechanical work (test fixes, renames, config), Sonnet by default, Opus only for a genuinely hard design

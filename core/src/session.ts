@@ -27,6 +27,7 @@ import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
 import { err, ok, type Result } from "./result.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
+import { passJob, passModel, reviewIsRisky } from "./models.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -251,9 +252,10 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
     const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
+    const role = cur.live?.tm?.login === o.login ? "triagemaster" : "developer";
     const wake = workFor({
       login: o.login,
-      role: cur.live?.tm?.login === o.login ? "triagemaster" : "developer",
+      role,
       hive: cur.hive,
       tracker,
       pace: usage[o.login]?.pace ?? null,
@@ -269,7 +271,10 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
-    o.log(`session ${o.login}: starting pass: ${wake.why}`);
+    // the pass's model is the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
+    const job = passJob(role, wake.why, wake.messagesOnly === true);
+    const model = passModel(cur.hive.settings, job, job === "review" && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker)));
+    o.log(`session ${o.login}: starting pass: ${wake.why} (model ${model})`);
     const doneCmd = [...o.cliCmd, "pass-done", o.hive, o.login].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
     const msgCmd = [...o.cliCmd, "msg"].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
     const memory = readTeamMemory(io, p, o.hive);
@@ -303,7 +308,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     writeJson(io, f.state, st);
     const run = io.start(
       "claude",
-      ["-p", startMsg, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions"],
+      ["-p", startMsg, "--model", model, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions"],
       {
         cwd: o.cwd,
         logFile: f.log,

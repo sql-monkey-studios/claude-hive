@@ -67,10 +67,12 @@ export interface Wake {
   why: string;
   /** the standing work now, for the runner to keep at the pass start */
   keys: string[];
+  /** true when the only work is agent-channel messages (#428: that pass runs on the wake model) */
+  messagesOnly?: boolean;
 }
 
 export function workFor(i: WakeInput): Wake {
-  const yes = (why: string, keys: string[] = []): Wake => ({ work: true, why, keys });
+  const yes = (why: string, keys: string[] = [], messagesOnly = false): Wake => ({ work: true, why, keys, ...(messagesOnly ? { messagesOnly } : {}) });
   const me = i.login.toLowerCase();
   const mine = (s: string) => s.toLowerCase() === me;
   const out = usageStop(i.pace, i.now);
@@ -138,7 +140,8 @@ export function workFor(i: WakeInput): Wake {
     }
   }
   const now = keys.map((k) => k.key).sort();
-  if (events.length) return yes(events[0]!, now);
+  // the messages are the whole reason only when nothing else is events or standing work (#428: the cheap wake model)
+  if (events.length) return yes(events[0]!, now, !!i.messages && events.length === 1 && keys.length === 0);
   if (keys.length) {
     const first = keys[0]!.why;
     const l = i.last;

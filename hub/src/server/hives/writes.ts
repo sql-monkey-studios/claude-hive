@@ -3,6 +3,7 @@
 // reads the file and its blob sha, applies one change, validates the result by the core's rules and commits over that
 // sha, retrying once from a fresh read if someone committed in between. A bad request is a 400 and changes nothing. A
 // write GitHub refuses or cannot take is a 502 or 409 and a FIRE, which clears on the next good write of that file.
+import { MODEL_JOBS, MODEL_RE, type HiveModels } from "../../shared/core/config.js";
 import type { Parsed } from "../../shared/core/protocol.js";
 import { PROJECT_RE, RELEASE_RE, json, parseAccount, parseHive, parseProjects } from "./decisions.js";
 import type { HiveGitHub } from "./github.js";
@@ -49,6 +50,8 @@ export interface SettingsUpdate {
   autoUpgrade?: boolean;
   ntfyTopic?: string | null;
   drill?: boolean;
+  /** the jobs to change (#428); the models the file names and this change does not are kept */
+  models?: Partial<HiveModels>;
 }
 
 const projectList = (cur: unknown): WriteResult<Obj[]> =>
@@ -121,11 +124,16 @@ export function updateAccount(cur: unknown, update: unknown): WriteResult<unknow
   return { ok: true, value: next };
 }
 
+/** the models change (#428): an object of known jobs, each a haiku, sonnet, opus or claude-* model id */
+export const modelsChangeOk = (v: unknown): boolean =>
+  isObj(v) && Object.entries(v).every(([job, model]) => (MODEL_JOBS as readonly string[]).includes(job) && typeof model === "string" && MODEL_RE.test(model));
+
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?}");
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?, models?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic", "drill"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic", "drill", "models"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  if (update.models !== undefined && !modelsChangeOk(update.models)) return bad(`models must name jobs (${MODEL_JOBS.join(", ")}), each haiku, sonnet, opus or a claude-* model id`);
   if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
   if (update.autoUpgrade !== undefined && typeof update.autoUpgrade !== "boolean") return bad("autoUpgrade must be true or false");
   if (update.drill !== undefined && typeof update.drill !== "boolean") return bad("drill must be true or false");
@@ -133,7 +141,10 @@ export function updateSettings(cur: unknown, update: unknown): WriteResult<unkno
     return bad("ntfyTopic must be letters, digits, _ or - (at most 64), or null to turn it off");
   if (cur === undefined) return stale("hive.json does not exist in the config repo");
   if (!isObj(cur)) return stale("hive.json is not a JSON object; fix it in git first");
-  return { ok: true, value: { ...cur, ...update } };
+  const next: Obj = { ...cur, ...update };
+  // the models change lands on the models the file already has: one row's change keeps the other rows
+  if (isObj(update.models)) next.models = { ...(isObj(cur.models) ? cur.models : {}), ...update.models };
+  return { ok: true, value: next };
 }
 
 // ---- the writer ----

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadHive, loadMachine, readConfigSync, syncConfig } from "../src/config/load.js";
-import { parseHiveSettings, parseMachine, parseProjects } from "../src/shared/config.js";
+import { DEFAULT_MODELS, MODEL_JOBS, hiveModels, modelOf, parseHiveSettings, parseMachine, parseProjects } from "../src/shared/config.js";
 import { out } from "../src/io/fake.js";
 import { HIVE, P, hiveFiles, world } from "./helpers.js";
 
@@ -27,6 +27,39 @@ describe("schemas", () => {
   it("requires a release tag shaped like vX.Y.Z", () => {
     expect(parseHiveSettings({ name: "n", hubUrl: "https://h", release: "main" }).ok).toBe(false);
     expect(parseHiveSettings({ name: "n", hubUrl: "https://h", release: "v2.0.0-alpha.1" }).ok).toBe(true);
+  });
+
+  // #428: an older hive.json has no models and runs on the defaults; a named job takes its model, alias or full id
+  it("reads models only when the file names them, and resolves each job to its default otherwise", () => {
+    const base = { name: "n", hubUrl: "https://h", release: "v2.0.0" };
+    const none = parseHiveSettings(base);
+    expect(none).toEqual({ ok: true, value: { name: "n", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null } });
+    const some = parseHiveSettings({ ...base, models: { devPass: "opus", wake: "claude-haiku-5-5" } });
+    expect(some).toEqual({ ok: true, value: expect.objectContaining({ models: { devPass: "opus", wake: "claude-haiku-5-5" } }) });
+    if (some.ok) {
+      expect(modelOf(some.value, "devPass")).toBe("opus");
+      expect(modelOf(some.value, "wake")).toBe("claude-haiku-5-5");
+      expect(modelOf(some.value, "reviewRisky")).toBe("opus");
+      expect(modelOf(some.value, "summary")).toBe("haiku");
+    }
+    expect(modelOf(none.ok ? none.value : base, "chat")).toBe("sonnet");
+  });
+
+  it("rejects a model that is not haiku, sonnet, opus or a claude-* id, a job nobody has, and a models that is not an object", () => {
+    const base = { name: "n", hubUrl: "https://h", release: "v2.0.0" };
+    for (const models of [{ devPass: "gpt-5" }, { devPass: "claude-" }, { devPass: "Opus" }, { devPass: "sonnet; rm -rf" }, { devPass: 3 }, { devPass: "sonnet", rewrite: "opus" }, "opus"]) {
+      const r = parseHiveSettings({ ...base, models });
+      expect(r.ok, JSON.stringify(models)).toBe(false);
+    }
+    const r = parseHiveSettings({ ...base, models: { devPass: "gpt-5", rewrite: "opus" } });
+    if (!r.ok) expect(r.error).toMatch(/models\.devPass.*models\.rewrite is not a job/);
+  });
+
+  it("names the default for each job, one per row, in the site's order", () => {
+    expect(MODEL_JOBS).toEqual(["devPass", "reviewPass", "reviewRisky", "tmPass", "wake", "chat", "summary"]);
+    expect(DEFAULT_MODELS).toEqual({ devPass: "sonnet", reviewPass: "sonnet", reviewRisky: "opus", tmPass: "sonnet", wake: "haiku", chat: "sonnet", summary: "haiku" });
+    expect(hiveModels({})).toEqual(DEFAULT_MODELS);
+    expect(hiveModels({ models: { wake: "opus" } })).toEqual({ ...DEFAULT_MODELS, wake: "opus" });
   });
 });
 

@@ -156,6 +156,13 @@ describe("wake gate (#373)", () => {
     expect(wake({})).toMatchObject({ work: false });
   });
 
+  it("#428: a wake that is only messages is marked messagesOnly; any other work beside them is not", () => {
+    expect(wake({ messages: 2 })).toMatchObject({ work: true, messagesOnly: true });
+    expect(wake({ messages: 2, tracker: snap({ issues: [issue({ number: 1, labels: [READY], assignees: ["alice"] })] }), last: null }).messagesOnly).toBeUndefined();
+    expect(wake({ messages: 1, tracker: snap({ issues: [issue({ number: 1, labels: [READY], assignees: ["alice"], updatedAt: iso(NOW) })] }), last: lastPass(["x"]) }).messagesOnly).toBeUndefined();
+    expect(wake({ tracker: snap({ issues: [issue({ number: 1, labels: [READY], assignees: ["alice"] })] }), last: null }).messagesOnly).toBeUndefined();
+  });
+
   describe("triagemaster", () => {
     const tm = (o: Partial<WakeInput>) => wake({ role: "triagemaster", ...o });
 

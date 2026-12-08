@@ -167,6 +167,14 @@ describe("config-repo writes", () => {
     }
   });
 
+  it("#428: sets one job's model and keeps the other jobs the file already names", async () => {
+    expect((await writer.updateSettings(HIVE, "ann", { models: { devPass: "opus" } })).ok).toBe(true);
+    expect(gh.json("hive.json")).toMatchObject({ models: { devPass: "opus" }, extra: "kept" });
+    expect((await writer.updateSettings(HIVE, "ann", { models: { wake: "claude-haiku-5-5" } })).ok).toBe(true);
+    expect((gh.json("hive.json") as { models: unknown }).models).toEqual({ devPass: "opus", wake: "claude-haiku-5-5" });
+    expect(await writer.updateSettings(HIVE, "ann", { models: { devPass: "gpt-5" } })).toMatchObject({ ok: false, status: 400 });
+  });
+
   it("retries once from a fresh read when someone commits in between", async () => {
     gh.raceOn = "projects.json";
     expect((await writer.addProject(HIVE, "ann", "acme/new-game")).ok).toBe(true);
@@ -221,6 +229,17 @@ describe("the changes, pure", () => {
   it("keeps a limits key the hub no longer writes as it is when other changes land; reserve is no account setting", () => {
     expect(updateAccount({ limits: { reserve: 1, fiveHourStop: 80 }, paused: false }, { paused: true })).toEqual({ ok: true, value: { limits: { reserve: 1, fiveHourStop: 80 }, paused: true } });
     expect(updateAccount(undefined, { reserve: true })).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it("#428: a models change names known jobs and valid models only, and keeps the rest of the file's models", () => {
+    expect(updateSettings({ name: "A" }, { models: { devPass: "opus" } })).toEqual({ ok: true, value: { name: "A", models: { devPass: "opus" } } });
+    expect(updateSettings({ name: "A", models: { wake: "haiku", devPass: "sonnet" } }, { models: { devPass: "claude-opus-4-1" } })).toEqual({
+      ok: true,
+      value: { name: "A", models: { wake: "haiku", devPass: "claude-opus-4-1" } },
+    });
+    for (const bad of [{ models: { devPass: "gpt-5" } }, { models: { rewrite: "opus" } }, { models: "opus" }, { models: { devPass: 3 } }, { models: { devPass: "claude-" } }]) {
+      expect(updateSettings({ name: "A" }, bad), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
+    }
   });
 
   it("turns the weekly recovery drill off and on, and accepts nothing else for it", () => {

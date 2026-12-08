@@ -1,4 +1,5 @@
 // Shapes shared by the hub server and the web app.
+import type { ModelJob } from "./core/config.js";
 
 export interface ChannelMessage {
   /** ntfy message id */
@@ -221,7 +222,7 @@ export interface StudioState {
    * the new hive the site shows (#379): when set, every control on the page writes to its config repo (accounts in/out,
    * stops, order, ticket-maker, project priority, projects, release). Absent from an older hub.
    */
-  hive?: { id: string; release: string; autoUpgrade: boolean; projects: { repo: string; name: string; paused: boolean }[] };
+  hive?: { id: string; release: string; autoUpgrade: boolean; models: Record<ModelJob, string>; projects: { repo: string; name: string; paused: boolean }[] };
   /** each game's ticket-maker mode, in stack order ("full" when the file names none) */
   ticketMaker: { repo: string; name: string; mode: TicketMakerMode }[];
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */
