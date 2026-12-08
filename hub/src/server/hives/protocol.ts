@@ -148,16 +148,19 @@ export class HiveProtocol {
     if (member.errors.length) return [{ type: "protocol-error", about: "activity", error: member.errors.join("; ") }];
     if (!member.hives.length) return [{ type: "protocol-error", about: "activity", error: `${signedIn} is not a member of a hive on this hub` }];
     // activity names no hive of its own, so it is kept only for a machine already reported under a hive this login is a member
-    // of: a member of hive X cannot set the activity of hive Y's machine, which Y's chat would then read
-    if (!member.hives.some((h) => this.d.store.machine(lc(h), msg.machineId) !== null)) {
+    // of, and stored under those hives only: a member of hive X cannot set what hive Y's chat reads for any machine
+    const hives = member.hives.filter((h) => this.d.store.machine(lc(h), msg.machineId) !== null);
+    if (!hives.length) {
       return [{ type: "protocol-error", about: "activity", error: `machine ${msg.machineId} has not reported under a hive ${signedIn} is a member of` }];
     }
-    this.storeActivity(msg.machineId, msg.activity);
+    this.storeActivity(hives, msg.machineId, msg.activity);
     return [];
   }
 
-  private storeActivity(machineId: string, activity: MachineActivity): void {
-    this.d.store.putActivity(machineId, scrubActivity(activity), this.now());
+  private storeActivity(hives: string[], machineId: string, activity: MachineActivity): void {
+    const clean = scrubActivity(activity);
+    const at = this.now();
+    for (const h of new Set(hives.map(lc))) this.d.store.putActivity(h, machineId, clean, at);
     this.d.activityChanged?.();
   }
 
@@ -211,7 +214,7 @@ export class HiveProtocol {
     const named = new Map<string, string>();
     for (const a of msg.accounts) for (const h of a.hives) named.set(lc(h), h);
     const changed: string[] = [];
-    let accepted = false;
+    const accepted: string[] = [];
     for (const [key, asNamed] of named) {
       const hive = this.served.get(key);
       const m = hive ? await this.d.membership.isMember(hive, signedIn) : ({ ok: true, value: false } as const);
@@ -224,12 +227,12 @@ export class HiveProtocol {
         errors.push(`${asNamed}: no such hive on this hub for ${signedIn}`);
         continue;
       }
-      accepted = true;
+      accepted.push(hive);
       if (await this.reportFor(hive, signedIn, msg, at, errors)) changed.push(hive);
     }
     if (!named.size) errors.push("the report names no hive (every account's hives list is empty)");
-    // what the machine is doing (#423) rides on its report: kept once, when at least one of its hives was accepted (reportFor has just stored the machine under it)
-    if (msg.activity && accepted) this.storeActivity(msg.machineId, msg.activity);
+    // what the machine is doing (#423) rides on its report: kept under each hive that accepted it (reportFor has just stored the machine there)
+    if (msg.activity && accepted.length) this.storeActivity(accepted, msg.machineId, msg.activity);
     if (changed.length) this.d.changed?.(changed);
     return errors.length ? [{ type: "protocol-error", about: "report", error: errors.join("; ") }] : [];
   }

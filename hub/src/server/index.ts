@@ -78,7 +78,7 @@ const discord = new DiscordIntake({
   github,
   log: (line) => console.log(`hub: ${line}`),
 });
-const store: HubStore = new HubStore({ config, db, github, topics, intake: discord, machineActivity: () => liveStore.activityRows(), ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
+const store: HubStore = new HubStore({ config, db, github, topics, intake: discord, machineActivity: (hive) => liveStore.activityRows(hive), ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
 setInterval(() => void discord.tick(), 60_000).unref();
 void discord.tick();
 /** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
@@ -240,7 +240,7 @@ const machineContext = (tab: string, replyId: string): Record<string, unknown> =
       : null,
     activity: site ? site.events(nowS - ACTIVITY_S).slice(-ACTIVITY_MAX) : [],
     // every machine of the site's hive: its live sessions (what each pass is on and its latest steps), log tails and inbox (#423)
-    machines: snap ? chatMachines(snap.hive, snap.view.machines, snap.view.accounts, liveStore.activityRows(), CHAT_MACHINES_MAX, (id) => liveStore.machineHives(id)) : [],
+    machines: snap ? chatMachines(snap.hive, snap.view.machines, snap.view.accounts, liveStore.activityRows(snap.hive), CHAT_MACHINES_MAX, (id) => liveStore.machineHives(id)) : [],
   };
 };
 relay = new Relay({

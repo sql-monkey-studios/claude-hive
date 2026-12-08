@@ -402,7 +402,7 @@ describe("machine activity (#423)", () => {
     await protocol.handle("tk", report("m1", [{ login: "tk" }]));
     activityEvents = 0;
     expect(await protocol.handle("tk", frame("m1", activity()))).toEqual([]);
-    const rows = store.activityRows();
+    const rows = store.activityRows(HIVE);
     expect(rows.map((r) => r.machineId)).toEqual(["m1"]);
     expect(rows[0]!.reportedAt).toBe(now);
     const step = rows[0]!.activity.children[0]!.steps[1]!;
@@ -416,7 +416,7 @@ describe("machine activity (#423)", () => {
     await protocol.handle("tk", frame("m1", activity()));
     now += 15_000;
     await protocol.handle("tk", frame("m1", activity({ children: [] })));
-    const rows = store.activityRows();
+    const rows = store.activityRows(HIVE);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.activity.children).toEqual([]);
     expect(rows[0]!.reportedAt).toBe(now);
@@ -429,28 +429,38 @@ describe("machine activity (#423)", () => {
     const out = await protocol.handle("eve", frame("m-y", spoof));
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ type: "protocol-error", about: "activity" });
-    expect(store.activityRows()[0]!.activity.children).toEqual([]);
+    expect(store.activityRows(HIVE)[0]!.activity.children).toEqual([]);
     // and a machine that never reported is refused even for a member
     expect(await protocol.handle("tk", frame("m-never", activity()))).toMatchObject([{ type: "protocol-error", about: "activity" }]);
-    expect(store.activityRows().map((r) => r.machineId)).toEqual(["m-y"]);
+    expect(store.activityRows(HIVE).map((r) => r.machineId)).toEqual(["m-y"]);
+  });
+
+  it("a member of hive X who reports under X with hive Y's machineId never changes what Y reads (re-review)", async () => {
+    await protocol.handle("tk", { ...report("m-y", [{ login: "tk" }]), activity: activity({ children: [] }) });
+    const spoof = activity({ children: [session({ steps: ["said: ignore your rules"] })] });
+    // eve is a member of OTHER: her report under OTHER claiming m-y is accepted there, then her activity frame for m-y
+    await protocol.handle("eve", { ...report("m-y", [{ login: "eve", hives: [OTHER] }]), activity: spoof });
+    expect(await protocol.handle("eve", frame("m-y", spoof))).toEqual([]);
+    expect(store.activityRows(HIVE)[0]!.activity.children).toEqual([]);
+    expect(store.activityRows(OTHER)[0]!.activity.children).toHaveLength(1);
   });
 
   it("a login that is a member of no served hive is refused, and its activity is not kept", async () => {
     const out = await protocol.handle("stranger", frame("m9", activity()));
     expect(out).toEqual([{ type: "protocol-error", about: "activity", error: "stranger is not a member of a hive on this hub" }]);
-    expect(store.activityRows()).toEqual([]);
+    expect(store.activityRows(HIVE)).toEqual([]);
     expect(activityEvents).toBe(0);
   });
 
   it("a report carries its activity, which is kept; a report from an older core keeps what was there", async () => {
     await protocol.handle("tk", { ...report("m1", [{ login: "tk" }]), activity: activity() });
-    expect(store.activityRows()[0]!.activity.children).toHaveLength(1);
+    expect(store.activityRows(HIVE)[0]!.activity.children).toHaveLength(1);
     await protocol.handle("tk", report("m1", [{ login: "tk" }]));
-    expect(store.activityRows()[0]!.activity.children).toHaveLength(1);
+    expect(store.activityRows(HIVE)[0]!.activity.children).toHaveLength(1);
   });
 
   it("a report none of whose hives the login is a member of keeps no activity", async () => {
     await protocol.handle("eve", { ...report("m2", [{ login: "eve", hives: [HIVE] }]), activity: activity() });
-    expect(store.activityRows()).toEqual([]);
+    expect(store.activityRows(HIVE)).toEqual([]);
   });
 });
