@@ -29,3 +29,16 @@ it("shows the first served hive on the site unless hive names another, which mus
   writeFileSync(f, JSON.stringify({ ...base, hives: ["o/one"], hive: "o/other" }));
   expect(() => loadConfig(f)).toThrow(/must be one of hives/);
 });
+
+it("loads the config `hive create` writes: no projects, one served hive", () => {
+  const f = join(mkdtempSync(join(tmpdir(), "cfg-")), "hub.config.json");
+  writeFileSync(f, JSON.stringify({ hiveName: "new-hive", studioName: "new-hive", projects: [], hives: ["acme/new-hive"] }, null, 2) + "\n");
+  const c = loadConfig(f);
+  expect(c.projects).toEqual([]);
+  expect(siteHive(c)).toBe("acme/new-hive");
+  // still refused when the hub serves nothing
+  writeFileSync(f, JSON.stringify({ hiveName: "h", studioName: "s", projects: [] }));
+  expect(() => loadConfig(f)).toThrow(/needs hiveName and projects/);
+  writeFileSync(f, JSON.stringify({ hiveName: "h", studioName: "s", projects: [], hives: [] }));
+  expect(() => loadConfig(f)).toThrow(/needs hiveName and projects/);
+});
