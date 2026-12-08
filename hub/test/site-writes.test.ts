@@ -97,6 +97,18 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
     expect(decisions.accounts.tk!.maxWorkers).toBe(2);
   });
 
+  it("a reserve: on writes limits reserve=1 and the page shows a reserve; off takes it away and keeps the stops", async () => {
+    await store.setLimits("tk", "sam", { fiveHour: 90, weekly: 80, reserve: true });
+    expect(decisions.accounts.sam).toMatchObject({ limits: { fiveHourStop: 90, weeklyStop: 80, reserve: 1 } });
+    expect(account("sam").reserve).toBe(true);
+    await store.setLimits("tk", "sam", { fiveHour: 90, weekly: 80, reserve: false });
+    expect(decisions.accounts.sam!.limits).toEqual({ fiveHourStop: 90, weeklyStop: 80 });
+    expect(account("sam").reserve).toBe(false);
+    // left out = unchanged: tk keeps its reserve line (reserve 0) while its stops move
+    await store.setLimits("tk", "tk", { fiveHour: 75, weekly: 50 });
+    expect(decisions.accounts.tk!.limits).toEqual({ fiveHourStop: 75, weeklyStop: 50, reserve: 0 });
+  });
+
   it("the TM queue order is the accounts' succession; an account already in its place is not rewritten", async () => {
     await store.setOrder("tk", ["sam", "tk"]);
     expect(writes).toEqual(['tk: sam {"succession":1}', 'tk: tk {"succession":2}']);

@@ -152,8 +152,11 @@ export interface AccountLimits {
   maxWorkers?: number | null;
 }
 
-/** the PUT .../limits body: maxWorkers left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
-export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { maxWorkers?: number | null };
+/**
+ * the PUT .../limits body: maxWorkers and reserve left out keep the current value, so older clients that send only
+ * fiveHour/weekly don't wipe them. reserve: true makes the account a reserve (limits reserve=1), false takes it off.
+ */
+export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { maxWorkers?: number | null; reserve?: boolean };
 
 /** an account with no line in the limits file */
 /** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */

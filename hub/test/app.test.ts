@@ -34,7 +34,7 @@ const store: StoreView = {
   },
   setLimits: async (login, handle, limits) => {
     if (handle !== login) throw Object.assign(new Error("not yours"), { status: 403 });
-    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"maxWorkers" in limits ? ` workers=${limits.maxWorkers}` : ""}`);
+    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"maxWorkers" in limits ? ` workers=${limits.maxWorkers}` : ""}${"reserve" in limits ? ` reserve=${limits.reserve}` : ""}`);
   },
   refreshAll: async () => {
     calls.push("refresh");
@@ -194,6 +194,18 @@ describe("app", () => {
     expect((await put({ fiveHour: 90, weekly: null, autoFile: true })).status).toBe(200);
     expect(calls.at(-1)).toBe("sam limits sam 90 null");
     expect((await put({ resetSpendHours: 12 }, "/api/studio/settings")).status).toBe(404);
+  });
+
+  it("passes reserve through only when sent: true or false; anything else is a 400", async () => {
+    const put = (body: unknown) =>
+      app.request("/api/studio/accounts/sam/limits", { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    calls.length = 0;
+    expect((await put({ fiveHour: 90, weekly: null, reserve: true })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null, reserve: false })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null })).status).toBe(200);
+    expect(calls).toEqual(["sam limits sam 90 null reserve=true", "sam limits sam 90 null reserve=false", "sam limits sam 90 null"]);
+    for (const reserve of [1, "yes", null]) expect((await put({ fiveHour: 90, weekly: null, reserve })).status, String(reserve)).toBe(400);
+    expect(calls).toHaveLength(3);
   });
 
   describe("chat", () => {

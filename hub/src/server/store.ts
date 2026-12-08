@@ -939,7 +939,10 @@ export class HubStore {
     };
   }
 
-  /** set an account's 5-hour and weekly stops and (left out = keep) max workers: any member, on any account; null = core's default */
+  /**
+   * set an account's 5-hour and weekly stops, and (left out = keep) max workers and whether it is a reserve: any member, on
+   * any account; null = core's default
+   */
   async setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void> {
     this.requireMember(login, `set ${handle}'s usage stops`);
     const site = this.site();
@@ -952,9 +955,11 @@ export class HubStore {
     put("weeklyStop", update.weekly);
     const change: Record<string, unknown> = { limits };
     if (update.maxWorkers !== undefined) change.maxWorkers = update.maxWorkers;
+    // the writer sets or removes limits reserve against the file it reads, so a reserve is never lost to this snapshot
+    if (update.reserve !== undefined) change.reserve = update.reserve;
     await this.siteWrite((w, hive) => w.updateAccount(hive, login, handle, change));
     const v = (n: number | null | undefined) => (n === null || n === undefined ? "default" : String(n));
-    this.announce(login, `set ${handle}'s usage stops: 5h=${v(update.fiveHour)} weekly=${v(update.weekly)}${update.maxWorkers !== undefined ? ` max_workers=${v(update.maxWorkers)}` : ""}`);
+    this.announce(login, `set ${handle}'s usage stops: 5h=${v(update.fiveHour)} weekly=${v(update.weekly)}${update.maxWorkers !== undefined ? ` max_workers=${v(update.maxWorkers)}` : ""}${update.reserve !== undefined ? ` reserve=${update.reserve ? "on" : "off"}` : ""}`);
   }
 
   /** a game's ticket-maker mode: its line in hive/ticket-maker.conf, else full */
