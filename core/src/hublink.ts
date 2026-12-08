@@ -10,7 +10,7 @@
 import { readChildren } from "./supervise.js";
 import type { HiveConfig, MachineConfig } from "./shared/config.js";
 import type { Asker } from "./ask.js";
-import { parseChannelDeliver, scopeHive, type AnswerMsg, type ChannelMsg, type ClaimMsg, type FireMsg, type HubToMachine, type LiveHive, type ReportMsg } from "./shared/protocol.js";
+import { ACTIVITY_MIN_MS, parseChannelDeliver, scopeHive, type ActivityMsg, type AnswerMsg, type ChannelMsg, type ClaimMsg, type FireMsg, type HubToMachine, type LiveHive, type MachineActivity, type ReportMsg } from "./shared/protocol.js";
 import { CHANNEL_RESEND_MS, OUTBOX_EXPIRE_MS, ackFile, appendInbox, outboxFile, pruneAcks, readOutbox, type AckEntry } from "./channel.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
@@ -20,9 +20,15 @@ import { err, errorText, ok, type Result } from "./result.js";
 import type { FireRecord } from "./notify.js";
 import type { TickStatus } from "./daemon.js";
 import { readUsage, usageReport } from "./usage.js";
+import { buildActivity } from "./activity.js";
 
 /** how long a new connection may take to open and have its claim answered before the tick goes on without it */
 export const CONNECT_WAIT_MS = 10_000;
+/** how often the daemon looks at its activity (#423) to send it when it changed; a hub gets it at most every ACTIVITY_MIN_MS */
+export const ACTIVITY_FLUSH_MS = 5_000;
+
+/** an activity without its clock: two of these are equal when the machine is doing the same things (#423) */
+const activityContent = (a: MachineActivity): string => JSON.stringify({ ...a, at: 0 });
 
 export interface SocketEvents {
   open(): void;
@@ -78,6 +84,9 @@ export class HubLink {
   private blockedUntil = 0;
   /** outbox messages on the wire, by id, with when they were sent: no ack by CHANNEL_RESEND_MS sends them again (channel.ts) */
   private inFlight = new Map<string, number>();
+  /** the activity last sent to the hub (without its clock) and when a frame carrying one went out (#423) */
+  private activitySent = "";
+  private activityAt = -Infinity;
 
   constructor(
     private io: Io,
@@ -252,6 +261,9 @@ export class HubLink {
     if (this.blocked()) return err("the hub connection is blocked by the recovery drill (drill.ts)");
     const problems: string[] = [];
     const children = readChildren(this.io, this.p);
+    // what the machine is doing (#423) rides on each hub's first open connection: the hub takes it once per machine
+    const activity = this.machineId && [...this.conns.values()].some((c) => c.open && c.sock) ? this.activityNow() : null;
+    const withActivity = new Set<string>();
     for (const c of this.conns.values()) {
       for (const x of c.problems.splice(0)) problems.push(`${c.hubUrl} as ${c.login}: ${x}`);
       if (!c.open || !c.sock) {
@@ -267,12 +279,47 @@ export class HubLink {
         children: children.map((k) => ({ id: k.id, kind: k.kind, pid: k.pid, crashLoop: k.crashLoop })),
         checks: status.results.map((r) => ({ id: r.id, scope: r.scope, status: r.status, detail: r.detail })),
         asks: true,
+        ...(activity && !withActivity.has(c.hubUrl) ? { activity } : {}),
       };
       const s = c.sock.send(JSON.stringify(msg));
+      if (s.ok && activity && !withActivity.has(c.hubUrl)) {
+        withActivity.add(c.hubUrl);
+        this.activitySent = activityContent(activity);
+        this.activityAt = this.io.now();
+      }
       if (!s.ok) problems.push(`${c.hubUrl} as ${c.login}: report not sent: ${s.error}`);
       if (c.claim.state === "pending") problems.push(`${c.hubUrl} as ${c.login}: the hub has not answered the claim`);
     }
     return problems.length ? err(problems.join("; ")) : ok(undefined);
+  }
+
+  /** what this machine is doing now (#423): the children, log tails and inbox, built by activity.ts */
+  private activityNow(): MachineActivity {
+    return buildActivity(this.io, this.p, this.io.now());
+  }
+
+  /**
+   * send what this machine is doing (#423) to each hub it has an open connection to, once it changed since it was last sent,
+   * and at most once per ACTIVITY_MIN_MS. The daemon calls it every ACTIVITY_FLUSH_MS; a hub that gets nothing now gets it later.
+   */
+  flushActivity(): void {
+    if (this.blocked() || !this.machineId) return;
+    const open = [...this.conns.values()].filter((c) => c.open && c.sock);
+    if (!open.length) return;
+    const now = this.io.now();
+    if (now - this.activityAt < ACTIVITY_MIN_MS) return;
+    // looked at now, changed or not: the logs are read at most once per ACTIVITY_MIN_MS
+    this.activityAt = now;
+    const activity = this.activityNow();
+    const content = activityContent(activity);
+    if (content === this.activitySent) return;
+    const sentTo = new Set<string>();
+    for (const c of open) {
+      if (sentTo.has(c.hubUrl)) continue;
+      const frame: ActivityMsg = { type: "activity", machineId: this.machineId, activity };
+      if (c.sock!.send(JSON.stringify(frame)).ok) sentTo.add(c.hubUrl);
+    }
+    if (sentTo.size) this.activitySent = content;
   }
 
   /** a FIRE this machine raises itself: to each hive it concerns (a machine-wide one to every hive served here) */

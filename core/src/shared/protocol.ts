@@ -50,6 +50,92 @@ export interface ChildReport {
   crashLoop: boolean;
 }
 
+/**
+ * What a machine is doing right now (#423), held to these caps by the core (activity.ts). The hub's parser allows more,
+ * so a core with a different cap still lands; a machine that sends none (an older core) simply has no activity.
+ */
+/** the most steps shown per running child: the last this many assistant texts and tool calls */
+export const ACTIVITY_STEPS = 20;
+/** the longest one step line, in characters */
+export const STEP_MAX_CHARS = 100;
+/** a child's step list, as JSON-sized text, is at most this many characters */
+export const STEPS_MAX_CHARS = 2048;
+/** the most lines of a log tail */
+export const LOG_TAIL_LINES = 50;
+/** the most running children a machine reports activity for */
+export const ACTIVITY_MAX_CHILDREN = 200;
+/** the most log tails a machine sends: daemon.log, fires.log and one per merger */
+export const ACTIVITY_MAX_LOGS = 20;
+/** the most characters of a log tail */
+export const LOG_TAIL_MAX_CHARS = 8192;
+/** the agent-channel inbox the activity carries: messages received in this long */
+export const ACTIVITY_INBOX_MS = 2 * 3600_000;
+/** the most inbox messages the activity carries, the newest */
+export const ACTIVITY_INBOX_MAX = 50;
+/** the longest inbox message text the activity carries */
+export const ACTIVITY_INBOX_TEXT_MAX = 500;
+/** a machine sends its activity on change, at most this often (the report carries it every tick anyway) */
+export const ACTIVITY_MIN_MS = 15_000;
+
+/** one running child of a machine (session pass, merger, …) as the machine sees it now */
+export interface ChildActivity {
+  /** the child's id: session:<owner/name>:<login>, merger:<owner/name>:<repo>, … */
+  id: string;
+  kind: string;
+  /** the hive it serves; null for a machine-wide child */
+  hive: string | null;
+  /** the account it runs for; null when none */
+  account: string | null;
+  /** the project (repo) it works on; null when none */
+  project: string | null;
+  /** its process is alive now */
+  running: boolean;
+  /** epoch ms its current pass started (a session) or the child last started; null when unknown */
+  startedAt: number | null;
+  /** why it does what it does: a session's pass reason ("assigned ticket owner/repo#3"), null between passes */
+  why: string | null;
+  /** a session between passes: why no pass runs now; null otherwise */
+  idle: string | null;
+  /** a ticket or PR the reason names, as owner/repo#n; null when none */
+  ref: string | null;
+  /** the branch the pass created or pushed, when its steps show one; null when unknown */
+  branch: string | null;
+  /** the latest steps, oldest first: assistant text ("said: …") and tool calls ("tool Bash: …"), one line each */
+  steps: string[];
+}
+
+/** the tail of one log file of the machine (daemon.log, fires.log, a merger's log) */
+export interface LogTail {
+  /** the file's name in the machine's logs folder */
+  name: string;
+  /** its last lines, scrubbed and capped */
+  text: string;
+  /** the hive the log belongs to (a merger's log); absent or null for a machine-wide log (daemon.log, fires.log) */
+  hive?: string | null;
+}
+
+/** one agent-channel message in the machine's inbox, as the machine holds it */
+export interface InboxItem {
+  hive: string;
+  id: string;
+  kind: ChannelKind;
+  from: string;
+  to: string | null;
+  ref: string | null;
+  text: string;
+  /** epoch ms the machine received it */
+  at: number;
+}
+
+/** what the machine is doing: its running children, the tails of its logs and its recent agent-channel messages */
+export interface MachineActivity {
+  /** the machine's clock, epoch ms */
+  at: number;
+  children: ChildActivity[];
+  logs: LogTail[];
+  inbox: InboxItem[];
+}
+
 /** machine → hub, every tick */
 export interface ReportMsg {
   type: "report";
@@ -62,6 +148,15 @@ export interface ReportMsg {
   checks: CheckReport[];
   /** sent only by a core that answers the site chat's `ask` frames (#376); absent from older cores, which drop asks */
   asks?: true;
+  /** what the machine is doing (#423); absent from cores that predate it */
+  activity?: MachineActivity;
+}
+
+/** machine → hub: what the machine is doing, sent on change and at most every ACTIVITY_MIN_MS (#423) */
+export interface ActivityMsg {
+  type: "activity";
+  machineId: string;
+  activity: MachineActivity;
 }
 
 /** machine → hub: a FIRE the machine raises itself (spec section 7); `clear` ends that FIRE's episode */
@@ -108,7 +203,7 @@ export interface ChannelMsg {
   text: string;
 }
 
-export type MachineToHub = ReportMsg | FireMsg | ClaimMsg | AnswerMsg | ChannelMsg;
+export type MachineToHub = ReportMsg | FireMsg | ClaimMsg | AnswerMsg | ChannelMsg | ActivityMsg;
 
 export interface TmHolder {
   login: string;
@@ -225,7 +320,7 @@ export interface ChannelAckMsg {
 
 export type HubToMachine = LiveMsg | ClaimResultMsg | ProtocolErrorMsg | AskMsg | ChannelDeliverMsg | ChannelAckMsg;
 
-export const MACHINE_TYPES: readonly MachineToHub["type"][] = ["report", "fire", "claim", "answer", "channel"];
+export const MACHINE_TYPES: readonly MachineToHub["type"][] = ["report", "fire", "claim", "answer", "channel", "activity"];
 
 export const isMachineType = (t: unknown): t is MachineToHub["type"] => typeof t === "string" && (MACHINE_TYPES as readonly string[]).includes(t);
 
@@ -298,6 +393,113 @@ class Problems {
   }
 }
 
+/** a list of at most `max` items, each read by `each` (the caps are the hub's: a machine sends far less) */
+function listOf<T>(p: Problems, o: Obj, k: string, path: string, max: number, each: (v: unknown, at: string) => T): T[] {
+  const v = o[k];
+  if (!Array.isArray(v) || v.length > max) {
+    p.bad(`${path}${k}`, `a list of at most ${max}`, Array.isArray(v) ? `${v.length} items` : v);
+    return [];
+  }
+  return v.map((x, i) => each(x, `${path}${k}[${i}]`));
+}
+
+/** an optional string: absent or null is null; a longer one is a problem */
+function nullableStr(p: Problems, o: Obj, k: string, path: string, max: number): string | null {
+  const v = o[k];
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "string" || v.length > max) {
+    p.bad(`${path}${k}`, `a string of at most ${max} characters, or null`, v);
+    return null;
+  }
+  return v;
+}
+
+const ACTIVITY_STEP_LIMIT = 400;
+const ACTIVITY_MAX_STEPS = 100;
+const ACTIVITY_LOG_LIMIT = 16_384;
+const ACTIVITY_MAX_INBOX = 200;
+
+function parseChild(p: Problems, c: unknown, at: string): ChildActivity {
+  if (!isObj(c)) {
+    p.bad(at, "an object", c);
+    return { id: "", kind: "", hive: null, account: null, project: null, running: false, startedAt: null, why: null, idle: null, ref: null, branch: null, steps: [] };
+  }
+  const path = `${at}.`;
+  const hive = nullableStr(p, c, "hive", path, 200);
+  if (hive !== null && !REPO.test(hive)) p.bad(`${path}hive`, "owner/name or null", hive);
+  const steps = listOf(p, c, "steps", path, ACTIVITY_MAX_STEPS, (s, sat) => {
+    if (typeof s !== "string" || s.length > ACTIVITY_STEP_LIMIT) {
+      p.bad(sat, `a string of at most ${ACTIVITY_STEP_LIMIT} characters`, typeof s === "string" ? `${s.length} characters` : s);
+      return "";
+    }
+    return s;
+  });
+  return {
+    id: p.str(c, "id", path, undefined, 200),
+    kind: p.str(c, "kind", path, undefined, 100),
+    hive,
+    account: nullableStr(p, c, "account", path, 40),
+    project: nullableStr(p, c, "project", path, 200),
+    running: p.bool(c, "running", path),
+    startedAt: p.numOrNull(c, "startedAt", path),
+    why: nullableStr(p, c, "why", path, 500),
+    idle: nullableStr(p, c, "idle", path, 500),
+    ref: nullableStr(p, c, "ref", path, 200),
+    branch: nullableStr(p, c, "branch", path, 200),
+    steps,
+  };
+}
+
+function parseInboxItem(p: Problems, x: unknown, at: string): InboxItem {
+  if (!isObj(x)) {
+    p.bad(at, "an object", x);
+    return { hive: "", id: "", kind: "INFO", from: "", to: null, ref: null, text: "", at: 0 };
+  }
+  const path = `${at}.`;
+  return {
+    hive: p.str(x, "hive", path, REPO),
+    id: p.str(x, "id", path, ASK_ID),
+    kind: channelKind(p, x, path),
+    from: p.str(x, "from", path, LOGIN),
+    to: channelTo(p, x, path),
+    ref: channelRef(p, x, path),
+    text: p.str(x, "text", path, undefined, MAX_CHANNEL_TEXT),
+    at: p.num(x, "at", path),
+  };
+}
+
+/** a machine's activity (#423), validated; a problem is recorded in `p` and the activity comes back empty */
+function parseActivity(p: Problems, raw: unknown, path: string): MachineActivity {
+  if (!isObj(raw)) {
+    p.bad(path, "an object", raw);
+    return { at: 0, children: [], logs: [], inbox: [] };
+  }
+  const at = `${path}.`;
+  const children = listOf(p, raw, "children", at, ACTIVITY_MAX_CHILDREN, (c, cat) => parseChild(p, c, cat));
+  const logs = listOf(p, raw, "logs", at, ACTIVITY_MAX_LOGS, (l, lat): LogTail => {
+    if (!isObj(l)) {
+      p.bad(lat, "an object", l);
+      return { name: "", text: "" };
+    }
+    // a log tail may be empty (a log nothing wrote to yet), so its text is checked by length alone
+    const text = typeof l.text === "string" && l.text.length <= ACTIVITY_LOG_LIMIT ? l.text : (p.bad(`${lat}.text`, `a string of at most ${ACTIVITY_LOG_LIMIT} characters`, typeof l.text === "string" ? `${l.text.length} characters` : l.text), "");
+    // optional (#423): the hive a log belongs to; absent or null is machine-wide (daemon.log, fires.log)
+    const hive = nullableStr(p, l, "hive", `${lat}.`, 200);
+    if (hive !== null && !REPO.test(hive)) p.bad(`${lat}.hive`, "owner/name or null", hive);
+    return { name: p.str(l, "name", `${lat}.`, undefined, 200), text, ...(hive === null ? {} : { hive }) };
+  });
+  const inbox = listOf(p, raw, "inbox", at, ACTIVITY_MAX_INBOX, (x, iat) => parseInboxItem(p, x, iat));
+  return { at: p.num(raw, "at", at), children, logs, inbox };
+}
+
+/** validate an `activity` frame a machine sent (#423) */
+export function parseActivityMsg(raw: Obj): Parsed<ActivityMsg> {
+  const p = new Problems();
+  const machineId = p.str(raw, "machineId", "", undefined, 100);
+  const activity = parseActivity(p, raw.activity, "activity");
+  return p.done("activity", { type: "activity", machineId, activity });
+}
+
 function parseReport(raw: Obj): Parsed<ReportMsg> {
   const p = new Problems();
   const machineId = p.str(raw, "machineId", "", undefined, 100);
@@ -349,7 +551,15 @@ function parseReport(raw: Obj): Parsed<ReportMsg> {
   });
   // optional and additive: an older core omits it, and only `true` means anything
   if (raw.asks !== undefined && raw.asks !== true) p.bad("asks", "true or absent", raw.asks);
-  return p.done("report", { type: "report", machineId, release, at, accounts, children, checks, ...(raw.asks === true ? { asks: true as const } : {}) });
+  // optional and additive (#423): an older core sends no activity
+  // parsed with its own Problems: a bad activity drops only the activity, never the report (liveness, usage, checks)
+  let activity: MachineActivity | undefined;
+  if (raw.activity !== undefined) {
+    const ap = new Problems();
+    const got = parseActivity(ap, raw.activity, "activity");
+    if (!ap.problems.length) activity = got;
+  }
+  return p.done("report", { type: "report", machineId, release, at, accounts, children, checks, ...(raw.asks === true ? { asks: true as const } : {}), ...(activity ? { activity } : {}) });
 }
 
 function parseFire(raw: Obj): Parsed<FireMsg> {
@@ -467,6 +677,7 @@ export function parseMachineMessage(raw: unknown): Parsed<MachineToHub> {
   if (raw.type === "claim") return parseClaim(raw);
   if (raw.type === "answer") return parseAnswer(raw);
   if (raw.type === "channel") return parseChannelMsg(raw);
+  if (raw.type === "activity") return parseActivityMsg(raw);
   return { ok: false, error: `unknown frame type ${JSON.stringify(raw.type)}` };
 }
 

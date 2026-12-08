@@ -1,5 +1,5 @@
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { err, errorText, ok, type Result } from "../result.js";
@@ -22,6 +22,25 @@ export function realIo(): Io {
     now: () => Date.now(),
 
     readFile: (p) => attempt(() => readFileSync(p, "utf8"), `read ${p}`),
+    tail: (p, bytes) =>
+      attempt(() => {
+        // the last `bytes` bytes of a file (its first line may be cut): a log that grows for days is never read whole
+        const fd = openSync(p, "r");
+        try {
+          const size = fstatSync(fd).size;
+          const from = Math.max(0, size - bytes);
+          const buf = Buffer.alloc(size - from);
+          let got = 0;
+          while (got < buf.length) {
+            const n = readSync(fd, buf, got, buf.length - got, from + got);
+            if (n === 0) break;
+            got += n;
+          }
+          return buf.subarray(0, got).toString("utf8");
+        } finally {
+          closeSync(fd);
+        }
+      }, `read the end of ${p}`),
     writeFile: (p, data) =>
       attempt(() => {
         mkdirSync(dirname(p), { recursive: true });

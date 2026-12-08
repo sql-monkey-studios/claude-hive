@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionItem, Usage, Verdict } from "../shared/types.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
+import type { MachineActivityRow } from "./hives/machine-activity.js";
 import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
@@ -108,6 +109,9 @@ export interface StoreDeps {
    * come from it instead of the old channel. The tabs follow its projects.json through syncProjects.
    */
   site?: SiteReader;
+  /** what the machines are doing now (#423), for each account's "now" on the site; absent in tests that do not cover it */
+  /** one hive's machine activity (#423), kept per (hive, machine) */
+  machineActivity?: (hive: string) => MachineActivityRow[];
   /** writes to the site's hive's config repo (hives/writes.ts, #379); every studio control goes through it while `site` is set */
   siteWriter?: () => SiteWriter | null;
   /** read the site's hive again after a write, so the answer shows the change */
@@ -227,6 +231,11 @@ export class HubStore {
     this.changedAll();
   }
 
+  /** what the site hive's machines are doing now (#423); none when the store was not given the activity */
+  private activityRows(hive: string): MachineActivityRow[] {
+    return this.deps.machineActivity?.(hive) ?? [];
+  }
+
   /** the one studio roster: the studio repo's accounts, or until it has any, the union of the game repos' rosters */
   roster(): { accounts: Account[]; from: "studio" | "projects" } {
     if (this.deps.config.studio && this.studio.accounts.length > 0) return { accounts: this.ordered(this.studio.accounts), from: "studio" };
@@ -286,7 +295,7 @@ export class HubStore {
       rosterFrom: from,
       // the site's hive: its accounts in succession order, in = not paused, with its stops
       accounts: site
-        ? siteAccounts(site, accounts).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused, limits: siteLimits(site, a.handle) }))
+        ? siteAccounts(site, accounts, this.activityRows(site.hive)).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused, limits: siteLimits(site, a.handle), now: a.now ?? null }))
         : accounts.map((a) => ({
             handle: a.handle,
             displayName: a.displayName,
@@ -382,7 +391,7 @@ export class HubStore {
       ...(site
         ? {
             site: {
-              accounts: siteAccounts(site, roster),
+              accounts: siteAccounts(site, roster, this.activityRows(site.hive)),
               tm: site.view.tm?.login ?? null,
               fires: openFires(site),
               events: this.deps.site!.events(now - ACTIVITY_S),

@@ -54,6 +54,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       return io;
     },
     readFile: (p) => (files.has(p) ? ok(files.get(p)!) : err(`read ${p}: ENOENT`)),
+    tail: (p, bytes) => (files.has(p) ? ok(Buffer.from(files.get(p)!, "utf8").subarray(Math.max(0, Buffer.byteLength(files.get(p)!) - bytes)).toString("utf8")) : err(`read the end of ${p}: ENOENT`)),
     writeFile: (p, data) => {
       files.set(p, data);
       parentsOf(p);
