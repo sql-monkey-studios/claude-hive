@@ -3,6 +3,7 @@
 // when one is named and starts the daemon at login. Join finds the config repos this gh login can see by their
 // `claude-hive-config` topic (set by `hive create`), checks the repo's hive.json and adds it to the account's hives.
 import { join } from "node:path";
+import { atlasReport } from "./atlas.js";
 import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, runOk, stripBom, writeJson, type Io } from "./io/types.js";
@@ -158,6 +159,10 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
   const w = writeMachine(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive));
   if (!w.ok) return w;
   o.say(`${p.machineFile}: ${o.login}${o.hive ? ` in ${o.hive}` : ", no hive yet (run `hive join`)"}`);
+
+  // 4b. Atlas (#397): every ticket is built with /atlas-implement. Its marketplace is an org marketplace GitHub logins
+  // cannot clone, so this verifies and says the fix; it never fails the install
+  for (const l of atlasReport(io, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
 
   // 5. the boot entry, which also starts the daemon now
   if (o.keepOldSystem) {

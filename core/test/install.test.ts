@@ -8,7 +8,7 @@ import { readJson } from "../src/io/types.js";
 import { currentRelease } from "../src/release.js";
 import type { MachineConfig } from "../src/shared/config.js";
 import { ok } from "../src/result.js";
-import { HIVE, P, world } from "./helpers.js";
+import { HIVE, P, SYNCED_ATLAS_SKILL, world } from "./helpers.js";
 
 const NODE = "/usr/local/bin/node";
 const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
@@ -61,6 +61,18 @@ describe("hive install", () => {
     expect(machineOf(io)).toEqual(ok({ version: 1, machineId: "uuid-1", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE] }] }));
     expect(o.booted).toBe(1);
     expect(io.exists(join(P.root, "old-system-off"))).toBe(true);
+  });
+
+  it("verifies Atlas for the account and prints the fix when it is missing, without failing the install", async () => {
+    const io = fresh();
+    const o = opts();
+    expect(await install(io, P, new GhAs(io), o)).toEqual(ok(undefined));
+    expect(o.said.some((l) => l.startsWith("alice: Atlas at "))).toBe(true);
+    const io2 = fresh();
+    io2.files.delete(SYNCED_ATLAS_SKILL);
+    const o2 = opts();
+    expect(await install(io2, P, new GhAs(io2), o2)).toEqual(ok(undefined));
+    expect(o2.said.find((l) => l.includes("Atlas is missing (A08)"))).toContain("CLAUDE_CONFIG_DIR=~/.claude");
   });
 
   it("run again, it keeps the machineId and adds nothing twice", async () => {

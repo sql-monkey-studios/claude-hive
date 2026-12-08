@@ -38,6 +38,7 @@ import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
 import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
 import { HubLink, wsConnect } from "./hublink.js";
+import { atlasReport } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
 import { loadHive, syncConfig } from "./config/load.js";
@@ -231,6 +232,8 @@ async function main(argv: string[]): Promise<number> {
       }
       const u = await upgradeNow(io, p, { target, since: io.now(), attemptedAt: null, lastError: null }, process.execPath);
       console.log(u.problem ?? u.action);
+      const mach = loadMachine(io, p);
+      if (mach.ok) for (const l of atlasReport(io, mach.value.accounts)) console.log(l);
       if (!u.restart) return 1;
       // the running daemon still runs the old code: stop it, and its boot entry (or, on Windows, we) start the new one
       const held = readJson<number>(io, p.daemonPid);
