@@ -5,6 +5,7 @@ import { paceChip, paceWhy } from "../../hub/src/shared/pace.js";
 import type { Usage as HubUsage } from "../../hub/src/shared/types.js";
 import { loadHive } from "../src/config/load.js";
 import {
+  handbackTarget,
   limitProblems,
   modeLabel,
   pace,
@@ -214,6 +215,33 @@ describe("reserve policy (hive-reserve.sh, hive.md rule 5)", () => {
     const noWeek = usageOf({ ageMin: 2, u5: 10, r5InMin: 120, u7: null, r7InH: null });
     expect(takesHandback(peer("a", noWeek), NOW)).toBe(true);
     expect(takesHandback(peer("a", noWeek, { weeklyStop: 90 }), NOW)).toBe(false);
+  });
+  it("#390: a paused regular account is switched out, so it cannot work and a reserve is needed", () => {
+    expect(reserveNeeded([peer("a", fresh(50, 40), { paused: true })], NOW)).toBe(true);
+    expect(takesHandback(peer("a", fresh(10, 50), { paused: true }), NOW)).toBe(false);
+  });
+  it("#390: the hand-back goes to the able regular account with the most weekly headroom, never a reserve, and nobody else", () => {
+    const busy = peer("busy", fresh(10, 70));
+    const free = peer("free", fresh(10, 20));
+    expect(handbackTarget([reserve, busy, free], NOW)).toBe("free");
+    expect(handbackTarget([busy, peer("stopped", fresh(10, 85), { weeklyStop: 80 }), peer("paused", fresh(1, 1), { paused: true })], NOW)).toBe("busy");
+    expect(handbackTarget([peer("stopped", fresh(10, 85), { weeklyStop: 80 }), reserve], NOW)).toBeNull();
+    expect(handbackTarget([peer("b", fresh(10, 30)), peer("a", fresh(10, 30))], NOW)).toBe("a");
+  });
+  it("#390: an idle reserve takes no new tickets and carries the hand-back target; a needed one takes tickets and carries none", () => {
+    const idle = pace(base({ limits: { ...paceLimits(undefined), reserve: true }, needed: false, handbackTo: "free" }));
+    expect(idle).toMatchObject({ reserve: true, reserveIdle: true, takeNew: false, floor: 0, handbackTo: "free" });
+    const needed = pace(base({ limits: { ...paceLimits(undefined), reserve: true }, needed: true, handbackTo: "free" }));
+    expect(needed).toMatchObject({ reserve: true, reserveIdle: false, takeNew: true, floor: 1, handbackTo: null });
+    // no word on the regular accounts: takes nothing new either, the same as idle
+    expect(pace(base({ limits: { ...paceLimits(undefined), reserve: true }, needed: null })).takeNew).toBe(false);
+    expect(pace(base()).reserveIdle).toBe(false);
+  });
+  it("#390: the prompt's usage words say whether a reserve is idle or needed", () => {
+    const limits = { ...paceLimits(undefined), reserve: true };
+    expect(promptUsage(pace(base({ limits, needed: false })), fresh(30, 30))).toMatch(/, reserve, idle \(takes no new tickets\)$/);
+    expect(promptUsage(pace(base({ limits, needed: true })), fresh(30, 30))).toMatch(/, reserve, needed \(takes new tickets\)$/);
+    expect(promptUsage(pace(base()), fresh(30, 30))).not.toContain("reserve");
   });
 });
 

@@ -2,7 +2,7 @@
 // checks) and its config repo's settings, every change committed as the signed-in member. A change that fails says why
 // here, and when the hub raised a FIRE for it, says that too.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ago, hiveGet, hiveWrite, moveProject, openFires, WriteFailed, type HiveConfig, type HiveViewData } from "./hive-logic";
+import { ago, hiveGet, hiveWrite, moveProject, openFires, reserveBody, WriteFailed, type HiveConfig, type HiveViewData } from "./hive-logic";
 
 interface Loaded {
   view: HiveViewData;
@@ -116,14 +116,16 @@ export function HiveApp({ hive }: { hive: string }) {
           <section className="hv-card">
             <h2>Accounts</h2>
             <p className="hv-muted">Succession: the lowest number holds the TM role while it is live. Members without a file use the defaults.</p>
+            <p className="hv-muted">A reserve takes new tickets only while a regular account is paused, at a stop, or not reporting. Otherwise it hands its unstarted tickets back.</p>
             <table className="hv-table">
-              <thead><tr><th>Account</th><th>Succession</th><th>Max workers</th><th></th></tr></thead>
+              <thead><tr><th>Account</th><th>Succession</th><th>Max workers</th><th>Reserve</th><th></th></tr></thead>
               <tbody>
                 {Object.entries(cfg.accounts).map(([login, a]) => (
                   <tr key={login}>
                     <td>{login}{a.paused ? " (paused)" : ""}</td>
                     <td><NumberField busy={busy} value={a.succession} onSave={(v) => change("PUT", `accounts/${encodeURIComponent(login)}`, { succession: v }, `Set ${login}'s succession`)} /></td>
                     <td><NumberField busy={busy} value={a.maxWorkers} onSave={(v) => change("PUT", `accounts/${encodeURIComponent(login)}`, { maxWorkers: v }, `Set ${login}'s max workers`)} /></td>
+                    <td><input type="checkbox" disabled={busy} checked={a.limits.reserve === 1} aria-label={`${login} is a reserve`} onChange={(e) => void change("PUT", `accounts/${encodeURIComponent(login)}`, reserveBody(a.limits, e.target.checked), `${e.target.checked ? "Made" : "Unmade"} ${login} a reserve`)} /></td>
                     <td><button disabled={busy} onClick={() => void change("PUT", `accounts/${encodeURIComponent(login)}`, { paused: !a.paused }, `${a.paused ? "Resumed" : "Paused"} ${login}`)}>{a.paused ? "Resume" : "Pause"}</button></td>
                   </tr>
                 ))}

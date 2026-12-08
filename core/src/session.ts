@@ -87,6 +87,13 @@ const usageWords = (i: PromptInput, login: string) => {
   return u ? promptUsage(u.pace, u.usage) : "usage not reported yet (unknown)";
 };
 
+/** an idle reserve (hive.md rule 5, #390): no new tickets, unstarted assigned ones go back to a regular account that can take them */
+const reserveIdleLine = (login: string, to: string | null) =>
+  `Reserve account, idle: the regular accounts do not need it (or their usage is unknown), so take no new ticket. ${
+    to
+      ? `Hand back each ticket assigned to you that has no branch or PR of yours yet: \`gh issue edit <n> -R <owner>/<repo> --remove-assignee ${login} --add-assignee ${to}\`, check it took, then comment \`[TRIAGE] ${login} reassigned #<n> to ${to}: this account is a reserve and the regular accounts can work\`.`
+      : "No regular account can take a hand-back now: keep your assigned tickets and start nothing new."
+  } Finish any ticket you already have a branch or PR for.`;
 /** the team's memory file, at the root of the hive's config repo (#385) */
 export const TEAM_MEMORY_FILE = "memory.md";
 /** the most characters of memory.md a session's prompt carries (about 2,000 tokens); the rest is cut, with a note */
@@ -146,6 +153,7 @@ export function buildPrompt(i: PromptInput): string {
     `You run headless and unattended: never use AskUserQuestion.`,
     // pace's max workers for this account now (#333): 0 at a stop, 1 while AHEAD or UNKNOWN
     `Your max workers: ${i.usage?.[i.login]?.pace.maxWorkers ?? me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`,
+    ...(i.usage?.[i.login]?.pace.reserveIdle ? [reserveIdleLine(i.login, i.usage[i.login]!.pace.handbackTo)] : []),
     `Projects, in priority order:\n${projects}`,
     `Accounts:\n${accounts || "- none listed in the config repo"}`,
     `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,

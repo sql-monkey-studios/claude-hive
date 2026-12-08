@@ -12,7 +12,7 @@ import { HiveGitHub, Membership } from "../src/server/hives/github.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { ConfigWriter, addProject, orderProjects, updateAccount, updateProject, updateSettings } from "../src/server/hives/writes.js";
-import { hiveFromPath, hiveWrite, moveProject, openFires, WriteFailed } from "../src/web/hive-logic.js";
+import { hiveFromPath, hiveWrite, moveProject, openFires, reserveBody, WriteFailed } from "../src/web/hive-logic.js";
 
 const HIVE = "acme/acme-hive";
 const env: HubEnv = {
@@ -263,5 +263,14 @@ describe("the hive page's logic", () => {
     expect(e).toBeInstanceOf(WriteFailed);
     expect((e as WriteFailed).fire).toBe(false);
     await expect(hiveWrite(HIVE, "POST", "projects", {}, answer(200, { ok: true }))).resolves.toBeUndefined();
+  });
+});
+
+// #390: the site's reserve switch sends the whole limits object, so the stops survive the flag
+describe("the reserve switch's body (#390)", () => {
+  it("makes an account a reserve, keeping its stops, and takes the flag off again", () => {
+    expect(reserveBody({ fiveHourStop: 80, weeklyStop: 95 }, true)).toEqual({ limits: { fiveHourStop: 80, weeklyStop: 95, reserve: 1 } });
+    expect(reserveBody({ fiveHourStop: 80, reserve: 1 }, false)).toEqual({ limits: { fiveHourStop: 80, reserve: 0 } });
+    expect(reserveBody({}, true)).toEqual({ limits: { reserve: 1 } });
   });
 });
