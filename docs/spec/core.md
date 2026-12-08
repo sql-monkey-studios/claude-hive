@@ -177,7 +177,7 @@ scope) and drives the health light from them.
 | A08 | account | the account's Claude Code can load Atlas (`atlas-implement` skill in an org-synced `plugins/synced/<org>/atlas*` folder, or an enabled `atlas@…` plugin in `installed_plugins.json`); an unreadable `installed_plugins.json` is UNKNOWN. Atlas is an org marketplace, so `hive install`/`upgrade` verify and print the fix rather than install (#397) |
 | P01 | project | main checkout exists, on the default branch, clean, at the remote head (± 1 tick) |
 | P02 | project | (TM machine) exactly one merger child for it |
-| P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`) |
+| P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`, `verifying`) |
 | P04 | project | Atlas settings match the hive standard: guardrails off, human-only `ready-for-human` and `closed` (round 11 item 1) |
 | P05 | project | no old-system files on the default branch (`tools/agents/hive-*.sh`, `hive.conf`, MANIFEST) after its cutover PR |
 | P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out |

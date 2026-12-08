@@ -9,15 +9,31 @@
 //    once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
 //    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
+//
+// Not work (#415): a ticket labelled `verifying` (its code merged; it waits only on the hub's live verification), and an
+// update to the account's own ticket or PR that is only its own newest comment.
 import type { HiveConfig } from "./shared/config.js";
-import { READY_LABEL, type Pace } from "./pace.js";
-import { checksDoneAndGreen, type TrackerSnapshot } from "./tracker.js";
+import { READY_LABEL, verifying, type Pace } from "./pace.js";
+import { checksDoneAndGreen, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 
 /** a ready ticket or a blocked PR untouched this long is a stall the TM chases */
 export const STALL_MS = 2 * 3600_000;
 /** standing work that the last pass did not change is tried again after this long */
 export const RETRY_MS = 3600_000;
+/** an item updated no later than this after the account's own newest comment was updated by that comment, not by anyone else */
+export const OWN_WRITE_SLACK_MS = 60_000;
+
+export { VERIFYING_LABEL, verifying } from "./pace.js";
+
+/** the item's last update is the account's own newest comment: not activity for that account (#415) */
+export function ownWriteOnly(updatedAt: string, last: LastComment | null | undefined, login: string): boolean {
+  if (!last || last.author.toLowerCase() !== login.toLowerCase()) return false;
+  const u = Date.parse(updatedAt);
+  const c = Date.parse(last.updatedAt);
+  // a comment edited after someone else's later change makes u - c negative: that change is still activity
+  return Number.isFinite(u) && Number.isFinite(c) && u - c >= 0 && u - c <= OWN_WRITE_SLACK_MS;
+}
 
 /** a clock time for an idle reason: local HH:MM (with the date when it is not today) */
 export function clock(at: number, now: number): string {
@@ -71,6 +87,8 @@ export function workFor(i: WakeInput): Wake {
   const tm = i.role === "triagemaster";
   const lastEnd = i.last?.endedAt ?? null;
   const since = (at: string) => lastEnd === null || Date.parse(at) > lastEnd;
+  /** activity on the account's own ticket or PR since the last pass, not counting its own newest comment */
+  const activity = (x: { updatedAt: string; lastComment?: LastComment | null }) => since(x.updatedAt) && !ownWriteOnly(x.updatedAt, x.lastComment, i.login);
   /** went quiet for STALL_MS, and crossed that line after the last pass ended (each stall wakes the TM once) */
   const stalled = (at: string) => i.now - Date.parse(at) > STALL_MS && (lastEnd === null || Date.parse(at) + STALL_MS > lastEnd);
   // a message addressed to this account is work at once; a broadcast waits for the next pass that starts for other work
@@ -85,12 +103,12 @@ export function workFor(i: WakeInput): Wake {
       const c = checksDoneAndGreen(pr);
       const bad = pr.labels.includes("review-blocked") ? "review-blocked" : pr.mergeable === "CONFLICTING" ? "conflicting" : c.failed.length > 0 ? "failing checks" : null;
       if (bad) keys.push({ key: `pr:${p.repo}#${pr.number}:${bad}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs action: ${bad}` });
-      if (since(pr.updatedAt)) events.push(`activity on ${p.repo}#${pr.number} since the last pass`);
+      if (activity(pr)) events.push(`activity on ${p.repo}#${pr.number} since the last pass`);
     }
     for (const is of issues) {
       if (!is.assignees.some(mine)) continue;
-      if (since(is.updatedAt)) events.push(`activity on ${p.repo}#${is.number} since the last pass`);
-      if (!p.paused && is.labels.includes(READY_LABEL) && !ownPrs.some((pr) => pr.headRef.startsWith(`${is.number}-`)))
+      if (activity(is)) events.push(`activity on ${p.repo}#${is.number} since the last pass`);
+      if (!p.paused && is.labels.includes(READY_LABEL) && !verifying(is.labels) && !ownPrs.some((pr) => pr.headRef.startsWith(`${is.number}-`)))
         keys.push({ key: `ticket:${p.repo}#${is.number}`, why: `assigned ticket ${p.repo}#${is.number}` });
     }
     if (!tm) continue;
@@ -99,16 +117,17 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });
         if (since(is.updatedAt)) events.push(`new untriaged ${p.repo}#${is.number}`);
       }
-      if (!p.paused && is.labels.includes(READY_LABEL) && is.assignees.length === 0) {
+      if (!p.paused && is.labels.includes(READY_LABEL) && !verifying(is.labels) && is.assignees.length === 0) {
         keys.push({ key: `assign:${p.repo}#${is.number}`, why: `ready ticket ${p.repo}#${is.number} to assign` });
         if (since(is.updatedAt)) events.push(`new ready ticket ${p.repo}#${is.number} to assign`);
       }
-      if (is.labels.includes(READY_LABEL) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
+      if (is.labels.includes(READY_LABEL) && !verifying(is.labels) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
     }
-    // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket. One stable key per
+    // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket (a verifying ticket
+    // is not one: it is not work to start, hive rule 4.6). One stable key per
     // project, so RETRY_MS throttles it when an epic has nothing fileable.
     const isEpic = (is: { labels: string[] }) => is.labels.includes("epic");
-    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => is.labels.includes(READY_LABEL) && !isEpic(is)) && issues.some(isEpic))
+    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => is.labels.includes(READY_LABEL) && !verifying(is.labels) && !isEpic(is)) && issues.some(isEpic))
       keys.push({ key: `epics:${p.repo}`, why: `${p.repo} has open epics and no ready ticket: file the next ones` });
     for (const pr of prs) {
       if (!pr.isDraft && !pr.labels.includes("review-passed") && !pr.labels.includes("review-blocked")) {

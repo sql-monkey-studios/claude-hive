@@ -33,6 +33,13 @@ export const BURN_CAP = 4;
 /** a reserve peer at 100% of its 5-hour window is still able when the window resets within this */
 export const RESERVE_RESET_SOON_MS = 3600_000;
 export const READY_LABEL = "ready-for-agent";
+/** a ticket whose code has merged and that waits only on live verification (hive rule 4.5) is not ready work (#415) */
+export const VERIFYING_LABEL = "verifying";
+
+/** waits only on live verification: labelled `verifying`, and not reopened by the hub as `fix-failed` since */
+export function verifying(labels: string[]): boolean {
+  return labels.includes(VERIFYING_LABEL) && !labels.includes("fix-failed");
+}
 
 export type PaceState = "AHEAD" | "ON_PACE" | "BEHIND" | "BURN" | "UNKNOWN";
 /** UNKNOWN's reason, as one token the hub spells out (hub paceWhy): missing, unreadable, no-data, stale-<n>m, stale-<n>h */
@@ -233,7 +240,7 @@ export function shouldStart(p: Pace, running: number): boolean {
 }
 
 /**
- * Ready tickets for an account: open `ready-for-agent` issues assigned to it or to nobody, in the hive's unpaused
+ * Ready tickets for an account: open `ready-for-agent` issues (not `verifying`) assigned to it or to nobody, in the hive's unpaused
  * projects. null when any of those projects is missing from the tracker or could not be read: never 0 on no data.
  */
 export function readyCount(t: TrackerSnapshot | null, projects: ProjectEntry[], login: string): number | null {
@@ -244,7 +251,7 @@ export function readyCount(t: TrackerSnapshot | null, projects: ProjectEntry[], 
     const snap = t.projects[p.repo];
     if (!snap || !snap.ok) return null;
     for (const i of snap.value.issues)
-      if (i.labels.includes(READY_LABEL) && (i.assignees.length === 0 || i.assignees.some((a) => a.toLowerCase() === login.toLowerCase()))) n++;
+      if (i.labels.includes(READY_LABEL) && !verifying(i.labels) && (i.assignees.length === 0 || i.assignees.some((a) => a.toLowerCase() === login.toLowerCase()))) n++;
   }
   return n;
 }

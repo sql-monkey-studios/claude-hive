@@ -21,6 +21,16 @@ describe("tracker", () => {
     expect(r.value.issues.map((i) => i.number)).toEqual([3]);
   });
 
+  it("#415: reads each PR's and issue's newest comment author, so the wake gate can skip the account's own", async () => {
+    const io = world();
+    const c = { author: "bob", updatedAt: "2026-12-08T10:00:00Z" };
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [{ number: 7, lastComment: c }, { number: 8 }], issues: [{ number: 3, lastComment: c }, { number: 4 }] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.prs.map((p) => p.lastComment)).toEqual([c, null]);
+    expect(r.value.issues.map((i) => i.lastComment)).toEqual([c, null]);
+  });
+
   it("follows pagination instead of stopping at 100", async () => {
     const io = world();
     let call = 0;
