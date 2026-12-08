@@ -965,7 +965,16 @@ hive_pr_gate() {
       HIVE_GATE_KIND=held; HIVE_GATE_WHY="edits hive files (make the change in claude-hive and re-install)"; return 1
     fi
   fi
-  states=$(printf '%s' "$pj" | jq -r '.statusCheckRollup[]? | (.conclusion // .state // "") | if . == "" then "none" else . end')
+  # only the newest run of each Actions job (workflow and name) counts: an older failed run of it is stale (#432). A
+  # queued run (no start time, or gh's zero time) is the newest; on a same-second tie a pending or failed run wins.
+  # Commit statuses and runs from no workflow never collapse, so a real failure is never hidden by a same-named check.
+  states=$(printf '%s' "$pj" | jq -r '(.statusCheckRollup // [])
+    | (map(select(.__typename != "CheckRun" or (.workflowName // "") == "" or (.name // "") == ""))
+      + (map(select(.__typename == "CheckRun" and (.workflowName // "") != "" and (.name // "") != ""))
+         | group_by([.workflowName, .name])
+         | map(max_by([(if (.startedAt // "") == "" or (.startedAt | startswith("0001")) then "9999" else .startedAt end),
+             (if (.conclusion // "") == "" then 2 elif (.conclusion | IN("SUCCESS","SKIPPED","NEUTRAL")) then 0 else 1 end)]))))
+    | .[] | (.conclusion // .state // "") | if . == "" then "none" else . end')
   if [ -z "$states" ]; then [ "${REQUIRE_CI:-1}" = 0 ] || { HIVE_GATE_WHY="no CI checks"; return 1; }
   elif printf '%s\n' "$states" | grep -qv '^\(SUCCESS\|SKIPPED\|NEUTRAL\)$'; then HIVE_GATE_WHY="CI not green"; return 1; fi
   return 0

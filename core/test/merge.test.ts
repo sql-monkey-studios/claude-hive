@@ -77,6 +77,15 @@ describe("merge gate", () => {
     expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("win") });
   });
 
+  it("a stale failed run of a check does not block once a newer run of it passed (#432)", async () => {
+    const v = await judge(pr({ checks: [
+      { name: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-08T16:22:14Z" },
+      { name: "review-passed", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-08T16:58:18Z", workflow: "7" },
+      { name: "review-passed", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-08T16:40:42Z", workflow: "7" },
+    ] }), reads(), ctx);
+    expect(v).not.toMatchObject({ kind: "skip", why: expect.stringContaining("checks failed") });
+  });
+
   it("conflict-risk: review-passed by the PR's own author does not count (rule 6, rule 12 provenance)", async () => {
     const v = await judge(pr(), reads({ conflictRisk: ok(true), reviewPassed: ok({ at: "2026-12-04T10:00:00Z", by: "bob" }) }), ctx);
     expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("own author") });

@@ -70,7 +70,7 @@ export interface FakePr {
   updatedAt?: string;
   headRef?: string;
   mergeable?: string;
-  checks?: { name: string; status: string; conclusion: string | null }[];
+  checks?: { name: string; status: string; conclusion: string | null; startedAt?: string | null; workflow?: string }[];
   lastComment?: { author: string; updatedAt: string };
 }
 
@@ -113,7 +113,9 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
                       state: "SUCCESS",
                       contexts: {
                         pageInfo: { hasNextPage: false },
-                        nodes: (p.checks ?? []).map((c) => ({ __typename: "CheckRun", ...c })),
+                        nodes: (p.checks ?? []).map(({ workflow, ...c }) => ({
+                          __typename: "CheckRun", ...c, ...(workflow ? { checkSuite: { workflowRun: { workflow: { databaseId: Number(workflow) } } } } : {}),
+                        })),
                       },
                     },
                   },
