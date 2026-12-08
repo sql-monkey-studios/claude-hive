@@ -34,7 +34,8 @@ export const PROJECT_RE = REPO_RE;
 
 export function json(file: string, text: string): Parsed<unknown> {
   try {
-    return { ok: true, value: JSON.parse(text) as unknown };
+    // a leading byte-order mark (Windows PowerShell writes one) is not an error: it stopped the whole hive, 2026-12-07
+    return { ok: true, value: JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as unknown };
   } catch (e) {
     return { ok: false, error: `${file}: not valid JSON (${e instanceof Error ? e.message : String(e)})` };
   }

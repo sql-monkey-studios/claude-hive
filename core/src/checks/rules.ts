@@ -2,6 +2,7 @@
 import { bootTargetMatches } from "../boot.js";
 import type { Result } from "../result.js";
 import { usageCheck } from "../usage.js";
+import { accessCheck } from "../access.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
 
 export const CONFIG_STALE_MS = 5 * 60_000;
@@ -200,9 +201,12 @@ const M08: MachineCheck = (f) => {
   return [r("M08", "machine", f.awake.value.prevented ? "PASS" : "FAIL", f.awake.value.detail)];
 };
 
+/** P08 (#334): the project's collaborators equal the config repo's members, synced on the TM's machine */
+const P08: ProjectCheck = (f, h, p) => [accessCheck({ hive: h.id, repo: p.repo, machineId: f.machineId, live: h.live, access: h.access, now: f.now })];
+
 export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M08, A03, A06];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
-export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, A05, P06, P07];
+export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, A05, P06, P07, P08];
 
 export function runChecks(f: Facts): CheckResult[] {
   const out: CheckResult[] = [];

@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
-import { readJson, runOk, writeJson, type Io } from "./io/types.js";
+import { readJson, runOk, stripBom, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { installRelease, npmCli, releaseGit, switchTo, TAG_RE } from "./release.js";
 import { parseHiveSettings, parseMachine, REPO_RE, type HiveSettings, type MachineConfig } from "./shared/config.js";
@@ -28,7 +28,7 @@ export async function readHiveSettings(gh: GhAs, login: string, hive: string): P
   if (!r.ok) return err(/404|Not Found/i.test(r.error) ? `${login} cannot see ${hive}/hive.json: not a hive, or not shared with ${login}` : `could not read ${hive}/hive.json: ${r.error}`);
   let raw: unknown;
   try {
-    raw = JSON.parse(r.value);
+    raw = JSON.parse(stripBom(r.value));
   } catch (e) {
     return err(`${hive}/hive.json is not JSON: ${(e as Error).message}`);
   }
