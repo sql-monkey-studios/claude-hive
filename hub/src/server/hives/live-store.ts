@@ -3,7 +3,8 @@
 // decisions are never stored here; they are read from the config repo (decisions.ts). Lost rows are rebuilt from the
 // next reports. Times are epoch ms on the hub's clock.
 import type Database from "better-sqlite3";
-import type { CheckReport, CheckStatus, TmHolder, UsageSnapshot } from "../../shared/core/protocol.js";
+import type { CheckReport, CheckStatus, MachineActivity, TmHolder, UsageSnapshot } from "../../shared/core/protocol.js";
+import type { MachineActivityRow } from "./machine-activity.js";
 
 export interface MachineRow {
   hive: string;
@@ -61,7 +62,10 @@ export class LiveStore {
       CREATE TABLE IF NOT EXISTS hive_fire (id INTEGER PRIMARY KEY AUTOINCREMENT, hive TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL,
         text TEXT NOT NULL, raised_at INTEGER NOT NULL, cleared_at INTEGER, delivery TEXT);
       CREATE UNIQUE INDEX IF NOT EXISTS hive_fire_open ON hive_fire (hive, key) WHERE cleared_at IS NULL;
-      CREATE INDEX IF NOT EXISTS hive_fire_time ON hive_fire (hive, raised_at);`);
+      CREATE INDEX IF NOT EXISTS hive_fire_time ON hive_fire (hive, raised_at);
+      DROP TABLE IF EXISTS hive_activity;
+      CREATE TABLE IF NOT EXISTS hive_machine_activity (hive TEXT NOT NULL, machine_id TEXT NOT NULL, reported_at INTEGER NOT NULL, json TEXT NOT NULL,
+        PRIMARY KEY (hive, machine_id));`);
     if (!(db.prepare("PRAGMA table_info(hive_tm)").all() as { name: string }[]).some((c) => c.name === "why")) db.exec("ALTER TABLE hive_tm ADD COLUMN why TEXT");
   }
 
@@ -97,6 +101,38 @@ export class LiveStore {
         .prepare(`SELECT hive, machine_id AS machineId, signed_in AS signedIn, release, reported_at AS reportedAt FROM hive_machine WHERE hive = ? AND machine_id = ?`)
         .get(hive, machineId) as MachineRow | undefined) ?? null
     );
+  }
+
+  /** every hive (as stored, lowercase) this machine has reported under */
+  machineHives(machineId: string): string[] {
+    return (this.db.prepare(`SELECT hive FROM hive_machine WHERE machine_id = ?`).all(machineId) as { hive: string }[]).map((r) => r.hive);
+  }
+
+  /**
+   * what a machine is doing now (#423): its latest activity, kept per (hive, machine) like its report (the newest wins), so a
+   * member of one hive who claims another hive's machineId only ever writes the row its own hive reads
+   */
+  putActivity(hive: string, machineId: string, activity: MachineActivity, at: number): void {
+    this.db
+      .prepare(`INSERT INTO hive_machine_activity (hive, machine_id, reported_at, json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(hive, machine_id) DO UPDATE SET reported_at = excluded.reported_at, json = excluded.json`)
+      .run(hive.toLowerCase(), machineId, at, JSON.stringify(activity));
+  }
+
+  /** the latest activity of each machine of one hive; a row that no longer parses is left out, the next report replaces it */
+  activityRows(hive: string): MachineActivityRow[] {
+    const rows = this.db
+      .prepare("SELECT machine_id AS machineId, reported_at AS reportedAt, json FROM hive_machine_activity WHERE hive = ?")
+      .all(hive.toLowerCase()) as { machineId: string; reportedAt: number; json: string }[];
+    const out: MachineActivityRow[] = [];
+    for (const r of rows) {
+      try {
+        out.push({ machineId: r.machineId, reportedAt: r.reportedAt, activity: JSON.parse(r.json) as MachineActivity });
+      } catch {
+        /* a corrupt row is left out */
+      }
+    }
+    return out;
   }
 
   /** this machine's accounts in this hive, replacing what it reported before */

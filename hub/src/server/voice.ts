@@ -457,7 +457,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       host.helloTimer = null;
     }
     if (msg.type === "answer") return this.machineAnswer(host, msg);
-    if (msg.type === "report" && host.machineId !== msg.machineId) {
+    // a report or an activity frame (#423) names the machine the connection speaks for
+    if ((msg.type === "report" || msg.type === "activity") && host.machineId !== msg.machineId) {
       host.machineId = msg.machineId;
       this.opts.log?.(`machine: ${host.verified} reporting as machine ${msg.machineId}`);
     }
@@ -466,7 +467,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     try {
       if (msg.type === "channel") return await this.channelFrame(host, msg);
       for (const out of await this.opts.machines.handle(host.verified, msg)) this.send(host, out);
-      if (msg.type !== "fire" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
+      // an activity frame is sent every few seconds while a machine works: it does not need a `live` answer each time
+      if (msg.type !== "fire" && msg.type !== "activity" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
       // a machine that reports may be the TM's: it takes the chat's tabs now, not at the next re-rank (#376)
       if (msg.type === "report") this.refresh();
     } catch (e) {

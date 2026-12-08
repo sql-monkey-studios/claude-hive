@@ -24,6 +24,7 @@ import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
 import { studioActivity } from "./hives/activity.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
+import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { SiteHive, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
@@ -59,6 +60,8 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
       activity: studioActivity(db),
       // the agent channel's messages (#383) show in the site's activity feed
       channelEvent: (h, e) => site?.note(h, e.kind, e.from, e.text, e.at),
+      // what the machines are doing (#423) reaches the site's account rows at once
+      activityChanged: () => store.siteChanged(),
     })
   : null;
 // writes to a hive's config repo (#327), committed as the signed-in member; a failed write is a FIRE
@@ -75,7 +78,7 @@ const discord = new DiscordIntake({
   github,
   log: (line) => console.log(`hub: ${line}`),
 });
-const store: HubStore = new HubStore({ config, db, github, topics, intake: discord, ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
+const store: HubStore = new HubStore({ config, db, github, topics, intake: discord, machineActivity: (hive) => liveStore.activityRows(hive), ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
 setInterval(() => void discord.tick(), 60_000).unref();
 void discord.tick();
 /** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
@@ -236,6 +239,8 @@ const machineContext = (tab: string, replyId: string): Record<string, unknown> =
         }
       : null,
     activity: site ? site.events(nowS - ACTIVITY_S).slice(-ACTIVITY_MAX) : [],
+    // every machine of the site's hive: its live sessions (what each pass is on and its latest steps), log tails and inbox (#423)
+    machines: snap ? chatMachines(snap.hive, snap.view.machines, snap.view.accounts, liveStore.activityRows(snap.hive), CHAT_MACHINES_MAX, (id) => liveStore.machineHives(id)) : [],
   };
 };
 relay = new Relay({

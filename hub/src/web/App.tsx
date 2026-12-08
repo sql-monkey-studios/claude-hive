@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DECISION_TEXT_MAX } from "../shared/types";
-import type { Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionItem, Ticket } from "../shared/types";
+import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionItem, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
@@ -269,6 +269,7 @@ function AccountCard({ a, now }: { a: AccountState; now: number }) {
           </span>
         )}
       </div>
+      <NowLine activity={a.now} clock={now} />
       {u ? (
         <>
           <Bar label="5-hour" pct={u.fiveHour} reset={resetLabel(u.fiveHourReset)} />
@@ -283,6 +284,41 @@ function AccountCard({ a, now }: { a: AccountState; now: number }) {
         {stale && u?.at && ` · usage ${ago(now - u.at)}`}
       </div>
     </article>
+  );
+}
+
+/**
+ * what an account's session is doing now (#423): the reason its pass started (or why it is idle), its ticket or PR, branch
+ * and latest step on one line; the steps are one click away. `activity` comes from the account's machine, `clock` is now.
+ */
+function NowLine({ activity, clock }: { activity: AccountNow | null | undefined; clock: number }) {
+  const [open, setOpen] = useState(false);
+  if (!activity) return null;
+  const reason = !activity.running ? "not running" : (activity.why ?? activity.idle ?? "idle");
+  return (
+    <div className="now-line">
+      <span className="now-text">
+        <span className="muted">now:</span> {reason}
+        {activity.ref && <span className="chip">{activity.ref}</span>}
+        {activity.branch && <span className="muted small"> on {activity.branch}</span>}
+        {activity.latest && <span className="muted small"> · {activity.latest}</span>}
+      </span>
+      <span className="muted small">
+        {activity.machine} · {ago(clock - activity.at)}
+      </span>
+      {activity.steps.length > 0 && (
+        <button type="button" className="now-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "hide steps" : `steps (${activity.steps.length})`}
+        </button>
+      )}
+      {open && (
+        <ol className="now-steps">
+          {activity.steps.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
@@ -814,6 +850,7 @@ function Studio({ login }: { login: string }) {
                 disabled={locked}
                 onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
               />
+              <NowLine activity={a.now} clock={now} />
             </li>
           ))}
         </ol>
