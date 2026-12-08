@@ -3,10 +3,10 @@ import { DECISION_TEXT_MAX } from "../shared/types";
 import type { Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionItem, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
-import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
+import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
-import { LoginRequired, ago, clock, getJson, postJson, putJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
+import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
 import { Cell, EpicTree } from "./Tree";
@@ -560,54 +560,81 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
         {busy ? "Saving…" : "Save"}
       </button>
       <span className="muted small limits-hint">
-        Max workers: the most this machine runs at once (fewer when the 5-hour window is going too fast). Stops: at this % used: no new tickets, no new work, and the triagemaster role passes on. The weekly stop is ignored in the reset-day spend before your weekly reset (Hive settings), so the rest of the week gets used; 100% always stops.
+        Max workers: the most this machine runs at once (fewer when the 5-hour window is going too fast). Stops: at this % used the account starts no new work and the triagemaster role passes on; 100% always stops. In the last 24 hours before the account's weekly reset the weekly stop is ignored, so leftover credits get used (the hive config's resetSpendHours).
       </span>
     </form>
   );
 }
 
-/** an account's auto-file setting: on / off for any studio member */
-function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
-  handle: string;
-  value: boolean | null;
+/** the hive's release pin and auto-upgrade (#379): machines move to the pinned release on their own */
+function HiveRelease({ hive, editable, busy, disabled, onSave }: {
+  hive: NonNullable<StudioState["hive"]>;
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (v: boolean | null) => void;
+  onSave: (u: { release?: string; autoUpgrade?: boolean }) => void;
 }) {
-  const label = (v: boolean | null) => (v === false ? "off" : "on");
-  const hint = <span className="muted small limits-hint">Lets this Claude file tickets on its own (after a duplicate check).</span>;
+  const [release, setRelease] = useState(hive.release);
+  useEffect(() => setRelease(hive.release), [hive.release]);
+  const ok = RELEASE_RE.test(release.trim());
   if (!editable)
     return (
-      <span className="limits autofile muted small">
-        Auto-file tickets: {label(value)}
-        {hint}
-      </span>
+      <p className="small">
+        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"}
+      </p>
     );
   return (
-    <div className="limits autofile">
-      <label>
-        Auto-file tickets
-        <select
-          value={label(value)}
-          disabled={disabled}
-          onChange={(e) => onSave(e.target.value === "on")}
-          aria-label={`${handle} auto-file tickets`}
-        >
-          <option value="on">On</option>
-          <option value="off">Off</option>
-        </select>
-      </label>
-      {busy && <span className="muted small">Saving…</span>}
-      {hint}
+    <div className="settings">
+      <form
+        className="setting"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ok && release.trim() !== hive.release) onSave({ release: release.trim() });
+        }}
+      >
+        <label>
+          <span className="setting-label">Release</span>
+          <input type="text" value={release} onChange={(e) => setRelease(e.target.value)} aria-label="Hive release tag" spellCheck={false} />
+          <button className="btn" type="submit" disabled={disabled || !ok || release.trim() === hive.release}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </label>
+        <span className="muted small setting-hint">The claude-hive release every machine runs, e.g. v2.0.0. Machines move to it within a few minutes.</span>
+      </form>
+      <div className="setting">
+        <div className="setting-row">
+          <span className="setting-label">Auto-upgrade</span>
+          <label className="switch">
+            <input type="checkbox" role="switch" checked={hive.autoUpgrade} disabled={disabled} onChange={(e) => onSave({ autoUpgrade: e.target.checked })} aria-label="Auto-upgrade" />
+            <span className="slider" />
+            <span className="switch-label">{hive.autoUpgrade ? "On" : "Off"}</span>
+          </label>
+        </div>
+        <span className="muted small setting-hint">On: machines follow the release above. Off: they stay where they are.</span>
+      </div>
     </div>
   );
 }
 
-const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; hint: string }[] = [
-  { name: "resetSpendHours", label: "Reset-day spend", unit: "hours", hint: "This close to someone's weekly reset, their weekly stop is ignored so leftover credits get used. 100% still stops." },
-  { name: "offlineHours", label: "Offline after", unit: "hours", hint: "A machine silent this long counts as offline: no triagemaster role, no work handed back to it." },
-  { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },];
+/** add a project to the hive by its GitHub repo (#379) */
+function AddProject({ disabled, busy, onAdd }: { disabled: boolean; busy: boolean; onAdd: (repo: string) => Promise<void> }) {
+  const [repo, setRepo] = useState("");
+  const ok = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo.trim());
+  return (
+    <form
+      className="add-project"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok) void onAdd(repo.trim()).then(() => setRepo(""));
+      }}
+    >
+      <input type="text" placeholder="owner/repo" value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Project to add, owner/repo" spellCheck={false} />
+      <button className="btn" type="submit" disabled={disabled || !ok}>
+        {busy ? "Adding…" : "Add project"}
+      </button>
+    </form>
+  );
+}
 
 const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
   { mode: "full", label: "Full", hint: "Files its own ideas and bug hunts, plus everything people report." },
@@ -619,71 +646,6 @@ const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string
   { mode: "off", label: "Off", hint: "Files nothing; the hive works the tickets already there." },
 ];
 
-/** studio-wide hive settings: inputs and Save for any studio member */
-export function Settings({ settings, editable, busy, disabled, onSave }: {
-  settings: StudioSettings;
-  editable: boolean;
-  busy: boolean;
-  disabled: boolean;
-  onSave: (s: Partial<StudioSettings>) => void;
-}) {
-  const [draft, setDraft] = useState<Record<string, string>>({});
-  useEffect(() => setDraft({}), [JSON.stringify(settings)]);
-  const value = (n: keyof StudioSettings) => draft[n] ?? String(settings[n]);
-  const valid = (n: keyof StudioSettings) => {
-    const v = value(n).trim();
-    const { min, max } = STUDIO_SETTINGS_SPEC[n];
-    return /^\d+$/.test(v) && Number(v) >= min && Number(v) <= max;
-  };
-  const changed = SETTING_ROWS.filter((r) => value(r.name).trim() !== String(settings[r.name]));
-  const ok = SETTING_ROWS.every((r) => valid(r.name));
-  return (
-    <form
-      className="settings"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!ok || !changed.length) return;
-        onSave(Object.fromEntries(changed.map((r) => [r.name, Number(value(r.name))])) as Partial<StudioSettings>);
-      }}
-    >
-      {SETTING_ROWS.map((r) => {
-        const { min, max } = STUDIO_SETTINGS_SPEC[r.name];
-        return (
-          <div className="setting" key={r.name}>
-            <label>
-              <span className="setting-label">{r.label}</span>
-              {editable ? (
-                <input
-                  type="number"
-                  min={min}
-                  max={max}
-                  step={1}
-                  required
-                  value={value(r.name)}
-                  onChange={(e) => setDraft({ ...draft, [r.name]: e.target.value })}
-                  aria-label={`${r.label}, ${r.unit}`}
-                />
-              ) : (
-                <b>{settings[r.name]}</b>
-              )}
-              <span className="muted small">
-                {r.unit}
-                {settings[r.name] !== STUDIO_SETTINGS_DEFAULTS[r.name] && ` (default ${STUDIO_SETTINGS_DEFAULTS[r.name]})`}
-              </span>
-            </label>
-            <span className="muted small setting-hint">{r.hint}</span>
-          </div>
-        );
-      })}
-      {editable && (
-        <button className="btn" type="submit" disabled={disabled || !ok || !changed.length}>
-          {busy ? "Saving…" : "Save"}
-        </button>
-      )}
-    </form>
-  );
-}
-
 function Studio({ login }: { login: string }) {
   const { state, connected, setState } = useStudioState();
   const now = useNow();
@@ -691,7 +653,8 @@ function Studio({ login }: { login: string }) {
   const [error, setError] = useState<string | null>(null);
   if (!state) return <div className="center muted">Loading…</div>;
   // an older hub sends no members: read-only
-  const canEdit = isStudioOwner(login, state.members ?? []);
+  // on the new hive, signing in already took membership of its config repo
+  const canEdit = !!state.hive || isStudioOwner(login, state.members ?? []);
 
   const run = async (key: string, f: () => Promise<StudioState>) => {
     setBusy(key);
@@ -720,7 +683,8 @@ function Studio({ login }: { login: string }) {
     handles.splice(to, 0, h);
     void run("order", () => putJson<StudioState>("/api/studio/order", { handles }));
   };
-  const locked = !state.repo || busy !== null;
+  const locked = (!state.repo && !state.hive) || busy !== null;
+  const hiveProject = (repo: string) => state.hive?.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase()) ?? null;
   // the hub works out the holder per game; name the games when they differ
   const tmGames = (handle: string) => (state.triagemasters ?? []).filter((t) => t.handle === handle).map((t) => t.name);
   const tmSplit = new Set((state.triagemasters ?? []).map((t) => t.handle)).size > 1;
@@ -789,22 +753,10 @@ function Studio({ login }: { login: string }) {
               <Limits
                 handle={a.handle}
                 limits={a.limits ?? NO_LIMITS}
-                editable={!!state.repo && canEdit}
+                editable={(!!state.repo || !!state.hive) && canEdit}
                 busy={busy === `l:${a.handle}`}
                 disabled={locked}
                 onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
-              />
-              <AutoFile
-                handle={a.handle}
-                value={a.limits?.autoFile ?? null}
-                editable={!!state.repo && canEdit}
-                busy={busy === `f:${a.handle}`}
-                disabled={locked}
-                onSave={(autoFile) => {
-                  const l = a.limits ?? NO_LIMITS;
-                  const body: LimitsUpdate = { fiveHour: l.fiveHour, weekly: l.weekly, autoFile };  // maxWorkers left out: kept
-                  void run(`f:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, body));
-                }}
               />
             </li>
           ))}
@@ -813,15 +765,19 @@ function Studio({ login }: { login: string }) {
       <section className="panel">
         <h2>Hive settings</h2>
         <p className="muted small">
-          For the whole studio. Each person's 5-hour and weekly stops are on their row above.{!canEdit && " Only studio members can change these."}
+          For the whole hive. Each person's 5-hour and weekly stops are on their row above.{!canEdit && " Only hive members can change these."}
         </p>
-        <Settings
-          settings={state.settings ?? STUDIO_SETTINGS_DEFAULTS}
-          editable={!!state.repo && canEdit}
-          busy={busy === "settings"}
-          disabled={locked}
-          onSave={(update) => void run("settings", () => putJson<StudioState>("/api/studio/settings", update))}
-        />
+        {state.hive ? (
+          <HiveRelease
+            hive={state.hive}
+            editable={canEdit}
+            busy={busy === "hive"}
+            disabled={busy !== null}
+            onSave={(update) => void run("hive", () => putJson<StudioState>("/api/studio/hive", update))}
+          />
+        ) : (
+          <p className="muted small">The site shows no hive yet: its settings appear once its config repo is read.</p>
+        )}
       </section>
       <section className="panel">
         <h2>Ticket-maker</h2>
@@ -840,7 +796,7 @@ function Studio({ login }: { login: string }) {
                     role="radio"
                     aria-checked={g.mode === o.mode}
                     className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
-                    disabled={locked || !state.repo || !canEdit || busy === `tmaker:${g.repo}`}
+                    disabled={locked || (!state.repo && !state.hive) || !canEdit || busy === `tmaker:${g.repo}`}
                     onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
                   >
                     {o.label}
@@ -854,7 +810,10 @@ function Studio({ login }: { login: string }) {
       </section>
       <section className="panel">
         <h2>Project priority</h2>
-        <p className="muted small">Workers take tickets from the top project first, then by critical, high, medium, low. Drag or use the arrows.</p>
+        <p className="muted small">
+          Workers take tickets from the top project first, then by critical, high, medium, low. Drag or use the arrows.
+          {state.hive && " Paused: triage only, no new work; reviewed PRs still merge."}
+        </p>
         <ol className="list stack">
           {state.stack.map((p, i) => (
             <li
@@ -875,6 +834,30 @@ function Studio({ login }: { login: string }) {
               <span className="stack-name">
                 <b>{p.name}</b> <span className="muted small">{p.repo}</span>
               </span>
+              {hiveProject(p.repo) && canEdit && (
+                <span className="stack-actions">
+                  <label className={busy === `p:${p.repo}` ? "switch busy" : "switch"}>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={!hiveProject(p.repo)!.paused}
+                      disabled={busy !== null}
+                      onChange={(e) => void run(`p:${p.repo}`, () => sendJson<StudioState>("PATCH", "/api/studio/projects", { repo: p.repo, paused: !e.target.checked }))}
+                      aria-label={`${p.name} worked on`}
+                    />
+                    <span className="slider" />
+                    <span className="switch-label">{hiveProject(p.repo)!.paused ? "Paused" : "On"}</span>
+                  </label>
+                  <button
+                    className="icon"
+                    disabled={busy !== null}
+                    onClick={() => confirm(`Remove ${p.repo} from the hive? Machines stop working on it.`) && void run(`p:${p.repo}`, () => sendJson<StudioState>("DELETE", "/api/studio/projects", { repo: p.repo }))}
+                    aria-label={`Remove ${p.name}`}
+                  >
+                    ✕
+                  </button>
+                </span>
+              )}
               <span className="arrows">
                 <button className="icon" disabled={locked || i === 0} onClick={() => move(i, i - 1)} aria-label={`Move ${p.name} up`}>
                   ↑
@@ -891,6 +874,7 @@ function Studio({ login }: { login: string }) {
             </li>
           ))}
         </ol>
+        {state.hive && canEdit && <AddProject disabled={busy !== null} busy={busy === "add-project"} onAdd={(repo) => run("add-project", () => sendJson<StudioState>("POST", "/api/studio/projects", { repo }))} />}
       </section>
       <StudioBusiness state={state} />
       <StudioWhatsNew />

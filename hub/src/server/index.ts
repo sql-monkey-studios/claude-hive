@@ -58,7 +58,7 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
 const siteName = hiveProtocol ? siteHive(config) : null;
 const site = hiveProtocol && siteName ? new SiteHive({ hive: siteName, view: (h) => hiveProtocol.view(h), decisions: hiveDecisions, db: db.raw }) : null;
 // store and voice reference each other; the explicit types break the inference cycle
-const store: HubStore = new HubStore({ config, db, github, topics, ...(site ? { site } : {}) });
+const store: HubStore = new HubStore({ config, db, github, topics, ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
 /** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
 const readSite = async () => {
   if (!site) return;

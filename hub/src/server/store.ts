@@ -10,53 +10,27 @@ import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
 import { DECISION_TEXT_MAX, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
-import { isSetting, parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage, renderActive, renderStack, setConfLines, setLimitsLine } from "./parse.js";
+import { parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
 import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, progressOf, decisionItems, toEpics } from "./state.js";
+import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
+import type { ConfigWriter, WriteResult } from "./hives/writes.js";
 
 const ISSUES_EVERY_MS = 60_000;
-/** GitHub's contents API may serve a file's old text for up to a minute after a commit: the hub's own write wins this long */
-const WRITE_HOLD_MS = 2 * 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
 /** db project key and change-event id for studio-wide state and hub actions */
 export const STUDIO = "_studio";
 const ACTIVE_PATH = "hive/accounts-active.conf";
 const STACK_PATH = "hive/projects.conf";
-const ACTIVE_HEADER = `# Accounts switched in (on) or out (off) of the studio hive. An account missing here is on.
-# In: works on its own. Off: finishes or releases its claims, starts nothing new, and gets no work.
-# Line order is the triagemaster queue: the highest account that is in holds the role. Edited from the hub app.
-`;
 const LIMITS_PATH = "hive/account-limits.conf";
-const LIMITS_HEADER = `# Per-account ticket limits for the studio hive. Edited from the hub app.
-# five_h: start no work at this % of the 5-hour window used. weekly: at this % of the weekly budget used, take no tickets,
-# start no work and pass on the triagemaster role (ignored in the last reset_spend_hours before the account's weekly
-# reset, settings.conf; 100% always stops). auto_file=1/0: this account's Claude may (or may not)
-# file tickets on its own, always after a dupe check; set by any studio member.
-# max_workers: the most workers this account's machine runs at once.
-# The "*" line is the studio default for everyone; an account's own line wins key by key.
-`;
-/** the retired chat_switch_margin line, and any header comment naming it, are dropped when settings are saved */
-const dropRetiredSettings = (t: string) => t.split(/\r?\n/).filter((l) => !/\bchat_switch_margin\b/.test(l)).join("\n");
 const SETTINGS_PATH = "hive/settings.conf";
 const TICKET_MAKER_PATH = "hive/ticket-maker.conf";
-const TICKET_MAKER_HEADER = `# Each game's ticket-maker, set in the hub app (any studio member). A game not listed is full.
-# full: the triagemaster also files its own ideas and bug hunts. suggestions: only what people report (public reports
-# still need an approval) and owner/dev asks; reviewer-found bugs go to the decisions tab first and are filed once approved.
-# off: the hive files nothing and works the existing tickets.
-`;
 const TICKET_MAKER_LABEL: Record<TicketMakerMode, string> = { full: "full", suggestions: "suggestions only", off: "off" };
-const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and the hub. Edited from the hub app (any studio member).
-# reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
-# offline_hours: a machine silent this long counts as offline.
-# ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
-`;
-const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
-# Workers pick tickets by priority first (critical/high/medium/low), then project rank. Edited from the hub app.
-`;
+const noHive = () => new StudioError(404, "the site shows no hive");
 
 interface StudioData {
   accounts: Account[];
@@ -132,7 +106,13 @@ export interface StoreDeps {
    * come from it instead of the old channel. The tabs follow its projects.json through syncProjects.
    */
   site?: SiteReader;
+  /** writes to the site's hive's config repo (hives/writes.ts, #379); every studio control goes through it while `site` is set */
+  siteWriter?: () => SiteWriter | null;
+  /** read the site's hive again after a write, so the answer shows the change */
+  siteRefresh?: () => Promise<void>;
 }
+
+export type SiteWriter = Pick<ConfigWriter, "addProject" | "removeProject" | "orderProjects" | "updateProject" | "updateAccount" | "updateSettings">;
 
 /** a tab: a project of the site's hive (or of hub.config.json) */
 export type LiveProject = ProjectConfig & { paused?: boolean; ticketMaker?: TicketMakerMode | null };
@@ -159,8 +139,6 @@ export class HubStore {
   private lastTm = new Map<string, string | null>();
   /** TM handovers with their cause (issue #272), newest last; persisted in tm_handovers */
   private handoverLog: TmHandover[] = [];
-  /** studio files the hub committed: path -> the text and blob sha it wrote, and when (see WRITE_HOLD_MS) */
-  private written = new Map<string, { text: string; sha: string; at: number }>();
   private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
@@ -291,6 +269,8 @@ export class HubStore {
 
   /** 403 unless the login may change studio controls (the one gate every studio control goes through) */
   private requireMember(login: string, what: string): void {
+    // the site's hive: signing in already required membership of its config repo (#369), which is who may change it
+    if (this.site() && this.deps.siteWriter?.()) return;
     if (!isStudioOwner(login, this.members())) throw new StudioError(403, `${login} is not a studio member and may not ${what}`);
   }
 
@@ -313,6 +293,16 @@ export class HubStore {
             limits: this.limitsOf(a.handle),
           })),
       settings: this.settings(),
+      ...(site && site.decisions
+        ? {
+            hive: {
+              id: site.hive,
+              release: site.decisions.release,
+              autoUpgrade: site.decisions.autoUpgrade,
+              projects: this.list.map((p) => ({ repo: p.repo, name: p.name, paused: !!p.paused })),
+            },
+          }
+        : {}),
       ticketMaker: this.stackRepos().map((repo) => ({
         repo,
         name: this.list.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]),
@@ -928,7 +918,7 @@ export class HubStore {
       }
       this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
       const [active, stack, limits, settings, tmaker] = await Promise.all(
-        [ACTIVE_PATH, STACK_PATH, LIMITS_PATH, SETTINGS_PATH, TICKET_MAKER_PATH].map(async (p) => this.heldWrite(p) ?? (await gh.file(repo, p))),
+        [ACTIVE_PATH, STACK_PATH, LIMITS_PATH, SETTINGS_PATH, TICKET_MAKER_PATH].map((p) => gh.file(repo, p)),
       );
       this.studio.settings = parseSettings(settings?.text ?? "");
       this.studio.ticketMaker = parseTicketMaker(tmaker?.text ?? "");
@@ -942,36 +932,6 @@ export class HubStore {
     this.changedAll();
   }
 
-  /**
-   * the text the hub itself committed to a studio file in the last WRITE_HOLD_MS, else null. Read in place of GitHub so a
-   * stale read right after the commit does not flash the old value back.
-   */
-  private heldWrite(path: string): { text: string; sha: string } | null {
-    const w = this.written.get(path);
-    if (!w) return null;
-    if (Date.now() - w.at < WRITE_HOLD_MS) return w;
-    this.written.delete(path);
-    return null;
-  }
-
-  /** read-modify-commit a studio file, retrying once (from a fresh GitHub read) if someone committed in between */
-  private async commitStudio(path: string, header: string, edit: (text: string) => string, message: string) {
-    const repo = this.deps.config.studio?.repo;
-    if (!repo) throw new StudioError(400, "no studio repo in hub.config.json");
-    for (let attempt = 0; ; attempt++) {
-      const f = (attempt === 0 ? this.heldWrite(path) : null) ?? (await this.deps.github.file(repo, path));
-      try {
-        const text = edit(f?.text ?? header);
-        const sha = await this.deps.github.putFile(repo, path, text, f?.sha ?? null, message);
-        this.written.set(path, { text, sha, at: Date.now() });
-        return;
-      } catch (e) {
-        if (e instanceof GitHubError && e.status === 409 && attempt === 0) continue;
-        throw new StudioError(502, e instanceof Error ? e.message : String(e));
-      }
-    }
-  }
-
   private announce(login: string, text: string) {
     const m: ChannelMessage = { id: `hub-${Date.now()}-${randomBytes(3).toString("hex")}`, time: nowS(), from: login, type: "INFO", text };
     this.deps.db.addMessage(STUDIO, m);
@@ -980,13 +940,8 @@ export class HubStore {
   /** switch an account into or out of the studio hive (any member may switch any account) */
   async setActive(login: string, handle: string, on: boolean): Promise<void> {
     this.requireMember(login, "switch accounts in or out");
-    const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
-    if (!a) throw new StudioError(400, `${handle} is not in the roster`);
-    const verb = on ? "switched in" : "switched out";
-    await this.commitStudio(ACTIVE_PATH, ACTIVE_HEADER, (t) => setConfLines(t, [[a.handle, on ? "on" : "off"]]), `hub: ${login} ${verb} ${a.handle}`);
-    this.studio.active.set(a.handle, on);
-    this.announce(login, on ? `switched ${a.handle} back into the hive` : `switched ${a.handle} out of the hive`);
-    this.changedAll();
+    if (!(await this.siteWrite((w, hive) => w.updateAccount(hive, login, handle, { paused: !on })))) throw noHive();
+    this.announce(login, on ? `switched ${handle} back into the hive` : `switched ${handle} out of the hive`);
   }
 
   /** the limits in force for an account: its own line, then the "*" line, then STUDIO_DEFAULT_LIMITS, key by key */
@@ -1001,31 +956,22 @@ export class HubStore {
     };
   }
 
-  /**
-   * set an account's ticket limits (null = the game's account conf). 5h/weekly: any studio member, on any account.
-   * autoFile (left out = keep): likewise.
-   */
+  /** set an account's 5-hour and weekly stops and (left out = keep) max workers: any member, on any account; null = core's default */
   async setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void> {
-    const a = this.roster().accounts.find((x) => x.handle.toLowerCase() === handle.toLowerCase());
-    if (!a) throw new StudioError(400, `${handle} is not in the roster`);
-    const current = this.limitsOf(a.handle);
-    const all = this.limitsOf(DEFAULT_LIMITS_KEY);
-    const limits: AccountLimits = {
-      fiveHour: update.fiveHour ?? all.fiveHour,
-      weekly: update.weekly ?? all.weekly,
-      autoFile: update.autoFile === undefined ? current.autoFile : (update.autoFile ?? all.autoFile),
-      maxWorkers: update.maxWorkers === undefined ? current.maxWorkers : (update.maxWorkers ?? all.maxWorkers),
-    };
-    const autoChanged = limits.autoFile !== current.autoFile;
-    this.requireMember(login, `set ${a.handle}'s ticket limits`);
-    const v = (n: number | null) => (n === null ? "default" : String(n));
-    const summary = `5h=${v(limits.fiveHour)} weekly=${v(limits.weekly)} max_workers=${v(limits.maxWorkers ?? null)}${autoChanged ? ` auto_file=${limits.autoFile === null ? "default" : limits.autoFile ? 1 : 0}` : ""}`;
-    // the "*" line goes in first if the file has none, so machines and the hub agree on the default
-    const withDefault = (t: string) => (parseLimits(t).has(DEFAULT_LIMITS_KEY) ? t : setLimitsLine(t, DEFAULT_LIMITS_KEY, STUDIO_DEFAULT_LIMITS));
-    await this.commitStudio(LIMITS_PATH, LIMITS_HEADER, (t) => setLimitsLine(withDefault(t), a.handle, limits), `hub: ${login} set ${a.handle} ticket limits ${summary}`);
-    this.studio.limits.set(a.handle.toLowerCase(), { ...limits });
-    this.announce(login, `set ${a.handle}'s ticket limits: ${summary}`);
-    this.changedAll();
+    this.requireMember(login, `set ${handle}'s usage stops`);
+    const site = this.site();
+    if (!site || !this.deps.siteWriter?.()) throw noHive();
+    const cur = site.decisions?.accounts[handle.toLowerCase()] ?? DEFAULT_ACCOUNT;
+    // null = core's default: the key is dropped; other limits (reserve, …) are kept
+    const limits: Record<string, number> = { ...cur.limits };
+    const put = (k: string, v: number | null) => (v === null ? delete limits[k] : (limits[k] = v));
+    put("fiveHourStop", update.fiveHour);
+    put("weeklyStop", update.weekly);
+    const change: Record<string, unknown> = { limits };
+    if (update.maxWorkers !== undefined) change.maxWorkers = update.maxWorkers;
+    await this.siteWrite((w, hive) => w.updateAccount(hive, login, handle, change));
+    const v = (n: number | null | undefined) => (n === null || n === undefined ? "default" : String(n));
+    this.announce(login, `set ${handle}'s usage stops: 5h=${v(update.fiveHour)} weekly=${v(update.weekly)}${update.maxWorkers !== undefined ? ` max_workers=${v(update.maxWorkers)}` : ""}`);
   }
 
   /** a game's ticket-maker mode: its line in hive/ticket-maker.conf, else full */
@@ -1033,18 +979,13 @@ export class HubStore {
     return this.studio.ticketMaker.get(repo.toLowerCase()) ?? "full";
   }
 
-  /** set a game's ticket-maker mode (any studio member) */
+  /** set a game's ticket-maker mode (any member) */
   async setTicketMaker(login: string, repo: string, mode: unknown): Promise<void> {
     this.requireMember(login, "change the ticket-maker");
-    const r = this.stackRepos().find((x) => x.toLowerCase() === String(repo).toLowerCase());
-    if (!r) throw new StudioError(400, `${repo} is not a studio game`);
+    if (!this.site() || !this.deps.siteWriter?.()) throw noHive();
     if (!isTicketMakerMode(mode)) throw new StudioError(400, "mode must be full, suggestions or off");
-    if (this.ticketMakerOf(r) === mode) return;
-    const name = this.list.find((x) => x.repo.toLowerCase() === r.toLowerCase())?.name ?? r.split("/")[1];
-    await this.commitStudio(TICKET_MAKER_PATH, TICKET_MAKER_HEADER, (t) => setConfLines(t, [[r, mode]]), `hub: ${login} set ${name} ticket-maker ${mode}`);
-    this.studio.ticketMaker.set(r.toLowerCase(), mode);
-    this.announce(login, `set the ${name} ticket-maker to ${TICKET_MAKER_LABEL[mode]}`);
-    this.changedAll();
+    await this.siteWrite((w, hive) => w.updateProject(hive, login, repo, { ticketMaker: mode }));
+    this.announce(login, `set the ${repo.split("/")[1] ?? repo} ticket-maker to ${TICKET_MAKER_LABEL[mode]}`);
   }
 
   /** the studio settings in force: the file's values over STUDIO_SETTINGS_DEFAULTS */
@@ -1052,57 +993,66 @@ export class HubStore {
     return { ...STUDIO_SETTINGS_DEFAULTS, ...this.studio.settings };
   }
 
-  /** change studio settings (any studio member); every key given must be in range. The file is written in full. */
-  async setSettings(login: string, update: Partial<StudioSettings>): Promise<void> {
-    this.requireMember(login, "change the studio settings");
-    if (!Object.keys(update).length) throw new StudioError(400, "no settings given");
-    // a page loaded before chatSwitchMargin was retired may still send it: ignore it
-    const names = Object.keys(update).filter((n) => n !== "chatSwitchMargin") as (keyof StudioSettings)[];
-    if (!names.length) return;
-    for (const n of names) {
-      if (!Object.hasOwn(STUDIO_SETTINGS_SPEC, n)) throw new StudioError(400, `unknown setting ${n}`);
-      const { min, max } = STUDIO_SETTINGS_SPEC[n];
-      if (!isSetting(n, update[n])) throw new StudioError(400, `${n} must be a whole number from ${min} to ${max}`);
-    }
-    const next = { ...this.settings(), ...Object.fromEntries(names.map((n) => [n, update[n]])) };
-    const changed = names.filter((n) => next[n] !== this.settings()[n]);
-    if (!changed.length) return;
-    const all = (Object.keys(STUDIO_SETTINGS_SPEC) as (keyof StudioSettings)[]).map((n) => [STUDIO_SETTINGS_SPEC[n].key, String(next[n])] as [string, string]);
-    const summary = changed.map((n) => `${STUDIO_SETTINGS_SPEC[n].key}=${next[n]}`).join(" ");
-    await this.commitStudio(SETTINGS_PATH, SETTINGS_HEADER, (t) => setConfLines(dropRetiredSettings(t), all), `hub: ${login} set studio settings ${summary}`);
-    this.studio.settings = next;
-    this.announce(login, `set studio settings: ${summary}`);
-    this.changedAll();
-  }
-
-  /** set the triagemaster queue; `handles` must be the current roster in a new order */
+  /**
+   * set the triagemaster queue; `handles` must be the current roster in a new order. Succession is one file per account in
+   * the config repo, so each account that moves is its own commit (the ConfigWriter has no multi-file batch); the order is
+   * checked first and a failure midway leaves a valid, partly reordered list.
+   */
   async setOrder(login: string, handles: string[]): Promise<void> {
     this.requireMember(login, "change the triagemaster order");
-    const current = this.roster().accounts;
+    const site = this.site();
+    if (!site || !this.deps.siteWriter?.()) throw noHive();
+    const current = this.studioState().accounts.map((a) => a.handle);
     const norm = (r: string[]) => r.map((x) => x.toLowerCase()).sort().join(" ");
-    if (handles.length !== current.length || norm(handles) !== norm(current.map((a) => a.handle)))
-      throw new StudioError(409, "the roster changed; reload and try again");
-    const ordered = handles.map((h) => current.find((a) => a.handle.toLowerCase() === h.toLowerCase())!);
-    const lines: [string, boolean][] = ordered.map((a) => [a.handle, this.isActive(a.handle) ?? true]);
-    await this.commitStudio(ACTIVE_PATH, ACTIVE_HEADER, (t) => renderActive(t, lines), `hub: ${login} reordered the triagemaster queue`);
-    this.studio.active = new Map(lines);
-    this.announce(login, `set the triagemaster order: ${ordered.map((a) => a.displayName).join(" > ")}`);
-    this.changedAll();
+    if (handles.length !== current.length || norm(handles) !== norm(current)) throw new StudioError(409, "the account list changed; reload and try again");
+    // succession 1, 2, 3, … in the new order; an account already at its place is not rewritten
+    for (const [i, h] of handles.entries())
+      if ((site.decisions?.accounts[h.toLowerCase()] ?? DEFAULT_ACCOUNT).succession !== i + 1)
+        await this.siteWrite((w, hive) => w.updateAccount(hive, login, h, { succession: i + 1 }), false);
+    await this.deps.siteRefresh?.();
+    this.announce(login, `set the triagemaster order: ${handles.join(" > ")}`);
+  }
+
+  /**
+   * one change to the site's hive's config repo (#379), committed as `login`; false when the site shows no hive
+   * (the callers then answer 404). A refused change throws with its status; the site is read again after.
+   */
+  private async siteWrite(f: (w: SiteWriter, hive: string) => Promise<WriteResult>, refresh = true): Promise<boolean> {
+    const site = this.site();
+    const w = this.deps.siteWriter?.();
+    if (!site || !w) return false;
+    const r = await f(w, site.hive);
+    if (!r.ok) throw new StudioError(r.status, r.error);
+    if (refresh) await this.deps.siteRefresh?.();
+    return true;
+  }
+
+  /** the site's hive's settings (#379): {release?, autoUpgrade?} */
+  async setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown }): Promise<void> {
+    this.requireMember(login, "change the hive's settings");
+    const change: Record<string, unknown> = {};
+    if (update.release !== undefined) change.release = update.release;
+    if (update.autoUpgrade !== undefined) change.autoUpgrade = update.autoUpgrade;
+    if (!Object.keys(change).length) throw new StudioError(400, "send release or autoUpgrade");
+    if (!(await this.siteWrite((w, hive) => w.updateSettings(hive, login, change)))) throw noHive();
+    this.announce(login, `set ${Object.entries(change).map(([k, v]) => `${k}=${String(v)}`).join(" ")}`);
+  }
+
+  /** add a project to the site's hive, remove one, or pause or unpause one (#379) */
+  async changeProject(login: string, action: "add" | "remove" | "pause", repo: unknown, paused?: unknown): Promise<void> {
+    this.requireMember(login, "change the hive's projects");
+    const done = await this.siteWrite((w, hive) =>
+      action === "add" ? w.addProject(hive, login, repo) : action === "remove" ? w.removeProject(hive, login, repo) : w.updateProject(hive, login, repo, { paused }),
+    );
+    if (!done) throw noHive();
+    this.announce(login, action === "pause" ? `${paused ? "paused" : "unpaused"} ${String(repo)}` : `${action === "add" ? "added" : "removed"} project ${String(repo)}`);
   }
 
   /** set the project priority stack; `repos` must be the current stack in a new order */
   async setStack(login: string, repos: string[]): Promise<void> {
     this.requireMember(login, "change the project stack");
-    const current = this.stackRepos();
-    const norm = (r: string[]) => r.map((x) => x.toLowerCase()).sort().join(" ");
-    if (repos.length !== current.length || norm(repos) !== norm(current))
-      throw new StudioError(409, "the project list changed; reload and try again");
-    const ordered = repos.map((r) => current.find((c) => c.toLowerCase() === r.toLowerCase())!);
-    await this.commitStudio(STACK_PATH, STACK_HEADER, (t) => renderStack(t, ordered), `hub: ${login} reordered the project stack`);
-    this.studio.stack = ordered;
-    const names = this.studioState().stack.map((s) => s.name);
-    this.announce(login, `set the project priority: ${names.join(" > ")}`);
-    this.changedAll();
+    if (!(await this.siteWrite((w, hive) => w.orderProjects(hive, login, repos)))) throw noHive();
+    this.announce(login, `set the project priority: ${repos.map((r) => r.split("/")[1] ?? r).join(" > ")}`);
   }
 
   async refreshGitHub(id: string, force = false): Promise<void> {

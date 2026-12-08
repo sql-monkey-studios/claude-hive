@@ -32,6 +32,10 @@ export interface ProjectFacts {
   push: Record<string, Result<boolean>>;
   /** open issues and PRs from the hive's tracker snapshot */
   tracker: Result<ProjectSnapshot>;
+  /** the default branch's tracked files, from the checkout's last fetch (P05) */
+  files: Result<string[]>;
+  /** the text of `.atlas/manifest.json` on the default branch; null when the branch has none (P04) */
+  atlas: Result<string | null>;
 }
 
 export interface HiveFacts {
@@ -73,4 +77,8 @@ export interface Facts {
   hives: HiveFacts[];
   /** per account on this machine: its usage snapshot (check A03) */
   usage: Record<string, UsageRead>;
+  /** per account on this machine: when its Claude sign-in ends (check A07); null when the login records no end */
+  signIn: Record<string, Result<number | null>>;
+  /** why the machine is throttled now (null when fine), or why that is not known (M07) */
+  throttle: Result<string | null>;
 }

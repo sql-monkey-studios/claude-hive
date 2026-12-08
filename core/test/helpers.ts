@@ -42,6 +42,8 @@ export function world(files: Record<string, string> = {}): FakeIo {
       if (cmd.startsWith("branch --show-current")) return out("main\n");
       if (cmd.startsWith("status")) return out("");
       if (cmd.startsWith("rev-parse")) return out("abc1234def\n");
+      if (cmd.startsWith("ls-tree")) return out("README.md\n.atlas/manifest.json\n");
+      if (cmd.startsWith("show ")) return out(JSON.stringify({ guardrails_mode: "off", human_only_states: ["ready-for-human", "closed"] }));
       return out("");
     })
     // a signed-in Claude Code login, the usage endpoint and a calm machine (usage and pace, #333)
@@ -123,8 +125,16 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
 }
 
 /** Claude Code's stored login, as the keychain or .credentials.json holds it */
-export function claudeCreds(o: { token?: string; expiresAt?: number } = {}) {
-  return JSON.stringify({ claudeAiOauth: { accessToken: o.token ?? "sk-ant-oat-SECRET", refreshToken: "sk-ant-ort-REFRESH", expiresAt: o.expiresAt ?? Date.UTC(2026, 11, 5) } });
+export function claudeCreds(o: { token?: string; expiresAt?: number; signInEnds?: number } = {}) {
+  return JSON.stringify({
+    claudeAiOauth: {
+      accessToken: o.token ?? "sk-ant-oat-SECRET",
+      refreshToken: "sk-ant-ort-REFRESH",
+      expiresAt: o.expiresAt ?? Date.UTC(2026, 11, 5),
+      // the sign-in's end (check A07): the refresh token's expiry, far ahead unless a test says otherwise
+      refreshTokenExpiresAt: o.signInEnds ?? Date.UTC(2027, 0, 15),
+    },
+  });
 }
 
 /** the usage endpoint's answer: utilization and resets_at as the endpoint writes them (ISO with fractions and an offset) */

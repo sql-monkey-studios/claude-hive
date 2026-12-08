@@ -70,6 +70,12 @@ const M06: MachineCheck = (f) => {
     : [r("M06", "machine", "PASS", `${f.children.length} children`)];
 };
 
+/** M07 (#387): the machine is not throttled (load, heat or memory over the thresholds in throttle.ts); unsampled is UNKNOWN */
+const M07: MachineCheck = (f) => {
+  if (!f.throttle.ok) return [unknown("M07", "machine", f.throttle)];
+  return [f.throttle.value === null ? r("M07", "machine", "PASS", "load, heat and memory under their thresholds") : r("M07", "machine", "FAIL", `throttled: ${f.throttle.value}`)];
+};
+
 const A06: MachineCheck = (f) => {
   if (!f.machine.ok) return [r("A06", "machine", "UNKNOWN", f.machine.error)];
   return f.machine.value.accounts.map((a) =>
@@ -140,6 +146,40 @@ export const GATE_WAIT_MS = 2 * 3600_000;
 /** labels that mean the gate has spoken, or a person is holding the PR */
 export const GATE_DONE_LABELS = ["review-passed", "review-blocked", "hold"];
 
+/** P04 (#387): the default branch carries the hive's Atlas setup: guardrails off, `ready-for-human` and `closed` human-only */
+const P04: ProjectCheck = (_f, h, p) => {
+  const scope = `project:${h.id}:${p.repo}`;
+  if (!p.atlas.ok) return [unknown("P04", scope, p.atlas)];
+  if (p.atlas.value === null) return [r("P04", scope, "FAIL", ".atlas/manifest.json is missing on the default branch: Atlas is not set up")];
+  let m: { guardrails_mode?: unknown; human_only_states?: unknown };
+  try {
+    m = JSON.parse(p.atlas.value) as typeof m;
+  } catch {
+    return [r("P04", scope, "UNKNOWN", ".atlas/manifest.json is not valid JSON")];
+  }
+  const states = Array.isArray(m.human_only_states) ? m.human_only_states : [];
+  const bad: string[] = [];
+  if (m.guardrails_mode !== "off") bad.push(`guardrails are ${String(m.guardrails_mode ?? "unset")}, not off`);
+  const missing = ["ready-for-human", "closed"].filter((s) => !states.includes(s));
+  if (missing.length) bad.push(`not human-only: ${missing.join(", ")}`);
+  return [bad.length ? r("P04", scope, "FAIL", bad.join("; ")) : r("P04", scope, "PASS", "guardrails off; ready-for-human and closed are human-only")];
+};
+
+/** the old system's files: its scripts, config and manifest */
+export const OLD_HIVE_FILE_RE = /^(tools\/agents\/(windows\/)?(hive-[^/]*\.(sh|ps1)|hive\.conf|MANIFEST)|hive\.conf)$/;
+
+/** P05 (#387): none of the old system's files remain on the default branch */
+const P05: ProjectCheck = (_f, h, p) => {
+  const scope = `project:${h.id}:${p.repo}`;
+  if (!p.files.ok) return [unknown("P05", scope, p.files)];
+  const old = p.files.value.filter((x) => OLD_HIVE_FILE_RE.test(x));
+  return [
+    old.length
+      ? r("P05", scope, "FAIL", `${old.length} old-system file(s) on the default branch: ${old.slice(0, 5).join(", ")}${old.length > 5 ? ", …" : ""}`)
+      : r("P05", scope, "PASS", "no old-system files"),
+  ];
+};
+
 const P06: ProjectCheck = (_f, h, p) => {
   const scope = `project:${h.id}:${p.repo}`;
   if (!p.tracker.ok) return [unknown("P06", scope, p.tracker)];
@@ -198,9 +238,33 @@ const A03: MachineCheck = (f) => (f.machine.ok ? f.machine.value.accounts.map((a
 /** P08 (#334): the project's collaborators equal the config repo's members, synced on the TM's machine */
 const P08: ProjectCheck = (f, h, p) => [accessCheck({ hive: h.id, repo: p.repo, machineId: f.machineId, live: h.live, access: h.access, now: f.now })];
 
-export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, A03, A06];
+/** A07 (#389): how far ahead of the Claude sign-in's end a FAIL starts */
+export const SIGN_IN_WARN_MS = 3 * 86_400_000;
+
+/**
+ * A07 (#389): the account's Claude sign-in ends more than 3 days ahead. A login that cannot be read is UNKNOWN; a login
+ * that records no end passes with that said (the hive cannot warn about it, and must not FIRE on every such machine).
+ */
+const A07: MachineCheck = (f) => {
+  if (!f.machine.ok) return [];
+  return f.machine.value.accounts.map((a) => {
+    const scope = `account:${a.login}`;
+    const x = f.signIn[a.login];
+    if (!x) return r("A07", scope, "UNKNOWN", "sign-in end not read");
+    if (!x.ok) return unknown("A07", scope, x);
+    if (x.value === null) return r("A07", scope, "PASS", "the login records no sign-in end, so it cannot be checked early");
+    const when = `${new Date(x.value).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const left = x.value - f.now;
+    const fix = `sign in again with CLAUDE_CONFIG_DIR=${a.claudeConfigDir} claude`;
+    if (left <= 0) return r("A07", scope, "FAIL", `the sign-in ended ${when}: ${fix}`);
+    if (left <= SIGN_IN_WARN_MS) return r("A07", scope, "FAIL", `the sign-in ends ${when}, within 3 days: ${fix}`);
+    return r("A07", scope, "PASS", `the sign-in ends ${when}`);
+  });
+};
+
+export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, A03, A06, A07];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
-export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, A05, P06, P07, P08];
+export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, P04, P05, A05, P06, P07, P08];
 
 export function runChecks(f: Facts): CheckResult[] {
   const out: CheckResult[] = [];

@@ -11,7 +11,8 @@ import { loadHive } from "../src/config/load.js";
 import { ok } from "../src/result.js";
 import { supervise } from "../src/supervise.js";
 import { refreshUsage } from "../src/usage.js";
-import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
+import { tickThrottle } from "../src/throttle.js";
+import { HIVE, P, PROJ, claudeCreds, hiveFiles, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js", logFile: "/l" };
 const plist = `/home/me/Library/LaunchAgents/dev.claude-hive.daemon.plist`;
@@ -31,6 +32,8 @@ async function healthy() {
   supervise(io, P, [{ id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "node", args: [] }]);
   // the daemon has read the account's usage (A03)
   await refreshUsage(io, P, m.value.accounts[0]!);
+  // the daemon has sampled the machine (M07)
+  await tickThrottle(io, P);
   return io;
 }
 
@@ -41,7 +44,34 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "A05", "P06", "P07", "P08"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07", "P08", "A07"]));
+  });
+
+  it("A07 shows the sign-in end, FAILs within 3 days of it, and is UNKNOWN only when the login cannot be read", async () => {
+    const io = await healthy();
+    const end = Date.UTC(2026, 11, 17, 3, 43);
+    io.on("security find-generic-password", out(claudeCreds({ signInEnds: end })));
+    const a07 = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "A07")[0]!;
+    expect(await a07()).toMatchObject({ status: "PASS", scope: "account:alice", detail: "the sign-in ends 2026-12-17 03:43 UTC" });
+    io.setNow(Date.UTC(2026, 11, 13, 3, 43)); // four days ahead
+    expect(await a07()).toMatchObject({ status: "PASS" });
+    io.setNow(Date.UTC(2026, 11, 14, 3, 43)); // exactly three days ahead
+    expect(await a07()).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 3 days") });
+    io.setNow(end + 1);
+    expect(await a07()).toMatchObject({ status: "FAIL", detail: expect.stringContaining("the sign-in ended 2026-12-17 03:43 UTC") });
+  });
+
+  it("A07 is UNKNOWN when the login cannot be read, and PASSes with a note when it records no sign-in end", async () => {
+    const io = await healthy();
+    const a07 = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "A07")[0]!;
+    io.on("security find-generic-password", { ok: false, error: "boom" });
+    expect(await a07()).toMatchObject({ status: "UNKNOWN" });
+    io.on("security find-generic-password", out("", 44, "could not be found"));
+    expect(await a07()).toMatchObject({ status: "UNKNOWN", detail: expect.stringContaining("no Claude Code login") });
+    io.on("security find-generic-password", out("{not json"));
+    expect(await a07()).toMatchObject({ status: "UNKNOWN" });
+    io.on("security find-generic-password", out(JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-SECRET", expiresAt: Date.UTC(2026, 11, 5) } })));
+    expect(await a07()).toMatchObject({ status: "PASS", detail: expect.stringContaining("records no sign-in end") });
   });
 
   it("M02 counts node running cli.js daemon, not a shell or a grep that mentions it", () => {
@@ -69,6 +99,69 @@ describe("checks", () => {
     expect(byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "M03")[0]!.status).toBe("FAIL");
     io.on("launchctl list", { ok: false, error: "boom" });
     expect(byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "M03")[0]!.status).toBe("UNKNOWN");
+  });
+
+  const facts = async (io: Awaited<ReturnType<typeof healthy>>) => runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
+
+  it("M07 fails while the machine is throttled and is UNKNOWN when it was never sampled", async () => {
+    const io = await healthy();
+    io.on("sysctl -n vm.loadavg", out("{ 30.0 30.0 30.0 }\n8\n60\n"));
+    await tickThrottle(io, P);
+    expect(byId(await facts(io), "M07")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("throttled: load=") });
+    io.files.delete(P.cache + "/throttle.json");
+    expect(byId(await facts(io), "M07")[0]!.status).toBe("UNKNOWN");
+  });
+
+  it("P04 fails on guardrails on, a non-human-only state or no manifest; UNKNOWN when unreadable", async () => {
+    const io = await healthy();
+    const show = (text: string) => io.on("git -C", (args) => {
+      const cmd = args.slice(2).join(" ");
+      if (cmd.startsWith("ls-tree")) return out(".atlas/manifest.json\n");
+      if (cmd.startsWith("show ")) return out(text);
+      if (cmd.startsWith("symbolic-ref")) return out("origin/main\n");
+      if (cmd.startsWith("branch --show-current")) return out("main\n");
+      if (cmd.startsWith("rev-parse")) return out("abc1234def\n");
+      return out("");
+    });
+    show(JSON.stringify({ guardrails_mode: "on", human_only_states: ["ready-for-human", "closed"] }));
+    expect(byId(await facts(io), "P04")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("guardrails are on") });
+    show(JSON.stringify({ guardrails_mode: "off", human_only_states: ["ready-for-human"] }));
+    expect(byId(await facts(io), "P04")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("closed") });
+    show("not json");
+    expect(byId(await facts(io), "P04")[0]!.status).toBe("UNKNOWN");
+    io.on("git -C", (args) => {
+      const cmd = args.slice(2).join(" ");
+      if (cmd.startsWith("ls-tree")) return out("README.md\n");
+      if (cmd.startsWith("symbolic-ref")) return out("origin/main\n");
+      if (cmd.startsWith("branch --show-current")) return out("main\n");
+      if (cmd.startsWith("rev-parse")) return out("abc1234def\n");
+      return out("");
+    });
+    expect(byId(await facts(io), "P04")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("missing") });
+    io.on("git -C", (args) => {
+      const cmd = args.slice(2).join(" ");
+      if (cmd.startsWith("ls-tree")) return { ok: false, error: "boom" };
+      if (cmd.startsWith("symbolic-ref")) return out("origin/main\n");
+      if (cmd.startsWith("branch --show-current")) return out("main\n");
+      if (cmd.startsWith("rev-parse")) return out("abc1234def\n");
+      return out("");
+    });
+    const rs = await facts(io);
+    expect(byId(rs, "P04")[0]!.status).toBe("UNKNOWN");
+    expect(byId(rs, "P05")[0]!.status).toBe("UNKNOWN");
+  });
+
+  it("P05 fails on old-system files on the default branch", async () => {
+    const io = await healthy();
+    io.on("git -C", (args) => {
+      const cmd = args.slice(2).join(" ");
+      if (cmd.startsWith("ls-tree")) return out("README.md\ntools/agents/hive-watchdog.sh\ntools/agents/hive.conf\ntools/agents/MANIFEST\ntools/agents/other.sh\n");
+      if (cmd.startsWith("symbolic-ref")) return out("origin/main\n");
+      if (cmd.startsWith("branch --show-current")) return out("main\n");
+      if (cmd.startsWith("rev-parse")) return out("abc1234def\n");
+      return out("");
+    });
+    expect(byId(await facts(io), "P05")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("3 old-system file(s)") });
   });
 
   it("M05 fails when the machine runs another release than the pin", async () => {
