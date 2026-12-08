@@ -51,6 +51,10 @@ export interface HubEnv {
   production: boolean;
   /** shared secret voice hosts send as a Bearer token on /voice/ws; null disables the voice */
   voiceToken: string | null;
+  /** Discord bot token (Fly secret) for the bug-channel intake (issue #377); null turns the intake off */
+  discordToken: string | null;
+  /** the Discord server (guild) id the bug channels are in, with DISCORD_BOT_TOKEN; null turns the intake off */
+  discordGuildId: string | null;
 }
 
 export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
@@ -100,5 +104,7 @@ export function loadEnv(env = process.env): HubEnv {
     devUser,
     production,
     voiceToken: env.HUB_VOICE_TOKEN || null,
+    discordToken: env.DISCORD_BOT_TOKEN || null,
+    discordGuildId: env.DISCORD_GUILD_ID || null,
   };
 }

@@ -23,6 +23,7 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
 | `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` (each project's `topicEnv`, e.g. `HIVE_TOPIC_HIVE` for the hive's own tab). Optional: a project without one connects when a member's voice runner reports its topic from `~/.claude/hive/<owner>__<repo>/<handle>/msg.conf`; until then its relays are refused with a note saying so |
 | `HUB_VOICE_TOKEN` | Optional. Voice runners sign in with their member's own GitHub login (roster handles only), so nothing has to be shared. Set this only to also accept a shared secret from `$HIVE_STATE/hub.conf` |
+| `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | Optional. The Discord bot token (secret) and the server id. Together they turn on the bug-channel intake (#377): each project's `#<id>-bugs` channel is read and each new player message is filed as a `needs-triage` issue in that project's repo. Without either, the intake is off and the site's Decisions panel says so |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
 Only GitHub logins in the roster can sign in, plus members of the hives listed in `hives` (below), who reach only `/h/`.

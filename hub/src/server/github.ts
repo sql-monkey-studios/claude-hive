@@ -153,6 +153,12 @@ export class GitHub {
     return res;
   }
 
+  /** a new issue; returns its number and page URL */
+  async createIssue(repo: string, title: string, body: string, labels: string[]): Promise<{ number: number; html_url: string }> {
+    const res = await this.write(`/repos/${repo}/issues`, "POST", { title, body, labels });
+    return (await res.json()) as { number: number; html_url: string };
+  }
+
   async comment(repo: string, n: number, body: string): Promise<void> {
     await this.write(`/repos/${repo}/issues/${n}/comments`, "POST", { body });
   }

@@ -169,6 +169,13 @@ function Project({ id }: { id: string }) {
         </h2>
         {state.decisions.length === 0 && <p className="calm">Nothing to decide. Tickets waiting on a human and new Discord suggestions land here.</p>}
         {state.decisions.length > 0 && <DecisionList project={state.id} items={state.decisions} />}
+        {state.intake && (
+          <p className="muted">
+            {state.intake.state === "on"
+              ? `Discord intake reads #${state.intake.channel}${state.intake.reason ? `; ${state.intake.reason}` : ""}`
+              : `Discord intake is off for this project: ${state.intake.reason}`}
+          </p>
+        )}
       </section>
       <section className="panel map">
         <h2>Roadmap</h2>
