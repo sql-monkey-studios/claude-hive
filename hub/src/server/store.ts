@@ -470,22 +470,6 @@ export class HubStore {
   /** health reasons computed outside the store (fix verification), set by index.ts */
   extraReasons: () => HealthReason[] = () => [];
 
-  /** every machine with a fresh beacon, with the hive version and game checkout it reports (fix verification waits until all run a fix) */
-  liveCheckouts(now = this.now()): { handle: string; game: string; version: string | null; modified: boolean }[] {
-    const first = this.data.keys().next().value;
-    // the old hive's beacons (hive= version and checkout): a new hive machine reports neither, so it is not tracked here
-    const input = first === undefined ? null : this.stateInput(first, true);
-    if (!input) return [];
-    const games = this.games();
-    return deriveState(input).accounts
-      .filter((a) => a.active !== false && a.role !== "reserve" && a.usage && !beaconIsStale(beaconSeen(a.usage, a.lastSeen), now))
-      .map((a) => {
-        const h = a.usage!.hive;
-        const g = games.find((x) => x.repo.toLowerCase() === h?.checkout?.toLowerCase());
-        return { handle: a.handle, game: g?.name ?? h?.checkout ?? "?", version: h?.version ?? null, modified: h?.modified ?? false };
-      });
-  }
-
   /** per game: id, name, repo and the hive version on its main (tools/agents/MANIFEST) */
   games(): { id: string; name: string; repo: string; main: string | null }[] {
     return [...this.data.entries()].map(([id, d]) => ({ id, name: d.cfg.name, repo: d.cfg.repo, main: d.hiveVersion }));
