@@ -224,8 +224,7 @@ async function main(argv: string[]): Promise<number> {
         for (let i = 0; i < 120 && Number.isInteger(pid) && io.alive(pid); i++) await io.sleep(1000);
       }
       const link = new HubLink(io, p, new GhAs(io), await wsConnect());
-      // the site's chat is answered here when this machine holds the TM (#376)
-      // the chat may run this daemon's own read-only `status` and `msg inbox`, as the dev sessions run `msg` (#423)
+      // the site's chat is answered here when this machine holds the TM (#376); cliCmd lets it read the channel inbox (#422)
       link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), cliCmd: [process.execPath, cli], log }));
       // the agent channel's outbox goes out every few seconds, not once a tick (channel.ts, #383)
       const flush = setInterval(() => link.flushOutbox(), CHANNEL_FLUSH_MS);
