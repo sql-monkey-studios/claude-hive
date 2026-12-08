@@ -61,6 +61,14 @@ export function moveProject(repos: string[], i: number, dir: -1 | 1): string[] {
   return next;
 }
 
+/**
+ * The account body that makes an account a reserve, or takes the flag off (#390). The writer replaces the whole limits
+ * object, so the account's other limits (its stops) go along unchanged.
+ */
+export function reserveBody(limits: Record<string, number>, reserve: boolean): { limits: Record<string, number> } {
+  return { limits: { ...limits, reserve: reserve ? 1 : 0 } };
+}
+
 /** the open FIREs, newest first */
 export const openFires = (fires: HiveFire[]) => fires.filter((f) => f.clearedAt === null).sort((a, b) => b.raisedAt - a.raisedAt);
 

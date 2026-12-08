@@ -57,7 +57,7 @@ oldest). Never assign an epic itself, a ticket whose `Depends on:` issues are st
 
 Who gets it (this prompt's account list gives each account's state):
 
-1. Never an account that is paused or at its 5-hour or weekly stop.
+1. Never an account that is paused or at its 5-hour or weekly stop, or a reserve account the account list marks idle (it takes no new tickets while the regular accounts can work).
 2. Split by **weekly headroom** (the weekly stop minus the week's usage): an account with twice the headroom gets
    about twice the tickets. An account whose usage is unknown gets tickets only when no account's usage is known;
    then split evenly by how many ready tickets each already holds.

@@ -92,6 +92,8 @@ export interface PaceInput {
   throttle: Result<string | null>;
   /** reserve accounts only: does a regular account need help (reserveNeeded)? null = nobody knows */
   needed?: boolean | null;
+  /** reserve accounts only: the regular account that takes an idle reserve's hand-back now (handbackTarget), or null */
+  handbackTo?: string | null;
 }
 
 export type Stop = "paused" | "weekly" | "five-hour" | "throttled";
@@ -106,6 +108,12 @@ export interface Pace {
   floor: 0 | 1;
   /** may it start new tickets (false at a stop, and for a reserve account nobody needs) */
   takeNew: boolean;
+  /** a reserve account (limits reserve=1) */
+  reserve: boolean;
+  /** a reserve the regular accounts do not need (or no word on them): it takes no new ticket and hands its unstarted ones back */
+  reserveIdle: boolean;
+  /** reserveIdle only: the regular account the hand-back goes to; null when none can take one */
+  handbackTo: string | null;
   stop: Stop | null;
   /** when the stop lifts (epoch ms); null when there is none or it is unknown */
   stopUntil: number | null;
@@ -201,7 +209,20 @@ export function pace(i: PaceInput): Pace {
   ]
     .filter(Boolean)
     .join(" ");
-  return { state, why, maxWorkers, floor, takeNew: capacity === 1 && !reserveIdle, stop, stopUntil, target, explain };
+  return {
+    state,
+    why,
+    maxWorkers,
+    floor,
+    takeNew: capacity === 1 && !reserveIdle,
+    reserve: l.reserve,
+    reserveIdle,
+    handbackTo: reserveIdle ? (i.handbackTo ?? null) : null,
+    stop,
+    stopUntil,
+    target,
+    explain,
+  };
 }
 
 /** should a worker start now, with `running` running: BEHIND and BURN start up to the max; any other state only to the floor */
@@ -234,9 +255,12 @@ export interface Peer {
   limits: PaceLimits;
 }
 
-/** a regular account that can work: fresh usage, not at its weekly stop (unknown weekly counts as able), 5-hour not full */
+/**
+ * a regular account that can work: not paused (switched out, a stop like the others), fresh usage, not at its weekly
+ * stop (unknown weekly counts as able), 5-hour not full
+ */
 function able(p: Peer, now: number): boolean {
-  if (unknownWhy(p.usage, now) !== null || !p.usage.ok) return false;
+  if (p.limits.paused || unknownWhy(p.usage, now) !== null || !p.usage.ok) return false;
   const s = p.usage.snapshot;
   if (weeklyStopped(s.weekly.usedPct, s.weekly.resetsAt, p.limits, now)) return false;
   const u5 = s.fiveHour.usedPct;
@@ -266,6 +290,17 @@ export function takesHandback(p: Peer, now: number): boolean {
   return !weeklyCapped(w.usedPct, w.resetsAt, p.limits, now);
 }
 
+/**
+ * Where a reserve's hand-back goes (#226): the able regular account with the most weekly headroom (the lowest weekly
+ * use; an unknown week ranks last), ties by login. null when no regular account can take one.
+ */
+export function handbackTarget(peers: Peer[], now: number): string | null {
+  const weekUsed = (p: Peer) => (p.usage.ok ? (p.usage.snapshot.weekly.usedPct ?? 100) : 100);
+  const takers = peers.filter((p) => !p.limits.reserve && takesHandback(p, now));
+  takers.sort((a, b) => weekUsed(a) - weekUsed(b) || a.login.toLowerCase().localeCompare(b.login.toLowerCase()));
+  return takers[0]?.login ?? null;
+}
+
 /** the AT state line (old hive-at-mode.sh): "MT" when the account is paused in the config repo, else "AT·<pace>" */
 export function modeLabel(p: Pace): string {
   return p.stop === "paused" ? "MT" : `AT·${STATE_WORD[p.state]}`;
@@ -276,13 +311,15 @@ export function modeLabel(p: Pace): string {
  * ends a pass, moves rarely) and the stop. Stable wording: the triage skill reads it.
  */
 export function promptUsage(p: Pace, u: UsageRead): string {
-  if (p.stop === "paused") return "paused";
+  // a reserve says whether the regular accounts need it, so the TM assigns it nothing while idle (#390)
+  const role = !p.reserve ? "" : p.reserveIdle ? ", reserve, idle (takes no new tickets)" : ", reserve, needed (takes new tickets)";
+  if (p.stop === "paused") return `paused${role}`;
   const at = p.stop === "weekly" ? "at its weekly stop" : p.stop === "five-hour" ? "at its 5-hour stop" : p.stop === "throttled" ? "machine throttled" : "no stop";
   // a stale snapshot is plain "stale" here: its age moves every minute, and a prompt change ends the pass (#352 review)
   const why = p.why?.startsWith("stale-") ? "stale" : (p.why ?? "unreadable");
-  if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${why}), ${at}`;
+  if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${why}), ${at}${role}`;
   const w = u.snapshot.weekly.usedPct;
-  return `${w === null ? "weekly headroom unknown" : `weekly headroom ~${Math.floor((100 - Math.min(100, w)) / 10) * 10}%`}, ${at}`;
+  return `${w === null ? "weekly headroom unknown" : `weekly headroom ~${Math.floor((100 - Math.min(100, w)) / 10) * 10}%`}, ${at}${role}`;
 }
 
 /** the rate lines for PR bodies (old hive-rate.sh): the 5-hour use so far and what it means for the week */

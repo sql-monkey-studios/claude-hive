@@ -187,6 +187,23 @@ describe("session runner", () => {
     expect(tm).toContain("- carol: max workers 3; usage not reported yet (unknown)");
   });
 
+  it("#390: an idle reserve is told to take no new ticket and to hand its unstarted ones back to the named account; a needed one is not", () => {
+    const now = Date.UTC(2026, 11, 4, 12);
+    const reserveLimits = { ...paceLimits(undefined), reserve: true };
+    const usage: UsageRead = { ok: true, error: null, snapshot: { at: now, fiveHour: { usedPct: 20, resetsAt: now + 150 * 60_000 }, weekly: { usedPct: 30, resetsAt: now + 96 * 3600_000 } } };
+    const entry = (needed: boolean, handbackTo: string | null) => ({ usage, pace: pace({ now, usage, limits: reserveLimits, ready: 0, throttle: ok(null), needed, handbackTo }) });
+    const withRes: HiveConfig = { ...hive, accounts: { res: { succession: 9, paused: false, maxWorkers: null, limits: { reserve: 1 } } } };
+    const idle = buildPrompt({ login: "res", hive: withRes, live, doneCmd: "d", rules: RULES, usage: { res: entry(false, "carol") } });
+    expect(idle).toContain("Reserve account, idle: the regular accounts do not need it (or their usage is unknown), so take no new ticket.");
+    expect(idle).toContain("--remove-assignee res --add-assignee carol");
+    expect(idle).toContain("- res: max workers 3; weekly headroom ~70%, no stop, reserve, idle (takes no new tickets)");
+    const nobody = buildPrompt({ login: "res", hive: withRes, live, doneCmd: "d", rules: RULES, usage: { res: entry(false, null) } });
+    expect(nobody).toContain("No regular account can take a hand-back now: keep your assigned tickets and start nothing new.");
+    const needed = buildPrompt({ login: "res", hive: withRes, live, doneCmd: "d", rules: RULES, usage: { res: entry(true, null) } });
+    expect(needed).not.toContain("Reserve account, idle");
+    expect(needed).toContain("reserve, needed (takes new tickets)");
+  });
+
   it("#352 review: a stale snapshot's prompt does not change as it ages, so it does not end every pass", () => {
     const withAccounts: HiveConfig = { ...hive, accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} } } };
     const at = Date.UTC(2026, 11, 4, 12);
