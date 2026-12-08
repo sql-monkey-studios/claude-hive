@@ -57,7 +57,7 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
       name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null,
       projects: [entry("acme/pickfight"), entry("acme/claude-hive")],
       accounts: {
-        tk: { succession: 1, paused: false, maxWorkers: 3, limits: { fiveHourStop: 80, reserve: 0 } },
+        tk: { succession: 1, paused: false, maxWorkers: 3, limits: { fiveHourStop: 80 } },
         sam: { succession: 2, paused: false, maxWorkers: null, limits: {} },
       },
     };
@@ -90,23 +90,11 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
 
   it("stops and max workers: sets the stops, keeps other limits, null goes back to core's default", async () => {
     await store.setLimits("tk", "tk", { fiveHour: 70, weekly: 50, maxWorkers: 2 });
-    expect(decisions.accounts.tk).toMatchObject({ maxWorkers: 2, limits: { fiveHourStop: 70, weeklyStop: 50, reserve: 0 } });
+    expect(decisions.accounts.tk).toMatchObject({ maxWorkers: 2, limits: { fiveHourStop: 70, weeklyStop: 50 } });
     expect(account("tk").limits).toMatchObject({ fiveHour: 70, weekly: 50, maxWorkers: 2 });
     await store.setLimits("tk", "tk", { fiveHour: null, weekly: 50 });
-    expect(decisions.accounts.tk!.limits).toEqual({ weeklyStop: 50, reserve: 0 });
+    expect(decisions.accounts.tk!.limits).toEqual({ weeklyStop: 50 });
     expect(decisions.accounts.tk!.maxWorkers).toBe(2);
-  });
-
-  it("a reserve: on writes limits reserve=1 and the page shows a reserve; off takes it away and keeps the stops", async () => {
-    await store.setLimits("tk", "sam", { fiveHour: 90, weekly: 80, reserve: true });
-    expect(decisions.accounts.sam).toMatchObject({ limits: { fiveHourStop: 90, weeklyStop: 80, reserve: 1 } });
-    expect(account("sam").reserve).toBe(true);
-    await store.setLimits("tk", "sam", { fiveHour: 90, weekly: 80, reserve: false });
-    expect(decisions.accounts.sam!.limits).toEqual({ fiveHourStop: 90, weeklyStop: 80 });
-    expect(account("sam").reserve).toBe(false);
-    // left out = unchanged: tk keeps its reserve line (reserve 0) while its stops move
-    await store.setLimits("tk", "tk", { fiveHour: 75, weekly: 50 });
-    expect(decisions.accounts.tk!.limits).toEqual({ fiveHourStop: 75, weeklyStop: 50, reserve: 0 });
   });
 
   it("the TM queue order is the accounts' succession; an account already in its place is not rewritten", async () => {

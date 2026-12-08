@@ -109,8 +109,8 @@ describe("parseTm", () => {
 
 describe("parseConf", () => {
   it("reads KEY=value with comments and quotes, first value wins", () => {
-    expect(parseConf('ROLE=dev   # a comment\nDISPLAY_NAME="Sam B"\n# DISPLAY_NAME="x"\nROLE=other\r\nRESERVE=1')).toEqual({
-      ROLE: "dev", DISPLAY_NAME: "Sam B", RESERVE: "1",
+    expect(parseConf('ROLE=dev   # a comment\nDISPLAY_NAME="Sam B"\n# DISPLAY_NAME="x"\nROLE=other\r\nSUCCESSION_RANK=2')).toEqual({
+      ROLE: "dev", DISPLAY_NAME: "Sam B", SUCCESSION_RANK: "2",
     });
   });
   it("names handles like hive_handles", () => {

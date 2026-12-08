@@ -2,7 +2,7 @@
 // (accounts/<login>.json), the ready-ticket count and the machine throttle. It gives the state the hub shows (the same
 // tokens as hub/src/shared/pace.ts: AHEAD, ON_PACE, BEHIND, BURN, UNKNOWN with a why token), the most workers the
 // account may run now, and the floor of one. Ported from hive-pace.sh (#274), hive-env.sh's stops and worker target,
-// hive-at-mode.sh, hive-rate.sh and hive-reserve.sh; the shared vectors in core/test/pace-vectors.json pin it.
+// hive-at-mode.sh and hive-rate.sh; the shared vectors in core/test/pace-vectors.json pin it.
 //
 // The goal (#274): use the 5-hour window in exactly 5 hours (not 1–2 h and then dead, not under budget) without
 // blowing the weekly cap. Dropped from the old governor: the local auto-tuner (pace-tuning.conf) and the pace log,
@@ -10,7 +10,7 @@
 import type { AccountSettings, ProjectEntry } from "./shared/config.js";
 import type { Result } from "./result.js";
 import type { TrackerSnapshot } from "./tracker.js";
-import { LIMITS, type LimitKey, fiveHourStopped, weeklyCapped, weeklyStopped } from "./shared/stops.js";
+import { LIMITS, type LimitKey, fiveHourStopped, weeklyStopped } from "./shared/stops.js";
 import type { UsageSnapshot } from "./usage.js";
 
 export { LIMITS, type LimitKey, weeklyStopped, fiveHourStopped } from "./shared/stops.js";
@@ -30,8 +30,6 @@ export const BURN_MS = 24 * 3600_000;
 export const BURN_MARGIN = 5;
 /** BURN runs one worker more than the max, but never more than this */
 export const BURN_CAP = 4;
-/** a reserve peer at 100% of its 5-hour window is still able when the window resets within this */
-export const RESERVE_RESET_SOON_MS = 3600_000;
 export const READY_LABEL = "ready-for-agent";
 /** a ticket whose code has merged and that waits only on live verification (hive rule 4.5) is not ready work (#415) */
 export const VERIFYING_LABEL = "verifying";
@@ -51,10 +49,14 @@ export type UsageRead = { ok: true; snapshot: UsageSnapshot; error: string | nul
 export const DEFAULT_MAX_WORKERS = 3;
 export const MAX_WORKERS_RANGE = { min: 1, max: 6 } as const;
 
+/** limits keys an older config file may still carry: read as nothing, so they parse and do nothing (`reserve`: #390, reserve accounts dropped) */
+const IGNORED_LIMIT_KEYS: string[] = ["reserve"];
+
 /** every problem with an account's limits and maxWorkers; the config schema reports them, so a typo FAILs H03 */
 export function limitProblems(limits: Record<string, number>, maxWorkers: number | null): string[] {
   const out: string[] = [];
   for (const [k, v] of Object.entries(limits)) {
+    if (IGNORED_LIMIT_KEYS.includes(k)) continue;
     const spec = (LIMITS as Record<string, { min: number; max: number }>)[k];
     if (!spec) out.push(`limits.${k} is not a known limit (${Object.keys(LIMITS).join(", ")})`);
     else if (!Number.isInteger(v) || v < spec.min || v > spec.max) out.push(`limits.${k} must be a whole number from ${spec.min} to ${spec.max} (got ${v})`);
@@ -69,7 +71,6 @@ export interface PaceLimits {
   weeklyStop: number;
   resetSpendHours: number;
   paceMargin: number;
-  reserve: boolean;
   maxWorkers: number;
   paused: boolean;
 }
@@ -83,7 +84,6 @@ export function paceLimits(a: AccountSettings | undefined): PaceLimits {
     weeklyStop: v("weeklyStop"),
     resetSpendHours: v("resetSpendHours"),
     paceMargin: v("paceMargin"),
-    reserve: v("reserve") === 1,
     maxWorkers: a?.maxWorkers ?? DEFAULT_MAX_WORKERS,
     paused: a?.paused ?? false,
   };
@@ -97,10 +97,6 @@ export interface PaceInput {
   ready: number | null;
   /** the machine throttle: its reason, null when the machine is fine, an error when that is unknown */
   throttle: Result<string | null>;
-  /** reserve accounts only: does a regular account need help (reserveNeeded)? null = nobody knows */
-  needed?: boolean | null;
-  /** reserve accounts only: the regular account that takes an idle reserve's hand-back now (handbackTarget), or null */
-  handbackTo?: string | null;
 }
 
 export type Stop = "paused" | "weekly" | "five-hour" | "throttled";
@@ -113,14 +109,8 @@ export interface Pace {
   maxWorkers: number;
   /** 1: keep one worker running, in every state, while ready work exists and no stop applies */
   floor: 0 | 1;
-  /** may it start new tickets (false at a stop, and for a reserve account nobody needs) */
+  /** may it start new tickets (false at a stop) */
   takeNew: boolean;
-  /** a reserve account (limits reserve=1) */
-  reserve: boolean;
-  /** a reserve the regular accounts do not need (or no word on them): it takes no new ticket and hands its unstarted ones back */
-  reserveIdle: boolean;
-  /** reserveIdle only: the regular account the hand-back goes to; null when none can take one */
-  handbackTo: string | null;
   stop: Stop | null;
   /** when the stop lifts (epoch ms); null when there is none or it is unknown */
   stopUntil: number | null;
@@ -199,9 +189,8 @@ export function pace(i: PaceInput): Pace {
   // never a burst on bad data: UNKNOWN usage or an unknown machine state keeps the floor of one, no more
   const holdToOne = state === "AHEAD" || state === "UNKNOWN" || !i.throttle.ok;
   const maxWorkers = capacity === 0 ? 0 : holdToOne ? Math.min(1, effMax) : effMax;
-  const reserveIdle = l.reserve && i.needed !== true;
   // an unknown ready count keeps the floor (it is never read as zero work)
-  const floor: 0 | 1 = capacity === 1 && !reserveIdle && (i.ready === null || i.ready > 0) ? 1 : 0;
+  const floor: 0 | 1 = capacity === 1 && (i.ready === null || i.ready > 0) ? 1 : 0;
 
   const n = (x: number | null, unit = "") => (x === null ? "?" : `${x}${unit}`);
   const explain = [
@@ -211,7 +200,6 @@ export function pace(i: PaceInput): Pace {
     `max=${maxWorkers}/${l.maxWorkers} floor=${floor} ready=${n(i.ready)}`,
     stop ? `stop=${stop}` : "",
     !i.throttle.ok ? `machine unknown: ${i.throttle.error}` : throttled ? `throttled: ${i.throttle.value}` : "",
-    l.reserve ? `reserve: ${i.needed === true ? "needed" : i.needed === false ? "not needed" : "no word on the regular accounts"}` : "",
     i.usage.ok && i.usage.error ? `last usage refresh failed: ${i.usage.error}` : !i.usage.ok ? i.usage.error : "",
   ]
     .filter(Boolean)
@@ -221,10 +209,7 @@ export function pace(i: PaceInput): Pace {
     why,
     maxWorkers,
     floor,
-    takeNew: capacity === 1 && !reserveIdle,
-    reserve: l.reserve,
-    reserveIdle,
-    handbackTo: reserveIdle ? (i.handbackTo ?? null) : null,
+    takeNew: capacity === 1,
     stop,
     stopUntil,
     target,
@@ -256,58 +241,6 @@ export function readyCount(t: TrackerSnapshot | null, projects: ProjectEntry[], 
   return n;
 }
 
-export interface Peer {
-  login: string;
-  usage: UsageRead;
-  limits: PaceLimits;
-}
-
-/**
- * a regular account that can work: not paused (switched out, a stop like the others), fresh usage, not at its weekly
- * stop (unknown weekly counts as able), 5-hour not full
- */
-function able(p: Peer, now: number): boolean {
-  if (p.limits.paused || unknownWhy(p.usage, now) !== null || !p.usage.ok) return false;
-  const s = p.usage.snapshot;
-  if (weeklyStopped(s.weekly.usedPct, s.weekly.resetsAt, p.limits, now)) return false;
-  const u5 = s.fiveHour.usedPct;
-  if (u5 === null || u5 < 100) return true;
-  return s.fiveHour.resetsAt !== null && s.fiveHour.resetsAt - now <= RESERVE_RESET_SOON_MS;
-}
-
-/**
- * The reserve policy (old hive-reserve.sh, hive.md rule 5): a reserve account takes new tickets only while some regular
- * account cannot work. null when no regular account has fresh usage: no evidence either way, so no decision (the
- * reserve then takes nothing new), rather than reading them all as unable.
- */
-export function reserveNeeded(peers: Peer[], now: number): boolean | null {
-  const regular = peers.filter((p) => !p.limits.reserve);
-  if (!regular.some((p) => unknownWhy(p.usage, now) === null)) return null;
-  return regular.some((p) => !able(p, now));
-}
-
-/**
- * May this account receive a reserve's hand-back (#226)? Never at or past its own weekly stop outside the reset-spend
- * window, and not with an unknown weekly use while it has a weekly stop under 100%.
- */
-export function takesHandback(p: Peer, now: number): boolean {
-  if (!able(p, now) || !p.usage.ok) return false;
-  const w = p.usage.snapshot.weekly;
-  if (w.usedPct === null) return p.limits.weeklyStop >= 100;
-  return !weeklyCapped(w.usedPct, w.resetsAt, p.limits, now);
-}
-
-/**
- * Where a reserve's hand-back goes (#226): the able regular account with the most weekly headroom (the lowest weekly
- * use; an unknown week ranks last), ties by login. null when no regular account can take one.
- */
-export function handbackTarget(peers: Peer[], now: number): string | null {
-  const weekUsed = (p: Peer) => (p.usage.ok ? (p.usage.snapshot.weekly.usedPct ?? 100) : 100);
-  const takers = peers.filter((p) => !p.limits.reserve && takesHandback(p, now));
-  takers.sort((a, b) => weekUsed(a) - weekUsed(b) || a.login.toLowerCase().localeCompare(b.login.toLowerCase()));
-  return takers[0]?.login ?? null;
-}
-
 /** the AT state line (old hive-at-mode.sh): "MT" when the account is paused in the config repo, else "AT·<pace>" */
 export function modeLabel(p: Pace): string {
   return p.stop === "paused" ? "MT" : `AT·${STATE_WORD[p.state]}`;
@@ -318,15 +251,13 @@ export function modeLabel(p: Pace): string {
  * ends a pass, moves rarely) and the stop. Stable wording: the triage skill reads it.
  */
 export function promptUsage(p: Pace, u: UsageRead): string {
-  // a reserve says whether the regular accounts need it, so the TM assigns it nothing while idle (#390)
-  const role = !p.reserve ? "" : p.reserveIdle ? ", reserve, idle (takes no new tickets)" : ", reserve, needed (takes new tickets)";
-  if (p.stop === "paused") return `paused${role}`;
+  if (p.stop === "paused") return "paused";
   const at = p.stop === "weekly" ? "at its weekly stop" : p.stop === "five-hour" ? "at its 5-hour stop" : p.stop === "throttled" ? "machine throttled" : "no stop";
   // a stale snapshot is plain "stale" here: its age moves every minute, and a prompt change ends the pass (#352 review)
   const why = p.why?.startsWith("stale-") ? "stale" : (p.why ?? "unreadable");
-  if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${why}), ${at}${role}`;
+  if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${why}), ${at}`;
   const w = u.snapshot.weekly.usedPct;
-  return `${w === null ? "weekly headroom unknown" : `weekly headroom ~${Math.floor((100 - Math.min(100, w)) / 10) * 10}%`}, ${at}${role}`;
+  return `${w === null ? "weekly headroom unknown" : `weekly headroom ~${Math.floor((100 - Math.min(100, w)) / 10) * 10}%`}, ${at}`;
 }
 
 /** the rate lines for PR bodies (old hive-rate.sh): the 5-hour use so far and what it means for the week */
