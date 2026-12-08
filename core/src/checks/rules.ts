@@ -2,6 +2,7 @@
 import { bootTargetMatches } from "../boot.js";
 import type { Result } from "../result.js";
 import { usageCheck } from "../usage.js";
+import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
@@ -271,12 +272,15 @@ const P09: ProjectCheck = (f, h, p) => {
 /** P08 (#334): the project's collaborators equal the config repo's members, synced on the TM's machine */
 const P08: ProjectCheck = (f, h, p) => [accessCheck({ hive: h.id, repo: p.repo, machineId: f.machineId, live: h.live, access: h.access, now: f.now })];
 
-/** A07 (#389): how far ahead of the Claude sign-in's end a FAIL starts */
+/** A07 (#389, #426): how far ahead of a sign-in's end a FAIL starts: 14 days for a long-lived token, 3 for the normal login */
 export const SIGN_IN_WARN_MS = 3 * 86_400_000;
+export const LONG_LIVED_WARN_MS = 14 * 86_400_000;
 
 /**
- * A07 (#389): the account's Claude sign-in ends more than 3 days ahead. A login that cannot be read is UNKNOWN; a login
- * that records no end passes with that said (the hive cannot warn about it, and must not FIRE on every such machine).
+ * A07 (#389, #426): the account's Claude sign-in does not end soon. With a long-lived token stored (`hive token`) that
+ * token's estimated end counts and warns 14 days ahead; otherwise the normal login's end counts and warns 3 days
+ * ahead. A sign-in that cannot be read is UNKNOWN; a login that records no end passes with that said (the hive cannot
+ * warn about it, and must not FIRE on every such machine). Every fix line names the one command.
  */
 const A07: MachineCheck = (f) => {
   if (!f.machine.ok) return [];
@@ -285,13 +289,16 @@ const A07: MachineCheck = (f) => {
     const x = f.signIn[a.login];
     if (!x) return r("A07", scope, "UNKNOWN", "sign-in end not read");
     if (!x.ok) return unknown("A07", scope, x);
-    if (x.value === null) return r("A07", scope, "PASS", "the login records no sign-in end, so it cannot be checked early");
-    const when = `${new Date(x.value).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-    const left = x.value - f.now;
-    const fix = `sign in again with CLAUDE_CONFIG_DIR=${a.claudeConfigDir} claude`;
-    if (left <= 0) return r("A07", scope, "FAIL", `the sign-in ended ${when}: ${fix}`);
-    if (left <= SIGN_IN_WARN_MS) return r("A07", scope, "FAIL", `the sign-in ends ${when}, within 3 days: ${fix}`);
-    return r("A07", scope, "PASS", `the sign-in ends ${when}`);
+    if (x.value.endsAt === null) return r("A07", scope, "PASS", `the login records no sign-in end, so it cannot be checked early; \`${tokenCommand(a.login)}\` makes a year-long one`);
+    const end = x.value.endsAt;
+    const when = `${new Date(end).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const left = end - f.now;
+    const what = x.value.longLived ? "the long-lived sign-in" : "the sign-in";
+    const fix = `run \`${tokenCommand(a.login)}\`${x.value.longLived ? "" : " for a year-long one"}`;
+    if (left <= 0) return r("A07", scope, "FAIL", `${what} ended ${when}: ${fix}`);
+    const warn = x.value.longLived ? LONG_LIVED_WARN_MS : SIGN_IN_WARN_MS;
+    if (left <= warn) return r("A07", scope, "FAIL", `${what} ends ${when}, within ${warn / 86_400_000} days: ${fix}`);
+    return r("A07", scope, "PASS", `${what} ends ${when}${x.value.longLived ? " (estimated: a year from when it was made)" : ""}`);
   });
 };
 

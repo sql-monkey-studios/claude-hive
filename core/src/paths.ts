@@ -16,6 +16,10 @@ export interface Paths {
   /** the upgrade in progress or last done (release.ts) */
   upgrade: string;
   cache: string;
+  /** the long-lived token's store where the OS has no keychain (tokenstore.ts): Linux file, Windows DPAPI ciphertext */
+  secrets: string;
+  /** a login's long-lived token's dates (never the token itself) */
+  tokenMeta(login: string): string;
   logs: string;
   daemonLog: string;
   daemonPid: string;
@@ -51,6 +55,8 @@ export function paths(home: string): Paths {
     release: (tag) => join(root, "releases", tag),
     upgrade: join(root, "cache", "upgrade.json"),
     cache: join(root, "cache"),
+    secrets: join(root, "secrets"),
+    tokenMeta: (login) => join(root, "cache", `token.${login.toLowerCase()}.json`),
     logs: join(root, "logs"),
     daemonLog: join(root, "logs", "daemon.log"),
     daemonPid: join(root, "daemon.pid"),

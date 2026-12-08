@@ -97,7 +97,7 @@ export async function gatherFacts(
 
   // one keychain read per account, in turn (the keychain may prompt)
   const signIn: Facts["signIn"] = {};
-  if (machine.ok) for (const a of machine.value.accounts) signIn[a.login] = await signInEnds(io, a);
+  if (machine.ok) for (const a of machine.value.accounts) signIn[a.login] = await signInEnds(io, p, a);
 
   const atlas: Facts["atlas"] = {};
   if (machine.ok) for (const a of machine.value.accounts) atlas[a.login] = findAtlas(io, a.claudeConfigDir, a.hives.map((h) => p.hive(h)));

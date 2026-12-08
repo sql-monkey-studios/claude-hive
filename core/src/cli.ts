@@ -11,6 +11,7 @@
 //                                                      exit 0 done, 1 failed, 2 paused for your own Fly secrets (set them, re-run)
 //                                                      a new hive: private config repo + the hub on your own Fly account
 //   hive join [<owner/config-repo>] [--account <login>] list the hives this login can see, or join one
+//   hive token [--account <login>] [--forget]          a year-long Claude sign-in for the account, kept on this machine only (#426)
 //   hive version
 //   hive upgrade [<tag>]                               install a release (default: the hives' pin) and switch to it
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
@@ -48,7 +49,11 @@ import { loadHive, syncConfig } from "./config/load.js";
 import { servedHives } from "./resolve.js";
 import { randomUUID } from "node:crypto";
 import { install, joinHive, listHives } from "./install.js";
+import { err, type Result } from "./result.js";
 import { create } from "./create.js";
+import { hasToken, tokenCommandRun } from "./token.js";
+import { forgetToken, tokenCommand } from "./io/tokenstore.js";
+import type { MachineAccount } from "./shared/config.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -127,6 +132,17 @@ function positional(args: string[], valued: string[]): string[] {
   return out;
 }
 
+/** the long-lived sign-in step of install and join: only with a person at the terminal (it opens a browser) */
+function tokenStep(): ((login: string) => Promise<Result<void>>) | undefined {
+  if (!process.stdin.isTTY) return undefined;
+  return async (login) => {
+    const m = loadMachine(io, p);
+    const a = m.ok ? m.value.accounts.find((x) => x.login === login) : undefined;
+    if (!a) return err(m.ok ? `${login} is not an account on this machine` : m.error);
+    return tokenCommandRun(io, p, a, (l) => console.log(l));
+  };
+}
+
 /** --account, or the machine's active gh login */
 async function loginFrom(args: string[]): Promise<string | null> {
   const named = flag(args, "--account");
@@ -156,6 +172,7 @@ async function main(argv: string[]): Promise<number> {
         keepOldSystem: rest.includes("--keep-old-system"),
         newId: randomUUID,
         boot: () => installBoot(io, current),
+        token: tokenStep(),
         say: (l) => console.log(l),
       });
       if (!r.ok) {
@@ -214,6 +231,39 @@ async function main(argv: string[]): Promise<number> {
       }
       const r = await joinHive(io, p, new GhAs(io), { login, claudeConfigDir: flag(rest, "--claude-config-dir") ?? "~/.claude", hive, newId: randomUUID });
       console.log(r.ok ? `${login} joined ${r.value.name} (${hive}); the daemon picks it up on its next tick` : `FAILED: ${r.error}`);
+      if (r.ok && !hasToken(io, p, login)) {
+        const step = tokenStep();
+        if (step) {
+          const t = await step(login);
+          if (!t.ok) console.log(`no long-lived sign-in yet (${t.error}). Run \`${tokenCommand(login)}\` when you can.`);
+        } else console.log(`run \`${tokenCommand(login)}\` once to make its Claude sign-in last a year.`);
+      }
+      return r.ok ? 0 : 1;
+    }
+    case "token": {
+      const login = await loginFrom(rest);
+      if (!login) return 1;
+      const m = loadMachine(io, p);
+      if (!m.ok) {
+        console.log(m.error);
+        return 1;
+      }
+      const a: MachineAccount | undefined = m.value.accounts.find((x) => x.login.toLowerCase() === login.toLowerCase());
+      if (!a) {
+        console.log(`${login} is not an account on this machine (${m.value.accounts.map((x) => x.login).join(", ") || "none"}): run \`hive join\` or \`hive install\` first, or name one with --account`);
+        return 1;
+      }
+      if (rest.includes("--forget")) {
+        const f = await forgetToken(io, p, a.login);
+        console.log(f.ok ? `${a.login}: long-lived sign-in removed from this machine. It stays valid at Anthropic until you revoke it in Claude settings.` : `FAILED: ${f.error}`);
+        return f.ok ? 0 : 1;
+      }
+      if (!process.stdin.isTTY) {
+        console.log("hive token signs in through a browser: run it in a terminal");
+        return 1;
+      }
+      const r = await tokenCommandRun(io, p, a, (l) => console.log(l));
+      if (!r.ok) console.log(`FAILED: ${r.error}`);
       return r.ok ? 0 : 1;
     }
     case "daemon": {
@@ -407,7 +457,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | cutover [--apply] | msg send|inbox | version");
+      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [--account <login>] [--forget] | cutover [--apply] | msg send|inbox | version");
       return cmd ? 1 : 0;
   }
 }

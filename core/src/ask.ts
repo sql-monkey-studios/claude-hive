@@ -10,13 +10,15 @@
 //  - credential folders are denied to Read; the plugin's guard hook still runs on every Bash call as a second layer;
 //  - a `summary` ask (What's new) gets no tools at all;
 //  - the hub scrubs the reply before it reaches the site, and the session is killed when it runs past ASK_TIMEOUT_MS.
+import { scrub, sessionTokenEnv } from "./token.js";
 import { join } from "node:path";
 import { loadHive, loadMachine } from "./config/load.js";
 import { ASK_TIMEOUT_MS, MAX_ANSWER, parseAsk, type AnswerMsg, type AskMsg } from "./shared/protocol.js";
 import type { GhAs } from "./io/ghas.js";
 import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { cmdLine, configDirEnv } from "./session.js";
+import { cmdLine } from "./session.js";
+import { configDirEnv } from "./configdir.js";
 import { errorText, type Result } from "./result.js";
 
 /** how often the child's output is read for new text */
@@ -59,6 +61,8 @@ export function chatDenied(claudeConfigDir: string, cliCmd?: string[]): string[]
   const secret = ["~/.ssh/**", "~/.config/gh/**", "~/.config/**", "~/.aws/**", "~/.gnupg/**", "~/.netrc", "~/.npmrc", "~/.git-credentials", "~/.docker/**", "~/.claude/**", `${cfg.replace(/[\\/]+$/, "")}/**`, "**/.env", "**/.env.*", "**/*.pem", "**/*.key"];
   return [
     ...secret.map((s) => `Read(${s})`),
+    // the long-lived token's store and, on Linux, a process's own environment (#426)
+    "Read(~/.claude-hive/secrets/**)", "Read(/proc/**)", "Grep(/proc/**)", "Glob(/proc/**)", "Grep(~/.claude-hive/secrets/**)", "Glob(~/.claude-hive/secrets/**)",
     "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task",
     "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh auth:*)", "Bash(gh pr create:*)", "Bash(gh pr review:*)", "Bash(gh issue edit:*)", "Bash(gh issue comment:*)", "Bash(gh issue close:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(env:*)", "Bash(printenv:*)", "Bash(rm:*)",
     // gh reads a file itself for these (a body or template from disk), so Read denies never see it: the allowed create must not take them
@@ -210,6 +214,11 @@ export class Asker {
     if (!cfg.ok) return fail(`the hive config cannot be read: ${cfg.error}`);
     const ghEnv = await this.gh.envFor(login);
     if (!ghEnv.ok) return fail(ghEnv.error);
+    // the account's long-lived sign-in (#426); one that cannot be read is said without its value and the normal login is used
+    const tok = await sessionTokenEnv(this.io, this.p, login);
+    if (tok.problem) this.o.log(`ask ${ask.id}: long-lived token not used: ${tok.problem}`);
+    // nothing a model said reaches the hub with a token in it
+    const clean = (t: string) => scrub(t, tok.token);
     const f = this.files(ask.id);
     const repos = cfg.value.projects.map((x) => x.repo);
     const chat = ask.kind === "chat";
@@ -243,7 +252,7 @@ export class Asker {
       cwd,
       logFile: f.log,
       dropEnvPrefix: "CLAUDE",
-      env: { ...ghEnv.value, ...configDirEnv(this.io, acct.claudeConfigDir), HIVE_SESSION: `ask:${ask.hive}:${login}`, CLAUDE_PROJECT_DIR: cwd },
+      env: { ...ghEnv.value, ...configDirEnv(this.io, acct.claudeConfigDir), ...tok.env, HIVE_SESSION: `ask:${ask.hive}:${login}`, CLAUDE_PROJECT_DIR: cwd },
     });
     if (!run.ok) {
       this.cleanup(f);
@@ -264,7 +273,7 @@ export class Asker {
       consumed = s.consumed;
       if (s.noise) noise = s.noise;
       if (s.text && sent < MAX_ANSWER) {
-        const piece = `${all ? "\n\n" : ""}${s.text}`.slice(0, MAX_ANSWER - sent);
+        const piece = `${all ? "\n\n" : ""}${clean(s.text)}`.slice(0, MAX_ANSWER - sent);
         all += piece;
         sent += piece.length;
         if (chat && piece) send({ type: "answer", id: ask.id, delta: piece });
@@ -288,13 +297,13 @@ export class Asker {
     this.cleanup(f);
     const res = outcome as { ok: boolean; text: string } | null;
     if (res && res.ok) {
-      const text = (res.text || all).slice(0, MAX_ANSWER);
+      const text = clean(res.text || all).slice(0, MAX_ANSWER);
       if (!text.trim()) return fail("claude gave an empty answer");
       this.o.log(`ask ${ask.id}: answered (${text.length} characters)`);
       send({ type: "answer", id: ask.id, done: text });
-    } else if (res) fail(`claude could not answer: ${(res.text || noise || "error").slice(0, 500)}`);
+    } else if (res) fail(`claude could not answer: ${clean(res.text || noise || "error").slice(0, 500)}`);
     else if (timedOut) fail(`no answer within ${ASK_TIMEOUT_MS / 60_000} minutes`);
-    else fail(`claude exited ${code} without an answer${noise ? `: ${noise.slice(0, 300)}` : ""}`);
+    else fail(`claude exited ${code} without an answer${noise ? `: ${clean(noise).slice(0, 300)}` : ""}`);
   }
 
   private cleanup(f: { context: string; prompt: string; log: string }) {

@@ -12,10 +12,11 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, scrubLog, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out } from "../src/io/fake.js";
+import { putToken } from "../src/io/tokenstore.js";
 
 const hive: HiveConfig = {
   id: HIVE,
@@ -488,5 +489,99 @@ describe("team memory in the prompt (#385)", () => {
     await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
     const sent = io.readFile(files.prompt);
     expect(sent.ok && sent.value).not.toContain("# Team memory");
+  });
+});
+
+// #426: the account's long-lived sign-in
+describe("session runner: long-lived token", () => {
+  const TOKEN = `sk-ant-oat01-${"a1B2c3D4e5-_".repeat(8)}`;
+
+  it("runs claude with the stored token as CLAUDE_CODE_OAUTH_TOKEN, and scrubs it from the pass's log", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    await loop(io, 1, (_n, t, end) => {
+      io.files.set(files.log, `printenv said CLAUDE_CODE_OAUTH_TOKEN=${TOKEN} and sk-ant-oat01-${"z".repeat(30)}\n`);
+      if (t >= 5 * 60_000) end(0);
+    });
+    expect(io.spawned[0]!.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    expect(io.files.get(files.log)).toBe("printenv said CLAUDE_CODE_OAUTH_TOKEN=[token] and [token]\n");
+    expect([...io.files].filter(([f, v]) => v.includes(TOKEN) && f !== `${P.secrets}/alice.token`)).toEqual([]);
+  });
+
+  it("gives no token variable when none is stored, and runs on the normal login when the store cannot be read (said without the value)", async () => {
+    const io = world();
+    io.platform = "linux";
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    expect(io.spawned[0]!.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+    const io2 = world();
+    io2.platform = "linux";
+    await putToken(io2, P, "alice", TOKEN);
+    io2.files.set(`${P.secrets}/alice.token`, "junk");
+    const logs: string[] = [];
+    await loop(io2, 1, (_n, t, end) => t >= 5 * 60_000 && end(0), { log: (l) => logs.push(l) });
+    expect(io2.spawned[0]!.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(logs.join("\n")).toContain("long-lived token not used");
+    expect(logs.join("\n")).not.toContain(TOKEN);
+  });
+
+  it("says to run the one command when a pass exits at once and the log reads like an authentication refusal", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const logs: string[] = [];
+    await loop(io, 1, () => {}, { log: (l) => logs.push(l) }, (end) => (io.files.set(files.log, "API Error: 401 authentication_error\n"), end(1)));
+    expect(logs.find((l) => l.includes("short pass"))).toContain("hive token --account alice");
+  });
+
+  it("does not read a #401 in the log as a refused token", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const logs: string[] = [];
+    await loop(io, 1, () => {}, { log: (l) => logs.push(l) }, (end) => (io.files.set(files.log, "merged PR #401 and issue #4010\n"), end(1)));
+    expect(logs.find((l) => l.includes("short pass"))).not.toContain("hive token");
+  });
+
+  it("says so when the log cannot be cleaned: it is deleted, and when it cannot be deleted either the log names the file", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const bad = (_: string, __: string) => ({ ok: false as const, error: "EROFS" });
+    io.files.set("/l/x.log", `leak ${TOKEN}`);
+    const realWrite = io.writeFile;
+    io.writeFile = (path, data) => (path === "/l/x.log" ? bad(path, data) : realWrite(path, data));
+    const r1 = scrubLog(io, "/l/x.log", TOKEN);
+    expect(r1).toMatchObject({ ok: false, error: expect.stringContaining("deleted it") });
+    expect(io.files.has("/l/x.log")).toBe(false);
+    io.files.set("/l/x.log", `leak ${TOKEN}`);
+    const realRemove = io.remove;
+    io.remove = (path) => (path === "/l/x.log" ? { ok: false, error: "EBUSY" } : realRemove(path));
+    const r2 = scrubLog(io, "/l/x.log", TOKEN);
+    expect(r2).toMatchObject({ ok: false, error: expect.stringContaining("MAY STILL HOLD A TOKEN") });
+    expect(JSON.stringify(r2)).not.toContain(TOKEN);
+    // a clean or missing log is fine
+    expect(scrubLog(io, "/l/none.log", TOKEN)).toEqual(ok(undefined));
+  });
+
+  it("logs the failure when a pass's log could not be cleaned", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const logs: string[] = [];
+    const realWrite = io.writeFile;
+    io.writeFile = (path, data) => (path === files.log ? { ok: false, error: "EROFS" } : realWrite(path, data));
+    await loop(io, 1, (_n, t, end) => {
+      io.files.set(files.log, `leak ${TOKEN}\n`);
+      if (t >= 5 * 60_000) end(0);
+    }, { log: (l) => logs.push(l) });
+    expect(logs.some((l) => l.includes("could not clean") && !l.includes(TOKEN))).toBe(true);
+    expect(io.files.has(files.log)).toBe(false);
+  });
+
+  it("the pass prompt forbids printing the token", () => {
+    const text = buildPrompt({ login: "alice", hive, live, doneCmd: "d", msgCmd: "m", rules: RULES, usage: {}, memory: null });
+    expect(text).toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(text).toContain("Never print");
   });
 });

@@ -1,7 +1,7 @@
 // An in-memory Io for tests. Files live in a Map; commands are answered by handlers the test registers, matched on
 // "cmd arg0 arg1 …" by prefix. An unanswered command is an error, so a test never passes by accident.
 import { err, ok, type Result } from "../result.js";
-import type { Io, Platform, ProcessInfo, RunOptions, RunOutput } from "./types.js";
+import type { CaptureOptions, Io, Platform, ProcessInfo, RunOptions, RunOutput } from "./types.js";
 
 export type Handler = (args: string[], opts: RunOptions) => RunOutput | Result<RunOutput>;
 
@@ -9,6 +9,12 @@ export interface FakeIo extends Io {
   files: Map<string, string>;
   dirs: Set<string>;
   calls: string[];
+  /** what was fed to commands on stdin (RunOptions.input), so a test can see a secret went there and nowhere else */
+  inputs: string[];
+  /** files written with writeSecret */
+  secrets: Set<string>;
+  /** capture() hands a command's stdout to onOut in chunks of this many characters (default 7, so a token is always split) */
+  captureChunk: number;
   procs: Map<number, ProcessInfo>;
   spawned: { pid: number; cmd: string; args: string[]; cwd?: string; env?: Record<string, string> }[];
   /** end a started child with an exit code */
@@ -41,6 +47,9 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     files,
     dirs,
     calls: [],
+    inputs: [],
+    secrets: new Set(),
+    captureChunk: 7,
     procs: new Map(),
     spawned: [],
     exits: new Map(),
@@ -59,6 +68,10 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       files.set(p, data);
       parentsOf(p);
       return ok(undefined);
+    },
+    writeSecret: (p, data) => {
+      io.secrets.add(p);
+      return io.writeFile(p, data);
     },
     exists: (p) => files.has(p) || dirs.has(p) || links.has(p),
     mkdirp: (p) => {
@@ -110,12 +123,19 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     run: async (cmd, args, opts = {}) => {
       const line = [cmd, ...args].join(" ");
       io.calls.push(line);
+      if (opts.input !== undefined) io.inputs.push(opts.input);
       // the longest matching prefix wins (the latest on a tie), so a test can override any handler
       let best: [string, Handler] | undefined;
       for (const h of handlers) if (line.startsWith(h[0]) && (!best || h[0].length >= best[0].length)) best = h;
       if (!best) return err(`fake: no handler for "${line}"`);
       const r = best[1](args, opts);
       return "ok" in r ? r : ok(r);
+    },
+    capture: async (cmd, args, opts: CaptureOptions) => {
+      const r = await io.run(cmd, args, { env: opts.env });
+      if (!r.ok) return r;
+      for (let i = 0; i < r.value.stdout.length; i += io.captureChunk) opts.onOut(r.value.stdout.slice(i, i + io.captureChunk));
+      return ok(r.value.code);
     },
     spawn: (cmd, args, opts) => {
       const pid = nextPid++;
@@ -152,7 +172,14 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     http: async (url, req) => {
       const r = await io.run("HTTP", [req.method, url], { input: req.body });
       if (!r.ok) return r;
-      return ok({ status: r.value.code === 0 ? 200 : r.value.code, body: r.value.stdout });
+      // a handler may put the response headers, as JSON, in stderr
+      let headers: Record<string, string> = {};
+      try {
+        headers = r.value.stderr ? (JSON.parse(r.value.stderr) as Record<string, string>) : {};
+      } catch {
+        // not headers
+      }
+      return ok({ status: r.value.code === 0 ? 200 : r.value.code, body: r.value.stdout, headers });
     },
   };
   return io;

@@ -10,6 +10,7 @@ import type { Live } from "../resolve.js";
 import type { ProjectSnapshot } from "../tracker.js";
 import type { SessionState } from "../session.js";
 import type { UsageRead } from "../pace.js";
+import type { SignIn } from "../usage.js";
 import type { AccessFile } from "../access.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
@@ -79,8 +80,8 @@ export interface Facts {
   awake: Result<{ prevented: boolean; detail: string }>;
   /** per account on this machine: its usage snapshot (check A03) */
   usage: Record<string, UsageRead>;
-  /** per account on this machine: when its Claude sign-in ends (check A07); null when the login records no end */
-  signIn: Record<string, Result<number | null>>;
+  /** per account on this machine: when its Claude sign-in ends (check A07), and whether that is its long-lived token; endsAt null when the login records no end */
+  signIn: Record<string, Result<SignIn>>;
   /** per account on this machine: the folder of its loadable Atlas plugin, null when there is none (check A08, #397) */
   atlas: Record<string, Result<string | null>>;
   /** why the machine is throttled now (null when fine), or why that is not known (M07) */

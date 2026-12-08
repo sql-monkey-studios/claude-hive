@@ -34,6 +34,10 @@ _Avoid_: member (when you mean the roster unit), user, handle
 An account that is a collaborator on a hive's config repo. Membership is exactly that collaborator access.
 _Avoid_: owner list, allowed logins
 
+**Long-lived sign-in**:
+A year-long Claude token made by `hive token` (`claude setup-token`) for one account and kept on one machine only. Sessions and chat run on it, so the account's normal Claude login expiring never stops the hive. Check A07 warns 14 days before its estimated end.
+_Avoid_: API key, login token
+
 **Machine**:
 A computer with Claude Hive installed once. It serves the hives its accounts choose.
 _Avoid_: box, host
