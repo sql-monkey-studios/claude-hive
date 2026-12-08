@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out } from "../src/io/fake.js";
@@ -364,5 +364,58 @@ describe("an account out of usage is not a crash loop (#374)", () => {
     calls = 0;
     await loop(io, 1, (_n, t, end) => t >= 60_000 && end(0));
     expect(io.spawned).toHaveLength(1);
+  });
+});
+
+describe("team memory in the prompt (#385)", () => {
+  const MEMORY = "- 2026-12-07 (Bob): reviews go to Alice first.\n";
+  const memoryPath = join(P.config(HIVE), "memory.md");
+  const base = { login: "alice", hive, live, doneCmd: "d", rules: RULES };
+
+  it("the prompt carries the team memory after the hive rules and before this pass", () => {
+    const prompt = buildPrompt({ ...base, memory: MEMORY });
+    const at = prompt.indexOf("- 2026-12-07 (Bob): reviews go to Alice first.");
+    expect(at).toBeGreaterThan(prompt.indexOf("Never run gh pr merge"));
+    expect(at).toBeLessThan(prompt.indexOf("# This pass"));
+    expect(prompt).toContain(`# Team memory (memory.md in the config repo ${HIVE})`);
+    expect(prompt).toContain("add one dated line to memory.md");
+    expect(prompt).toContain("never in ./config");
+  });
+
+  it("a missing or blank memory.md gives no section", () => {
+    const io = world();
+    expect(readTeamMemory(io, P, HIVE)).toEqual({ ok: true, value: null });
+    expect(buildPrompt({ ...base, memory: null })).not.toContain("# Team memory");
+    expect(buildPrompt(base)).not.toContain("# Team memory");
+    const blank = world({ [memoryPath]: "  \n\n" });
+    expect(readTeamMemory(blank, P, HIVE)).toEqual({ ok: true, value: null });
+  });
+
+  it("an oversize memory.md is cut at a whole line under the cap, with a note", () => {
+    const lines = Array.from({ length: 2000 }, (_, n) => `- line ${n}: a team preference that applies to every session.`);
+    const big = lines.join("\n");
+    const shown = memoryText(big);
+    const [kept] = shown.split("\n\n[memory.md is");
+    expect(kept!.length).toBeLessThanOrEqual(TEAM_MEMORY_MAX_CHARS);
+    expect(lines).toContain(kept!.split("\n").at(-1));
+    expect(shown).toContain(`[memory.md is ${big.length} characters, over the ${TEAM_MEMORY_MAX_CHARS}-character cap`);
+    const prompt = buildPrompt({ ...base, memory: big });
+    expect(prompt).toContain("- line 0:");
+    expect(prompt).not.toContain("- line 1999:");
+    expect(prompt).toContain("[memory.md is");
+  });
+
+  it("a pass's prompt file has the memory the config repo holds when the pass starts", async () => {
+    const io = world({ [memoryPath]: MEMORY });
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    const sent = io.readFile(files.prompt);
+    expect(sent.ok && sent.value).toContain("- 2026-12-07 (Bob): reviews go to Alice first.");
+  });
+
+  it("with no memory.md, the pass's prompt has no team memory section", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    const sent = io.readFile(files.prompt);
+    expect(sent.ok && sent.value).not.toContain("# Team memory");
   });
 });
