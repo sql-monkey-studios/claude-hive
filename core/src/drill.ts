@@ -8,7 +8,11 @@
 // Which fault: rotates with the week number through kill a child, delete a project checkout, block the hub connection;
 // a fault that is not safe right now is skipped for the next one.
 // Safety (every one is a precondition, checked at the start of a drill and never assumed):
-//   - no session pass is running on this machine (nobody is mid-ticket), the previous tick was healthy, no FIRE is open;
+//   - no session pass is running on this machine (nobody is mid-ticket), checked at the start AND at every tick while a drill
+//     runs (a pass that starts mid-drill calls the drill off: interrupted, neither pass nor fail), the previous tick was
+//     healthy, no FIRE is open;
+//   - the hive is not paused: not when every account this machine runs for it is paused (hub live state or config), and a
+//     paused project's checkout is never moved aside (hub live state or config);
 //   - a child is only killed when its pid is verified to be that child (a stale pid file must not kill a stranger) and it
 //     is far from the crash-loop limit;
 //   - a checkout is not deleted but moved aside (`<dir>.drill-aside`), and only when it provably holds nothing: clean
@@ -144,16 +148,30 @@ function logLine(io: Io, p: Paths, line: string): void {
   if (prev.ok) io.writeFile(f, prev.value + `${new Date(io.now()).toISOString()} ${line}\n`);
 }
 
-/** the hive this machine drills for, if any: it is the hive's TM machine, on fresh live state, with the drill not turned off */
-export function electedHive(io: Io, inp: DrillInput): { hive: string; cfg: HiveConfig; login: string | null } | null {
+/** every account this machine runs for the hive is paused (hub live state or config): the hive is paused here (none serving it counts as paused) */
+export function hivePaused(inp: DrillInput, id: string, cfg: HiveConfig, l: Live): boolean {
+  const paused = new Set((l.pausedNow?.accounts ?? []).map((x) => x.toLowerCase()));
+  const serving = inp.machine.accounts.filter((a) => a.hives.includes(id));
+  return serving.every((a) => paused.has(a.login.toLowerCase()) || cfg.accounts[a.login]?.paused === true);
+}
+
+/** the hive's projects that are paused (config entry or hub live state): their checkouts are never moved aside */
+function pausedProjects(cfg: HiveConfig, l: Live): string[] {
+  const hub = (l.pausedNow?.projects ?? []).map((x) => x.toLowerCase());
+  return cfg.projects.filter((pr) => pr.paused || hub.includes(pr.repo.toLowerCase())).map((pr) => pr.repo);
+}
+
+/** the hive this machine drills for, if any: it is the hive's TM machine, on fresh live state, with the drill not turned off and the hive not paused */
+export function electedHive(io: Io, inp: DrillInput): { hive: string; cfg: HiveConfig; login: string | null; pausedProjects: string[] } | null {
   const now = io.now();
   for (const [id, c] of inp.configs) {
     if (!c.ok || c.value.settings.drill === false) continue;
     const l = inp.live.get(id);
     if (!l || !l.tm || l.tm.machineId !== inp.machine.machineId) continue;
     if (now - l.receivedAt > 3 * DRILL_TICK_MS || now - l.tm.since < TM_STABLE_MS) continue;
+    if (hivePaused(inp, id, c.value, l)) continue;
     const mine = inp.machine.accounts.find((a) => a.login.toLowerCase() === l.tm!.login.toLowerCase());
-    return { hive: id, cfg: c.value, login: mine ? mine.login : null };
+    return { hive: id, cfg: c.value, login: mine ? mine.login : null, pausedProjects: pausedProjects(c.value, l) };
   }
   return null;
 }
@@ -225,10 +243,14 @@ export async function checkoutUnsafe(io: Io, p: Paths, hive: string, repo: strin
   return null;
 }
 
-async function checkoutCandidate(io: Io, p: Paths, hive: string, cfg: HiveConfig): Promise<Result<Chosen> | null> {
+async function checkoutCandidate(io: Io, p: Paths, hive: string, cfg: HiveConfig, paused: string[]): Promise<Result<Chosen> | null> {
   const safe: string[] = [];
   const why: string[] = [];
   for (const proj of cfg.projects) {
+    if (proj.paused || paused.includes(proj.repo)) {
+      why.push(`${proj.repo}: paused`);
+      continue;
+    }
     const u = await checkoutUnsafe(io, p, hive, proj.repo);
     if (u === null) safe.push(proj.repo);
     else why.push(`${proj.repo}: ${u}`);
@@ -238,12 +260,12 @@ async function checkoutCandidate(io: Io, p: Paths, hive: string, cfg: HiveConfig
   return { ok: true, value: { active: { kind: "checkout", hive, target: repo }, healMs: CHECKOUT_HEAL_MS, describe: `moved the checkout of ${repo} aside` } };
 }
 
-async function choose(io: Io, p: Paths, deps: DrillDeps, el: { hive: string; cfg: HiveConfig }): Promise<{ chosen: Chosen | null; why: string[] }> {
+async function choose(io: Io, p: Paths, deps: DrillDeps, el: { hive: string; cfg: HiveConfig; pausedProjects: string[] }): Promise<{ chosen: Chosen | null; why: string[] }> {
   const why: string[] = [];
   for (const kind of kindOrder(io.now())) {
     let r: Result<Chosen> | null = null;
     if (kind === "child") r = await childCandidate(io, p, el.hive);
-    else if (kind === "checkout") r = await checkoutCandidate(io, p, el.hive, el.cfg);
+    else if (kind === "checkout") r = await checkoutCandidate(io, p, el.hive, el.cfg, el.pausedProjects);
     else r = deps.hub && deps.hub.healthy() ? { ok: true, value: { active: { kind: "hub", hive: el.hive, target: "hub" }, healMs: HUB_HEAL_MS, describe: `blocked the hub connection for ${HUB_BLOCK_MS / 1000} s` } } : { ok: false, error: "the hub link is not healthy" };
     if (r === null) why.push(`${KIND_TEXT[kind]}: no child is safe to kill`);
     else if (!r.ok) why.push(`${KIND_TEXT[kind]}: ${r.error}`);
@@ -389,6 +411,10 @@ export async function drillStep(io: Io, p: Paths, deps: DrillDeps, inp: DrillInp
     let outcome: Outcome | null = null;
     if (off || gap) {
       outcome = { ...base, result: "interrupted", detail: off ? "the drill was turned off" : "the daemon was not ticking, so the drill proves nothing" };
+    } else if (deps.passesRunning()) {
+      // a session pass started while the fault is in place: it may have used the moved checkout or the killed child, so
+      // this is neither a pass nor a fail; the fault is put back and the drill is retried tomorrow
+      outcome = { ...base, result: "interrupted", detail: "a session pass started during the drill, so it was called off" };
     } else {
       const ok = await healed(io, p, deps, a);
       if (ok && now <= a.healBy) outcome = { ...base, result: "pass", detail: `healed in ${Math.round((now - a.brokeAt) / 1000)} s` };
@@ -447,7 +473,8 @@ export async function drillStep(io: Io, p: Paths, deps: DrillDeps, inp: DrillInp
   if (!st.active && el) {
     const base = st.lastRunAt ?? st.firstSeenAt;
     if (now - base >= WEEK_MS && (st.retryAt === null || now >= st.retryAt)) {
-      const busy = idleAndHealthy(io, p, deps);
+      // electedHive already skips a paused hive; this gate refuses one too, so no caller can start a drill on it
+      const busy = hivePaused(inp, el.hive, el.cfg, inp.live.get(el.hive)!) ? "the hive is paused on this machine" : idleAndHealthy(io, p, deps);
       if (busy) {
         st.skipWhy = busy;
         st.retryAt = now + DRILL_TICK_MS;

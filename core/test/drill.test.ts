@@ -445,6 +445,63 @@ describe("block the hub", () => {
   });
 });
 
+/** the hub's live state says these are paused now */
+function setPaused(r: Rig, pausedNow: { projects: string[]; accounts: string[] }) {
+  r.inp.live.set(HIVE, { ...r.inp.live.get(HIVE)!, pausedNow });
+}
+
+describe("paused hives and projects, and passes that start mid-drill", () => {
+  it("does nothing while every account this machine runs for the hive is paused, hub or config", async () => {
+    const r = rig(0);
+    addChild(r.io, "merger:x", 2000);
+    setPaused(r, { projects: [], accounts: ["alice"] });
+    expect(await r.step()).toEqual({ actions: [], results: [] });
+    expect(r.io.killed).toEqual([]);
+    expect(r.state().active).toBeNull();
+    // the config's own account pause counts the same way
+    setPaused(r, { projects: [], accounts: [] });
+    r.inp.configs.set(HIVE, ok({ ...cfg(), accounts: { alice: { succession: null, paused: true, maxWorkers: null, limits: {} } } }));
+    await r.step();
+    expect(r.io.killed).toEqual([]);
+    // a second account on this machine that is not paused keeps the hive drillable
+    r.inp.configs.set(HIVE, ok(cfg()));
+    r.inp.machine = { ...machine, accounts: [...machine.accounts, { login: "bob", claudeConfigDir: "~/.claude-bob", hives: [HIVE] }] };
+    setPaused(r, { projects: [], accounts: ["alice"] });
+    await r.step();
+    expect(r.io.killed).toEqual([2000]);
+  });
+
+  it("never chooses a paused project's checkout, whether the hub or the config paused it", async () => {
+    const hub = checkoutRig();
+    setPaused(hub, { projects: [PROJ], accounts: [] });
+    await hub.step();
+    expect(hub.io.exists(ASIDE)).toBe(false);
+    expect(hub.io.exists(join(DIR, ".git", "HEAD"))).toBe(true);
+    expect(hub.state()).toMatchObject({ active: null, skipWhy: expect.stringContaining(`${PROJ}: paused`) });
+
+    const byConfig = checkoutRig();
+    byConfig.inp.configs.set(HIVE, ok({ ...cfg(), projects: [{ repo: PROJ, paused: true, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} }] }));
+    await byConfig.step();
+    expect(byConfig.io.exists(ASIDE)).toBe(false);
+    expect(byConfig.state().active).toBeNull();
+  });
+
+  it("a session pass that starts during a checkout drill calls it off: the checkout goes back, and it is neither a pass nor a fail", async () => {
+    const r = checkoutRig();
+    await r.step();
+    expect(r.io.exists(ASIDE)).toBe(true);
+    r.io.setNow(r.io.now() + DRILL_TICK_MS);
+    r.deps.busy = true;
+    r.tick(30);
+    const rep = await r.step();
+    expect(r.io.exists(ASIDE)).toBe(false);
+    expect(r.io.exists(join(DIR, ".git", "HEAD"))).toBe(true);
+    expect(r.state()).toMatchObject({ active: null, pendingIssue: null, last: { result: "interrupted", kind: "checkout", detail: expect.stringContaining("session pass started during the drill") } });
+    expect(r.deps.calls).toEqual([]);
+    expect(rep.results).toEqual([expect.objectContaining({ id: "D07", status: "PASS" })]);
+  });
+});
+
 describe("rotation and one at a time", () => {
   it("rotates the first fault with the week and falls through to the next safe one", async () => {
     expect([0, 1, 2, 3].map((w) => kindOrder(atWeek(w))[0])).toEqual(["child", "checkout", "hub", "child"]);
