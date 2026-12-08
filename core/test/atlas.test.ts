@@ -2,6 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { atlasCheck, atlasReport, findAtlas } from "../src/atlas.js";
 import { fakeIo } from "../src/io/fake.js";
+import { expandHome } from "../src/io/types.js";
+import { P } from "./helpers.js";
 import { err, ok } from "../src/result.js";
 
 const H = "/home/me";
@@ -45,6 +47,58 @@ describe("findAtlas", () => {
     expect(r.ok).toBe(false);
   });
 
+  it("counts a project-scoped install only when its projectPath covers a hive dir", () => {
+    const path = `${H}/.claude/plugins/cache/mk/atlas/1.0`;
+    const mk = (projectPath: string) =>
+      fakeIo({ home: H, files: { [`${H}/.claude/plugins/installed_plugins.json`]: installed({ "atlas@mk": [{ scope: "project", projectPath, installPath: path }] }), [SKILL(path)]: "" } });
+    expect(findAtlas(mk("/work/other-repo"), DIR, ["/hives/acme"])).toEqual(ok(null));
+    expect(findAtlas(mk("/work/other-repo"), DIR)).toEqual(ok(null));
+    expect(findAtlas(mk("/hives"), DIR, ["/hives/acme"])).toEqual(ok(path));
+    expect(findAtlas(mk("/hives/ac"), DIR, ["/hives/acme"])).toEqual(ok(null));
+    // a user-scoped entry always counts
+    const user = fakeIo({ home: H, files: { [`${H}/.claude/plugins/installed_plugins.json`]: installed({ "atlas@mk": [{ scope: "user", installPath: path }] }), [SKILL(path)]: "" } });
+    expect(findAtlas(user, DIR)).toEqual(ok(path));
+  });
+
+  it("does not count a synced Atlas that enabledPlugins switches off, matched by the marketplace its meta file names", () => {
+    const root = `${H}/.claude/plugins/synced/org_1`;
+    const files = (enabled: Record<string, unknown>) => ({
+      [SKILL(`${root}/atlas`)]: "",
+      [`${root}/atlas.meta.json`]: JSON.stringify({ marketplace_name: "JahnelGroup/atlas-plugins" }),
+      [`${H}/.claude/settings.json`]: JSON.stringify({ enabledPlugins: enabled }),
+    });
+    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@atlas-plugins": false }) }), DIR)).toEqual(ok(null));
+    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@JahnelGroup/atlas-plugins": false }) }), DIR)).toEqual(ok(null));
+    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@elsewhere": false }) }), DIR)).toEqual(ok(`${root}/atlas`));
+    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@atlas-plugins": true }) }), DIR)).toEqual(ok(`${root}/atlas`));
+    // no meta file: any switched-off atlas@* counts
+    const bare = { [SKILL(`${root}/atlas`)]: "", [`${H}/.claude/settings.json`]: JSON.stringify({ enabledPlugins: { "atlas@x": false } }) };
+    expect(findAtlas(fakeIo({ home: H, files: bare }), DIR)).toEqual(ok(null));
+  });
+
+  it("is an error when an existing settings.json cannot be parsed", () => {
+    const io = fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/o/atlas`)]: "", [`${H}/.claude/settings.json`]: "{nope" } });
+    const r = findAtlas(io, DIR);
+    expect(r.ok).toBe(false);
+    expect(atlasCheck("alice", DIR, r)).toMatchObject({ status: "UNKNOWN" });
+  });
+
+  it("prefers the newest synced generation, numerically", () => {
+    const root = `${H}/.claude/plugins/synced/org_1`;
+    const io = fakeIo({ home: H, files: { [SKILL(`${root}/atlas`)]: "", [SKILL(`${root}/atlas~g3`)]: "", [SKILL(`${root}/atlas~g10`)]: "" } });
+    expect(findAtlas(io, DIR)).toEqual(ok(`${root}/atlas~g10`));
+    const io2 = fakeIo({ home: H, files: { [SKILL(`${root}/atlas`)]: "", [SKILL(`${root}/atlas~g3`)]: "" } });
+    expect(findAtlas(io2, DIR)).toEqual(ok(`${root}/atlas~g3`));
+  });
+
+  it("expands ~, ~/ and ~\\ to the home dir through one shared helper", () => {
+    const io = fakeIo({ home: H });
+    expect(expandHome(io, "~")).toBe(H);
+    expect(expandHome(io, "~/.claude")).toBe(`${H}/.claude`);
+    expect(expandHome(io, "~\\.claude").startsWith(H)).toBe(true);
+    expect(expandHome(io, "/abs/.claude")).toBe("/abs/.claude");
+  });
+
   it("finds nothing on a bare config dir", () => {
     expect(findAtlas(fakeIo({ home: H }), "/elsewhere/.claude")).toEqual(ok(null));
   });
@@ -60,7 +114,7 @@ describe("atlasCheck / atlasReport", () => {
 
   it("reports one line per account, with the fix for a missing Atlas", () => {
     const io = fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/o/atlas`)]: "" } });
-    const lines = atlasReport(io, [{ login: "alice", claudeConfigDir: DIR }, { login: "bob", claudeConfigDir: "/b/.claude" }]);
+    const lines = atlasReport(io, P, [{ login: "alice", claudeConfigDir: DIR, hives: [] }, { login: "bob", claudeConfigDir: "/b/.claude", hives: [] }]);
     expect(lines[0]).toContain("alice: Atlas at ");
     expect(lines[1]).toContain("bob: Atlas is missing (A08)");
     expect(lines[1]).toContain("CLAUDE_CONFIG_DIR=/b/.claude");

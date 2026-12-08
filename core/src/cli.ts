@@ -233,7 +233,7 @@ async function main(argv: string[]): Promise<number> {
       const u = await upgradeNow(io, p, { target, since: io.now(), attemptedAt: null, lastError: null }, process.execPath);
       console.log(u.problem ?? u.action);
       const mach = loadMachine(io, p);
-      if (mach.ok) for (const l of atlasReport(io, mach.value.accounts)) console.log(l);
+      if (mach.ok) for (const l of atlasReport(io, p, mach.value.accounts)) console.log(l);
       if (!u.restart) return 1;
       // the running daemon still runs the old code: stop it, and its boot entry (or, on Windows, we) start the new one
       const held = readJson<number>(io, p.daemonPid);

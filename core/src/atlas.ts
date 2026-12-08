@@ -9,25 +9,50 @@
 // Either counts only if the plugin folder has the atlas-implement skill. Check A08 FAILs when neither does; `hive
 // install` says the same at once.
 import { join } from "node:path";
-import { readJson, type Io } from "./io/types.js";
+import { expandHome, readJson, type Io } from "./io/types.js";
+import type { Paths } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 import type { CheckResult } from "./checks/types.js";
 
 /** the skill a session must be able to load */
 export const ATLAS_SKILL = join("skills", "atlas-implement", "SKILL.md");
 
-const expandHome = (io: Io, d: string) => (d === "~" || d.startsWith("~/") ? join(io.home, d.slice(1)) : d);
-
 interface InstalledPlugins {
-  plugins?: Record<string, { installPath?: unknown }[] | undefined>;
+  plugins?: Record<string, { scope?: unknown; projectPath?: unknown; installPath?: unknown }[] | undefined>;
 }
 
-/** the folder of a loadable Atlas plugin for this config dir, null when there is none, or why that cannot be told */
-export function findAtlas(io: Io, claudeConfigDir: string): Result<string | null> {
-  const plugins = join(expandHome(io, claudeConfigDir), "plugins");
+const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+/** `dir` is `ancestor` or inside it */
+const covers = (ancestor: string, dir: string) => norm(dir) === norm(ancestor) || norm(dir).startsWith(norm(ancestor) + "/");
+
+/** synced folder `atlas` is generation 0; `atlas~gN` is generation N */
+const generation = (k: string) => (k === "atlas" ? 0 : Number(/^atlas~g(\d+)$/.exec(k)?.[1] ?? -1));
+
+/**
+ * The folder of a loadable Atlas plugin for this config dir, null when there is none, or why that cannot be told.
+ * `hiveDirs` are the directories sessions run under: a project-scoped install counts only when its projectPath covers one.
+ */
+export function findAtlas(io: Io, claudeConfigDir: string, hiveDirs: string[] = []): Result<string | null> {
+  const configDir = expandHome(io, claudeConfigDir);
+  const plugins = join(configDir, "plugins");
   const usable = (dir: string) => io.exists(join(dir, ATLAS_SKILL));
 
-  // synced by the Claude organization
+  // settings.json: an existing file that cannot be read is not "nothing disabled"
+  const settingsFile = join(configDir, "settings.json");
+  let enabled: Record<string, unknown> = {};
+  if (io.exists(settingsFile)) {
+    const settings = readJson<{ enabledPlugins?: Record<string, unknown> }>(io, settingsFile);
+    if (!settings.ok) return err(`cannot read ${settingsFile}: ${settings.error}`);
+    enabled = settings.value?.enabledPlugins ?? {};
+  }
+  const off = (market: string | null) =>
+    Object.entries(enabled).some(([id, v]) => {
+      if (v !== false || !id.startsWith("atlas@")) return false;
+      const m = id.slice("atlas@".length);
+      return market === null || m === market || m === market.split("/").pop();
+    });
+
+  // synced by the Claude organization: the newest generation wins; its meta file names the marketplace
   const syncedRoot = join(plugins, "synced");
   if (io.exists(syncedRoot)) {
     const orgs = io.list(syncedRoot);
@@ -35,10 +60,13 @@ export function findAtlas(io: Io, claudeConfigDir: string): Result<string | null
       for (const org of orgs.value.sort()) {
         const kids = io.list(join(syncedRoot, org));
         if (!kids.ok) continue;
-        for (const k of kids.value.sort()) {
-          if (k !== "atlas" && !k.startsWith("atlas~")) continue;
+        for (const k of kids.value.filter((x) => generation(x) >= 0).sort((a, b) => generation(b) - generation(a))) {
           const dir = join(syncedRoot, org, k);
-          if (usable(dir)) return ok(dir);
+          if (!usable(dir)) continue;
+          const meta = readJson<{ marketplace_name?: unknown }>(io, join(syncedRoot, org, `${k}.meta.json`));
+          const market = meta.ok && typeof meta.value?.marketplace_name === "string" ? meta.value.marketplace_name : null;
+          if (off(market)) continue;
+          return ok(dir);
         }
       }
   }
@@ -48,11 +76,15 @@ export function findAtlas(io: Io, claudeConfigDir: string): Result<string | null
   if (!io.exists(installedFile)) return ok(null);
   const installed = readJson<InstalledPlugins>(io, installedFile);
   if (!installed.ok) return err(`cannot read ${installedFile}: ${installed.error}`);
-  const settings = readJson<{ enabledPlugins?: Record<string, unknown> }>(io, join(expandHome(io, claudeConfigDir), "settings.json"));
-  const enabled = settings.ok ? (settings.value?.enabledPlugins ?? {}) : {};
   for (const [id, entries] of Object.entries(installed.value?.plugins ?? {})) {
     if (!id.startsWith("atlas@") || enabled[id] === false || !Array.isArray(entries)) continue;
-    for (const e of entries) if (typeof e?.installPath === "string" && usable(e.installPath)) return ok(e.installPath);
+    for (const e of entries) {
+      if (typeof e?.installPath !== "string") continue;
+      // user scope (or an older file with no scope) reaches every session; a project install only its own tree
+      const scope = e.scope ?? "user";
+      const reaches = scope === "user" || (typeof e.projectPath === "string" && hiveDirs.some((d) => covers(e.projectPath as string, d)));
+      if (reaches && usable(e.installPath)) return ok(e.installPath);
+    }
   }
   return ok(null);
 }
@@ -73,9 +105,9 @@ export function atlasCheck(login: string, claudeConfigDir: string, found: Result
 }
 
 /** lines for `hive install` / `hive upgrade`: Atlas per account, with the fix where it is missing (nothing is installed: see the top) */
-export function atlasReport(io: Io, accounts: { login: string; claudeConfigDir: string }[]): string[] {
+export function atlasReport(io: Io, p: Paths, accounts: { login: string; claudeConfigDir: string; hives: string[] }[]): string[] {
   return accounts.map((a) => {
-    const c = atlasCheck(a.login, a.claudeConfigDir, findAtlas(io, a.claudeConfigDir));
+    const c = atlasCheck(a.login, a.claudeConfigDir, findAtlas(io, a.claudeConfigDir, a.hives.map((h) => p.hive(h))));
     return c.status === "PASS" ? `${a.login}: ${c.detail}` : `${a.login}: Atlas ${c.status === "FAIL" ? "is missing" : "could not be checked"} (A08): ${c.detail}`;
   });
 }

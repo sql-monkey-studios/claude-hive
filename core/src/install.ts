@@ -162,7 +162,7 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
 
   // 4b. Atlas (#397): every ticket is built with /atlas-implement. Its marketplace is an org marketplace GitHub logins
   // cannot clone, so this verifies and says the fix; it never fails the install
-  for (const l of atlasReport(io, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
+  for (const l of atlasReport(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
 
   // 5. the boot entry, which also starts the daemon now
   if (o.keepOldSystem) {

@@ -100,7 +100,7 @@ export async function gatherFacts(
   if (machine.ok) for (const a of machine.value.accounts) signIn[a.login] = await signInEnds(io, a);
 
   const atlas: Facts["atlas"] = {};
-  if (machine.ok) for (const a of machine.value.accounts) atlas[a.login] = findAtlas(io, a.claudeConfigDir);
+  if (machine.ok) for (const a of machine.value.accounts) atlas[a.login] = findAtlas(io, a.claudeConfigDir, a.hives.map((h) => p.hive(h)));
 
   return {
     now: io.now(),

@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { CheckResult } from "./checks/types.js";
 import type { HiveConfig, MachineAccount } from "./shared/config.js";
-import { readJson, writeJson, type Io } from "./io/types.js";
+import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { handbackTarget, pace, paceLimits, readyCount, reserveNeeded, USAGE_STALE_MS, type Pace, type Peer, type UsageRead } from "./pace.js";
 import { err, ok, type Result } from "./result.js";
@@ -58,8 +58,6 @@ export interface UsageFile {
 
 /** the login is lower-cased so the hub's spelling, the config's key and machine.json's login all name one file */
 export const usageFile = (p: Paths, login: string) => join(p.cache, `usage.${login.toLowerCase()}.json`);
-
-const expandHome = (io: Io, d: string) => (d === "~" || d.startsWith("~/") ? join(io.home, d.slice(1)) : d);
 
 /**
  * The macOS keychain items Claude Code may keep this config dir's login under: with CLAUDE_CONFIG_DIR set it adds the

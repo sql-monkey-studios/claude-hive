@@ -23,10 +23,10 @@ export function hiveFiles(over: Record<string, string> = {}): Record<string, str
   };
 }
 
-/** a machine with no old system and a healthy git/gh world; tests override single answers with longer prefixes */
 /** Atlas as an organization syncs it into alice's Claude config dir (check A08): a healthy machine has it */
 export const SYNCED_ATLAS_SKILL = `${HOME}/.claude/plugins/synced/org_1/atlas/skills/atlas-implement/SKILL.md`;
 
+/** a machine with no old system and a healthy git/gh world; tests override single answers with longer prefixes */
 export function world(files: Record<string, string> = {}): FakeIo {
   const io = fakeIo({ home: HOME, files: { [P.machineFile]: machineJson(), [SYNCED_ATLAS_SKILL]: "", ...files } });
   io.on("screen -ls", out("No Sockets found", 1))
