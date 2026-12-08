@@ -2,6 +2,7 @@
 // tick becomes a FAIL in that tick's status (check D00), never a silent restart.
 import type { BootTarget } from "./boot.js";
 import { gatherFacts } from "./checks/gather.js";
+import { keepWindowsAwake } from "./awake.js";
 import { runChecks } from "./checks/rules.js";
 import type { CheckResult } from "./checks/types.js";
 import { loadHive, loadMachine, syncConfig } from "./config/load.js";
@@ -81,6 +82,12 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       // a failed read keeps the last good numbers; A03 FAILs once they are 30 min old
       else if (u.value.error && u.value.attempted) actions.push(`usage ${a.login}: ${u.value.error}`);
     }
+    // Windows keeps the machine awake through a setting, not a child (#375): put it back if someone changed it
+    if (io.platform === "win32") {
+      const k = await keepWindowsAwake(io);
+      if (k.ok) actions.push(...k.value);
+      else extra.push({ id: "D08", scope: "machine", status: "FAIL", detail: `could not keep the machine awake: ${k.error}` });
+    }
     const thr = await tickThrottle(io, p);
     if (!thr.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: thr.error });
     else if (thr.value.error) actions.push(`throttle: ${thr.value.error}`);
@@ -117,7 +124,9 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     // a hive whose config cannot be read keeps the children it had: a bad commit must not stop its merger and sessions
     // (spec section 4: the core keeps running on the last valid config); H03 FAILs meanwhile
     const frozen = new Set(desired.hives.filter((h) => !h.configOk).map((h) => h.id));
-    const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive)).map((c) => c.spec!);
+    // a machine-wide child (keep-awake) a served hive still wants is not kept twice (#375 review)
+    const want = new Set(desired.children.map((c) => c.id));
+    const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive) && !want.has(c.id)).map((c) => c.spec!);
     const sup = supervise(io, p, [...desired.children, ...kept]);
     actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
     for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });

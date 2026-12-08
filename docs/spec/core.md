@@ -160,6 +160,7 @@ scope) and drives the health light from them.
 | M05 | machine | the daemon's release equals every served hive's pin (or the upgrade is in progress < 10 min) |
 | M06 | machine | no child restarted ≥ 5 times in 30 min |
 | M07 | machine | load, memory and disk under thresholds from the hive settings (round 7 item 1) |
+| M08 | machine | sleep is prevented while the hive runs: a `caffeinate -is` child holding PreventUserIdleSystemSleep (macOS), a `systemd-inhibit` child (Linux), AC standby and hibernate off (Windows; the daemon sets them back, D08 if it cannot) (#375) |
 | H01 | hive | config clone fetched < 5 min ago and at the remote head |
 | H02 | hive | hub reachable; last `live` < 3 min old |
 | H03 | hive | every config file parses and validates |

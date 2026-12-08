@@ -235,6 +235,12 @@ const A04: HiveCheck = (f, h) =>
 /** A03 (#333): the usage snapshot is under 30 min old; missing or unreadable is UNKNOWN */
 const A03: MachineCheck = (f) => (f.machine.ok ? f.machine.value.accounts.map((a) => usageCheck(a.login, f.usage[a.login], f.now)) : []);
 
+/** the machine does not sleep while the hive runs (#375) */
+const M08: MachineCheck = (f) => {
+  if (!f.awake.ok) return [unknown("M08", "machine", f.awake)];
+  return [r("M08", "machine", f.awake.value.prevented ? "PASS" : "FAIL", f.awake.value.detail)];
+};
+
 /** P08 (#334): the project's collaborators equal the config repo's members, synced on the TM's machine */
 const P08: ProjectCheck = (f, h, p) => [accessCheck({ hive: h.id, repo: p.repo, machineId: f.machineId, live: h.live, access: h.access, now: f.now })];
 
@@ -262,7 +268,7 @@ const A07: MachineCheck = (f) => {
   });
 };
 
-export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, A03, A06, A07];
+export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, M08, A03, A06, A07];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
 export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, P04, P05, A05, P06, P07, P08];
 

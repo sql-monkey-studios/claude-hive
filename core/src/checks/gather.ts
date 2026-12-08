@@ -7,6 +7,7 @@ import { readThrottle } from "../throttle.js";
 import { readJson, type Io } from "../io/types.js";
 import type { Paths } from "../paths.js";
 import { scanRemnants } from "../remnants.js";
+import { awakeFact } from "../awake.js";
 import { servedHives, type Live } from "../resolve.js";
 import { GhAs } from "../io/ghas.js";
 import { err, ok, type Result } from "../result.js";
@@ -60,6 +61,7 @@ export async function gatherFacts(
   const ghLogins: Result<string[]> = auth.ok ? ok(ghLoginsFrom(auth.value.stdout + auth.value.stderr)) : auth;
 
   const children = readChildren(io, p);
+  const awake = await awakeFact(io, children);
   const hives: HiveFacts[] = [];
   if (machine.ok)
     for (const [id, accounts] of servedHives(machine.value)) {
@@ -110,6 +112,7 @@ export async function gatherFacts(
     aliveChildren: children.filter((c) => c.pid !== null && io.alive(c.pid)).map((c) => c.id),
     machineId: machine.ok ? machine.value.machineId : null,
     hives,
+    awake,
     throttle: readThrottle(io, p),
     usage: machine.ok ? Object.fromEntries(machine.value.accounts.map((a) => [a.login, readUsage(io, p, a.login)])) : {},
     signIn,
