@@ -152,8 +152,8 @@ export interface AccountLimits {
   maxWorkers?: number | null;
 }
 
-/** the PUT .../limits body: autoFile left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
-export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { autoFile?: boolean | null; maxWorkers?: number | null };
+/** the PUT .../limits body: maxWorkers left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
+export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { maxWorkers?: number | null };
 
 /** an account with no line in the limits file */
 /** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */
@@ -215,8 +215,13 @@ export interface StudioState {
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
   accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits }[];
-  /** studio-wide hive settings (defaults filled in) */
+  /** studio-wide hive settings (defaults filled in); the old hive's, unused while `hive` is set */
   settings: StudioSettings;
+  /**
+   * the new hive the site shows (#379): when set, every control on the page writes to its config repo (accounts in/out,
+   * stops, order, ticket-maker, project priority, projects, release). Absent from an older hub.
+   */
+  hive?: { id: string; release: string; autoUpgrade: boolean; projects: { repo: string; name: string; paused: boolean }[] };
   /** each game's ticket-maker mode, in stack order ("full" when the file names none) */
   ticketMaker: { repo: string; name: string; mode: TicketMakerMode }[];
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */
@@ -594,3 +599,6 @@ export interface EpicDetail {
   url: string;
   tickets: EpicTicket[];
 }
+
+/** a release tag the hive can pin: v2.0.0, v2.0.0-rc.1 (the hub checks it again when it writes hive.json) */
+export const RELEASE_RE = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;

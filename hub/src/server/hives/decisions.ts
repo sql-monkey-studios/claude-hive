@@ -29,7 +29,7 @@ export interface HiveDecisions extends HiveSettings {
 
 export const DEFAULT_ACCOUNT: AccountDecision = { succession: null, paused: false, maxWorkers: null, limits: {} };
 export const DECISIONS_TTL_MS = 60_000;
-export const RELEASE_RE = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;
+export { RELEASE_RE } from "../../shared/types.js";
 export const PROJECT_RE = REPO_RE;
 
 export function json(file: string, text: string): Parsed<unknown> {

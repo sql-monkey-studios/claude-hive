@@ -34,7 +34,7 @@ const store: StoreView = {
   },
   setLimits: async (login, handle, limits) => {
     if (handle !== login) throw Object.assign(new Error("not yours"), { status: 403 });
-    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"autoFile" in limits ? ` auto=${limits.autoFile}` : ""}`);
+    calls.push(`${login} limits ${handle} ${limits.fiveHour} ${limits.weekly}${"maxWorkers" in limits ? ` workers=${limits.maxWorkers}` : ""}`);
   },
   refreshAll: async () => {
     calls.push("refresh");
@@ -201,18 +201,19 @@ describe("app", () => {
     expect((await app.request("/api/studio/accounts/sam/limits", { method: "PUT", body: "{}" })).status).toBe(401);
   });
 
-  it("passes autoFile through only when sent: boolean or null", async () => {
-    const put = (body: unknown) =>
-      app.request("/api/studio/accounts/sam/limits", { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  it("passes maxWorkers through only when sent: 1-6 or null; autoFile and the settings route are gone", async () => {
+    const put = (body: unknown, path = "/api/studio/accounts/sam/limits") =>
+      app.request(path, { method: "PUT", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     calls.length = 0;
-    expect((await put({ fiveHour: 90, weekly: null, autoFile: true })).status).toBe(200);
-    expect((await put({ fiveHour: 90, weekly: null, autoFile: false })).status).toBe(200);
-    expect((await put({ fiveHour: 90, weekly: null, autoFile: null })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null, maxWorkers: 2 })).status).toBe(200);
+    expect((await put({ fiveHour: 90, weekly: null, maxWorkers: null })).status).toBe(200);
     expect((await put({ fiveHour: 90, weekly: null })).status).toBe(200);
-    expect(calls).toEqual(["sam limits sam 90 null auto=true", "sam limits sam 90 null auto=false", "sam limits sam 90 null auto=null", "sam limits sam 90 null"]);
-    for (const autoFile of [1, 0, "on", "true", {}])
-      expect((await put({ fiveHour: 90, weekly: null, autoFile })).status).toBe(400);
-    expect(calls).toHaveLength(4);
+    expect(calls).toEqual(["sam limits sam 90 null workers=2", "sam limits sam 90 null workers=null", "sam limits sam 90 null"]);
+    for (const maxWorkers of [0, 7, 1.5, "2", {}]) expect((await put({ fiveHour: 90, weekly: null, maxWorkers })).status).toBe(400);
+    // a client still sending autoFile has it ignored: the hive config has no such knob
+    expect((await put({ fiveHour: 90, weekly: null, autoFile: true })).status).toBe(200);
+    expect(calls.at(-1)).toBe("sam limits sam 90 null");
+    expect((await put({ resetSpendHours: 12 }, "/api/studio/settings")).status).toBe(404);
   });
 
   describe("chat", () => {

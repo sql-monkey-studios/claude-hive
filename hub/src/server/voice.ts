@@ -251,9 +251,9 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return { message, reply: this.opts.chat.get(queued.id) ?? queued };
   }
 
-  /** add a hive message outside an ask (a relayed session's answer) and tell the browsers */
-  post(fields: Omit<ChatMessage, "id" | "time">): ChatMessage {
-    const m: ChatMessage = { ...fields, id: this.newId(), time: Math.floor(this.now() / 1000) };
+  /** add a hive message outside an ask (a relayed session's answer) and tell the browsers; `id` is kept when given (the daily digest's day id) */
+  post(fields: Omit<ChatMessage, "id" | "time"> & { id?: string }): ChatMessage {
+    const m: ChatMessage = { ...fields, id: fields.id ?? this.newId(), time: Math.floor(this.now() / 1000) };
     this.opts.chat.add(m);
     this.emit("message", m);
     return m;

@@ -26,6 +26,7 @@ import { studioActivity } from "./hives/activity.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { SiteHive, siteProjects } from "./sitehive.js";
+import { DailyDigest } from "./digest.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -40,10 +41,12 @@ const tmStore = new TmStore(db.raw);
 const hiveGitHub = new HiveGitHub(env.githubToken);
 const hiveMembership = new Membership(hiveGitHub);
 const hiveDecisions = new Decisions((h) => readDecisions(hiveGitHub, h));
+// the new hive's live state (machine reports, checks): read by the machine protocol and by fix verification (verify.ts)
+const liveStore = new LiveStore(db.raw);
 const hiveProtocol: HiveProtocol | null = config.hives?.length
   ? new HiveProtocol({
       hives: config.hives,
-      store: new LiveStore(db.raw),
+      store: liveStore,
       membership: hiveMembership,
       decisions: hiveDecisions,
       deliver: ntfyDeliver(),
@@ -61,7 +64,7 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
 const siteName = hiveProtocol ? siteHive(config) : null;
 const site = hiveProtocol && siteName ? new SiteHive({ hive: siteName, view: (h) => hiveProtocol.view(h), decisions: hiveDecisions, db: db.raw }) : null;
 // store and voice reference each other; the explicit types break the inference cycle
-const store: HubStore = new HubStore({ config, db, github, topics, ...(site ? { site } : {}) });
+const store: HubStore = new HubStore({ config, db, github, topics, ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
 /** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
 const readSite = async () => {
   if (!site) return;
@@ -274,15 +277,15 @@ store.onRefresh(() => {
   followedAt = Date.now();
   void followups.check();
 });
-// fix verification (verify.ts): a merged hive fix is tracked until it runs on every machine and its live check stays quiet
+// fix verification (verify.ts): a merged hive fix is tracked until every machine runs a release containing it and its live check stays quiet
 /** the hive's own repo among the tabs (claude-hive), looked up each time: the tabs follow the hive's projects.json */
 const hiveProject = () => store.projects().find((p) => isHiveRepo(p.repo)) ?? null;
 const verifier = new FixVerifier({
   db: db.raw,
   hiveRepo: () => hiveProject()?.repo ?? null,
   github,
-  checkouts: () => store.liveCheckouts(),
-  reasons: () => (store.healthFor("studio")?.reasons ?? []).filter((r) => !r.key.startsWith("fix-")),
+  machines: () => liveStore.latestMachines().map((m) => ({ ...m, reportedAt: Math.floor(m.reportedAt / 1000) })),
+  checks: () => liveStore.allChecks(),
   post: (m) => void voice.post(m),
   tab: hiveProject()?.id ?? "studio",
 });
@@ -306,6 +309,20 @@ store.onHealthRed((h, since) => {
   voice.post({ author: "hive", text: `${who ? `${who}: ` : ""}the hive has been red for ${mins} minutes and the triagemaster hasn't cleared it: ${h.line}`, tab: "studio", status: "done", replyTo: null, host: null, redacted: false });
 });
 setInterval(() => store.checkHealthPing(), 60_000).unref();
+// the daily digest (issue #384): once a day at 9:00 ET, what is waiting on people, into the site's chat
+const digest = new DailyDigest({
+  input: (now) => store.digestInput(now),
+  has: (id) => db.chat.get(id) !== null,
+  post: (m) => void voice.post({ ...m, author: "hive", tab: "studio", status: "done", replyTo: null, host: null, redacted: false }),
+});
+setInterval(() => {
+  // a failed read or post is retried by the next minute's check (nothing was marked posted)
+  try {
+    digest.check();
+  } catch (e) {
+    console.log(`hub: daily digest failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}, 60_000).unref();
 // each tick: the hub's own FIREs and elections for every hive, then every reporting machine gets its live frame
 if (hiveProtocol)
   setInterval(() => {
