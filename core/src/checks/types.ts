@@ -81,6 +81,8 @@ export interface Facts {
   usage: Record<string, UsageRead>;
   /** per account on this machine: when its Claude sign-in ends (check A07); null when the login records no end */
   signIn: Record<string, Result<number | null>>;
+  /** per account on this machine: the folder of its loadable Atlas plugin, null when there is none (check A08, #397) */
+  atlas: Record<string, Result<string | null>>;
   /** why the machine is throttled now (null when fine), or why that is not known (M07) */
   throttle: Result<string | null>;
 }

@@ -15,6 +15,7 @@ import { readChildren } from "../supervise.js";
 import { trackerFor } from "../tracker.js";
 import { readSession, sessionFiles } from "../session.js";
 import { readUsage, signInEnds } from "../usage.js";
+import { findAtlas } from "../atlas.js";
 import { readAccess } from "../access.js";
 import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
 
@@ -98,6 +99,9 @@ export async function gatherFacts(
   const signIn: Facts["signIn"] = {};
   if (machine.ok) for (const a of machine.value.accounts) signIn[a.login] = await signInEnds(io, a);
 
+  const atlas: Facts["atlas"] = {};
+  if (machine.ok) for (const a of machine.value.accounts) atlas[a.login] = findAtlas(io, a.claudeConfigDir, a.hives.map((h) => p.hive(h)));
+
   return {
     now: io.now(),
     machine,
@@ -116,5 +120,6 @@ export async function gatherFacts(
     throttle: readThrottle(io, p),
     usage: machine.ok ? Object.fromEntries(machine.value.accounts.map((a) => [a.login, readUsage(io, p, a.login)])) : {},
     signIn,
+    atlas,
   };
 }

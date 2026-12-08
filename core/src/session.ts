@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { HiveConfig } from "./shared/config.js";
 import type { GhAs } from "./io/ghas.js";
-import { readJson, writeJson, type Io } from "./io/types.js";
+import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import type { Launcher, Live } from "./resolve.js";
@@ -202,7 +202,6 @@ export interface LoopOptions {
   maxPasses?: number;
 }
 
-const expandHome = (io: Io, d: string) => (d.startsWith("~") ? join(io.home, d.slice(1)) : d);
 /**
  * CLAUDE_CONFIG_DIR for an account, or nothing for the default ~/.claude: on macOS Claude Code keeps its login in a
  * keychain entry named after the config dir when the variable is set, so setting it to the default dir loses the

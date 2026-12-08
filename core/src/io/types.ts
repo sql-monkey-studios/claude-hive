@@ -1,5 +1,6 @@
 // The injected I/O layer (spec module 1). Every module touches the outside world only through an `Io`, so every
 // module is tested with the fake in ./fake.ts. Nothing here throws: failures come back as Result errors.
+import { join } from "node:path";
 import type { Result } from "../result.js";
 
 export type Platform = "darwin" | "linux" | "win32";
@@ -89,6 +90,9 @@ export async function runOk(io: Io, cmd: string, args: string[], opts?: RunOptio
 
 /** a leading byte-order mark, which Windows PowerShell writes and JSON.parse rejects (it stopped the whole hive, 2026-12-07) */
 export const stripBom = (s: string) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+
+/** a config dir as written in machine.json: `~`, `~/x` and `~\\x` mean the home dir */
+export const expandHome = (io: Io, d: string) => (d === "~" || d.startsWith("~/") || d.startsWith("~\\") ? join(io.home, d.slice(1)) : d);
 
 export function readJson<T = unknown>(io: Io, path: string): Result<T> {
   const r = io.readFile(path);
