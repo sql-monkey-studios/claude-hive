@@ -7,6 +7,8 @@
 //   hive cutover [--apply]                              list (or, with --apply, remove) every remnant of the old system
 //   hive install [<owner/config-repo>] [--release <tag>] [--account <login>] [--claude-config-dir <dir>] [--keep-old-system]
 //                                                      set up this machine: cutover, release, machine.json, boot entry
+//   hive create <owner/name> [--fly-app <name>] [--fly-org <org>] [--dry-run]
+//                                                      a new hive: private config repo + the hub on your own Fly account
 //   hive join [<owner/config-repo>] [--account <login>] list the hives this login can see, or join one
 //   hive version
 //   hive upgrade [<tag>]                               install a release (default: the hives' pin) and switch to it
@@ -44,6 +46,7 @@ import { loadHive, syncConfig } from "./config/load.js";
 import { servedHives } from "./resolve.js";
 import { randomUUID } from "node:crypto";
 import { install, joinHive, listHives } from "./install.js";
+import { create } from "./create.js";
 
 const io = realIo();
 const p = paths(io.home);
@@ -158,6 +161,36 @@ async function main(argv: string[]): Promise<number> {
         return 1;
       }
       console.log("done. `hive status` shows what the daemon sees.");
+      return 0;
+    }
+    case "create": {
+      const valued = ["--account", "--fly-app", "--fly-org", "--release"];
+      const noValue = valued.find((f) => rest.includes(f) && flag(rest, f) === null);
+      if (noValue) {
+        console.log(`${noValue} needs a value`);
+        return 1;
+      }
+      const hive = positional(rest, valued)[0];
+      if (!hive) {
+        console.log("usage: hive create <owner/name> [--fly-app <name>] [--fly-org <org>] [--dry-run]");
+        return 1;
+      }
+      const login = await loginFrom(rest);
+      if (!login) return 1;
+      const r = await create(io, new GhAs(io), {
+        login,
+        hive,
+        flyApp: flag(rest, "--fly-app"),
+        flyOrg: flag(rest, "--fly-org"),
+        dryRun: rest.includes("--dry-run"),
+        repoRoot: resolvePath(dirname(realCli), "..", ".."),
+        release: flag(rest, "--release"),
+        say: (l) => console.log(l),
+      });
+      if (!r.ok) {
+        console.log(`FAILED: ${r.error}`);
+        return 1;
+      }
       return 0;
     }
     case "join": {
@@ -363,7 +396,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | cutover [--apply] | msg send|inbox | version");
+      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | cutover [--apply] | msg send|inbox | version");
       return cmd ? 1 : 0;
   }
 }

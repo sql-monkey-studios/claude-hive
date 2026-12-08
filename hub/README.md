@@ -92,6 +92,14 @@ Run `npm test` and `npm run typecheck` before opening a PR.
 
 ## Deploy (Fly.io)
 
+A new hive does this with `hive create <owner>/<name> [--fly-app <name>] [--fly-org <org>] [--dry-run]` (it needs your own
+`flyctl auth login`). It makes the private config repo, a new Fly app and the `hub_data` volume, stages `SESSION_SECRET` and
+`HUB_BASE_URL` on Fly itself (the value never touches disk or the screen), then pauses: the hub will not start without
+`GITHUB_TOKEN`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, and those are your credentials, so you set them
+yourself with `flyctl secrets set --stage -a <app> ...` (OAuth callback `https://<app>.fly.dev/auth/callback`). Run the same
+`hive create` command again and it resumes: it deploys the hub from a temporary copy of `hub/`, writes `hubUrl` to the
+config repo and adds the `claude-hive-config` topic. It never deploys over a Fly app it did not make. The manual steps:
+
 ```sh
 fly launch --no-deploy --copy-config
 fly volumes create hub_data --size 1
