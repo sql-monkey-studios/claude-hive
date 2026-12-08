@@ -13,7 +13,7 @@
 // Not work (#415): a ticket labelled `verifying` (its code merged; it waits only on the hub's live verification), and an
 // update to the account's own ticket or PR that is only its own newest comment.
 import type { HiveConfig } from "./shared/config.js";
-import { READY_LABEL, type Pace } from "./pace.js";
+import { READY_LABEL, verifying, type Pace } from "./pace.js";
 import { checksDoneAndGreen, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 
@@ -21,22 +21,18 @@ import { READY_FRESH_MS } from "./usage.js";
 export const STALL_MS = 2 * 3600_000;
 /** standing work that the last pass did not change is tried again after this long */
 export const RETRY_MS = 3600_000;
-/** a ticket whose code has merged and that waits only on live verification (hive rule 4.5) gives no standing work */
-export const VERIFYING_LABEL = "verifying";
 /** an item updated no later than this after the account's own newest comment was updated by that comment, not by anyone else */
 export const OWN_WRITE_SLACK_MS = 60_000;
 
-/** waits only on live verification: labelled `verifying`, and not reopened by the hub as `fix-failed` since */
-export function verifying(labels: string[]): boolean {
-  return labels.includes(VERIFYING_LABEL) && !labels.includes("fix-failed");
-}
+export { VERIFYING_LABEL, verifying } from "./pace.js";
 
 /** the item's last update is the account's own newest comment: not activity for that account (#415) */
 export function ownWriteOnly(updatedAt: string, last: LastComment | null | undefined, login: string): boolean {
   if (!last || last.author.toLowerCase() !== login.toLowerCase()) return false;
   const u = Date.parse(updatedAt);
   const c = Date.parse(last.updatedAt);
-  return Number.isFinite(u) && Number.isFinite(c) && u - c <= OWN_WRITE_SLACK_MS;
+  // a comment edited after someone else's later change makes u - c negative: that change is still activity
+  return Number.isFinite(u) && Number.isFinite(c) && u - c >= 0 && u - c <= OWN_WRITE_SLACK_MS;
 }
 
 /** a clock time for an idle reason: local HH:MM (with the date when it is not today) */
@@ -121,16 +117,17 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });
         if (since(is.updatedAt)) events.push(`new untriaged ${p.repo}#${is.number}`);
       }
-      if (!p.paused && is.labels.includes(READY_LABEL) && is.assignees.length === 0) {
+      if (!p.paused && is.labels.includes(READY_LABEL) && !verifying(is.labels) && is.assignees.length === 0) {
         keys.push({ key: `assign:${p.repo}#${is.number}`, why: `ready ticket ${p.repo}#${is.number} to assign` });
         if (since(is.updatedAt)) events.push(`new ready ticket ${p.repo}#${is.number} to assign`);
       }
       if (is.labels.includes(READY_LABEL) && !verifying(is.labels) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
     }
-    // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket. One stable key per
+    // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket (a verifying ticket
+    // is not one: it is not work to start, hive rule 4.6). One stable key per
     // project, so RETRY_MS throttles it when an epic has nothing fileable.
     const isEpic = (is: { labels: string[] }) => is.labels.includes("epic");
-    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => is.labels.includes(READY_LABEL) && !isEpic(is)) && issues.some(isEpic))
+    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => is.labels.includes(READY_LABEL) && !verifying(is.labels) && !isEpic(is)) && issues.some(isEpic))
       keys.push({ key: `epics:${p.repo}`, why: `${p.repo} has open epics and no ready ticket: file the next ones` });
     for (const pr of prs) {
       if (!pr.isDraft && !pr.labels.includes("review-passed") && !pr.labels.includes("review-blocked")) {

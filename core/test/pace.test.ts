@@ -173,12 +173,16 @@ describe("ready count (#216: from the tracker snapshot, never a 0 on no data)", 
     projects: {
       "acme/a": snap([{ labels: ["ready-for-agent"], assignees: [] }, { labels: ["ready-for-agent"], assignees: ["Alice"] }, { labels: ["ready-for-agent"], assignees: ["bob"] }, { labels: ["bug"], assignees: [] }]),
       "acme/b": snap([{ labels: ["ready-for-agent"], assignees: [] }]),
+      "acme/c": snap([{ labels: ["ready-for-agent", "verifying"], assignees: [] }, { labels: ["ready-for-agent", "verifying", "fix-failed"], assignees: ["alice"] }]),
       "acme/broken": err("rate limit"),
     },
   };
   it("counts ready-for-agent issues assigned to the account or to nobody, in unpaused projects", () => {
     expect(readyCount(t, [proj("acme/a"), proj("acme/b")], "alice")).toBe(3);
     expect(readyCount(t, [proj("acme/a"), proj("acme/b", true)], "alice")).toBe(2);
+  });
+  it("does not count a ticket waiting on live verification, unless the hub reopened it as fix-failed (#415)", () => {
+    expect(readyCount(t, [proj("acme/c")], "alice")).toBe(1);
   });
   it("is unknown when any project could not be read, is missing, or there is no snapshot", () => {
     expect(readyCount(t, [proj("acme/a"), proj("acme/broken")], "alice")).toBeNull();

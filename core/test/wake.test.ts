@@ -119,6 +119,10 @@ describe("wake gate (#373)", () => {
       expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: fresh, lastComment: { author: "bob", updatedAt: fresh } })] }) }).work).toBe(true);
       // something else changed the item after the account's own comment (a label, an edit, a push)
       expect(wake({ tracker: t({ lastComment: { author: "alice", updatedAt: iso(NOW - 60_000 - OWN_WRITE_SLACK_MS - 1000) } }) }).work).toBe(true);
+      // the account edited its comment after someone else's later change: the item's update is older than the comment's
+      // edit, and that change is still activity
+      expect(wake({ tracker: t({ lastComment: { author: "alice", updatedAt: iso(NOW - 30_000) } }) }).work).toBe(true);
+      expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: fresh, lastComment: { author: "alice", updatedAt: iso(NOW - 30_000) } })] }) }).work).toBe(true);
       // no comment known: any update since the last pass is activity, as before
       expect(wake({ tracker: t({ lastComment: null }) }).work).toBe(true);
     });
@@ -210,6 +214,12 @@ describe("wake gate (#373)", () => {
       const paused: HiveConfig = { ...full, projects: [{ ...full.projects[0]!, paused: true }] };
       expect(tm({ hive: paused, tracker: snap({ issues: [epic] }) }).work).toBe(false);
       expect(tm({ hive, tracker: snap({ issues: [epic] }) }).work).toBe(false);
+    });
+    it("a ready ticket waiting on live verification does not stop the queue running dry, nor is it a ticket to assign (#415)", () => {
+      const v = issue({ number: 6, labels: [READY, VERIFYING_LABEL] });
+      expect(tm({ tracker: snap({ issues: [epic, v] }) })).toMatchObject({ work: true, keys: [`epics:${REPO}`] });
+      expect(tm({ tracker: snap({ issues: [epic, issue({ number: 6, labels: [READY, VERIFYING_LABEL, "fix-failed"] })] }) }).keys).not.toContain(`epics:${REPO}`);
+      expect(tm({ hive, tracker: snap({ issues: [v] }) }).work).toBe(false);
     });
     it("does not wake a developer", () => {
       expect(wake({ hive: full, tracker: snap({ issues: [epic] }) }).work).toBe(false);
