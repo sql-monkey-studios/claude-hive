@@ -80,6 +80,12 @@ The daemon on each machine does this work without spending tokens. Never do it b
 3. After the PR is open, keep it moving: fix every finding that makes a reviewer add `review-blocked`, answer
    questions on it, and rebase when asked. Never review or label your own PR, and never merge it.
 4. If main goes red after your PR merged, fixing it or reverting your merge comes before anything else.
+5. **A hive fix is done when it works live, not when it merges.** The hub verifies each claude-hive PR that merges with
+   `Fixes #N` (or Closes / Resolves): it is verified once every machine with a fresh report runs a release containing
+   the merge (a PR that touches only the hub or docs counts once the hub redeploys), then it is commented with the
+   releases seen and labelled `verified`. If the live check named below fires again after that, the issue is reopened
+   as `fix-failed`, and a root-cause ticket is filed. A bug ticket names its live check as a line
+   `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 
 ## 5. As the triagemaster
 

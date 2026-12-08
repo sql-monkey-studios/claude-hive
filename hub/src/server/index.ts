@@ -41,10 +41,12 @@ const tmStore = new TmStore(db.raw);
 const hiveGitHub = new HiveGitHub(env.githubToken);
 const hiveMembership = new Membership(hiveGitHub);
 const hiveDecisions = new Decisions((h) => readDecisions(hiveGitHub, h));
+// the new hive's live state (machine reports, checks): read by the machine protocol and by fix verification (verify.ts)
+const liveStore = new LiveStore(db.raw);
 const hiveProtocol: HiveProtocol | null = config.hives?.length
   ? new HiveProtocol({
       hives: config.hives,
-      store: new LiveStore(db.raw),
+      store: liveStore,
       membership: hiveMembership,
       decisions: hiveDecisions,
       deliver: ntfyDeliver(),
@@ -233,15 +235,15 @@ store.onRefresh(() => {
   followedAt = Date.now();
   void followups.check();
 });
-// fix verification (verify.ts): a merged hive fix is tracked until it runs on every machine and its live check stays quiet
+// fix verification (verify.ts): a merged hive fix is tracked until every machine runs a release containing it and its live check stays quiet
 /** the hive's own repo among the tabs (claude-hive), looked up each time: the tabs follow the hive's projects.json */
 const hiveProject = () => store.projects().find((p) => isHiveRepo(p.repo)) ?? null;
 const verifier = new FixVerifier({
   db: db.raw,
   hiveRepo: () => hiveProject()?.repo ?? null,
   github,
-  checkouts: () => store.liveCheckouts(),
-  reasons: () => (store.healthFor("studio")?.reasons ?? []).filter((r) => !r.key.startsWith("fix-")),
+  machines: () => liveStore.latestMachines().map((m) => ({ ...m, reportedAt: Math.floor(m.reportedAt / 1000) })),
+  checks: () => liveStore.allChecks(),
   post: (m) => void voice.post(m),
   tab: hiveProject()?.id ?? "studio",
 });
