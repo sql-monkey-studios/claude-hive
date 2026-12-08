@@ -16,9 +16,16 @@ export interface GhIssue {
   pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";
   closed_at?: string | null;
+  created_at?: string;
   updated_at?: string;
   sub_issues_summary?: { total: number; completed: number; percent_completed: number };
   issue_dependencies_summary?: { blocked_by: number; total_blocked_by?: number };
+}
+
+export interface GhComment {
+  body?: string | null;
+  user: { login: string } | null;
+  created_at?: string;
 }
 
 export interface GhMergedPull {
@@ -212,6 +219,14 @@ export class GitHub {
     if (res.status === 404 || res.status === 410) return null;
     if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n}`);
     return (await res.json()) as GhIssue;
+  }
+
+  /** an issue's comments, oldest first (the first 100: the newest is last, so a ticket with more than that is read short) */
+  async issueComments(repo: string, n: number): Promise<GhComment[]> {
+    const res = await this.call(`/repos/${repo}/issues/${n}/comments?per_page=100`);
+    if (res.status === 404 || res.status === 410) return [];
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n} comments`);
+    return (await res.json()) as GhComment[];
   }
 
   /** an issue's sub-issues (up to 100) */

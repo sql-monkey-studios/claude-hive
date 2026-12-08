@@ -52,7 +52,7 @@ export interface StoreView {
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   /** a member answers something waiting on a human: comments as the member (named in the body) and relabels */
-  decide(login: string, id: string, n: number, verdict: "approve" | "deny", text: string | null): Promise<void>;
+  decide(login: string, id: string, n: number, verdict: "approve" | "deny", text: string | null, option: number | null): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
 }
@@ -381,18 +381,24 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** a member's answer to an item in the Decisions panel: {verdict: "approve" | "deny", text?}; approve needs text for a question */
+  /**
+   * a member's answer to an item in the Decisions panel: {verdict: "approve" | "deny", text?, option?}. A question with a
+   * decision block: approve alone accepts its recommendation ("Yes"), option: <index> picks one of its options, and text is
+   * the member's own answer. The hub reads the block itself; the option and recommendation text never come from the client.
+   */
   app.post("/api/projects/:id/decisions/:n", async (c) => {
     const n = Number(c.req.param("n"));
     if (!/^\d{1,9}$/.test(c.req.param("n")) || n <= 0) return c.json({ error: "not found" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { verdict?: unknown; text?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { verdict?: unknown; text?: unknown; option?: unknown } | null;
     const verdict = body?.verdict;
     if (verdict !== "approve" && verdict !== "deny") return c.json({ error: "verdict must be approve or deny" }, 400);
     if (body?.text !== undefined && body.text !== null && typeof body.text !== "string") return c.json({ error: "text must be a string" }, 400);
     const text = typeof body?.text === "string" ? body.text : null;
     if (text && text.trim().length > DECISION_TEXT_MAX) return c.json({ error: `text is limited to ${DECISION_TEXT_MAX} characters` }, 413);
+    const option = typeof body?.option === "number" ? body.option : null;
+    if (body?.option !== undefined && body.option !== null && (option === null || !Number.isInteger(option) || option < 0 || option > 99)) return c.json({ error: "option must be the index of an option" }, 400);
     try {
-      await store.decide(c.get("login"), c.req.param("id"), n, verdict, text);
+      await store.decide(c.get("login"), c.req.param("id"), n, verdict, text, option);
       return c.body(null, 204);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

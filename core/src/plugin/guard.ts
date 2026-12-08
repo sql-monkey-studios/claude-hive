@@ -15,7 +15,7 @@ export interface ToolCall {
 export function guard(call: ToolCall, hiveDir: string): string | null {
   const t = call.tool_name;
   if (t === "AskUserQuestion")
-    return "This hive session runs headless: nobody can answer a question menu. Ask on the ticket or PR (label ready-for-human) and carry on with other work.";
+    return "This hive session runs headless: nobody can answer a question menu. Ask on the ticket with its decision block (hive.md section 2, item 9), label it ready-for-human, and carry on with other work.";
 
   if (t === "Edit" || t === "Write" || t === "MultiEdit" || t === "NotebookEdit") {
     const p = String(call.tool_input.file_path ?? call.tool_input.notebook_path ?? "");

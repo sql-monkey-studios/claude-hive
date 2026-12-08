@@ -1,16 +1,17 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionItem, Usage, Verdict } from "../shared/types.js";
+import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionBlock, DecisionItem, Usage, Verdict } from "../shared/types.js";
+import { newestDecision, type DecisionRead, type DecisionSource } from "./decision-block.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
 import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
-import { GitHubError, type Account, type GhIssue, type GitHub } from "./github.js";
+import { GitHubError, type Account, type GhComment, type GhIssue, type GitHub } from "./github.js";
 import { DECISION_TEXT_MAX, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
-import { parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage } from "./parse.js";
+import { isoToEpoch, parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
@@ -75,6 +76,8 @@ interface ProjectData {
   epics: GhIssue[];
   epicLinks: Map<number, number[]>;
   gates: Gate[];
+  /** each open ready-for-human question's newest decision block (readDecisions), with the updated_at it was read at */
+  decisionReads: Map<number, { updated: string; read: DecisionRead }>;
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
@@ -163,7 +166,7 @@ export class HubStore {
   }
 
   private blank(cfg: ProjectConfig): ProjectData {
-    return { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], github: down(), channel: down(), rosterAt: 0, hiveVersion: null };
+    return { cfg, accounts: [], issues: [], merges: [], epics: [], epicLinks: new Map(), gates: [], decisionReads: new Map(), github: down(), channel: down(), rosterAt: 0, hiveVersion: null };
   }
 
   projects(): ProjectSummary[] {
@@ -371,6 +374,7 @@ export class HubStore {
       epics: d.epics,
       epicLinks: d.epicLinks,
       gates: d.gates,
+      decisionReads: new Map([...d.decisionReads].map(([n, v]) => [n, v.read])),
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
       limits: (h) => this.limitsOf(h),
@@ -654,9 +658,10 @@ export class HubStore {
    * shared GitHub token, so the comment is posted by the hub's account and names the signed-in member in its body.
    * The issue is re-read from GitHub first: it must still be open, still wait on a human, and belong to this project's repo.
    * Approve: comment, then one relabel (ready-for-agent on, ready-for-human and needs-triage off). Deny: comment, then close as not planned.
-   * A question needs an answer text; a suggestion's note is optional.
+   * A question's answer is its decision block's recommendation ("Yes": text null, option null), one of its options (option
+   * = its index) or the member's own words (text). A suggestion's note is optional.
    */
-  async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null): Promise<void> {
+  async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null, option: number | null = null): Promise<void> {
     this.requireMember(login, "answer decisions");
     const d = this.data.get(id);
     if (!d) throw new StudioError(404, `no project ${id}`);
@@ -667,7 +672,7 @@ export class HubStore {
     if (this.deciding.has(key)) throw new StudioError(409, `#${n} is being answered by someone else`);
     this.deciding.add(key);
     try {
-      await this.decideNow(login, id, d, n, verdict, text);
+      await this.decideNow(login, id, d, n, verdict, text, option);
     } finally {
       this.deciding.delete(key);
     }
@@ -675,19 +680,36 @@ export class HubStore {
 
   private deciding = new Set<string>();
 
-  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null): Promise<void> {
+  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null): Promise<void> {
     const gh = this.deps.github;
     const fresh = await gh.issue(d.cfg.repo, n).catch(() => undefined);
     if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
     const item = fresh && fresh.state !== "closed" ? decisionItems([fresh])[0] : undefined;
     if (!item) throw new StudioError(404, `#${n} is not waiting for a decision`);
     const note = text ? scrub(text.trim()).text.slice(0, DECISION_TEXT_MAX).trim() : "";
-    if (verdict === "approve" && item.kind === "question" && !note) throw new StudioError(400, "an answer is required");
+    // a question's answer as the comment states it: the recommendation, one option, or the member's words
+    let answer = note;
+    if (item.kind === "question" && option !== null && (verdict !== "approve" || text !== null)) throw new StudioError(400, "an option is picked alone, with approve");
+    if (item.kind === "suggestion" && option !== null) throw new StudioError(400, "options are for questions");
+    if (verdict === "approve" && item.kind === "question") {
+      if (text !== null && !note) throw new StudioError(400, "an answer is required");
+      const block = option !== null || text === null ? await this.freshBlock(d, fresh!) : null;
+      if (option !== null) {
+        const picked = block?.options[option];
+        if (picked === undefined) throw new StudioError(400, "that option is not on the decision");
+        answer = scrub(picked).text;
+      } else if (text === null) {
+        // Yes: the block's recommendation; without a block there is nothing to say yes to
+        if (!block) throw new StudioError(400, "an answer is required");
+        answer = `yes, go with the recommendation: ${scrub(block.recommended).text}`;
+      }
+    }
     const quoted = note ? `\n\n${note.split("\n").map((l) => `> ${l}`).join("\n")}` : "";
     const signed = `_via the hive hub, as signed in by @${login}_`;
     try {
       if (verdict === "approve") {
-        await gh.comment(d.cfg.repo, n, `${item.kind === "question" ? "**Answered**" : "**Approved**"} by @${login}.${quoted}\n\n${signed}`);
+        const body = item.kind === "question" ? `Decision (via site, ${login}): ${answer}` : `**Approved** by @${login}.${quoted}\n\n${signed}`;
+        await gh.comment(d.cfg.repo, n, body);
         // one call, so a failure cannot leave the issue half relabelled
         await gh.setLabels(d.cfg.repo, n, [...fresh!.labels.map((l) => l.name).filter((l) => l !== "ready-for-human" && l !== "needs-triage"), "ready-for-agent"]);
       } else {
@@ -702,7 +724,50 @@ export class HubStore {
       ? d.issues.filter((i) => i.number !== n)
       : d.issues.map((i) => (i.number === n ? { ...i, labels: [...i.labels.filter((l) => l.name !== "ready-for-human" && l.name !== "needs-triage"), { name: "ready-for-agent" }] } : i));
     this.changed(id);
-    for (const fn of this.decisionListeners) fn({ project: id, login, verdict, reason: note || null, item });
+    for (const fn of this.decisionListeners) fn({ project: id, login, verdict, reason: (item.kind === "question" && verdict === "approve" ? answer : note) || null, item });
+  }
+
+  /** the question's decision block as its comments say now (a decision is answered from the current block, never a cached one) */
+  private async freshBlock(d: ProjectData, issue: GhIssue): Promise<DecisionBlock | null> {
+    const comments = await this.deps.github.issueComments(d.cfg.repo, issue.number).catch(() => undefined);
+    if (!comments) throw new StudioError(502, "could not read the issue's comments from GitHub");
+    return newestDecision(this.decisionSources(issue, comments), this.memberLogins(d)).block;
+  }
+
+  /** the logins whose decision blocks count: the hive's accounts (anyone else may comment, and must not reach the panel) */
+  private memberLogins(d: ProjectData): Set<string> {
+    return new Set([...this.roster().accounts, ...d.accounts].map((a) => a.handle.toLowerCase()));
+  }
+
+  private decisionSources(issue: GhIssue, comments: GhComment[]): DecisionSource[] {
+    return [
+      { text: issue.body ?? "", at: isoToEpoch(issue.created_at), by: issue.user?.login ?? null },
+      ...comments.map((c) => ({ text: c.body ?? "", at: isoToEpoch(c.created_at), by: c.user?.login ?? null })),
+    ];
+  }
+
+  /**
+   * Each open ready-for-human question's newest decision block, from its body and comments. A question's comments are
+   * read again only when its updated_at moved, so a quiet ticket costs no call; a failed read keeps the last one.
+   */
+  private async readDecisions(d: ProjectData): Promise<void> {
+    const members = this.memberLogins(d);
+    const next = new Map<number, { updated: string; read: DecisionRead }>();
+    for (const i of d.issues) {
+      if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human") || i.labels.some((l) => l.name === "epic")) continue;
+      const prev = d.decisionReads.get(i.number);
+      if (prev && i.updated_at && prev.updated === i.updated_at) {
+        next.set(i.number, prev);
+        continue;
+      }
+      try {
+        const comments = await this.deps.github.issueComments(d.cfg.repo, i.number);
+        next.set(i.number, { updated: i.updated_at ?? "", read: newestDecision(this.decisionSources(i, comments), members) });
+      } catch {
+        if (prev) next.set(i.number, prev);
+      }
+    }
+    d.decisionReads = next;
   }
 
   /** GitHub blocked-by links for epics that have any, and the state of the plain tickets epics depend on */
@@ -1057,6 +1122,7 @@ export class HubStore {
         d.rosterAt = Date.now();
       }
       d.issues = await this.deps.github.openIssues(d.cfg.repo);
+      await this.readDecisions(d);
       d.merges = (await this.deps.github.recentMerges(d.cfg.repo)).map((p) => ({
         number: p.number,
         title: p.title,
