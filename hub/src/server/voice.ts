@@ -158,6 +158,8 @@ interface Host {
   roster: boolean;
   /** the machine id from its last accepted `report` (#326), the key for `live` frames; null until then */
   machineId: string | null;
+  /** its last `report` said it answers `ask` frames (the core's `asks` capability, #376); an older core never does */
+  canAsk: boolean;
   /** hive machine frames run one at a time per connection, in the order they came */
   machineChain: Promise<void>;
 }
@@ -369,7 +371,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
   connect(ws: WebSocket, verified: string | null = null, roster = true): void {
     const host: Host = {
       ws, handle: null, verified, alive: true, asks: new Map(), speaking: null, helloTimer: null, sickUntil: 0, limitUntil: 0, msgWindow: { at: 0, n: 0 },
-      roster, machineId: null, machineChain: Promise.resolve(),
+      roster, machineId: null, canAsk: false, machineChain: Promise.resolve(),
     };
     this.hosts.add(host);
     host.helloTimer = setTimeout(() => {
@@ -477,6 +479,8 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       host.machineId = msg.machineId;
       this.opts.log?.(`machine: ${host.verified} reporting as machine ${msg.machineId}`);
     }
+    // only a core that advertises `asks` may be the TM's chat speaker: an older one drops the ask and the chat waits for its deadline (#376)
+    if (msg.type === "report") host.canAsk = msg.asks === true;
     try {
       for (const out of await this.opts.machines.handle(host.verified, msg)) this.send(host, out);
       if (msg.type !== "fire" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
@@ -532,14 +536,14 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
 
   /**
    * the TM's machine connection for the chat's hive (#376): signed in as the elected TM and reporting as its machine, and
-   * open. The newest such connection when there are several (a reconnect before the old one dropped).
+   * open, and its core answers `ask` frames (canAsk). The newest such connection when there are several (a reconnect before the old one dropped).
    */
   private tmHost(): Host | null {
     const tm = this.opts.chatTm?.();
     if (!tm) return null;
     let found: Host | null = null;
     for (const h of this.hosts)
-      if (isMachine(h) && h.verified!.toLowerCase() === tm.login.toLowerCase() && h.machineId === tm.machineId && h.ws.readyState === WebSocket.OPEN) found = h;
+      if (isMachine(h) && h.canAsk && h.verified!.toLowerCase() === tm.login.toLowerCase() && h.machineId === tm.machineId && h.ws.readyState === WebSocket.OPEN) found = h;
     return found;
   }
 

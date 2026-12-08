@@ -60,6 +60,8 @@ export interface ReportMsg {
   accounts: AccountReport[];
   children: ChildReport[];
   checks: CheckReport[];
+  /** sent only by a core that answers the site chat's `ask` frames (#376); absent from older cores, which drop asks */
+  asks?: true;
 }
 
 /** machine → hub: a FIRE the machine raises itself (spec section 7); `clear` ends that FIRE's episode */
@@ -302,7 +304,9 @@ function parseReport(raw: Obj): Parsed<ReportMsg> {
     if (typeof status !== "string" || !STATUSES.includes(status)) p.bad(`${path}status`, "PASS, FAIL or UNKNOWN", status);
     return { id: p.str(c, "id", path, undefined, 20), scope: p.str(c, "scope", path, undefined, 300), status: (STATUSES.includes(String(status)) ? status : "UNKNOWN") as CheckStatus, detail: p.text(c, "detail", path) };
   });
-  return p.done("report", { type: "report", machineId, release, at, accounts, children, checks });
+  // optional and additive: an older core omits it, and only `true` means anything
+  if (raw.asks !== undefined && raw.asks !== true) p.bad("asks", "true or absent", raw.asks);
+  return p.done("report", { type: "report", machineId, release, at, accounts, children, checks, ...(raw.asks === true ? { asks: true as const } : {}) });
 }
 
 function parseFire(raw: Obj): Parsed<FireMsg> {

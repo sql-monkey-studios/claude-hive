@@ -227,6 +227,7 @@ export class HubLink {
         accounts: [{ login: c.login, hives: c.hives, live: c.claim.state === "ok", usage: usageReport(readUsage(this.io, this.p, c.login)) }],
         children: children.map((k) => ({ id: k.id, kind: k.kind, pid: k.pid, crashLoop: k.crashLoop })),
         checks: status.results.map((r) => ({ id: r.id, scope: r.scope, status: r.status, detail: r.detail })),
+        asks: true,
       };
       const s = c.sock.send(JSON.stringify(msg));
       if (!s.ok) problems.push(`${c.hubUrl} as ${c.login}: report not sent: ${s.error}`);

@@ -104,6 +104,7 @@ describe("hub link", () => {
       accounts: [{ login: "alice", hives: [HIVE], live: true, usage: null }],
       children: [{ id: "merger:x", kind: "merger", pid: 7, crashLoop: false }],
       checks: [{ id: "M01", scope: "machine", status: "PASS", detail: "" }],
+      asks: true,
     });
   });
 

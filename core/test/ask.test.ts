@@ -57,6 +57,9 @@ describe("ask: running claude", () => {
     expect(a).toContain("--plugin-dir");
     expect(a).not.toContain("--dangerously-skip-permissions");
     expect(a[a.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,Bash");
+    // default mode and user settings only: a bypassing user setting cannot make the allow list meaningless
+    expect(a[a.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(a[a.indexOf("--setting-sources") + 1]).toBe("user");
     const allowed = a[a.indexOf("--allowedTools") + 1]!;
     expect(allowed).toContain(`Bash(gh issue create -R ${PROJ}:*)`);
     expect(allowed).not.toMatch(/Edit|Write|git push|pr merge|gh api|curl/);
@@ -88,6 +91,8 @@ describe("ask: running claude", () => {
     expect(a[a.indexOf("--tools") + 1]).toBe("");
     expect(a).not.toContain("--plugin-dir");
     expect(a).not.toContain("--allowedTools");
+    expect(a[a.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(a[a.indexOf("--setting-sources") + 1]).toBe("user");
   });
 
   it("an error result, a crash and a timeout each end as one error answer", async () => {
@@ -150,6 +155,12 @@ describe("ask: who may ask", () => {
   it("never gives a chat session a write tool or the means to leak a credential", () => {
     expect(chatAllowed(["a/b"]).join(" ").replace("cat-file", "")).not.toMatch(/Edit|Write|push|merge|api|auth|curl|env| cat /);
     expect(chatDenied("~/.claude-acct").join(" ")).toContain("Read(~/.claude-acct/**)");
+  });
+
+  it("denies the gh flags that make gh read a file itself, and the wider credential paths", () => {
+    const denied = chatDenied("~/.claude-acct");
+    for (const x of ["Bash(gh * -F*)", "Bash(gh * --body-file*)", "Bash(gh * -T*)", "Bash(gh * --template*)"]) expect(denied).toContain(x);
+    for (const x of ["Read(~/.npmrc)", "Read(~/.git-credentials)", "Read(~/.docker/**)", "Read(~/.config/**)"]) expect(denied).toContain(x);
   });
 });
 

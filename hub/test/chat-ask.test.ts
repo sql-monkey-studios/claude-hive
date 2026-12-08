@@ -75,7 +75,7 @@ interface Machine {
   send(m: unknown): void;
 }
 
-async function machine(login: string, machineId: string): Promise<Machine> {
+async function machine(login: string, machineId: string, asks = true): Promise<Machine> {
   const ws = new WebSocket(url, { headers: { Authorization: `GitHub tok-${login}` } });
   sockets.push(ws);
   const inbox: any[] = [];
@@ -98,7 +98,8 @@ async function machine(login: string, machineId: string): Promise<Machine> {
     },
     send: (x) => ws.send(JSON.stringify(x)),
   };
-  m.send({ type: "report", machineId, release: "v2.0.0", at: 1, accounts: [{ login, hives: [HIVE], live: true, usage: null }], children: [], checks: [] });
+  // an older core omits `asks`: it reports, but is never handed an ask (#376)
+  m.send({ type: "report", machineId, release: "v2.0.0", at: 1, accounts: [{ login, hives: [HIVE], live: true, usage: null }], children: [], checks: [], ...(asks ? { asks: true } : {}) });
   await m.next("live");
   return m;
 }
@@ -210,6 +211,25 @@ describe("chat asks to the TM's machine (#376)", () => {
 
 describe("ask frames", () => {
   const ask = (over: Record<string, unknown> = {}) => ({ type: "ask", id: "a-1", hive: HIVE, kind: "chat", tab: "studio", from: "tk", text: "hi", context: {}, ...over });
+  it("a report says whether its core answers asks: absent is an older core, true is kept, anything else is refused", () => {
+    const base = { type: "report", machineId: "m1", release: "v2.0.0", at: 1, accounts: [], children: [], checks: [] };
+    const older = parseMachineMessage(base);
+    expect(older.ok).toBe(true);
+    expect(older.ok && "asks" in older.value).toBe(false);
+    const newer = parseMachineMessage({ ...base, asks: true });
+    expect(newer.ok && newer.value).toMatchObject({ type: "report", asks: true });
+    expect(parseMachineMessage({ ...base, asks: "yes" }).ok).toBe(false);
+  });
+  it("an older core that never advertises asks is passed over for the TM's chat and summaries", async () => {
+    await start();
+    const old = await machine("ann", "m1", false);
+    const { reply: r } = voice.submit("tk", "hello", "studio");
+    await old.none("ask");
+    expect(reply(r.id).status).toBe("queued");
+    const p = expect(voice.summarize("studio", "Summarise", 50)).rejects.toThrow("no voice host connected");
+    await old.none("ask");
+    await p;
+  });
   it("parseAsk accepts a good ask and refuses bad ids, tabs, oversize text and context", () => {
     expect(parseAsk(ask()).ok).toBe(true);
     expect(parseAsk(ask({ id: "../x" })).ok).toBe(false);
