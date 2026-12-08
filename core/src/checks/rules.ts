@@ -242,6 +242,32 @@ const M08: MachineCheck = (f) => {
   return [r("M08", "machine", f.awake.value.prevented ? "PASS" : "FAIL", f.awake.value.detail)];
 };
 
+export const UNREVIEWED_MERGE_MS = 24 * 3600_000;
+
+/**
+ * P09 (#417): every PR merged into the default branch in the last 24 h passed review. A merge outside the merger (a
+ * session's `gh pr merge`, a person's button) shows here even when the guard was got around. It clears once the TM
+ * reviews the merged PR after the fact and labels it review-passed (and takes review-blocked off).
+ */
+const P09: ProjectCheck = (f, h, p) => {
+  const scope = `project:${h.id}:${p.repo}`;
+  if (!p.tracker.ok) return [unknown("P09", scope, p.tracker)];
+  const t = p.tracker.value;
+  if (!t.merged) return [r("P09", scope, "UNKNOWN", "the tracker snapshot has no merged PRs yet")];
+  const bad = t.merged.filter(
+    (m) =>
+      m.baseRef === t.defaultBranch &&
+      !m.author.endsWith("[bot]") &&
+      f.now - Date.parse(m.mergedAt) < UNREVIEWED_MERGE_MS &&
+      (!m.labels.includes("review-passed") || m.labels.includes("review-blocked")),
+  );
+  return [
+    bad.length
+      ? r("P09", scope, "FAIL", `merged without passing review: ${bad.map((m) => `#${m.number} (by ${m.mergedBy}${m.labels.includes("review-blocked") ? ", review-blocked" : ""})`).join(", ")}; the TM reviews it after the fact and labels it review-passed, or reverts it`)
+      : r("P09", scope, "PASS", "every PR merged in the last 24 h passed review"),
+  ];
+};
+
 /** P08 (#334): the project's collaborators equal the config repo's members, synced on the TM's machine */
 const P08: ProjectCheck = (f, h, p) => [accessCheck({ hive: h.id, repo: p.repo, machineId: f.machineId, live: h.live, access: h.access, now: f.now })];
 
@@ -277,7 +303,7 @@ const A08: MachineCheck = (f) => {
 
 export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, M08, A03, A06, A07, A08];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
-export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, P04, P05, A05, P06, P07, P08];
+export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, P04, P05, A05, P06, P07, P08, P09];
 
 export function runChecks(f: Facts): CheckResult[] {
   const out: CheckResult[] = [];

@@ -1,7 +1,7 @@
 // One GitHub read per tick per hive (spec module 14, #331): open issues and PRs of every project, with labels, checks
-// and review state, plus the default branch's latest check state. The merger, pace and checks P06/P07 read this
-// snapshot instead of calling GitHub themselves. A project that could not be read fully is an error in the snapshot,
-// never an empty list (spec section 1.1).
+// and review state, plus the default branch's latest check state and the newest merged PRs. The merger, pace and
+// checks P06/P07/P09 read this snapshot instead of calling GitHub themselves. A project that could not be read fully is
+// an error in the snapshot, never an empty list (spec section 1.1).
 import { GhAs } from "./io/ghas.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
@@ -64,7 +64,21 @@ export interface ProjectSnapshot {
   mainSha: string;
   prs: Pr[];
   issues: Issue[];
+  /** the newest merged PRs (by update), for check P09 (#417); absent in a snapshot written before it */
+  merged?: MergedPr[];
 }
+
+/** a merged PR as check P09 (#417) needs it: did it pass review before it merged */
+export interface MergedPr {
+  number: number;
+  author: string;
+  mergedBy: string;
+  mergedAt: string;
+  baseRef: string;
+  labels: string[];
+}
+
+export const MERGED_READ = 20;
 
 export interface TrackerSnapshot {
   hive: string;
@@ -85,7 +99,13 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
       labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
-    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} } }
+    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} } }${
+    prAfter === null && issueAfter === null
+      ? `
+  merged: pullRequests(states: MERGED, first: ${MERGED_READ}, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    nodes { number mergedAt baseRefName author { login } mergedBy { login } labels(first: 50) { nodes { name } } } }`
+      : ""
+  }
 } }`;
 }
 
@@ -147,6 +167,16 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
       snap.defaultBranch = repoData.defaultBranchRef?.name ?? "";
       snap.mainSha = repoData.defaultBranchRef?.target?.oid ?? "";
       snap.mainState = repoData.defaultBranchRef?.target?.statusCheckRollup?.state ?? null;
+      // the first page carries the merged PRs (#417); an answer without them is an error, never "none merged"
+      if (!Array.isArray(repoData.merged?.nodes)) return err(`${repo}: merged PRs missing from GitHub's answer`);
+      snap.merged = repoData.merged.nodes.map((n: any) => ({
+        number: n.number,
+        author: n.author?.login ?? "ghost",
+        mergedBy: n.mergedBy?.login ?? "ghost",
+        mergedAt: n.mergedAt,
+        baseRef: n.baseRefName,
+        labels: (n.labels?.nodes ?? []).map((l: any) => l.name),
+      }));
     }
     if (morePrs) {
       for (const n of repoData.pullRequests.nodes) {

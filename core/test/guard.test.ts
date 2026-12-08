@@ -29,6 +29,31 @@ describe("guard: refused", () => {
     ["an absolute write in a project's checkout", { tool_name: "Write", tool_input: { file_path: `${HIVE}/projects/acme__game/a.ts`, content: "" }, cwd: HIVE }, /main checkout/],
     ["an edit in the config repo", edit(`${HIVE}/config/hive.json`), /through the hub/],
     ["a commit in the config repo", bash("git -C config commit -am x"), /through the hub/],
+    // #417: match3#245 merged past a guard that knew gh pr merge only as a command's first words
+    ["gh with a repo flag before pr merge", bash("gh -R tkneeland/match3 pr merge 245 --squash"), /merger merges/],
+    ["gh with a long flag and value before pr merge", bash("gh --repo tkneeland/match3 pr merge 245"), /merger merges/],
+    ["an env prefix", bash("GH_REPO=tkneeland/match3 gh pr merge 245"), /merger merges/],
+    ["env gh", bash("env GH_TOKEN=x gh pr merge 245"), /merger merges/],
+    ["a full path to gh", bash("/opt/homebrew/bin/gh pr merge 245 --admin"), /merger merges/],
+    ["bash -c", bash(`bash -c 'gh pr merge 245'`), /merger merges/],
+    ["sh -c with double quotes", bash(`sh -c "cd x && gh pr merge 245"`), /merger merges/],
+    ["eval", bash(`eval "gh pr merge 245"`), /merger merges/],
+    ["command substitution", bash("echo $(gh pr merge 245)"), /merger merges/],
+    ["backticks", bash("echo `gh pr merge 245`"), /merger merges/],
+    ["xargs", bash("echo 245 | xargs gh pr merge"), /merger merges/],
+    ["auto-merge", bash("gh pr merge 245 --auto --squash"), /merger merges/],
+    ["an alias that merges", bash("gh alias set m 'pr merge'"), /merger merges/],
+    ["the REST merge API", bash("gh api -X PUT repos/tkneeland/match3/pulls/245/merge"), /merger merges/],
+    ["the REST merge API with flags first", bash("gh api --method PUT /repos/o/r/pulls/245/merge -f merge_method=squash"), /merger merges/],
+    ["curl on the merge API", bash("curl -X PUT -H 'Authorization: token x' https://api.github.com/repos/o/r/pulls/245/merge"), /merger merges/],
+    ["GraphQL mergePullRequest", bash(`gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'`), /merger merges/],
+    ["GraphQL auto-merge", bash(`gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: "x"}) { clientMutationId } }'`), /merger merges/],
+    ["Windows gh.exe", bash(`"C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 245`), /merger merges/],
+    ["the PowerShell tool", { tool_name: "PowerShell", tool_input: { command: "gh pr merge 245 --squash" }, cwd: HIVE }, /merger merges/],
+    ["PowerShell Invoke-RestMethod", { tool_name: "PowerShell", tool_input: { command: "Invoke-RestMethod -Method Put https://api.github.com/repos/o/r/pulls/245/merge" }, cwd: HIVE }, /merger merges/],
+    ["a git push to main from PowerShell", { tool_name: "PowerShell", tool_input: { command: "git push origin main" }, cwd: HIVE }, /default branch/],
+    ["the GitHub MCP merge tool", { tool_name: "mcp__plugin_github_github__merge_pull_request", tool_input: { pullNumber: 245 } }, /merger merges/],
+    ["another server's PR merge tool", { tool_name: "mcp__github__mergePullRequest", tool_input: {} }, /merger merges/],
   ])("%s", (_what, call, why) => {
     expect(guard(call as ToolCall, HIVE)).toMatch(why);
   });
@@ -45,6 +70,16 @@ describe("guard: allowed", () => {
     ["an edit outside the hive folder", edit("/tmp/notes.md")],
     ["gh pr view and labels", bash("gh pr edit 12 --add-label review-passed")],
     ["a word 'projects' that is not the folder", bash("git commit -m 'update projects list'", `${HIVE}/work/alice/acme__game/12`)],
+    // #417: what a session still does around PRs
+    ["gh pr view, checks and diff", bash("gh pr view 245 -R o/r --json labels && gh pr checks 245 && gh pr diff 245")],
+    ["reading a PR through the API", bash("gh api repos/o/r/pulls/245 --jq .merged")],
+    ["listing merged PRs", bash("gh pr list --state merged -R o/r")],
+    ["merging main into a ticket branch", bash("git merge origin/main", `${HIVE}/work/alice/acme__game/12`)],
+    ["a branch named after the merger", bash("git checkout -b 12-pr-merger-fix", `${HIVE}/work/alice/acme__game/12`)],
+    ["a body from a file", bash("gh pr comment 245 --body-file /tmp/body.md")],
+    ["a non-merge MCP tool", { tool_name: "mcp__plugin_github_github__get_pull_request", tool_input: {} }],
+    ["an MCP merge tool that is not about PRs", { tool_name: "mcp__pdf__merge_pdfs", tool_input: {} }],
+    ["PowerShell reading", { tool_name: "PowerShell", tool_input: { command: "gh pr view 245" }, cwd: HIVE }],
   ])("%s", (_what, call) => {
     expect(guard(call, HIVE)).toBeNull();
   });
@@ -58,7 +93,12 @@ describe("the plugin as shipped", () => {
     const hooks = JSON.parse(readFileSync(join(plugin, "hooks/hooks.json"), "utf8"));
     const entry = hooks.hooks.PreToolUse[0];
     expect(entry.hooks[0].command).toBe(`node "\${CLAUDE_PLUGIN_ROOT}/${PLUGIN_GUARD}"`);
-    for (const tool of ["Bash", "AskUserQuestion", "Edit", "Write", "MultiEdit", "NotebookEdit"]) expect(entry.matcher.split("|")).toContain(tool);
+    for (const tool of ["Bash", "PowerShell", "AskUserQuestion", "Edit", "Write", "MultiEdit", "NotebookEdit"]) expect(entry.matcher.split("|")).toContain(tool);
+    // #417: MCP merge tools reach the guard; other MCP calls do not pay for a node start
+    const m = new RegExp(`^(?:${entry.matcher})$`);
+    expect(m.test("mcp__plugin_github_github__merge_pull_request")).toBe(true);
+    expect(m.test("mcp__github__mergePullRequest")).toBe(true);
+    expect(m.test("mcp__plugin_github_github__get_pull_request")).toBe(false);
   });
 
   it("has the rules and the three skills, each with a name and a description", () => {
@@ -89,6 +129,10 @@ describe("the plugin as shipped", () => {
     expect(merge.stderr).toMatch(/hive guard: .*merger/);
     expect(run(JSON.stringify(bash("gh pr view 1"))).status).toBe(0);
     expect(run("not json").status).toBe(2);
+    // #417: a guard that throws refuses (Claude Code lets a call through on any exit but 2)
+    const broken = run(JSON.stringify({ tool_name: "Bash", tool_input: { command: "cd x && git status" }, cwd: { not: "a path" } }));
+    expect(broken.status).toBe(2);
+    expect(broken.stderr).toMatch(/guard failed/);
     expect(run(JSON.stringify(bash("ls")), {}).status).toBe(2);
   });
 });
