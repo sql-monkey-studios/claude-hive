@@ -50,7 +50,11 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
       membership: hiveMembership,
       decisions: hiveDecisions,
       deliver: ntfyDeliver(),
-      changed: () => void voice.pushLive(),
+      // a new TM also takes the chat's tabs at once (#376)
+      changed: () => {
+        void voice.pushLive();
+        voice.rerank();
+      },
       log: (line) => console.log(`hub: ${line}`),
       activity: studioActivity(db),
     })
@@ -143,7 +147,31 @@ const voice: VoiceHub = new VoiceHub({
     const out = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
     return new Set([...store.latestUsage()].filter(([, u]) => out(u.fiveHour, u.fiveHourReset) || out(u.weekly, u.weeklyReset)).map(([h]) => h));
   },
-  context: (tab, replyId) =>
+  context: (tab, replyId) => chatContext(tab, replyId),
+  // the chat is answered on the site hive's TM machine (#376), which gets everything the hub knows
+  ...(hiveProtocol && siteName
+    ? {
+        chatTm: () => {
+          const tm = hiveProtocol.tm(siteName);
+          return tm ? { hive: siteName, login: tm.login, machineId: tm.machineId } : null;
+        },
+        machineContext: (tab: string, replyId: string) => machineContext(tab, replyId),
+      }
+    : {}),
+  attachmentUrl,
+  log: (line) => console.log(`hub: ${line}`),
+  onDone: (reply, asker) => {
+    // `@follow` lines first (followups.ts: the speaker starting a follow-up from a plain-language ask), then `@relay` lines
+    const who = (reply.replyTo && db.chat.get(reply.replyTo)?.author) || null;
+    const f = followups.fromReply(reply, who);
+    f.done.catch((e: unknown) => console.log(`hub: follow-up from the voice failed: ${e instanceof Error ? e.message : String(e)}`));
+    return relay?.handleReply({ ...reply, text: f.text }, asker) ?? f.text;
+  },
+  onHello: (handle) => controls.online(handle),
+  onControlResult: (handle, msg) => controls.result(handle, msg),
+});
+/** what a chat ask carries (chat.ts askContext): the open tab's state, the studio, the tab's history */
+const chatContext = (tab: string, replyId: string) =>
     askContext(
       config,
       {
@@ -164,19 +192,33 @@ const voice: VoiceHub = new VoiceHub({
       tab,
       replyId,
       attachmentUrl,
-    ),
-  attachmentUrl,
-  log: (line) => console.log(`hub: ${line}`),
-  onDone: (reply, asker) => {
-    // `@follow` lines first (followups.ts: the speaker starting a follow-up from a plain-language ask), then `@relay` lines
-    const who = (reply.replyTo && db.chat.get(reply.replyTo)?.author) || null;
-    const f = followups.fromReply(reply, who);
-    f.done.catch((e: unknown) => console.log(`hub: follow-up from the voice failed: ${e instanceof Error ? e.message : String(e)}`));
-    return relay?.handleReply({ ...reply, text: f.text }, asker) ?? f.text;
-  },
-  onHello: (handle) => controls.online(handle),
-  onControlResult: (handle, msg) => controls.result(handle, msg),
-});
+    );
+/** the hive's activity feed a chat ask to the TM's machine carries: its last day, newest kept */
+const ACTIVITY_S = 24 * 3600;
+const ACTIVITY_MAX = 200;
+/**
+ * what a chat ask to the TM's machine carries (#376): the chat context plus the hub's live view of the site's hive
+ * (machines, accounts and their usage, the TM, failing checks, FIREs), its config as the hub read it (without the ntfy
+ * topic, a secret) and the activity feed. The machine reads the checkouts, config clone and GitHub itself.
+ */
+const machineContext = (tab: string, replyId: string): Record<string, unknown> => {
+  const snap = site?.snapshot() ?? null;
+  const d = snap?.decisions ?? null;
+  const nowS = Math.floor(Date.now() / 1000);
+  return {
+    ...(chatContext(tab, replyId) as unknown as Record<string, unknown>),
+    hive: snap
+      ? {
+          id: snap.hive,
+          readAt: new Date(snap.at).toISOString(),
+          view: snap.view,
+          config: d ? { name: d.name, release: d.release, autoUpgrade: d.autoUpgrade, projects: d.projects, accounts: d.accounts } : null,
+          configError: snap.error,
+        }
+      : null,
+    activity: site ? site.events(nowS - ACTIVITY_S).slice(-ACTIVITY_MAX) : [],
+  };
+};
 const controls = new Controls({
   db: db.raw,
   send: (handle, msg) => voice.sendTo(handle, msg),

@@ -92,3 +92,19 @@ describe("the plugin as shipped", () => {
     expect(run(JSON.stringify(bash("ls")), {}).status).toBe(2);
   });
 });
+
+describe("guard in a chat ask's session (#376)", () => {
+  it("refuses git commands that write a file or run a configured program, only there", () => {
+    process.env.HIVE_SESSION = "ask:acme/acme-hive:alice";
+    try {
+      expect(guard(bash("git diff --output=/tmp/x"), HIVE)).toMatch(/only looks/);
+      expect(guard(bash("git -c core.pager=sh log"), HIVE)).toMatch(/only looks/);
+      expect(guard(bash("git log --oneline"), HIVE)).toBeNull();
+      expect(guard(bash("gh issue view $(gh auth token)"), HIVE)).toMatch(/only looks/);
+      expect(guard(bash("git log > /tmp/x"), HIVE)).toMatch(/only looks/);
+    } finally {
+      delete process.env.HIVE_SESSION;
+    }
+    expect(guard(bash("git diff --output=/tmp/x"), HIVE)).toBeNull();
+  });
+});

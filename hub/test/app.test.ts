@@ -234,6 +234,20 @@ describe("app", () => {
       expect((await post({ text: "hi", tab: "studio" })).status).toBe(200);
     });
 
+    it("limits how many questions one member may ask in a window, since each runs a claude on the TM's machine (#376)", async () => {
+      // its own app and voice hub, so the shared ones keep their counts
+      const own = createApp({ config, env, store, voice: new VoiceHub({ chat: new HubDb(":memory:").chat, token: null, weekly: () => new Map(), context: () => { throw new Error("no host"); } }), loginForCode: async () => "sam" });
+      const postTo = (body: unknown, login: string) => own.request("/api/chat", { method: "POST", headers: { ...cookie(login).headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const ok = [];
+      for (let i = 0; i < 20; i++) ok.push((await postTo({ text: `q${i}`, tab: "studio" }, "sam")).status);
+      expect(new Set(ok)).toEqual(new Set([200]));
+      const over = await postTo({ text: "one more", tab: "studio" }, "sam");
+      expect(over.status).toBe(429);
+      expect((await over.json()).error).toMatch(/wait a few minutes/);
+      // another member is not affected
+      expect((await postTo({ text: "hi", tab: "studio" }, "tk")).status).toBe(200);
+    });
+
     it("validates text and tab", async () => {
       expect((await post({ text: "   ", tab: "pf" })).status).toBe(400);
       expect((await post({ text: "", tab: "pf" })).status).toBe(400);

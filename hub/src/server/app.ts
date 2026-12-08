@@ -67,6 +67,8 @@ export interface VoiceView {
   on(event: "delta", fn: (d: { id: string; text: string }) => void): unknown;
   on(event: "voice", fn: (v: VoiceStatus) => void): unknown;
   off(event: "message" | "delta" | "voice", fn: (...args: never[]) => void): unknown;
+  /** replies waiting for a host (the ask queue's length) */
+  queuedCount?(): number;
 }
 
 /** what the button route needs from control.ts */
@@ -75,6 +77,13 @@ export interface ControlView {
 }
 
 export const MAX_CHAT_CHARS = 8000;
+/**
+ * every chat question runs a `claude -p` on the TM's machine (#376), so a member may ask at most ASKS_PER_WINDOW in
+ * ASK_WINDOW_MS, and nobody may ask while MAX_QUEUED replies already wait: a runaway script or a stuck queue costs nothing more
+ */
+export const ASKS_PER_WINDOW = 20;
+export const ASK_WINDOW_MS = 10 * 60_000;
+export const MAX_QUEUED = 30;
 
 /** change-event id for studio state (same as store.STUDIO) */
 const STUDIO = "_studio";
@@ -111,6 +120,22 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   const redirectUri = `${env.baseUrl}/auth/callback`;
   const secure = env.baseUrl.startsWith("https://");
   const app = new Hono<Vars>();
+  /** lowercased login -> the epoch ms of its asks in the current window */
+  const asked = new Map<string, number[]>();
+  /** why this login may not ask now, or null (and the ask is counted) */
+  const askRefused = (login: string): string | null => {
+    const now = Date.now();
+    const key = login.toLowerCase();
+    const recent = (asked.get(key) ?? []).filter((t) => now - t < ASK_WINDOW_MS);
+    if (recent.length >= ASKS_PER_WINDOW) {
+      asked.set(key, recent);
+      return `you asked ${recent.length} questions in the last ${ASK_WINDOW_MS / 60_000} minutes; wait a few minutes before the next`;
+    }
+    if ((voice.queuedCount?.() ?? 0) >= MAX_QUEUED) return `${MAX_QUEUED} questions are already waiting for the hive; try again when it has answered some`;
+    recent.push(now);
+    asked.set(key, recent);
+    return null;
+  };
 
   const site = deps.hives && deps.siteHive ? { hive: deps.siteHive, membership: deps.hives.membership } : null;
   /** a member of the site's hive: true, false, or the check failed (never a yes) */
@@ -473,6 +498,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       const rawText = form.get("text");
       const text = typeof rawText === "string" ? rawText.trim() : "";
       if (text.length > MAX_CHAT_CHARS) return c.json({ error: `text must be at most ${MAX_CHAT_CHARS} characters` }, 400);
+      const refused = askRefused(c.get("login"));
+      if (refused) return c.json({ error: refused }, 429);
       const saved = saveAttachment(files.dir, new Uint8Array(await file.arrayBuffer()), file.name);
       if (!saved.ok) return c.json({ error: saved.error }, saved.status);
       return c.json(voice.submit(c.get("login"), text || `Attached ${saved.attachment.name}`, tab, saved.attachment));
@@ -510,6 +537,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       const reply = voice.post({ author: "hive", text: note, tab, status: "done", replyTo: message.id, host: null, redacted: false });
       return c.json({ message, reply });
     }
+    const refused = askRefused(c.get("login"));
+    if (refused) return c.json({ error: refused }, 429);
     return c.json(voice.submit(c.get("login"), text, tab));
   });
 

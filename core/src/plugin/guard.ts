@@ -60,6 +60,10 @@ function bashPart(part: string, cwd: string, hiveDir: string): string | null {
     return "The merger merges PRs once the review and every check pass. Never run gh pr merge in a hive session.";
   if (words[0] === "gh" && words[1] === "pr" && words[2] === "checkout" && inArea(cwd, hiveDir, "projects"))
     return "gh pr checkout would switch a project's main checkout. Check the PR out in a worktree under ./work/<your login>/.";
+  // a chat ask's session (#376) only looks: no substitution or redirect, and none of its git commands may write a file or run a configured program
+  if (process.env.HIVE_SESSION?.startsWith("ask:") && words[0] === "git" && /(^|\s)(--output(=|\s)|-o\s|--ext-diff|--textconv|-c\s)/.test(part))
+    return "A chat session only looks: git --output, -c and external diff drivers are not allowed.";
+  if (process.env.HIVE_SESSION?.startsWith("ask:") && /\$\(|`|[<>]/.test(part)) return "A chat session only looks: no command substitution or redirection.";
   if (words[0] !== "git") return null;
 
   // git [-C dir]... <subcommand> ...

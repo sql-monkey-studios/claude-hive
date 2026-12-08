@@ -119,7 +119,15 @@ export class HiveProtocol {
   async handle(login: string, msg: MachineToHub): Promise<HubToMachine[]> {
     if (msg.type === "report") return this.report(login, msg);
     if (msg.type === "fire") return this.fire(login, msg);
+    // the chat's answers (#376) belong to the voice hub, which takes them before they get here
+    if (msg.type === "answer") return [{ type: "protocol-error", about: "answer", error: "an answer must come on the connection the ask was sent to" }];
     return [await this.claim(login, msg)];
+  }
+
+  /** the hive's elected TM now, or null (the chat's answerer, #376) */
+  tm(hive: string): TmHolder | null {
+    const key = this.served.has(lc(hive)) ? lc(hive) : null;
+    return key ? this.d.store.tm(key) : null;
   }
 
   // ---- report ----

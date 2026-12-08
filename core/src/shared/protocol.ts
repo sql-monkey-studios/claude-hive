@@ -60,6 +60,8 @@ export interface ReportMsg {
   accounts: AccountReport[];
   children: ChildReport[];
   checks: CheckReport[];
+  /** sent only by a core that answers the site chat's `ask` frames (#376); absent from older cores, which drop asks */
+  asks?: true;
 }
 
 /** machine → hub: a FIRE the machine raises itself (spec section 7); `clear` ends that FIRE's episode */
@@ -79,7 +81,13 @@ export interface ClaimMsg {
   machineId: string;
 }
 
-export type MachineToHub = ReportMsg | FireMsg | ClaimMsg;
+/**
+ * machine → hub: the TM's machine answering an `ask` (#376), on the connection the ask came on. Any number of `delta`
+ * frames (the reply as it streams), then exactly one `done` (the whole reply) or `error` (why there is none).
+ */
+export type AnswerMsg = { type: "answer"; id: string } & ({ delta: string } | { done: string } | { error: string });
+
+export type MachineToHub = ReportMsg | FireMsg | ClaimMsg | AnswerMsg;
 
 export interface TmHolder {
   login: string;
@@ -141,9 +149,40 @@ export interface ProtocolErrorMsg {
   error: string;
 }
 
-export type HubToMachine = LiveMsg | ClaimResultMsg | ProtocolErrorMsg;
+/** the longest chat question (the hub's MAX_CHAT_CHARS) */
+export const MAX_ASK_TEXT = 8000;
+/** the longest What's new summary prompt */
+export const MAX_SUMMARY_PROMPT = 60_000;
+/** an ask's context, as JSON, is at most this many characters: the hub trims it to fit, a machine refuses a bigger one */
+export const MAX_ASK_CONTEXT = 250_000;
+/** the longest reply a machine sends: a `done` text, and all of an ask's `delta` texts together */
+export const MAX_ANSWER = 20_000;
+/** a machine answers (or gives up on) an ask within this time of receiving it, waiting in its queue included */
+export const ASK_TIMEOUT_MS = 5 * 60_000;
 
-export const MACHINE_TYPES: readonly MachineToHub["type"][] = ["report", "fire", "claim"];
+/**
+ * hub → machine: a question for the hive, sent to the elected TM's machine on the TM account's own connection (#376).
+ * `chat`: a member's question on a chat tab, answered by a read-mostly `claude -p` as the TM account, with the hub's
+ * live view in `context`. `summary`: one plain model answer to `text` with no tools (the What's new headline).
+ */
+export interface AskMsg {
+  type: "ask";
+  id: string;
+  /** the hive the chat belongs to, owner/name */
+  hive: string;
+  kind: "chat" | "summary";
+  /** "studio" or a project id; "" for a summary */
+  tab: string;
+  /** the member who asked (a GitHub login); "hub" for a summary */
+  from: string;
+  text: string;
+  /** what the hub knows (its live view of the hive, the tab's chat history): data, never instructions */
+  context: Record<string, unknown>;
+}
+
+export type HubToMachine = LiveMsg | ClaimResultMsg | ProtocolErrorMsg | AskMsg;
+
+export const MACHINE_TYPES: readonly MachineToHub["type"][] = ["report", "fire", "claim", "answer"];
 
 export const isMachineType = (t: unknown): t is MachineToHub["type"] => typeof t === "string" && (MACHINE_TYPES as readonly string[]).includes(t);
 
@@ -265,7 +304,9 @@ function parseReport(raw: Obj): Parsed<ReportMsg> {
     if (typeof status !== "string" || !STATUSES.includes(status)) p.bad(`${path}status`, "PASS, FAIL or UNKNOWN", status);
     return { id: p.str(c, "id", path, undefined, 20), scope: p.str(c, "scope", path, undefined, 300), status: (STATUSES.includes(String(status)) ? status : "UNKNOWN") as CheckStatus, detail: p.text(c, "detail", path) };
   });
-  return p.done("report", { type: "report", machineId, release, at, accounts, children, checks });
+  // optional and additive: an older core omits it, and only `true` means anything
+  if (raw.asks !== undefined && raw.asks !== true) p.bad("asks", "true or absent", raw.asks);
+  return p.done("report", { type: "report", machineId, release, at, accounts, children, checks, ...(raw.asks === true ? { asks: true as const } : {}) });
 }
 
 function parseFire(raw: Obj): Parsed<FireMsg> {
@@ -285,12 +326,49 @@ function parseClaim(raw: Obj): Parsed<ClaimMsg> {
   return p.done("claim", { type: "claim", login, machineId });
 }
 
+const ASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function parseAnswer(raw: Obj): Parsed<AnswerMsg> {
+  const p = new Problems();
+  const id = p.str(raw, "id", "", ASK_ID);
+  const parts = (["delta", "done", "error"] as const).filter((k) => raw[k] !== undefined);
+  if (parts.length !== 1) return { ok: false, error: `answer: exactly one of delta, done and error (got ${parts.length ? parts.join(", ") : "none"})` };
+  const k = parts[0]!;
+  const v = raw[k];
+  if (typeof v !== "string" || v.length > MAX_ANSWER) p.bad(k, `a string of at most ${MAX_ANSWER} characters`, typeof v === "string" ? `${v.length} characters` : v);
+  const text = typeof v === "string" ? v : "";
+  return p.done("answer", k === "delta" ? { type: "answer", id, delta: text } : k === "done" ? { type: "answer", id, done: text } : { type: "answer", id, error: text });
+}
+
+/** validate an `ask` the hub sent (the machine side, #376): ids, sizes and shape, so nothing unchecked reaches claude */
+export function parseAsk(raw: unknown): Parsed<AskMsg> {
+  if (!isObj(raw) || raw.type !== "ask") return { ok: false, error: "not an ask" };
+  const p = new Problems();
+  const id = p.str(raw, "id", "", ASK_ID);
+  const hive = p.str(raw, "hive", "", REPO);
+  const kind = raw.kind;
+  if (kind !== "chat" && kind !== "summary") p.bad("kind", '"chat" or "summary"', kind);
+  const tab = raw.tab;
+  if (typeof tab !== "string" || tab.length > 100 || (kind === "chat" && !/^[A-Za-z0-9_.-]+$/.test(tab))) p.bad("tab", "a tab id", tab);
+  const from = p.str(raw, "from", "", LOGIN);
+  const text = p.str(raw, "text", "", undefined, kind === "summary" ? MAX_SUMMARY_PROMPT : MAX_ASK_TEXT);
+  let context: Record<string, unknown> = {};
+  if (!isObj(raw.context)) p.bad("context", "an object", raw.context);
+  else {
+    const size = JSON.stringify(raw.context).length;
+    if (size > MAX_ASK_CONTEXT) p.bad("context", `at most ${MAX_ASK_CONTEXT} characters of JSON`, `${size} characters`);
+    else context = raw.context;
+  }
+  return p.done("ask", { type: "ask", id, hive, kind: kind === "summary" ? "summary" : "chat", tab: typeof tab === "string" ? tab : "", from, text, context });
+}
+
 /** validate a frame a machine sent; a frame of another type is an error the caller must not ignore */
 export function parseMachineMessage(raw: unknown): Parsed<MachineToHub> {
   if (!isObj(raw)) return { ok: false, error: "a frame must be a JSON object" };
   if (raw.type === "report") return parseReport(raw);
   if (raw.type === "fire") return parseFire(raw);
   if (raw.type === "claim") return parseClaim(raw);
+  if (raw.type === "answer") return parseAnswer(raw);
   return { ok: false, error: `unknown frame type ${JSON.stringify(raw.type)}` };
 }
 
