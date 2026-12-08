@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { AccountLimits, ChannelMessage, Control, EpicDetail, Gate, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionItem, Usage, Verdict } from "../shared/types.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
+import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
 import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
@@ -52,6 +53,7 @@ const SETTINGS_HEADER = `# Studio-wide hive settings, read by every machine and 
 # reset_spend_hours: this close to an account's weekly reset its weekly stop is ignored, so the leftover gets used.
 # offline_hours: a machine silent this long counts as offline.
 # ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this.
+# digest_hour: the hour (ET, 0-23) the hive posts its daily digest of what is waiting on people to the site's chat.
 `;
 const STACK_HEADER = `# Project priority stack for the studio hive. Top line is highest priority.
 # Workers pick tickets by priority first (critical/high/medium/low), then project rank. Edited from the hub app.
@@ -539,6 +541,31 @@ export class HubStore {
   /** called once per red episode, when the red has outlasted RED_PING_AFTER_SEC with the TM not clearing it */
   onHealthRed(fn: (h: Health, since: number) => void): void {
     this.healthListeners.push(fn);
+  }
+
+  /**
+   * What the daily digest (digest.ts, issue #384) reads: every project's items that wait on people and the site's hive
+   * (open FIREs, failing checks, silent machines, no triagemaster, config read). Null until the site's hive is read.
+   */
+  digestInput(now: number): { projects: DigestProject[]; hive: DigestHive } | null {
+    const site = this.site();
+    if (!site) return null;
+    const projects = this.projects().flatMap((p) => {
+      const state = this.state(p.id);
+      if (!state) return [];
+      return [digestProject({ name: state.name, decisions: state.decisions, prs: state.prs, merges: state.merges }, now)];
+    });
+    const view = site.view;
+    return {
+      projects,
+      hive: {
+        fires: openFires(site).map((f) => ({ from: f.from, text: f.text })),
+        failing: view.failing.map((c) => ({ machine: c.machineId, check: `${c.id} ${c.scope}`, status: c.status, detail: c.detail })),
+        silent: view.machines.filter((m) => m.stale).map((m) => ({ machine: m.machineId, signedIn: m.signedIn })),
+        noTriagemaster: !view.tm,
+        configError: site.error,
+      },
+    };
   }
 
   /** run on a timer: tracks the studio light's red episode and fires onHealthRed at most once per episode (survives a restart) */
