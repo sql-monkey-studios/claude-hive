@@ -4,7 +4,7 @@ import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, Lim
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
-import { DEFAULT_MODELS, type ModelJob } from "../shared/core/config";
+import { DEFAULT_MODELS, EFFORTS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -661,44 +661,50 @@ function HiveRelease({ hive, editable, busy, disabled, onSave }: {
 
 /** the jobs that run on a model the hive chooses (#428), in the order the Models section shows them */
 const MODEL_ROWS: { job: ModelJob; label: string; hint: string }[] = [
-  { job: "devPass", label: "Dev pass", hint: "A developer's pass: builds its assigned tickets." },
-  { job: "reviewPass", label: "Review pass", hint: "Reviews a PR that needs review, when the PR touches none of the risky areas below." },
-  {
-    job: "reviewRisky",
-    label: "Review, risky PR",
-    hint: "Reviews a PR whose labels or changed paths mention saves or persistence, networking or online play, or logins, tokens and passwords.",
-  },
-  { job: "tmPass", label: "Triagemaster pass", hint: "The triagemaster's pass: triage, filing, assigning and chasing stalls." },
-  { job: "wake", label: "Messages only", hint: "A short pass that only answers agent-channel messages." },
-  { job: "chat", label: "Site chat", hint: "Answers questions on this site's chat." },
-  { job: "summary", label: "What's new summary", hint: "The summary on the What's new page." },
+  { job: "devPass", label: "Dev pass", hint: "Works its assigned ticket: plans, starts workers, opens the PR." },
+  { job: "reviewPass", label: "Review pass", hint: "Reviews another account's PR and approves or asks for fixes." },
+  { job: "reviewRisky", label: "Review, risky PR", hint: "Review of a PR touching saves, networking/online, or logins/tokens." },
+  { job: "tmPass", label: "Triagemaster pass", hint: "Coordinator: assigns tickets, spots stalls, files tickets from epics, writes decision items." },
+  { job: "wake", label: "Messages only", hint: "Short pass started only by a channel message." },
+  { job: "chat", label: "Site chat", hint: "Answers questions on the site chat; read-only." },
+  { job: "summary", label: "What's new summary", hint: "Writes the site's What's new paragraph." },
 ];
 const MODEL_CHOICES = ["haiku", "sonnet", "opus"];
 
-/** the Models section (#428): one select per job, the default beside it; a full claude-* id from the file is shown as it is */
+/** the Models section (#428): a model and an effort select per job, the defaults beside them; a full claude-* id from the file is shown as it is */
 export function HiveModels({ models, editable, disabled, onSave }: {
-  models: Record<ModelJob, string>;
+  models: Record<ModelJob, JobModel>;
   editable: boolean;
   disabled: boolean;
-  onSave: (job: ModelJob, model: string) => void;
+  onSave: (job: ModelJob, change: { model?: string; effort?: Effort }) => void;
 }) {
   return (
     <div className="settings">
       {MODEL_ROWS.map(({ job, label, hint }) => {
-        const value = models[job];
-        const choices = MODEL_CHOICES.includes(value) ? MODEL_CHOICES : [...MODEL_CHOICES, value];
+        const { model, effort } = models[job];
+        const dflt = DEFAULT_MODELS[job];
+        const choices = MODEL_CHOICES.includes(model) ? MODEL_CHOICES : [...MODEL_CHOICES, model];
         return (
           <div className="setting" key={job}>
             <label>
               <span className="setting-label">{label}</span>
-              <select value={value} disabled={!editable || disabled} onChange={(e) => onSave(job, e.target.value)} aria-label={`${label} model`}>
+              <select value={model} disabled={!editable || disabled} onChange={(e) => onSave(job, { model: e.target.value })} aria-label={`${label} model`}>
                 {choices.map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
                 ))}
               </select>
-              <span className="muted small">default {DEFAULT_MODELS[job]}</span>
+              <select value={effort} disabled={!editable || disabled} onChange={(e) => onSave(job, { effort: e.target.value as Effort })} aria-label={`${label} effort`}>
+                {EFFORTS.map((e) => (
+                  <option key={e} value={e}>
+                    {e}
+                  </option>
+                ))}
+              </select>
+              <span className="muted small">
+                default {dflt.model}, {dflt.effort}
+              </span>
             </label>
             <span className="muted small setting-hint">{hint}</span>
           </div>
@@ -883,7 +889,7 @@ function Studio({ login }: { login: string }) {
             models={state.hive.models}
             editable={canEdit}
             disabled={busy !== null}
-            onSave={(job, model) => void run("hive", () => putJson<StudioState>("/api/studio/hive", { models: { [job]: model } }))}
+            onSave={(job, change) => void run("hive", () => putJson<StudioState>("/api/studio/hive", { models: { [job]: change } }))}
           />
         </section>
       )}

@@ -1,6 +1,6 @@
 // The model per job (#428): a pass's job from its start reason, the risky-review rule, and the model the hive settings give.
 import { describe, expect, it } from "vitest";
-import { changedPaths, isRiskyName, passJob, passModel, reviewIsRisky } from "../src/models.js";
+import { changedPaths, isRiskyName, passJob, passSetting, reviewIsRisky } from "../src/models.js";
 import type { GhAs } from "../src/io/ghas.js";
 import { err, ok } from "../src/result.js";
 import type { HiveConfig, HiveSettings } from "../src/shared/config.js";
@@ -101,20 +101,20 @@ describe("the risky-review rule", () => {
   });
 });
 
-describe("passModel: the hive's model for the job", () => {
+describe("passSetting: the model and effort for the job", () => {
   it("a review pass is reviewRisky when the review is risky and reviewPass when not", () => {
-    expect(passModel(settings, "review", true)).toBe("opus");
-    expect(passModel(settings, "review", false)).toBe("sonnet");
+    expect(passSetting(settings, "review", true)).toEqual({ model: "opus", effort: "high" });
+    expect(passSetting(settings, "review", false)).toEqual({ model: "sonnet", effort: "high" });
   });
 
   it("each other job reads its own setting, and the defaults when the hive names none", () => {
-    expect(passModel(settings, "wake", false)).toBe("haiku");
-    expect(passModel(settings, "tmPass", false)).toBe("sonnet");
-    expect(passModel(settings, "devPass", false)).toBe("sonnet");
-    const set: HiveSettings = { ...settings, models: { devPass: "claude-opus-4-1", reviewRisky: "sonnet", wake: "sonnet" } };
-    expect(passModel(set, "devPass", false)).toBe("claude-opus-4-1");
-    expect(passModel(set, "review", true)).toBe("sonnet");
-    expect(passModel(set, "wake", false)).toBe("sonnet");
-    expect(passModel(set, "review", false)).toBe("sonnet");
+    expect(passSetting(settings, "wake", false)).toEqual({ model: "haiku", effort: "low" });
+    expect(passSetting(settings, "tmPass", false)).toEqual({ model: "sonnet", effort: "high" });
+    expect(passSetting(settings, "devPass", false)).toEqual({ model: "sonnet", effort: "high" });
+    const set: HiveSettings = { ...settings, models: { devPass: { model: "claude-opus-4-1", effort: "max" }, reviewRisky: { model: "sonnet", effort: "low" }, wake: { model: "sonnet", effort: "low" } } };
+    expect(passSetting(set, "devPass", false)).toEqual({ model: "claude-opus-4-1", effort: "max" });
+    expect(passSetting(set, "review", true)).toEqual({ model: "sonnet", effort: "low" });
+    expect(passSetting(set, "wake", false)).toEqual({ model: "sonnet", effort: "low" });
+    expect(passSetting(set, "review", false)).toEqual({ model: "sonnet", effort: "high" });
   });
 });

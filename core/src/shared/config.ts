@@ -34,37 +34,64 @@ export interface HiveSettings {
   ntfyTopic: string | null;
   /** the weekly recovery drill (spec module 20); absent = on, false = off */
   drill?: boolean;
-  /** the model per job (#428), only the jobs the file names; the rest run on DEFAULT_MODELS (see modelOf) */
+  /** the model and effort per job (#428), only the jobs the file names (normalized: a model string gets its job's default effort); the rest run on DEFAULT_MODELS (see settingOf) */
   models?: Partial<HiveModels>;
 }
 
 /** the jobs that run on a model of the hive's choosing (#428): a pass by its start reason, a chat ask, a What's-new summary */
 export const MODEL_JOBS = ["devPass", "reviewPass", "reviewRisky", "tmPass", "wake", "chat", "summary"] as const;
 export type ModelJob = (typeof MODEL_JOBS)[number];
-export type HiveModels = Record<ModelJob, string>;
-
-/** the cheapest model that does each job without losing quality (#428); a job the file does not name runs on its default */
-export const DEFAULT_MODELS: HiveModels = {
-  devPass: "sonnet",
-  reviewPass: "sonnet",
-  reviewRisky: "opus",
-  tmPass: "sonnet",
-  wake: "haiku",
-  chat: "sonnet",
-  summary: "haiku",
-};
 
 /** a model the hive passes to `claude --model`: an alias (haiku, sonnet, opus) or a full claude-* model id */
 export const MODEL_RE = /^(haiku|sonnet|opus|claude-[a-z0-9.-]+)$/;
+/** the effort levels `claude --effort` takes (#428) */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
 
-/** the model a job runs on: the hive.json setting, else the default (#428) */
-export function modelOf(settings: { models?: Partial<HiveModels> }, job: ModelJob): string {
+/** what a job runs on: the model and effort the hive passes to claude (#428) */
+export interface JobModel {
+  model: string;
+  effort: Effort;
+}
+/** every job's setting, the hive's choice or the default */
+export type HiveModels = Record<ModelJob, JobModel>;
+
+/** the cheapest model and effort that do each job without losing quality (#428); a job the file does not name runs on its default */
+export const DEFAULT_MODELS: HiveModels = {
+  devPass: { model: "sonnet", effort: "high" },
+  reviewPass: { model: "sonnet", effort: "high" },
+  reviewRisky: { model: "opus", effort: "high" },
+  tmPass: { model: "sonnet", effort: "high" },
+  wake: { model: "haiku", effort: "low" },
+  chat: { model: "sonnet", effort: "high" },
+  summary: { model: "haiku", effort: "medium" },
+};
+
+/** a job's value in hive.json: a model string (its effort is the job's default), or {model, effort} */
+export type ModelSetting = string | JobModel;
+
+/** the setting a job runs on: the hive.json setting, else the job's default (#428) */
+export function settingOf(settings: { models?: Partial<HiveModels> }, job: ModelJob): JobModel {
   return settings.models?.[job] ?? DEFAULT_MODELS[job];
 }
 
-/** every job's model, the hive's choice or the default (#428): what the site's Models rows show */
+/** every job's setting, the hive's choice or the default (#428): what the site's Models rows show */
 export function hiveModels(settings: { models?: Partial<HiveModels> }): HiveModels {
-  return Object.fromEntries(MODEL_JOBS.map((job) => [job, modelOf(settings, job)])) as HiveModels;
+  return Object.fromEntries(MODEL_JOBS.map((job) => [job, settingOf(settings, job)])) as HiveModels;
+}
+
+/**
+ * one job's setting as hive.json holds it, read for a change to merge into (#428): a model string is that model with the
+ * job's default effort; an object gives its fields; anything else is the default. Validation is parseHiveSettings' job.
+ */
+export function fileSetting(job: ModelJob, raw: unknown): JobModel {
+  const dflt = DEFAULT_MODELS[job];
+  if (typeof raw === "string") return { model: raw, effort: dflt.effort };
+  const o: Record<string, unknown> = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  return {
+    model: typeof o.model === "string" ? o.model : dflt.model,
+    effort: typeof o.effort === "string" ? (o.effort as Effort) : dflt.effort,
+  };
 }
 
 export interface ProjectEntry {
@@ -128,20 +155,51 @@ class Checker {
     }
     return v;
   }
-  /** hive.json's `models`: an object of job -> model; a job no one lists is a problem (never a silent default) */
+  /** hive.json's `models`: an object of job -> setting; a job no one lists is a problem (never a silent default) */
   models(o: Obj): Partial<HiveModels> | undefined {
     if (o.models === undefined) return undefined;
     if (!isObj(o.models)) {
-      this.bad("models", `an object of ${MODEL_JOBS.join(", ")} (each haiku, sonnet, opus or a claude-* id)`, o.models);
+      this.bad("models", `an object of ${MODEL_JOBS.join(", ")} (each a model or {model, effort})`, o.models);
       return undefined;
     }
     const out: Partial<HiveModels> = {};
-    for (const [job, model] of Object.entries(o.models)) {
+    for (const [job, raw] of Object.entries(o.models)) {
       if (!(MODEL_JOBS as readonly string[]).includes(job)) this.problems.push(`hive.json: models.${job} is not a job (${MODEL_JOBS.join(", ")})`);
-      else if (typeof model !== "string" || !MODEL_RE.test(model)) this.bad(`models.${job}`, "haiku, sonnet, opus or a claude-* model id", model);
-      else out[job as ModelJob] = model;
+      else {
+        const s = this.jobSetting(job as ModelJob, raw);
+        if (s) out[job as ModelJob] = s;
+      }
     }
     return out;
+  }
+  /** one job's value: a model string (its effort is the job's default) or {model, effort}; null when it has a problem */
+  private jobSetting(job: ModelJob, raw: unknown): JobModel | null {
+    const path = `models.${job}`;
+    if (typeof raw === "string") {
+      if (MODEL_RE.test(raw)) return { model: raw, effort: DEFAULT_MODELS[job].effort };
+      this.bad(path, "haiku, sonnet, opus, a claude-* model id, or {model, effort}", raw);
+      return null;
+    }
+    if (!isObj(raw)) {
+      this.bad(path, "haiku, sonnet, opus, a claude-* model id, or {model, effort}", raw);
+      return null;
+    }
+    let valid = true;
+    for (const k of Object.keys(raw)) {
+      if (k !== "model" && k !== "effort") {
+        this.problems.push(`hive.json: ${path}.${k} is not a setting (model, effort)`);
+        valid = false;
+      }
+    }
+    if (typeof raw.model !== "string" || !MODEL_RE.test(raw.model)) {
+      this.bad(`${path}.model`, "haiku, sonnet, opus or a claude-* model id", raw.model);
+      valid = false;
+    }
+    if (!(EFFORTS as readonly unknown[]).includes(raw.effort)) {
+      this.bad(`${path}.effort`, EFFORTS.join(", "), raw.effort);
+      valid = false;
+    }
+    return valid ? { model: raw.model as string, effort: raw.effort as Effort } : null;
   }
   done<T>(value: T): Parsed<T> {
     return this.problems.length ? err(this.problems.join("; ")) : ok(value);

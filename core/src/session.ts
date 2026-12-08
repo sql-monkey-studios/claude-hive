@@ -27,7 +27,7 @@ import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
 import { err, ok, type Result } from "./result.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
-import { passJob, passModel, reviewIsRisky } from "./models.js";
+import { passJob, passSetting, reviewIsRisky } from "./models.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -276,10 +276,10 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
-    // the pass's model is the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
+    // the pass's model and effort are the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
     const job = passJob(role, wake.why, wake.messagesOnly === true);
-    const model = passModel(cur.hive.settings, job, job === "review" && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker)));
-    o.log(`session ${o.login}: starting pass: ${wake.why} (model ${model})`);
+    const setting = passSetting(cur.hive.settings, job, job === "review" && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker)));
+    o.log(`session ${o.login}: starting pass: ${wake.why} (model ${setting.model}, effort ${setting.effort})`);
     const doneCmd = cmdLine([...o.cliCmd, "pass-done", o.hive, o.login]);
     const msgCmd = cmdLine([...o.cliCmd, "msg"]);
     const memory = readTeamMemory(io, p, o.hive);
@@ -321,7 +321,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const run = io.start(
       "claude",
       // stream-json (#423): the pass's log holds each step as it happens, so the machine's activity can show the latest ones
-      ["-p", startMsg, "--model", model, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"],
+      ["-p", startMsg, "--model", setting.model, "--effort", setting.effort, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"],
       {
         cwd: o.cwd,
         logFile: f.log,

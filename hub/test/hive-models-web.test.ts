@@ -1,33 +1,42 @@
-// The site's Models section (#428): one select per job, the default beside it, members-only editing.
+// The site's Models section (#428, effort per job): a model and an effort select per job, the defaults and a one-line
+// description under each row, members-only editing.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { HiveModels } from "../src/web/App";
-import { DEFAULT_MODELS, type ModelJob } from "../src/shared/core/config";
+import { DEFAULT_MODELS, type HiveModels as Models } from "../src/shared/core/config";
 
-const render = (models: Record<ModelJob, string>, editable = true) => renderToStaticMarkup(createElement(HiveModels, { models, editable, disabled: false, onSave: () => {} }));
+const render = (models: Models, editable = true) => renderToStaticMarkup(createElement(HiveModels, { models, editable, disabled: false, onSave: () => {} }));
 
 describe("Models section (web)", () => {
-  it("shows one select per job, each with its default", () => {
+  it("shows a model select and an effort select per job, each row with its default and a description", () => {
     const html = render({ ...DEFAULT_MODELS });
-    // the apostrophe in What's new comes out HTML-escaped
-    for (const label of ["Dev pass model", "Review pass model", "Review, risky PR model", "Triagemaster pass model", "Messages only model", "Site chat model", "What&#x27;s new summary model"]) {
-      expect(html).toContain(`aria-label="${label}"`);
+    for (const label of ["Dev pass", "Review pass", "Review, risky PR", "Triagemaster pass", "Messages only", "Site chat", "What's new summary"]) {
+      // the apostrophe in What's new comes out HTML-escaped
+      const esc = label.replace("'", "&#x27;");
+      expect(html).toContain(`aria-label="${esc} model"`);
+      expect(html).toContain(`aria-label="${esc} effort"`);
     }
-    expect(html).toContain("default sonnet");
-    expect(html).toContain("default opus");
-    expect(html).toContain("default haiku");
-    expect(html.match(/<select/g)).toHaveLength(7);
+    expect(html.match(/<select/g)).toHaveLength(14);
+    expect(html).toContain("default sonnet, high");
+    expect(html).toContain("default haiku, medium");
+    expect(html).toContain("default opus, high");
+    expect(html).toContain("default sonnet, high");
+    expect(html).toContain("default haiku, low");
+    expect(html).toContain("Works its assigned ticket: plans, starts workers, opens the PR.");
+    expect(html).toContain("Coordinator: assigns tickets, spots stalls, files tickets from epics, writes decision items.");
+    expect(html).toContain("Writes the site&#x27;s What&#x27;s new paragraph.");
   });
 
-  it("names a full claude-* id the file holds, so the select still shows it", () => {
-    const html = render({ ...DEFAULT_MODELS, devPass: "claude-opus-4-1" });
+  it("shows the effort the hive chose, and names a full claude-* id the file holds", () => {
+    const html = render({ ...DEFAULT_MODELS, devPass: { model: "claude-opus-4-1", effort: "max" } });
     expect(html).toContain('value="claude-opus-4-1"');
     expect(html).toContain("claude-opus-4-1</option>");
+    expect(html).toMatch(/aria-label="Dev pass effort"[^>]*>.*<option value="max" selected="">max<\/option>/);
   });
 
   it("disables every select for a viewer who is not a member", () => {
-    expect(render({ ...DEFAULT_MODELS }, false).match(/disabled=""/g)).toHaveLength(7);
+    expect(render({ ...DEFAULT_MODELS }, false).match(/disabled=""/g)).toHaveLength(14);
     expect(render({ ...DEFAULT_MODELS }, true)).not.toContain('disabled=""');
   });
 });

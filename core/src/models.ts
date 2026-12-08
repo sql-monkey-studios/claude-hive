@@ -3,7 +3,7 @@
 // risky when a PR it reviews touches saves, networking or logins. Pure apart from the one `gh pr view` per PR a review
 // pass checks.
 import type { GhAs } from "./io/ghas.js";
-import { modelOf, type HiveConfig, type HiveSettings, type ModelJob } from "./shared/config.js";
+import { settingOf, type HiveConfig, type HiveSettings, type JobModel, type ModelJob } from "./shared/config.js";
 import type { TrackerSnapshot } from "./tracker.js";
 
 /** the job a session pass runs as: a wake that is only agent-channel messages, a review of a PR, a triagemaster or a developer pass */
@@ -61,8 +61,8 @@ export function changedPaths(json: string): string[] | null {
   }
 }
 
-/** the model for a pass of this job; risky only matters to a review pass */
-export function passModel(settings: HiveSettings, job: PassJob, risky: boolean): string {
+/** the model and effort for a pass of this job; risky only matters to a review pass */
+export function passSetting(settings: HiveSettings, job: PassJob, risky: boolean): JobModel {
   const key: ModelJob = job === "review" ? (risky ? "reviewRisky" : "reviewPass") : job;
-  return modelOf(settings, key);
+  return settingOf(settings, key);
 }
