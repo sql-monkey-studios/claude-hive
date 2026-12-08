@@ -303,6 +303,14 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .settings .setting-hint { padding-left: calc(11em + 8px); }
 .settings .btn { align-self: flex-start; }
 @media (max-width: 640px) { .settings .setting-hint { padding-left: 0; } }
+.settings input[type="text"] { width: 12em; }
+.stack-item { flex-wrap: wrap; }
+.stack-actions { display: flex; align-items: center; gap: 8px; }
+.stack-actions .switch-label { min-width: 4.5em; }
+.settings .setting-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+.settings .setting-row .switch { display: inline-flex; flex-wrap: nowrap; }
+.add-project { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.add-project input { flex: 1; min-width: 10em; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .tmaker { display: flex; flex-direction: column; gap: 10px; }
 .tmaker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tmaker-name { min-width: 7em; }

@@ -78,6 +78,19 @@ export class LiveStore {
       .all(hive) as MachineRow[];
   }
 
+  /** every machine's newest report across the hives it serves (a machine runs one release, whichever hive it reports under) */
+  latestMachines(): Pick<MachineRow, "machineId" | "release" | "reportedAt">[] {
+    const rows = this.db.prepare("SELECT machine_id AS machineId, release, reported_at AS reportedAt FROM hive_machine").all() as Pick<MachineRow, "machineId" | "release" | "reportedAt">[];
+    const best = new Map<string, Pick<MachineRow, "machineId" | "release" | "reportedAt">>();
+    for (const r of rows) if (!best.has(r.machineId) || best.get(r.machineId)!.reportedAt < r.reportedAt) best.set(r.machineId, r);
+    return [...best.values()];
+  }
+
+  /** every check result on every machine, across hives (fix verification reads its live checks here) */
+  allChecks(): CheckRow[] {
+    return this.db.prepare("SELECT hive, machine_id AS machineId, id, scope, status, detail, since, reported_at AS reportedAt FROM hive_check").all() as CheckRow[];
+  }
+
   machine(hive: string, machineId: string): MachineRow | null {
     return (
       (this.db

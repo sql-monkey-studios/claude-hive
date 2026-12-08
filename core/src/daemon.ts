@@ -15,6 +15,7 @@ import { errorText, type Result } from "./result.js";
 import { readChildren, stopAll, supervise } from "./supervise.js";
 import { processFires, type FireRecord } from "./notify.js";
 import type { UpgradeOutcome } from "./release.js";
+import { drillStep, type DrillDeps } from "./drill.js";
 import { tickThrottle } from "./throttle.js";
 import { refreshUsage, writePeerUsage } from "./usage.js";
 import { accessDue, syncAccess } from "./access.js";
@@ -35,6 +36,8 @@ export interface TickOptions {
   report?: (status: TickStatus) => Promise<Result<void>>;
   /** the hub's `fire` message (#326) */
   fire?: (f: FireRecord) => Promise<Result<void>>;
+  /** the weekly recovery drill (drill.ts); absent in tests that do not cover it */
+  drill?: DrillDeps;
   /** move to the hives' pinned release when it differs (release.ts); absent in tests that do not cover it */
   upgrade?: (configs: Map<string, Result<HiveConfig>>) => Promise<UpgradeOutcome>;
 }
@@ -118,6 +121,11 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     const sup = supervise(io, p, [...desired.children, ...kept]);
     actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
     for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });
+    if (o.drill) {
+      const dr = await drillStep(io, p, o.drill, { machine: machine.value, configs, live }, o.release);
+      actions.push(...dr.actions);
+      extra.push(...dr.results);
+    }
   }
 
   let restart = false;

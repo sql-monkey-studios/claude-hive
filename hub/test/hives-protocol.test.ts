@@ -367,3 +367,19 @@ describe("isolation between hives", () => {
     expect(await protocol.admit("tk")).toEqual({ ok: false, error: "GitHub answered 502; GitHub answered 502" });
   });
 });
+
+describe("LiveStore reads for fix verification (#388)", () => {
+  it("latestMachines keeps each machine's newest report across the hives it serves; allChecks lists every hive's results", () => {
+    const s = new LiveStore(new HubDb(":memory:").raw);
+    s.putMachine({ hive: "a/h1", machineId: "m1", signedIn: "x", release: "v1.0.0", reportedAt: 1000 });
+    s.putMachine({ hive: "a/h2", machineId: "m1", signedIn: "x", release: "v1.1.0", reportedAt: 2000 });
+    s.putMachine({ hive: "a/h1", machineId: "m2", signedIn: "y", release: "v1.0.0", reportedAt: 1500 });
+    expect(s.latestMachines().sort((a, b) => a.machineId.localeCompare(b.machineId))).toEqual([
+      { machineId: "m1", release: "v1.1.0", reportedAt: 2000 },
+      { machineId: "m2", release: "v1.0.0", reportedAt: 1500 },
+    ]);
+    s.putChecks("a/h1", "m1", [{ id: "H02", scope: "machine", status: "FAIL", detail: "x" }], 1000);
+    s.putChecks("a/h2", "m1", [{ id: "D06", scope: "machine", status: "PASS", detail: "" }], 2000);
+    expect(s.allChecks().map((c) => `${c.hive}:${c.id}:${c.status}`).sort()).toEqual(["a/h1:H02:FAIL", "a/h2:D06:PASS"]);
+  });
+});
