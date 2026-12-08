@@ -40,9 +40,9 @@ const store: StoreView = {
     calls.push("refresh");
   },
   epicDetail: async (id, n) => (n === 5 ? { number: 5, title: `E ${id}`, url: "u5", tickets: [] } : null),
-  decide: async (login, id, n, verdict, reason, option) => {
+  decide: async (login, id, n, verdict, reason, option, expect) => {
     if (n === 404) throw Object.assign(new Error("not a suggestion"), { status: 404 });
-    calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}${option === null ? "" : ` option ${option}`}`);
+    calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}${option === null ? "" : ` option ${option}`}${expect ? ` expect ${expect}` : ""}`);
   },
 };
 const calls: string[] = [];
@@ -127,7 +127,9 @@ describe("app", () => {
     expect((await post("/api/projects/pf/decisions/6", { verdict: "approve", option: "1" })).status).toBe(400);
     expect((await post("/api/projects/pf/decisions/6", { verdict: "approve", option: -1 })).status).toBe(400);
     expect((await post("/api/projects/pf/decisions/6", { verdict: "approve", option: 1.5 })).status).toBe(400);
-    expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny   not our game ", "sam pf 5 approve yes", "sam pf 6 approve - option 1"]);
+    expect((await post("/api/projects/pf/decisions/6", { verdict: "approve", option: 1, expect: "B" })).status).toBe(204);
+    expect((await post("/api/projects/pf/decisions/6", { verdict: "approve", expect: 5 })).status).toBe(400);
+    expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny   not our game ", "sam pf 5 approve yes", "sam pf 6 approve - option 1", "sam pf 6 approve - option 1 expect B"]);
     calls.length = 0;
   });
   it("serves an epic's ticket tree, studio included", async () => {

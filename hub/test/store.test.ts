@@ -311,7 +311,7 @@ describe("HubStore", () => {
     await expect(store.decide("tk", "a", 22, "approve", "other")).rejects.toMatchObject({ status: 409 });
     await first;
     expect(writes).toEqual([
-      "comment o/a#22 Decision (via site, tk): Use port b.\nIt is free.",
+      "comment o/a#22 Decision (via site, tk):\n\n> Use port b.\n> It is free.",
       "labels o/a#22 p1,ready-for-agent",
     ]);
     writes.length = 0;
@@ -420,6 +420,63 @@ describe("HubStore", () => {
     // Something else posts the words, as the member's own answer
     await store.decide("tk", "a", 42, "approve", "Use the proxy port.");
     expect(writes).toEqual(["comment o/a#42 Decision (via site, tk): Use the proxy port.", "labels o/a#42 ready-for-agent"]);
+  });
+});
+
+describe("HubStore decision blocks: stale answers and the member set", () => {
+  const at = "2026-12-01T10:00:00Z";
+  const blockOf = (opts: string[], rec: string) => ["<!-- hive-decision -->", "**Question:** Which?", "**Options:**", ...opts.map((o) => `- ${o}`), `**Recommended:** ${rec}`].join("\n");
+  const setup = (comments: () => { body: string; user: { login: string }; created_at: string }[], roster: () => Account[]) => {
+    const writes: string[] = [];
+    let reads = 0;
+    const issue: GhIssue = { number: 50, title: "Q", html_url: "u", body: "Which?", labels: [{ name: "ready-for-human" }], assignees: [], user: { login: "tk" }, state: "open", created_at: at, updated_at: at };
+    const gh = {
+      ...fakeGitHub,
+      roster: async () => roster(),
+      openIssues: async () => [issue],
+      issue: async () => issue,
+      issueComments: async () => (reads++, comments()),
+      setLabels: async () => {},
+      comment: async (_r: string, n: number, text: string) => void writes.push(`#${n} ${text}`),
+    } as unknown as GitHub;
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db: new HubDb(":memory:"), github: gh, topics: {} });
+    stores.push(store);
+    return { store, writes, reads: () => reads };
+  };
+
+  it("refuses an option or Yes with 409 when the block changed after the panel showed it", async () => {
+    let current = blockOf(["A", "B"], "A");
+    const { store, writes } = setup(() => [{ body: current, user: { login: "tk" }, created_at: at }], () => accounts);
+    await store.refreshGitHub("a", true);
+    // a newer block reordered the options and moved the recommendation
+    current = blockOf(["B", "A"], "B");
+    await expect(store.decide("tk", "a", 50, "approve", null, 0, "A")).rejects.toMatchObject({ status: 409 });
+    await expect(store.decide("tk", "a", 50, "approve", null, null, "A")).rejects.toMatchObject({ status: 409 });
+    expect(writes).toEqual([]);
+    // what the fresh block still says goes through
+    await store.decide("tk", "a", 50, "approve", null, 1, "A");
+    expect(writes).toEqual(["#50 Decision (via site, tk): A"]);
+  });
+
+  it("quotes a multi-line free-text answer", async () => {
+    const { store, writes } = setup(() => [], () => accounts);
+    await store.refreshGitHub("a", true);
+    await store.decide("tk", "a", 50, "approve", "line one\nline two");
+    expect(writes).toEqual(["#50 Decision (via site, tk):\n\n> line one\n> line two"]);
+  });
+
+  it("reads a quiet ticket's block again once the member set fills in", async () => {
+    let known: Account[] = [];
+    const { store, reads } = setup(() => [{ body: blockOf(["A"], "A"), user: { login: "tk" }, created_at: at }], () => known);
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions[0]!.block).toBeNull();
+    known = accounts;
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions[0]!.block?.question).toBe("Which?");
+    // and with the member set unchanged a quiet ticket is not read again
+    const before = reads();
+    await store.refreshGitHub("a", true);
+    expect(reads()).toBe(before);
   });
 });
 

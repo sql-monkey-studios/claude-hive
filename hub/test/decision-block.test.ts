@@ -108,3 +108,10 @@ describe("newestDecision", () => {
     expect(newestDecision([], members)).toEqual({ block: null, at: null });
   });
 });
+
+describe("parseDecisionBlock: numbered options and fences", () => {
+  it("reads 1. and 2) bullets as separate options and stops at a code fence", () => {
+    const text = ["<!-- hive-decision -->", "**Question:** Which?", "**Options:**", "1. Option A", "2) Option B", "**Recommended:** Option A", "```", "signature: not part of it", "```"].join("\n");
+    expect(parseDecisionBlock(text)).toMatchObject({ options: ["Option A", "Option B"], recommended: "Option A" });
+  });
+});

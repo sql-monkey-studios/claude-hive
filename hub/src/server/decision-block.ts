@@ -7,7 +7,8 @@ import type { DecisionBlock } from "../shared/types.js";
 export const DECISION_MARK = "<!-- hive-decision -->";
 
 const HEAD = /^\*\*(Question|Context|Options|Recommended):\*\*(.*)$/i;
-const BULLET = /^[-*]\s+(.*)$/;
+const BULLET = /^(?:[-*]|\d+[.)])\s+(.*)$/;
+const FENCE = /^(```|~~~)/;
 
 type Section = "question" | "context" | "options" | "recommended";
 
@@ -15,7 +16,7 @@ const isMark = (line: string) => line.trim() === DECISION_MARK;
 
 /**
  * The block a text's newest marker opens, or null when the marked block is incomplete. Question and Recommended are
- * required; Context and Options may be left out. Lines before the marker are ignored; a block runs to the end of the text.
+ * required; Context and Options may be left out. Lines before the marker are ignored; a block runs to the end of the text or a code fence.
  */
 export function parseDecisionBlock(text: string): DecisionBlock | null {
   const lines = text.split(/\r?\n/);
@@ -44,6 +45,7 @@ export function parseDecisionBlock(text: string): DecisionBlock | null {
   };
   for (const raw of lines.slice(start + 1)) {
     const line = raw.trim();
+    if (FENCE.test(line)) break; // a code fence ends the block: what follows is not part of it
     const head = HEAD.exec(line);
     if (head) {
       cur = head[1]!.toLowerCase() as Section;

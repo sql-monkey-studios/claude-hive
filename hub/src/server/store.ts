@@ -78,7 +78,7 @@ interface ProjectData {
   epicLinks: Map<number, number[]>;
   gates: Gate[];
   /** each open ready-for-human question's newest decision block (readDecisions), with the updated_at it was read at */
-  decisionReads: Map<number, { updated: string; read: DecisionRead }>;
+  decisionReads: Map<number, { updated: string; members: string; read: DecisionRead }>;
   github: SourceStatus;
   channel: SourceStatus;
   rosterAt: number;
@@ -670,7 +670,7 @@ export class HubStore {
    * A question's answer is its decision block's recommendation ("Yes": text null, option null), one of its options (option
    * = its index) or the member's own words (text). A suggestion's note is optional.
    */
-  async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null, option: number | null = null): Promise<void> {
+  async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null, option: number | null = null, expect: string | null = null): Promise<void> {
     this.requireMember(login, "answer decisions");
     const d = this.data.get(id);
     if (!d) throw new StudioError(404, `no project ${id}`);
@@ -681,7 +681,7 @@ export class HubStore {
     if (this.deciding.has(key)) throw new StudioError(409, `#${n} is being answered by someone else`);
     this.deciding.add(key);
     try {
-      await this.decideNow(login, id, d, n, verdict, text, option);
+      await this.decideNow(login, id, d, n, verdict, text, option, expect);
     } finally {
       this.deciding.delete(key);
     }
@@ -689,7 +689,7 @@ export class HubStore {
 
   private deciding = new Set<string>();
 
-  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null): Promise<void> {
+  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null, expect: string | null): Promise<void> {
     const gh = this.deps.github;
     const fresh = await gh.issue(d.cfg.repo, n).catch(() => undefined);
     if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
@@ -705,11 +705,13 @@ export class HubStore {
       const block = option !== null || text === null ? await this.freshBlock(d, fresh!) : null;
       if (option !== null) {
         const picked = block?.options[option];
+        if (expect !== null && picked !== expect) throw new StudioError(409, "the decision changed since you opened it: reload and pick again");
         if (picked === undefined) throw new StudioError(400, "that option is not on the decision");
         answer = scrub(picked).text;
       } else if (text === null) {
         // Yes: the block's recommendation; without a block there is nothing to say yes to
         if (!block) throw new StudioError(400, "an answer is required");
+        if (expect !== null && block.recommended !== expect) throw new StudioError(409, "the recommendation changed since you opened it: reload and answer again");
         answer = `yes, go with the recommendation: ${scrub(block.recommended).text}`;
       }
     }
@@ -717,7 +719,7 @@ export class HubStore {
     const signed = `_via the hive hub, as signed in by @${login}_`;
     try {
       if (verdict === "approve") {
-        const body = item.kind === "question" ? `Decision (via site, ${login}): ${answer}` : `**Approved** by @${login}.${quoted}\n\n${signed}`;
+        const body = item.kind === "question" ? answer.includes("\n") ? `Decision (via site, ${login}):\n\n${answer.split("\n").map((l) => `> ${l}`).join("\n")}` : `Decision (via site, ${login}): ${answer}` : `**Approved** by @${login}.${quoted}\n\n${signed}`;
         await gh.comment(d.cfg.repo, n, body);
         // one call, so a failure cannot leave the issue half relabelled
         await gh.setLabels(d.cfg.repo, n, [...fresh!.labels.map((l) => l.name).filter((l) => l !== "ready-for-human" && l !== "needs-triage"), "ready-for-agent"]);
@@ -757,21 +759,23 @@ export class HubStore {
 
   /**
    * Each open ready-for-human question's newest decision block, from its body and comments. A question's comments are
-   * read again only when its updated_at moved, so a quiet ticket costs no call; a failed read keeps the last one.
+   * read again only when its updated_at or the member set moved, so a quiet ticket costs no call; a failed read keeps the last one.
    */
   private async readDecisions(d: ProjectData): Promise<void> {
     const members = this.memberLogins(d);
-    const next = new Map<number, { updated: string; read: DecisionRead }>();
+    const next = new Map<number, { updated: string; members: string; read: DecisionRead }>();
+    // the member set is part of what a block was read with: a roster that was empty or short at startup filled in later
+    const memberKey = [...members].sort().join(",");
     for (const i of d.issues) {
       if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human") || i.labels.some((l) => l.name === "epic")) continue;
       const prev = d.decisionReads.get(i.number);
-      if (prev && i.updated_at && prev.updated === i.updated_at) {
+      if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === memberKey) {
         next.set(i.number, prev);
         continue;
       }
       try {
         const comments = await this.deps.github.issueComments(d.cfg.repo, i.number);
-        next.set(i.number, { updated: i.updated_at ?? "", read: newestDecision(this.decisionSources(i, comments), members) });
+        next.set(i.number, { updated: i.updated_at ?? "", members: memberKey, read: newestDecision(this.decisionSources(i, comments), members) });
       } catch {
         if (prev) next.set(i.number, prev);
       }

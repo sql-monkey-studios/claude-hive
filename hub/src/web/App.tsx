@@ -486,7 +486,7 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
   const [writing, setWriting] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const send = async (key: string, body: { option?: number; text?: string }) => {
+  const send = async (key: string, body: { option?: number; text?: string; expect?: string }) => {
     setBusy(key);
     setError(null);
     try {
@@ -524,11 +524,11 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
         </form>
       ) : (
         <div className="sugg-actions">
-          <button className="btn approve" onClick={() => void send("yes", {})} disabled={busy !== null}>
+          <button className="btn approve" onClick={() => void send("yes", { expect: block.recommended })} disabled={busy !== null}>
             {busy === "yes" ? "Sending…" : "✓ Yes"}
           </button>
           {block.options.map((o, i) => (
-            <button key={i} className="btn approve" onClick={() => void send(`option-${i}`, { option: i })} disabled={busy !== null}>
+            <button key={i} className="btn approve" onClick={() => void send(`option-${i}`, { option: i, expect: o })} disabled={busy !== null}>
               {busy === `option-${i}` ? "Sending…" : o}
             </button>
           ))}

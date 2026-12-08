@@ -221,12 +221,18 @@ export class GitHub {
     return (await res.json()) as GhIssue;
   }
 
-  /** an issue's comments, oldest first (the first 100: the newest is last, so a ticket with more than that is read short) */
+  /** an issue's comments, oldest first, every page (the newest is last, so a short read would hand out a stale decision block) */
   async issueComments(repo: string, n: number): Promise<GhComment[]> {
-    const res = await this.call(`/repos/${repo}/issues/${n}/comments?per_page=100`);
-    if (res.status === 404 || res.status === 410) return [];
-    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n} comments`);
-    return (await res.json()) as GhComment[];
+    const out: GhComment[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const res = await this.call(`/repos/${repo}/issues/${n}/comments?per_page=100&page=${page}`);
+      if (res.status === 404 || res.status === 410) return page === 1 ? [] : out;
+      if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n} comments`);
+      const batch = (await res.json()) as GhComment[];
+      out.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return out;
   }
 
   /** an issue's sub-issues (up to 100) */
