@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, scrubLog, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out } from "../src/io/fake.js";
@@ -532,6 +532,51 @@ describe("session runner: long-lived token", () => {
     const logs: string[] = [];
     await loop(io, 1, () => {}, { log: (l) => logs.push(l) }, (end) => (io.files.set(files.log, "API Error: 401 authentication_error\n"), end(1)));
     expect(logs.find((l) => l.includes("short pass"))).toContain("hive token --account alice");
+  });
+
+  it("does not read a #401 in the log as a refused token", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const logs: string[] = [];
+    await loop(io, 1, () => {}, { log: (l) => logs.push(l) }, (end) => (io.files.set(files.log, "merged PR #401 and issue #4010\n"), end(1)));
+    expect(logs.find((l) => l.includes("short pass"))).not.toContain("hive token");
+  });
+
+  it("says so when the log cannot be cleaned: it is deleted, and when it cannot be deleted either the log names the file", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const bad = (_: string, __: string) => ({ ok: false as const, error: "EROFS" });
+    io.files.set("/l/x.log", `leak ${TOKEN}`);
+    const realWrite = io.writeFile;
+    io.writeFile = (path, data) => (path === "/l/x.log" ? bad(path, data) : realWrite(path, data));
+    const r1 = scrubLog(io, "/l/x.log", TOKEN);
+    expect(r1).toMatchObject({ ok: false, error: expect.stringContaining("deleted it") });
+    expect(io.files.has("/l/x.log")).toBe(false);
+    io.files.set("/l/x.log", `leak ${TOKEN}`);
+    const realRemove = io.remove;
+    io.remove = (path) => (path === "/l/x.log" ? { ok: false, error: "EBUSY" } : realRemove(path));
+    const r2 = scrubLog(io, "/l/x.log", TOKEN);
+    expect(r2).toMatchObject({ ok: false, error: expect.stringContaining("MAY STILL HOLD A TOKEN") });
+    expect(JSON.stringify(r2)).not.toContain(TOKEN);
+    // a clean or missing log is fine
+    expect(scrubLog(io, "/l/none.log", TOKEN)).toEqual(ok(undefined));
+  });
+
+  it("logs the failure when a pass's log could not be cleaned", async () => {
+    const io = world();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    const logs: string[] = [];
+    const realWrite = io.writeFile;
+    io.writeFile = (path, data) => (path === files.log ? { ok: false, error: "EROFS" } : realWrite(path, data));
+    await loop(io, 1, (_n, t, end) => {
+      io.files.set(files.log, `leak ${TOKEN}\n`);
+      if (t >= 5 * 60_000) end(0);
+    }, { log: (l) => logs.push(l) });
+    expect(logs.some((l) => l.includes("could not clean") && !l.includes(TOKEN))).toBe(true);
+    expect(io.files.has(files.log)).toBe(false);
   });
 
   it("the pass prompt forbids printing the token", () => {

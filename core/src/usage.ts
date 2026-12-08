@@ -17,7 +17,7 @@ import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { pace, paceLimits, readyCount, USAGE_STALE_MS, type Pace, type UsageRead } from "./pace.js";
 import { err, ok, type Result } from "./result.js";
-import { getToken, tokenMeta } from "./io/tokenstore.js";
+import { getToken, tokenCommand, tokenInStore, tokenMeta } from "./io/tokenstore.js";
 import type { UsageSnapshot as ReportUsage } from "./shared/protocol.js";
 import { readThrottle } from "./throttle.js";
 import { readTracker, type TrackerSnapshot } from "./tracker.js";
@@ -122,7 +122,13 @@ export interface SignIn {
 export async function signInEnds(io: Io, p: Paths, a: MachineAccount): Promise<Result<SignIn>> {
   const meta = tokenMeta(io, p, a.login);
   if (!meta.ok) return err(meta.error);
-  if (meta.value) return ok({ endsAt: meta.value.endsAt, longLived: true });
+  if (meta.value) {
+    // the record alone could outlive a deleted or lost token: the store must still hold it
+    const there = await tokenInStore(io, p, a.login);
+    if (!there.ok) return err(there.error);
+    if (!there.value) return err(`the long-lived token for ${a.login} is recorded but gone from the store: run \`${tokenCommand(a.login)}\``);
+    return ok({ endsAt: meta.value.endsAt, longLived: true });
+  }
   const creds = await readCredentials(io, a);
   if (!creds.ok) return err(creds.error);
   let c: unknown;
@@ -215,27 +221,67 @@ export async function refreshUsage(io: Io, p: Paths, a: MachineAccount, everyMs 
     return r.ok ? ok({ ...file, attempted: true }) : err(`usage ${a.login}: cannot write the snapshot: ${r.error}`);
   };
   const keep = prev?.snapshot ?? null;
-  // the normal login first; sessions that run on the long-lived token (#426) no longer refresh it, so when it has
-  // lapsed the stored long-lived token is tried instead (the endpoint may refuse it; then that is recorded)
+  // The normal login's usage endpoint first (free). Sessions that run on the long-lived token (#426) no longer refresh
+  // that login, and the token itself is inference-only, so the usage endpoint refuses it. When the login cannot be used
+  // and a long-lived token is stored, usage is read from the rate-limit headers of a one-token message sent with that
+  // token (probeUsage): nothing needs a running session or a person.
   const creds = await readCredentials(io, a);
   const login: Result<string> = creds.ok ? accessToken(creds.value, now) : creds;
-  let bearer = login.ok ? login.value : "";
-  let viaLongLived = false;
-  if (!login.ok) {
+  const probe = async (why: string): Promise<Result<RefreshedUsage>> => {
     const long = await getToken(io, p, a.login);
-    if (!long.ok || long.value === null) return write(keep, login.error);
-    bearer = long.value;
-    viaLongLived = true;
-  }
+    if (!long.ok) return write(keep, `${why}; the long-lived token cannot be read: ${long.error}`);
+    if (long.value === null) return write(keep, why);
+    const s = await probeUsage(io, long.value, now);
+    return s.ok ? write(s.value, null) : write(keep, `${why}; reading usage with the long-lived token failed: ${s.error}${/refused/.test(s.error) ? ` (run \`${tokenCommand(a.login)}\`)` : ""}`);
+  };
+  if (!login.ok) return probe(login.error);
   const res = await io.http(USAGE_URL, {
     method: "GET",
-    headers: { Authorization: `Bearer ${bearer}`, "anthropic-beta": "oauth-2025-04-20" },
+    headers: { Authorization: `Bearer ${login.value}`, "anthropic-beta": "oauth-2025-04-20" },
     timeoutMs: 20_000,
   });
   if (!res.ok) return write(keep, `usage endpoint unreachable: ${res.error}`);
-  if (res.value.status !== 200) return write(keep, `usage endpoint answered HTTP ${res.value.status}${viaLongLived && (res.value.status === 401 || res.value.status === 403) ? " (the login lapsed and the long-lived token is not allowed to read usage: sign in once with CLAUDE_CONFIG_DIR set to the account's dir)" : ""}`);
+  if (res.value.status === 401 || res.value.status === 403) return probe(`usage endpoint answered HTTP ${res.value.status}`);
+  if (res.value.status !== 200) return write(keep, `usage endpoint answered HTTP ${res.value.status}`);
   const snap = parseUsageBody(res.value.body, now);
   return snap.ok ? write(snap.value, null) : write(keep, snap.error);
+}
+
+export const MESSAGES_URL = "https://api.anthropic.com/v1/messages";
+const PROBE_MODEL = "claude-haiku-4-5";
+
+/** one rate-limit window from the unified headers: utilization is a fraction (0.42 = 42%), reset is epoch seconds */
+function headerWindow(h: Record<string, string>, w: "5h" | "7d"): Result<UsageWindow | null> {
+  const u = h[`anthropic-ratelimit-unified-${w}-utilization`];
+  const r = h[`anthropic-ratelimit-unified-${w}-reset`];
+  if (u === undefined && r === undefined) return ok(null);
+  const util = u === undefined ? null : Number(u);
+  const reset = r === undefined ? null : Number(r);
+  if ((util !== null && (!Number.isFinite(util) || util < 0)) || (reset !== null && !Number.isFinite(reset))) return err(`the ${w} rate-limit headers are not numbers`);
+  const resetsAt = reset === null ? null : reset < 1e12 ? reset * 1000 : reset;
+  return ok({ usedPct: util === null ? null : Math.floor(util * 100), resetsAt: resetsAt !== null && resetsAt <= NO_WINDOW_MS ? null : resetsAt });
+}
+
+/**
+ * The account's usage from the rate-limit headers of a one-token message sent with its long-lived token (inference
+ * scope is all that token has). The token goes only in the Authorization header; the answer's body is never kept.
+ */
+export async function probeUsage(io: Io, token: string, at: number): Promise<Result<UsageSnapshot>> {
+  const res = await io.http(MESSAGES_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: PROBE_MODEL, max_tokens: 1, system: "You are Claude Code, Anthropic's official CLI for Claude.", messages: [{ role: "user", content: "." }] }),
+    timeoutMs: 30_000,
+  });
+  if (!res.ok) return err(`unreachable: ${res.error.split(token).join("[token]")}`);
+  if (res.value.status === 401 || res.value.status === 403) return err(`the token was refused (HTTP ${res.value.status})`);
+  if (res.value.status !== 200 && res.value.status !== 429) return err(`HTTP ${res.value.status}`);
+  const five = headerWindow(res.value.headers, "5h");
+  const week = headerWindow(res.value.headers, "7d");
+  if (!five.ok) return err(five.error);
+  if (!week.ok) return err(week.error);
+  if (five.value === null && week.value === null) return err("the answer carried no rate-limit headers");
+  return ok({ at, fiveHour: five.value ?? { usedPct: null, resetsAt: null }, weekly: week.value ?? { usedPct: null, resetsAt: null } });
 }
 
 const mins = (ms: number) => `${Math.floor(ms / 60_000)} min`;

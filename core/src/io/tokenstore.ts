@@ -20,6 +20,8 @@ export const TOKEN_LIFETIME_MS = 365 * 86_400_000;
 export interface TokenMeta {
   version: 1;
   issuedAt: number;
+  /** when this record was written (every cache file carries its fetched-at) */
+  fetchedAt?: number;
   /** estimated: issuedAt plus a year */
   endsAt: number;
 }
@@ -62,6 +64,17 @@ async function readSecret(io: Io, p: Paths, login: string): Promise<Result<strin
   return ok(r.value.stdout.trim());
 }
 
+/** whether the store holds the token (the secret is not read, so the keychain does not prompt): false when it is gone */
+export async function tokenInStore(io: Io, p: Paths, login: string): Promise<Result<boolean>> {
+  if (io.platform === "darwin") {
+    const r = await io.run("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", login.toLowerCase()]);
+    if (!r.ok) return err(`cannot read the keychain: ${r.error}`);
+    if (r.value.code === 44) return ok(false);
+    return r.value.code === 0 ? ok(true) : err(`the keychain refused (security exited ${r.value.code}; is it locked?)`);
+  }
+  return ok(io.exists(fileFor(io, p, login)));
+}
+
 /** the stored token (null when none), checked to look like one; the value is the secret: pass it on only through an environment */
 export async function getToken(io: Io, p: Paths, login: string): Promise<Result<string | null>> {
   if (!LOGIN_RE.test(login)) return err(`${login} is not a GitHub login`);
@@ -95,7 +108,7 @@ export async function putToken(io: Io, p: Paths, login: string, token: string): 
   if (!w.ok) return err(w.error.split(token).join("[token]"));
   const back = await readSecret(io, p, login);
   if (!back.ok || back.value !== token) return err("the token was written but could not be read back, so it was not recorded");
-  const meta: TokenMeta = { version: 1, issuedAt: io.now(), endsAt: io.now() + TOKEN_LIFETIME_MS };
+  const meta: TokenMeta = { version: 1, fetchedAt: io.now(), issuedAt: io.now(), endsAt: io.now() + TOKEN_LIFETIME_MS };
   const m = writeJson(io, p.tokenMeta(login), meta);
   return m.ok ? ok(meta) : err(m.error);
 }

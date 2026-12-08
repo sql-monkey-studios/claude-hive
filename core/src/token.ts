@@ -3,8 +3,7 @@
 // account's CLAUDE_CONFIG_DIR, takes the token out of its output without ever showing it, proves it with one real call,
 // and stores it on this machine only (io/tokenstore.ts). Sessions and chat asks then run with it as
 // CLAUDE_CODE_OAUTH_TOKEN (sessionTokenEnv). The token is never printed, logged, sent to the hub or put in a command line.
-export { tokenCommand };
-import { configDirEnv } from "./session.js";
+import { configDirEnv } from "./configdir.js";
 import { getToken, LOGIN_RE, putToken, tokenCommand, tokenMeta, TOKEN_RE } from "./io/tokenstore.js";
 import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";

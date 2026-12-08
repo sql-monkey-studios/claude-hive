@@ -172,7 +172,14 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     http: async (url, req) => {
       const r = await io.run("HTTP", [req.method, url], { input: req.body });
       if (!r.ok) return r;
-      return ok({ status: r.value.code === 0 ? 200 : r.value.code, body: r.value.stdout });
+      // a handler may put the response headers, as JSON, in stderr
+      let headers: Record<string, string> = {};
+      try {
+        headers = r.value.stderr ? (JSON.parse(r.value.stderr) as Record<string, string>) : {};
+      } catch {
+        // not headers
+      }
+      return ok({ status: r.value.code === 0 ? 200 : r.value.code, body: r.value.stdout, headers });
     },
   };
   return io;

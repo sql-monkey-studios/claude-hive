@@ -8,7 +8,7 @@ import { loadMachine } from "../src/config/load.js";
 import { out, type FakeIo } from "../src/io/fake.js";
 import { forgetToken, getToken, KEYCHAIN_SERVICE, putToken, tokenMeta, TOKEN_LIFETIME_MS, TOKEN_RE } from "../src/io/tokenstore.js";
 import { ok } from "../src/result.js";
-import { refreshUsage, signInEnds, USAGE_URL } from "../src/usage.js";
+import { MESSAGES_URL, refreshUsage, signInEnds, USAGE_URL } from "../src/usage.js";
 import { scrub, SetupOutput, setupToken, sessionTokenEnv, tokenCommandRun } from "../src/token.js";
 import { chatDenied } from "../src/ask.js";
 import { P, claudeCreds, usageBody, world } from "./helpers.js";
@@ -31,7 +31,7 @@ describe("token store", () => {
     io.on("security -i", (_a, o) => ((stored = /-w "([^"]+)"/.exec(o.input ?? "")?.[1] ?? ""), out("")));
     io.on("security find-generic-password", () => out(stored ? stored + "\n" : "", stored ? 0 : 44));
     const m = await putToken(io, P, "Alice", TOKEN);
-    expect(m).toEqual(ok({ version: 1, issuedAt: io.now(), endsAt: io.now() + TOKEN_LIFETIME_MS }));
+    expect(m).toEqual(ok({ version: 1, fetchedAt: io.now(), issuedAt: io.now(), endsAt: io.now() + TOKEN_LIFETIME_MS }));
     expect(io.inputs.join("\n")).toContain(`add-generic-password -U -s "${KEYCHAIN_SERVICE}" -a "alice"`);
     expect(leaks(io)).toEqual([]);
     expect(await getToken(io, P, "alice")).toEqual(ok(TOKEN));
@@ -213,6 +213,7 @@ describe("A07 with a long-lived token", () => {
     io.on("security", { ok: false, error: "must not be called" });
     const end = Date.UTC(2027, 11, 4, 12, 0);
     io.writeFile(P.tokenMeta("alice"), JSON.stringify({ version: 1, issuedAt: end - TOKEN_LIFETIME_MS, endsAt: end }));
+    io.writeFile(`${P.secrets}/alice.token`, TOKEN + "\n");
     expect(await a07(io)).toMatchObject({ status: "PASS", scope: "account:alice", detail: "the long-lived sign-in ends 2027-12-04 12:00 UTC (estimated: a year from when it was made)" });
     io.setNow(end - 15 * 86_400_000);
     expect(await a07(io)).toMatchObject({ status: "PASS" });
@@ -220,6 +221,21 @@ describe("A07 with a long-lived token", () => {
     expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 14 days: run `hive token --account alice`") });
     io.setNow(end + 1);
     expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("ended 2027-12-04 12:00 UTC") });
+  });
+
+  it("is UNKNOWN when the token is recorded but gone from the store (deleted, or the keychain item removed), naming the command", async () => {
+    const io = world();
+    io.platform = "linux";
+    io.writeFile(P.tokenMeta("alice"), JSON.stringify({ version: 1, issuedAt: 1, endsAt: io.now() + 1e10 }));
+    expect(await a07(io)).toMatchObject({ status: "UNKNOWN", detail: expect.stringContaining("hive token --account alice") });
+    const mac = world();
+    mac.writeFile(P.tokenMeta("alice"), JSON.stringify({ version: 1, issuedAt: 1, endsAt: mac.now() + 1e10 }));
+    mac.on("security find-generic-password", out("", 44));
+    expect(await a07(mac)).toMatchObject({ status: "UNKNOWN" });
+    mac.on("security find-generic-password", out("attributes only", 0));
+    expect(await a07(mac)).toMatchObject({ status: "PASS" });
+    // the presence check never asks for the secret
+    expect(mac.calls.filter((c) => c.startsWith("security find-generic-password")).every((c) => !c.includes(" -w"))).toBe(true);
   });
 
   it("is UNKNOWN when the token record is unreadable, and the normal login's check names the command too", async () => {
@@ -234,33 +250,76 @@ describe("A07 with a long-lived token", () => {
 });
 
 describe("usage with a long-lived token", () => {
-  it("reads usage with the normal login, and with the stored token only when the login has lapsed", async () => {
+  const acct = { login: "alice", claudeConfigDir: "~/.claude", hives: [] as string[] };
+  const HEADERS = JSON.stringify({
+    "anthropic-ratelimit-unified-5h-utilization": "0.427",
+    "anthropic-ratelimit-unified-5h-reset": "1796400000",
+    "anthropic-ratelimit-unified-7d-utilization": "0.3",
+    "anthropic-ratelimit-unified-7d-reset": "1796800000",
+  });
+  async function world2() {
     const io = world();
     io.platform = "linux";
-    const seen: string[] = [];
-    io.on(`HTTP GET ${USAGE_URL}`, (_a, o) => (seen.push(String(o.input)), out(usageBody())));
     await putToken(io, P, "alice", TOKEN);
-    const bearers: string[] = [];
+    const sent: { url: string; auth: string; body?: string }[] = [];
     const origHttp = io.http;
-    io.http = (url, req) => (bearers.push(req.headers?.Authorization ?? ""), origHttp(url, req));
-    // no login at all: the token is the bearer
-    const acct = { login: "alice", claudeConfigDir: "~/.claude", hives: [] as string[] };
+    io.http = (url, req) => (sent.push({ url, auth: req.headers?.Authorization ?? "", body: req.body }), origHttp(url, req));
+    return { io, sent };
+  }
+  const next = (io: FakeIo) => io.setNow(io.now() + 600_000);
+
+  it("a lapsed login (or none): usage comes from the rate-limit headers of a one-token message sent with the token", async () => {
+    const { io, sent } = await world2();
+    io.on(`HTTP POST ${MESSAGES_URL}`, out("{}", 0, HEADERS));
     const r = await refreshUsage(io, P, acct, 0);
-    expect(r).toMatchObject({ ok: true });
-    expect(bearers).toEqual([`Bearer ${TOKEN}`]);
-    // the endpoint refusing the token says what to do, and never the token
-    io.setNow(io.now() + 600_000);
-    io.on(`HTTP GET ${USAGE_URL}`, out("", 403));
-    const r2 = await refreshUsage(io, P, acct, 0);
-    expect(JSON.stringify(r2)).toContain("long-lived token is not allowed to read usage");
-    expect(JSON.stringify(r2)).not.toContain(TOKEN);
-    // a stored login that works is used instead of the token
+    expect(r).toMatchObject({ ok: true, value: { error: null, snapshot: { fiveHour: { usedPct: 42, resetsAt: 1796400000_000 }, weekly: { usedPct: 30, resetsAt: 1796800000_000 } } } });
+    expect(sent.map((x) => x.url)).toEqual([MESSAGES_URL]);
+    expect(sent[0]!.auth).toBe(`Bearer ${TOKEN}`);
+    expect(JSON.parse(sent[0]!.body!)).toMatchObject({ max_tokens: 1 });
+    expect(leaks(io, [`${P.secrets}/alice.token`])).toEqual([]);
+    expect(JSON.stringify(r)).not.toContain(TOKEN);
+  });
+
+  it("a login the endpoint refuses (401) falls through to the probe; a working login never costs a probe", async () => {
+    const { io, sent } = await world2();
     io.platform = "darwin";
-    io.setNow(io.now() + 600_000);
-    io.on("security find-generic-password", out(claudeCreds({ token: "login-access", expiresAt: io.now() + 3_600_000 })));
+    io.on("security find-generic-password", (a) => (a.includes("-w") && a.join(" ").includes("Claude Code-credentials") ? out(claudeCreds({ token: "login-access", expiresAt: io.now() + 3_600_000 })) : out("x")));
+    io.on(`HTTP GET ${USAGE_URL}`, out("", 401));
+    io.on(`HTTP POST ${MESSAGES_URL}`, out("{}", 0, HEADERS));
+    // darwin reads the token from the keychain too
+    io.on("security -i", out(""));
+    io.on(`security find-generic-password -s ${KEYCHAIN_SERVICE}`, out(TOKEN + "\n"));
+    expect(await refreshUsage(io, P, acct, 0)).toMatchObject({ ok: true, value: { snapshot: { fiveHour: { usedPct: 42 } } } });
+    expect(sent.map((x) => x.url)).toEqual([USAGE_URL, MESSAGES_URL]);
+    next(io);
+    sent.length = 0;
     io.on(`HTTP GET ${USAGE_URL}`, out(usageBody()));
-    bearers.length = 0;
     await refreshUsage(io, P, acct, 0);
-    expect(bearers).toEqual(["Bearer login-access"]);
+    expect(sent.map((x) => x.url)).toEqual([USAGE_URL]);
+    expect(sent[0]!.auth).toBe("Bearer login-access");
+  });
+
+  it("records why when the probe fails (refused token names the command, no headers, a bad number), keeps the last snapshot, never shows the token", async () => {
+    const { io } = await world2();
+    io.on(`HTTP POST ${MESSAGES_URL}`, out("{}", 0, HEADERS));
+    await refreshUsage(io, P, acct, 0);
+    const bad = async (o: ReturnType<typeof out>, want: string) => {
+      next(io);
+      io.on(`HTTP POST ${MESSAGES_URL}`, o);
+      const r = await refreshUsage(io, P, acct, 0);
+      expect(r).toMatchObject({ ok: true, value: { snapshot: { fiveHour: { usedPct: 42 } }, error: expect.stringContaining(want) } });
+      expect(JSON.stringify(r)).not.toContain(TOKEN);
+    };
+    await bad(out("", 401), "hive token --account alice");
+    await bad(out("{}", 0, "{}"), "no rate-limit headers");
+    await bad(out("{}", 0, JSON.stringify({ "anthropic-ratelimit-unified-5h-utilization": "lots" })), "not numbers");
+    await bad(out("", 500), "HTTP 500");
+  });
+
+  it("with no token stored, a lapsed login is still just an error", async () => {
+    const io = world();
+    io.platform = "linux";
+    const r = await refreshUsage(io, P, acct, 0);
+    expect(r).toMatchObject({ ok: true, value: { snapshot: null, error: expect.stringContaining("no Claude Code login") } });
   });
 });

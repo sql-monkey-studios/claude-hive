@@ -183,7 +183,7 @@ export function realIo(): Io {
     http: async (url, req) => {
       try {
         const res = await fetch(url, { method: req.method, headers: req.headers, body: req.body, signal: AbortSignal.timeout(req.timeoutMs ?? 15_000) });
-        return ok({ status: res.status, body: await res.text() });
+        return ok({ status: res.status, body: await res.text(), headers: Object.fromEntries([...res.headers].map(([k, v]) => [k.toLowerCase(), v])) });
       } catch (e) {
         return err(`${req.method} ${new URL(url).host}: ${errorText(e)}`);
       }

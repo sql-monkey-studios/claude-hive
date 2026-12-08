@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { atlasReport } from "./atlas.js";
 import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
-import { tokenCommand } from "./io/tokenstore.js";
+import { tokenCommand, tokenMeta } from "./io/tokenstore.js";
 import { readJson, runOk, stripBom, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { installRelease, npmCli, releaseGit, switchTo, TAG_RE } from "./release.js";
@@ -168,7 +168,8 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
   for (const l of atlasReport(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
 
   // 4c. the long-lived sign-in (#426): a browser sign-in once, then a login expiry never comes up. Never fails the install.
-  if (o.token) {
+  if (o.token && hasToken(io, p, o.login)) o.say(`${o.login}: long-lived Claude sign-in already stored (\`${tokenCommand(o.login)}\` makes a new one)`);
+  else if (o.token) {
     const t = await o.token(o.login);
     o.say(t.ok ? `${o.login}: long-lived Claude sign-in stored` : `${o.login}: no long-lived sign-in yet (${t.error}). Run \`${tokenCommand(o.login)}\` when you can.`);
   } else o.say(`${o.login}: run \`${tokenCommand(o.login)}\` once to make its Claude sign-in last a year.`);
@@ -183,3 +184,9 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
   o.say(`daemon starts at login (${b.value}) and is running`);
   return ok(undefined);
 }
+
+/** the account has a long-lived token recorded on this machine (not its secret) */
+const hasToken = (io: Io, p: Paths, login: string) => {
+  const m = tokenMeta(io, p, login);
+  return m.ok && m.value !== null;
+};

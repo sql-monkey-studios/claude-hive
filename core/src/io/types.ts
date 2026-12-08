@@ -85,7 +85,7 @@ export interface Io {
   kill(pid: number): Result<void>;
   processes(): Promise<Result<ProcessInfo[]>>;
   /** an HTTP request; any status comes back as a value, only not reaching the server is an error */
-  http(url: string, req: HttpRequest): Promise<Result<{ status: number; body: string }>>;
+  http(url: string, req: HttpRequest): Promise<Result<{ status: number; body: string; /** lower-cased names */ headers: Record<string, string> }>>;
 }
 
 export interface HttpRequest {

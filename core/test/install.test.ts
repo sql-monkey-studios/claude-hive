@@ -79,10 +79,16 @@ describe("hive install", () => {
   it("makes the long-lived sign-in when given a terminal step, and says the one command when not or when it fails", async () => {
     const asked: string[] = [];
     const io = fresh();
-    const o = opts({ token: async (login) => (asked.push(login), ok(undefined)) });
+    const o = opts({ token: async (login) => (asked.push(login), io.writeFile(P.tokenMeta(login), JSON.stringify({ version: 1, issuedAt: 1, endsAt: 2 })), ok(undefined)) });
     expect(await install(io, P, new GhAs(io), o)).toEqual(ok(undefined));
     expect(asked).toEqual(["alice"]);
     expect(o.said).toContain("alice: long-lived Claude sign-in stored");
+    // run again: the account already has one, so no second token is minted
+    asked.length = 0;
+    const again = opts({ token: async (login) => (asked.push(login), ok(undefined)) });
+    expect(await install(io, P, new GhAs(io), again)).toEqual(ok(undefined));
+    expect(asked).toEqual([]);
+    expect(again.said.some((l) => l.includes("already stored"))).toBe(true);
     const io2 = fresh();
     const o2 = opts();
     expect(await install(io2, P, new GhAs(io2), o2)).toEqual(ok(undefined));

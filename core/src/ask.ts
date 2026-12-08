@@ -17,7 +17,8 @@ import { ASK_TIMEOUT_MS, MAX_ANSWER, parseAsk, type AnswerMsg, type AskMsg } fro
 import type { GhAs } from "./io/ghas.js";
 import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { cmdLine, configDirEnv } from "./session.js";
+import { cmdLine } from "./session.js";
+import { configDirEnv } from "./configdir.js";
 import { errorText, type Result } from "./result.js";
 
 /** how often the child's output is read for new text */
