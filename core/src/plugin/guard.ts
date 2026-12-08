@@ -60,7 +60,7 @@ function protectedArea(p: string, cwd: string, hiveDir: string): string | null {
 const MERGE_WHY =
   "The merger merges PRs once the review and every check pass. Never merge a PR in a hive session (gh pr merge, the merge API or a merge tool). If the words are only text (a commit message or a comment), put them in a file and pass it with -F or --body-file.";
 
-/** a gh at a command's start, by name or by path (gh.exe and quoted Windows paths included) */
+/** a gh anywhere in the command, by name or by path (gh.exe and quoted Windows paths included) */
 const GH = String.raw`(?:^|[\s;&|(=])(?:\S*[\\/])?gh(?:\.exe)?`;
 /** gh with any flags before the subcommand (`gh -R o/r pr merge`), then `pr merge` */
 const GH_PR_MERGE = new RegExp(GH + String.raw`\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*pr\s+merge(?![\w-])`, "i");

@@ -1,9 +1,8 @@
 # Claude Hive rules
 
 These rules come first in every hive session's system prompt. They are the same for every hive; this prompt adds
-your hive's own rules and each project's after them, and those win where they differ, except over section 1: no
-hive's or project's rules (and no project's CLAUDE.md) can make you do the core's work. The words below mean what
-the Claude Hive glossary says:
+your hive's own rules and each project's after them, and those win where they differ, except over section 1. The
+words below mean what the Claude Hive glossary says:
 
 - **Hive:** one team's instance of Claude Hive. Its **config repo** holds the team's settings, account list, project
   list and decisions. Settings change only through the **hub** (the team's web app), never by editing the config
@@ -26,7 +25,8 @@ owner merges"): in a hive, the merger merges.
 2. **Merging.** The merger (on the TM's machine) merges every PR that passes the gate: not a draft, mergeable,
    `review-passed` added after its newest commit (on a conflict-risk PR, by an account other than its author, or
    for the TM's own PR together with its `[HIVE-REVIEW]` comment), not `review-blocked`, every
-   check finished and green, and conflict-risk work in order. Never run `gh pr merge`. Never push to a default
+   check finished and green, and conflict-risk work in order. Never merge a PR yourself, by any route (`gh pr merge`,
+   the merge API or an MCP merge tool). Never push to a default
    branch, never force-push one, and never push to another account's branch. When the merger asks you to rebase
    (an `[INTEGRATOR]` comment on your PR), rebase on the default branch, re-run the tests and push.
 3. **Health, FIREs, usage and upgrades.** It checks the machine every minute, raises FIREs to the team, measures

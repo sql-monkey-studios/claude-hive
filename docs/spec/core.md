@@ -127,7 +127,7 @@ merged: independent, each in its own issue and branch.
 | 11 | `notify` | P | One FIRE path: hub first; ntfy direct if the hub is unreachable and the hive has a topic; local `fires.log` always. | `hive-notify.sh`, `hive-tm-fire.sh`, discord bits |
 | 12 | `session` | P | Run Claude sessions per account: headless `claude -p` with `--plugin-dir <release>/core/plugin` (hive rules, skills, hooks) and `--append-system-prompt-file` (hive + project overrides); pass bookkeeping; crash-loop FIRE. | `hive-keepalive.sh`, `hive-at-headless.sh`, prompts, `hive-pass.sh` |
 | 13 | `plugin` | P | The hive's rules (`hive.md`, debrief, team memory), skills and hooks as a Claude Code plugin shipped in the release. Rewritten from `template/docs/agents/*` for the new model. | `template/docs/agents/**`, hooks installed by `hive-join.sh` |
-| 14 | `tracker` | P | One GitHub read per tick per hive: open issues and PRs of every project; feeds assignment, pace and checks. | `hive-ready-refresh.sh`, `hive-dupe-check.sh`, `hive-triage-watch.sh` reads |
+| 14 | `tracker` | P | One GitHub read per tick per hive: open issues and PRs of every project, and its newest merged PRs (check P09); feeds assignment, pace and checks. | `hive-ready-refresh.sh`, `hive-dupe-check.sh`, `hive-triage-watch.sh` reads |
 | 15 | `merge` | P | One merger per project, run as a child on the TM's machine: review gate, labels, merge when every check is done and green (never on the first green), conflict-risk hold. | `hive-automerge.sh`, `hive-automerge-stack.sh`, `hive-env.sh` gate, `hive-label.sh` |
 | 16 | `usage-pace` | P | Usage snapshot per account (single producer), pace as a pure function of snapshot + limits + ready count. | `hive-usage.sh`, `hive-throttle.sh`, `hive-rate.sh`, `hive-pace.sh`, `hive-at-mode.sh`, `hive-reserve.sh` |
 | 17 | `access-sync` | P | Keep each project's collaborators equal to the config repo's (round 9 item 1), run by the TM's daemon with an admin member's login; whatever it cannot do is a FAIL. | (new) |
@@ -217,7 +217,7 @@ Rules are not files in projects. A session for account `a` in hive `h` runs in t
    session never does it, how every session works, tickets and labels, and the developer and triagemaster duties.
 2. **This pass:** the account, the hive and its config repo, the role (TM or developer, from `live`), the account's
    max workers, the projects in priority order with each one's ticket-maker mode and its `projects.json` rules (which
-   win over the hive rules for that project), the hive's accounts, and the done command.
+   win over the hive rules for that project, except section 1: what the core does), the hive's accounts, and the done command.
 
 The plugin carries what a session loads on demand and what guards it:
 
