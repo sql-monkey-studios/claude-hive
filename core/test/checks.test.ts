@@ -13,7 +13,7 @@ import { supervise } from "../src/supervise.js";
 import { AWAKE_ID } from "../src/awake.js";
 import { refreshUsage } from "../src/usage.js";
 import { tickThrottle } from "../src/throttle.js";
-import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
+import { HIVE, P, PROJ, claudeCreds, hiveFiles, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js", logFile: "/l" };
 const plist = `/home/me/Library/LaunchAgents/dev.claude-hive.daemon.plist`;
@@ -51,7 +51,34 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07", "P08"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07", "P08", "A07"]));
+  });
+
+  it("A07 shows the sign-in end, FAILs within 3 days of it, and is UNKNOWN only when the login cannot be read", async () => {
+    const io = await healthy();
+    const end = Date.UTC(2026, 11, 17, 3, 43);
+    io.on("security find-generic-password", out(claudeCreds({ signInEnds: end })));
+    const a07 = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "A07")[0]!;
+    expect(await a07()).toMatchObject({ status: "PASS", scope: "account:alice", detail: "the sign-in ends 2026-12-17 03:43 UTC" });
+    io.setNow(Date.UTC(2026, 11, 13, 3, 43)); // four days ahead
+    expect(await a07()).toMatchObject({ status: "PASS" });
+    io.setNow(Date.UTC(2026, 11, 14, 3, 43)); // exactly three days ahead
+    expect(await a07()).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 3 days") });
+    io.setNow(end + 1);
+    expect(await a07()).toMatchObject({ status: "FAIL", detail: expect.stringContaining("the sign-in ended 2026-12-17 03:43 UTC") });
+  });
+
+  it("A07 is UNKNOWN when the login cannot be read, and PASSes with a note when it records no sign-in end", async () => {
+    const io = await healthy();
+    const a07 = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "A07")[0]!;
+    io.on("security find-generic-password", { ok: false, error: "boom" });
+    expect(await a07()).toMatchObject({ status: "UNKNOWN" });
+    io.on("security find-generic-password", out("", 44, "could not be found"));
+    expect(await a07()).toMatchObject({ status: "UNKNOWN", detail: expect.stringContaining("no Claude Code login") });
+    io.on("security find-generic-password", out("{not json"));
+    expect(await a07()).toMatchObject({ status: "UNKNOWN" });
+    io.on("security find-generic-password", out(JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-SECRET", expiresAt: Date.UTC(2026, 11, 5) } })));
+    expect(await a07()).toMatchObject({ status: "PASS", detail: expect.stringContaining("records no sign-in end") });
   });
 
   it("M02 counts node running cli.js daemon, not a shell or a grep that mentions it", () => {

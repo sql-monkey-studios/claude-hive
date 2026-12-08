@@ -44,9 +44,12 @@ export async function refreshAll(): Promise<void> {
   if (!res.ok) throw new Error(`${res.status}`);
 }
 
-export async function putJson<T>(path: string, body: unknown): Promise<T> {
+export const putJson = <T>(path: string, body: unknown): Promise<T> => sendJson<T>("PUT", path, body);
+
+/** any method with a JSON body; resolves to the response body, throws with the server's error text */
+export async function sendJson<T>(method: "PUT" | "POST" | "PATCH" | "DELETE", path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
-    method: "PUT",
+    method,
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

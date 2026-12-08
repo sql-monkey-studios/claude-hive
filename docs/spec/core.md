@@ -171,6 +171,7 @@ scope) and drives the health light from them.
 | A04 | account | its session runner is running unless paused, out of usage, or idle by pace |
 | A05 | account | push access to every project of its hives |
 | A06 | account | at most one hive in `hives` until multi-hive is on |
+| A07 | account | the Claude sign-in (the login's refresh-token expiry) ends more than 3 days ahead; a login that records no end passes; an unreadable login is UNKNOWN |
 | P01 | project | main checkout exists, on the default branch, clean, at the remote head (± 1 tick) |
 | P02 | project | (TM machine) exactly one merger child for it |
 | P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`) |

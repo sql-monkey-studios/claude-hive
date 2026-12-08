@@ -244,7 +244,31 @@ const M08: MachineCheck = (f) => {
 /** P08 (#334): the project's collaborators equal the config repo's members, synced on the TM's machine */
 const P08: ProjectCheck = (f, h, p) => [accessCheck({ hive: h.id, repo: p.repo, machineId: f.machineId, live: h.live, access: h.access, now: f.now })];
 
-export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, M08, A03, A06];
+/** A07 (#389): how far ahead of the Claude sign-in's end a FAIL starts */
+export const SIGN_IN_WARN_MS = 3 * 86_400_000;
+
+/**
+ * A07 (#389): the account's Claude sign-in ends more than 3 days ahead. A login that cannot be read is UNKNOWN; a login
+ * that records no end passes with that said (the hive cannot warn about it, and must not FIRE on every such machine).
+ */
+const A07: MachineCheck = (f) => {
+  if (!f.machine.ok) return [];
+  return f.machine.value.accounts.map((a) => {
+    const scope = `account:${a.login}`;
+    const x = f.signIn[a.login];
+    if (!x) return r("A07", scope, "UNKNOWN", "sign-in end not read");
+    if (!x.ok) return unknown("A07", scope, x);
+    if (x.value === null) return r("A07", scope, "PASS", "the login records no sign-in end, so it cannot be checked early");
+    const when = `${new Date(x.value).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const left = x.value - f.now;
+    const fix = `sign in again with CLAUDE_CONFIG_DIR=${a.claudeConfigDir} claude`;
+    if (left <= 0) return r("A07", scope, "FAIL", `the sign-in ended ${when}: ${fix}`);
+    if (left <= SIGN_IN_WARN_MS) return r("A07", scope, "FAIL", `the sign-in ends ${when}, within 3 days: ${fix}`);
+    return r("A07", scope, "PASS", `the sign-in ends ${when}`);
+  });
+};
+
+export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, M08, A03, A06, A07];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
 export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, P04, P05, A05, P06, P07, P08];
 

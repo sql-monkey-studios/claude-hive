@@ -146,16 +146,6 @@ export class GitHub {
     return { text: Buffer.from(j.content, "base64").toString("utf8"), sha: j.sha };
   }
 
-  /** commits a text file; `sha` is the blob being replaced (null to create). A stale sha throws GitHubError 409. */
-  async putFile(repo: string, path: string, text: string, sha: string | null, message: string): Promise<string> {
-    const res = await this.call(`/repos/${repo}/contents/${path}`, {
-      method: "PUT",
-      body: { message, content: Buffer.from(text, "utf8").toString("base64"), ...(sha ? { sha } : {}) },
-    });
-    if (!res.ok) throw new GitHubError(res.status === 422 ? 409 : res.status, `GitHub ${res.status} writing ${repo}/${path}`);
-    return ((await res.json()) as { content: { sha: string } }).content.sha;
-  }
-
   /** every open issue and PR (GitHub's issues endpoint returns both) */
   private async write(url: string, method: string, body: unknown): Promise<Response> {
     const res = await this.call(url, { method, body });
