@@ -225,7 +225,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const link = new HubLink(io, p, new GhAs(io), await wsConnect());
       // the site's chat is answered here when this machine holds the TM (#376)
-      link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), log }));
+      link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), cliCmd: [process.execPath, cli], log }));
       // the agent channel's outbox goes out every few seconds, not once a tick (channel.ts, #383)
       const flush = setInterval(() => link.flushOutbox(), CHANNEL_FLUSH_MS);
       const code = await runDaemon(io, p, {
