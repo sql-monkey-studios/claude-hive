@@ -154,4 +154,27 @@ describe("wake gate (#373)", () => {
       expect(tm({ tracker: t("b"), last: lastPass(k) }).work).toBe(true);
     });
   });
+
+  describe("TM files from open epics (#386)", () => {
+    const full: HiveConfig = { ...hive, projects: [{ ...hive.projects[0]!, ticketMaker: "full" }] };
+    const tm = (o: Partial<WakeInput>) => wake({ role: "triagemaster", hive: full, last: null, ...o });
+    const epic = issue({ number: 5, labels: ["epic"] });
+    it("wakes the TM with a stable key when a full project has an open epic and no ready ticket", () => {
+      expect(tm({ tracker: snap({ issues: [epic] }) })).toMatchObject({ work: true, keys: [`epics:${REPO}`] });
+    });
+    it("throttles to RETRY_MS when the last pass left the same state", () => {
+      expect(tm({ tracker: snap({ issues: [epic] }), last: lastPass([`epics:${REPO}`]) }).work).toBe(false);
+      expect(tm({ tracker: snap({ issues: [epic] }), last: lastPass([`epics:${REPO}`], { endedAt: NOW - RETRY_MS }) }).work).toBe(true);
+    });
+    it("does not wake with a ready ticket open, no epic, a paused project, or a non-full mode", () => {
+      expect(tm({ tracker: snap({ issues: [epic, issue({ number: 6, labels: [READY], assignees: ["bob"] })] }) }).keys).not.toContain(`epics:${REPO}`);
+      expect(tm({ tracker: snap({ issues: [issue({ number: 7, labels: ["medium"] })] }) }).work).toBe(false);
+      const paused: HiveConfig = { ...full, projects: [{ ...full.projects[0]!, paused: true }] };
+      expect(tm({ hive: paused, tracker: snap({ issues: [epic] }) }).work).toBe(false);
+      expect(tm({ hive, tracker: snap({ issues: [epic] }) }).work).toBe(false);
+    });
+    it("does not wake a developer", () => {
+      expect(wake({ hive: full, tracker: snap({ issues: [epic] }) }).work).toBe(false);
+    });
+  });
 });

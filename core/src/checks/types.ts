@@ -10,6 +10,7 @@ import type { Live } from "../resolve.js";
 import type { ProjectSnapshot } from "../tracker.js";
 import type { SessionState } from "../session.js";
 import type { UsageRead } from "../pace.js";
+import type { AccessFile } from "../access.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
 
@@ -51,6 +52,8 @@ export interface HiveFacts {
   live: Live | null;
   /** per serving account: its session runner's last state */
   sessions: Record<string, SessionState>;
+  /** the last access sync this machine wrote for the hive (only the TM's machine writes one; check P08) */
+  access: Result<AccessFile>;
 }
 
 export interface Facts {

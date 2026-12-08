@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { DECISION_RULES } from "../shared/types";
-import type { Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, OwnerDecision, OwnerDecisions, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, Suggestion, Ticket } from "../shared/types";
+import { DECISION_TEXT_MAX } from "../shared/types";
+import type { Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionItem, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, isStudioOwner } from "../shared/types";
@@ -165,28 +165,10 @@ function Project({ id }: { id: string }) {
       </section>
       <section className="panel decisions">
         <h2>
-          Decisions <span className="count">{(state.decisions?.items.filter((d) => !d.answered).length ?? 0) + state.suggestions.length}</span>
+          Decisions <span className="count">{state.decisions.length}</span>
         </h2>
-        {state.suggestions.length === 0 && !state.decisions?.items.length && (
-          <p className="calm">Nothing to decide. Open questions from the hive and new Discord suggestions land here.</p>
-        )}
-        {state.suggestions.length > 0 && (
-          <>
-            <h3 className="sub">From Discord</h3>
-            <Suggestions id={state.id} items={state.suggestions} />
-          </>
-        )}
-        {state.decisions && state.decisions.items.length > 0 && (
-          <>
-            <h3 className="sub">
-              From the hive{" "}
-              <a className="muted" href={state.decisions.url} target="_blank" rel="noreferrer">
-                #{state.decisions.issue}
-              </a>
-            </h3>
-            <Decisions project={state.id} projectName={state.name} d={state.decisions} />
-          </>
-        )}
+        {state.decisions.length === 0 && <p className="calm">Nothing to decide. Tickets waiting on a human and new Discord suggestions land here.</p>}
+        {state.decisions.length > 0 && <DecisionList project={state.id} items={state.decisions} />}
       </section>
       <section className="panel map">
         <h2>Roadmap</h2>
@@ -391,202 +373,115 @@ export function compose(text: string) {
 
 const DEC_SHOWN = 4;
 
-function Decisions({ project, projectName, d }: { project: string; projectName: string; d: OwnerDecisions }) {
+export function DecisionList({ project, items }: { project: string; items: DecisionItem[] }) {
   const [all, setAll] = useState(false);
-  if (d.items.length === 0 && d.decided.length === 0) return <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>;
+  const questions = items.filter((d) => d.kind === "question");
+  const suggestions = items.filter((d) => d.kind === "suggestion");
+  const shown = (list: DecisionItem[]) => (all ? list : list.slice(0, DEC_SHOWN));
   return (
     <>
-      {d.items.length === 0 && <p className="calm">Nothing open. Questions the hive needs a human for land here.</p>}
-      <ul className="list dec-list">
-        {(all ? d.items : d.items.slice(0, DEC_SHOWN)).map((item) => (
-          <DecisionCard key={item.key} project={project} projectName={projectName} item={item} />
-        ))}
-      </ul>
-      {d.items.length > DEC_SHOWN && (
-        <button className="link dec-more" onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `Show all ${d.items.length}`}
-        </button>
-      )}
-      {d.decided.length > 0 && (
-        <details className="dec-decided">
-          <summary>Decided ({d.decided.length})</summary>
-          <ul className="list">
-            {d.decided.map((x, i) => (
-              <li key={`${i}-${x.label}`}>
-                <b>{x.label}</b> <Markdown text={x.text} />
-              </li>
+      {questions.length > 0 && (
+        <>
+          <h3 className="sub">Waiting on a human</h3>
+          <ul className="list sugg-list">
+            {shown(questions).map((d) => (
+              <DecisionCard key={d.number} project={project} d={d} />
             ))}
           </ul>
-        </details>
+        </>
+      )}
+      {suggestions.length > 0 && (
+        <>
+          <h3 className="sub">From Discord</h3>
+          <ul className="list sugg-list">
+            {shown(suggestions).map((d) => (
+              <DecisionCard key={d.number} project={project} d={d} />
+            ))}
+          </ul>
+        </>
+      )}
+      {(questions.length > DEC_SHOWN || suggestions.length > DEC_SHOWN) && (
+        <button className="link dec-more" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${items.length}`}
+        </button>
       )}
     </>
   );
 }
 
-function DecisionCard({ project, projectName, item }: { project: string; projectName: string; item: OwnerDecision }) {
-  const [answer, setAnswer] = useState("");
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const canOverride = !!item.answered && !item.answered.final;
-  const send = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions`, { key: item.key, answer: answer.trim() });
-      setAnswer("");
-      setOpen(false);
-    } catch (e) {
-      if (e instanceof LoginRequired) location.reload();
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <li className={item.answered ? "dec answered" : "dec"}>
-      <div className="dec-q">
-        <b>{item.label}</b> <Markdown text={item.text} />
-      </div>
-      {item.options.length > 0 && (
-        <p className="dec-options">
-          {item.options.map((o) => (
-            <button
-              key={o}
-              type="button"
-              className={item.recommended && (o === item.recommended || item.recommended.startsWith(o)) ? "chip rec" : "chip"}
-              onClick={() => {
-                setAnswer(o);
-                setOpen(true);
-              }}
-            >
-              {o}
-            </button>
-          ))}
-        </p>
-      )}
-      {item.recommended && <p className="small dec-rec">Recommended: <b>{item.recommended}</b></p>}
-      {item.next && <p className="small muted dec-next">Then: {item.next}</p>}
-      {item.answered && (
-        <p className="small dec-done">
-          ✓ {item.answered.by} answered: <i>{item.answered.answer}</i>.{" "}
-          <span className="muted">
-            {canOverride ? "Any member can override it for 24 hours after the first answer. " : "Final. "}The triagemaster applies it and files it under Decided.
-          </span>
-        </p>
-      )}
-      {(!item.answered || canOverride) && (
-        <form
-          className="dec-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (answer.trim()) void send();
-          }}
-        >
-          {!open && (
-            <button type="button" className="btn approve" onClick={() => setOpen(true)}>
-              {item.answered ? "Override" : "Decide"}
-            </button>
-          )}
-          {open && (
-            <>
-              <input
-                autoFocus
-                value={answer}
-                maxLength={1000}
-                onChange={(e) => setAnswer(e.target.value)}
-                placeholder="Your call"
-                aria-label={`Answer for ${item.label}`}
-              />
-              <button type="submit" className="btn approve" disabled={busy || !answer.trim()}>
-                {busy ? "Sending…" : "Send"}
-              </button>
-              <button type="button" className="btn ghost" onClick={() => setOpen(false)} disabled={busy}>
-                Cancel
-              </button>
-            </>
-          )}
-          <button type="button" className="btn ghost" onClick={() => compose(`About ${projectName} decision ${item.label}: `)}>
-            Discuss
-          </button>
-        </form>
-      )}
-      {error && <p className="error small">{error}</p>}
-      <p className="small muted dec-rule">Why you are asked: {DECISION_RULES[item.rule]}</p>
-    </li>
-  );
-}
-
-function Suggestions({ id, items }: { id: string; items: Suggestion[] }) {
-  return (
-    <ul className="list sugg-list">
-      {items.map((s) => (
-        <SuggestionCard key={s.number} project={id} s={s} />
-      ))}
-    </ul>
-  );
-}
-
-function SuggestionCard({ project, s }: { project: string; s: Suggestion }) {
+function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
-  const [denying, setDenying] = useState(false);
-  const [reason, setReason] = useState("");
+  const [writing, setWriting] = useState<"approve" | "deny" | null>(null);
+  const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const decide = async (verdict: "approve" | "deny") => {
+  const question = d.kind === "question";
+  const send = async (verdict: "approve" | "deny") => {
     setBusy(verdict);
     setError(null);
     try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/suggestions/${s.number}/${verdict}`, verdict === "deny" ? { reason: reason.trim() || null } : {});
+      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict, text: writing && text.trim() ? text.trim() : undefined });
     } catch (e) {
       if (e instanceof LoginRequired) location.reload();
       setError(e instanceof Error ? e.message : String(e));
       setBusy(null);
     }
   };
+  // a question needs words before it can be answered; a suggestion is approved in one click
+  const needText = writing === "deny" ? false : question;
   return (
     <li className="sugg">
-      <blockquote className="sugg-quote">“{s.quote || s.title}”</blockquote>
+      <blockquote className="sugg-quote">“{d.quote || d.title}”</blockquote>
       <div className="sugg-meta">
-        <span className="sugg-who">{s.author ?? "someone"}</span>
-        {s.channel && <span className="muted small"> in #{s.channel}</span>}
+        <span className="sugg-who">{d.author ?? "someone"}</span>
+        {d.channel && <span className="muted small"> in #{d.channel}</span>}
         <span className="muted small"> · </span>
-        <a href={s.url} target="_blank" rel="noreferrer" className="num">
-          #{s.number}
+        <a href={d.url} target="_blank" rel="noreferrer" className="num">
+          #{d.number}
         </a>{" "}
-        <span className="muted small">{s.title}</span>
+        <span className="muted small">{d.title}</span>
       </div>
-      {denying ? (
+      {writing ? (
         <form
           className="sugg-deny"
           onSubmit={(e) => {
             e.preventDefault();
-            void decide("deny");
+            if (!needText || text.trim()) void send(writing);
           }}
         >
           <input
             autoFocus
-            value={reason}
-            maxLength={500}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Reason (optional, shared with the poster)"
-            aria-label={`Reason for declining #${s.number} (optional)`}
+            value={text}
+            maxLength={DECISION_TEXT_MAX}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={writing === "deny" ? "Reason (optional, shared on the ticket)" : question ? "Your answer (posted on the ticket)" : "Note (optional)"}
+            aria-label={`${writing === "deny" ? "Reason for declining" : "Answer for"} #${d.number}`}
           />
-          <button type="submit" className="btn deny" disabled={busy !== null}>
-            {busy === "deny" ? "Declining…" : "Decline"}
+          <button type="submit" className={writing === "deny" ? "btn deny" : "btn approve"} disabled={busy !== null || (needText && !text.trim())}>
+            {busy ? "Sending…" : writing === "deny" ? "Decline" : question ? "Answer" : "Approve"}
           </button>
-          <button type="button" className="btn ghost" onClick={() => setDenying(false)} disabled={busy !== null}>
+          <button type="button" className="btn ghost" onClick={() => {
+              setText("");
+              setWriting(null);
+            }} disabled={busy !== null}>
             Cancel
           </button>
         </form>
       ) : (
         <div className="sugg-actions">
-          <button className="btn approve" onClick={() => void decide("approve")} disabled={busy !== null}>
-            {busy === "approve" ? "Approving…" : "✓ Approve"}
+          <button className="btn approve" onClick={() => {
+              setText("");
+              if (question) setWriting("approve");
+              else void send("approve");
+            }} disabled={busy !== null}>
+            {busy === "approve" ? "Approving…" : question ? "✓ Answer" : "✓ Approve"}
           </button>
-          <button className="btn deny" onClick={() => setDenying(true)} disabled={busy !== null}>
+          <button className="btn deny" onClick={() => {
+              setText("");
+              setWriting("deny");
+            }} disabled={busy !== null}>
             ✕ Deny
           </button>
-          <button className="btn ghost" onClick={() => compose(`About ${project} #${s.number} (${s.title}): `)}>
+          <button className="btn ghost" onClick={() => compose(`About ${project} #${d.number} (${d.title}): `)}>
             Discuss
           </button>
         </div>

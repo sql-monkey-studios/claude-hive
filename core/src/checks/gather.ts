@@ -14,6 +14,7 @@ import { readChildren } from "../supervise.js";
 import { trackerFor } from "../tracker.js";
 import { readSession, sessionFiles } from "../session.js";
 import { readUsage } from "../usage.js";
+import { readAccess } from "../access.js";
 import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
 
 /** where Claude Hive releases are tagged */
@@ -88,7 +89,7 @@ export async function gatherFacts(
       const live = readJson<Live>(io, p.live(id));
       const sessions: HiveFacts["sessions"] = {};
       for (const a of accounts) sessions[a] = readSession(io, sessionFiles(p, id, a));
-      hives.push({ id, accounts, sync: readConfigSync(io, p, id), config, member, releaseTag, projects, live: live.ok ? live.value : null, sessions });
+      hives.push({ id, accounts, sync: readConfigSync(io, p, id), config, member, releaseTag, projects, live: live.ok ? live.value : null, sessions, access: readAccess(io, p, id) });
     }
 
   return {

@@ -44,9 +44,6 @@ const store: StoreView = {
     if (n === 404) throw Object.assign(new Error("not a suggestion"), { status: 404 });
     calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}`);
   },
-  answerDecision: async (login, id, key, answer) => {
-    calls.push(`${login} ${id} ${key}: ${answer}`);
-  },
 };
 const calls: string[] = [];
 const voice = new VoiceHub({
@@ -111,16 +108,21 @@ describe("app", () => {
     expect(calls).toContain("refresh");
     calls.length = 0;
   });
-  it("records a decision on a suggestion, with an optional reason", async () => {
-    const post = (path: string, body?: unknown) =>
-      app.request(path, { method: "POST", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    expect((await app.request("/api/projects/pf/suggestions/3/approve", { method: "POST" })).status).toBe(401);
-    expect((await post("/api/projects/pf/suggestions/3/approve")).status).toBe(204);
-    expect((await post("/api/projects/pf/suggestions/4/deny", {})).status).toBe(204);
-    expect((await post("/api/projects/pf/suggestions/5/deny", { reason: "  not our game " })).status).toBe(204);
-    expect((await post("/api/projects/pf/suggestions/5/maybe")).status).toBe(404);
-    expect((await post("/api/projects/pf/suggestions/404/approve")).status).toBe(404);
-    expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny -", "sam pf 5 deny   not our game "]);
+  it("takes a member's answer to a decision, and bounds what it accepts", async () => {
+    const post = (path: string, body?: unknown, login = "sam") =>
+      app.request(path, { method: "POST", headers: { ...cookie(login).headers, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    expect((await app.request("/api/projects/pf/decisions/3", { method: "POST", body: JSON.stringify({ verdict: "approve" }) })).status).toBe(401);
+    expect((await post("/api/projects/pf/decisions/3", { verdict: "approve" })).status).toBe(204);
+    expect((await post("/api/projects/pf/decisions/4", { verdict: "deny", text: "  not our game " })).status).toBe(204);
+    expect((await post("/api/projects/pf/decisions/5", { verdict: "approve", text: "yes" })).status).toBe(204);
+    expect((await post("/api/projects/pf/decisions/5", { verdict: "maybe" })).status).toBe(400);
+    expect((await post("/api/projects/pf/decisions/5")).status).toBe(400);
+    expect((await post("/api/projects/pf/decisions/5", { verdict: "approve", text: 7 })).status).toBe(400);
+    expect((await post("/api/projects/pf/decisions/5", { verdict: "approve", text: "x".repeat(2001) })).status).toBe(413);
+    expect((await post("/api/projects/pf/decisions/abc", { verdict: "approve" })).status).toBe(404);
+    expect((await post("/api/projects/pf/decisions/0", { verdict: "approve" })).status).toBe(404);
+    expect((await post("/api/projects/pf/decisions/404", { verdict: "approve" })).status).toBe(404);
+    expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny   not our game ", "sam pf 5 approve yes"]);
     calls.length = 0;
   });
   it("takes a button press for the project, and refuses without controls", async () => {
@@ -142,15 +144,6 @@ describe("app", () => {
     expect(pressed).toEqual([["sam", "pf", "ticketmaker", "off"]]);
     expect((await post(withControls, { action: "shell", value: "ls" })).status).toBe(400);
     expect((await post(app, { action: "ticketmaker", value: "off" })).status).toBe(404);
-  });
-  it("takes a member's answer to a decision", async () => {
-    const post = (login: string, body: unknown) =>
-      app.request("/api/projects/pf/decisions", { method: "POST", headers: { ...cookie(login).headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    expect((await app.request("/api/projects/pf/decisions", { method: "POST" })).status).toBe(401);
-    expect((await post("tk", { key: "#154 H1", answer: "  " })).status).toBe(400);
-    expect((await post("sam", { key: "#154 H1", answer: "yes" })).status).toBe(204);
-    expect(calls).toEqual(["sam pf #154 H1: yes"]);
-    calls.length = 0;
   });
   it("serves an epic's ticket tree, studio included", async () => {
     expect((await app.request("/api/epics/pf/5")).status).toBe(401);

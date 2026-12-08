@@ -262,15 +262,25 @@ describe("HubStore", () => {
     expect(reads).toBe(1);
   });
 
-  it("approves and declines Discord suggestions on GitHub", async () => {
+  it("lists what waits on a human and answers it on GitHub as the member", async () => {
     const db = new HubDb(":memory:");
     const body = "Make the hook stronger please\n\nSource: owner in #suggestions, 2026-11-15, Discord message: 1571555231433752707";
-    const sugg = (n: number): GhIssue => ({ number: n, title: `S${n}`, html_url: `u${n}`, body, labels: [{ name: "needs-triage" }], assignees: [], user: null });
+    const labelled = (n: number, labels: string[], b: string | null = body): GhIssue => ({ number: n, title: `S${n}`, html_url: `u${n}`, body: b, labels: labels.map((name) => ({ name })), assignees: [], user: { login: "bot" }, state: "open" });
+    const live = new Map<number, GhIssue>([
+      [20, labelled(20, ["needs-triage"])],
+      [21, labelled(21, ["needs-triage"])],
+      [22, labelled(22, ["ready-for-human", "p1"], "Which port should it use?\n\nOptions: a or b")],
+      [23, labelled(23, ["ready-for-agent"])],
+      [24, labelled(24, ["needs-triage"], "Found it myself, no Discord")],
+      [25, labelled(25, ["needs-triage", "approved"])],
+      [26, labelled(26, ["ready-for-human", "epic"], "an epic")],
+    ]);
     const writes: string[] = [];
     const gh = {
       ...fakeGitHub,
-      openIssues: async () => [...issues, sugg(20), sugg(21)],
-      addLabel: async (repo: string, n: number, name: string) => void writes.push(`label ${repo}#${n} ${name}`),
+      openIssues: async () => [...issues, ...live.values()],
+      issue: async (_r: string, n: number) => live.get(n) ?? null,
+      setLabels: async (repo: string, n: number, labels: string[]) => void writes.push(`labels ${repo}#${n} ${labels.join(",")}`),
       comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
       closeNotPlanned: async (repo: string, n: number) => void writes.push(`close ${repo}#${n}`),
     } as unknown as GitHub;
@@ -278,217 +288,61 @@ describe("HubStore", () => {
     stores.push(store);
     await store.refreshGitHub("a", true);
     const seen: string[] = [];
-    store.onDecision((d) => seen.push(`${d.verdict} ${d.suggestion.number} ${d.reason ?? "-"}`));
-    expect(store.state("a")?.suggestions.map((s) => s.number)).toEqual([20, 21]);
+    store.onDecision((d) => seen.push(`${d.verdict} ${d.item.kind} ${d.item.number} ${d.reason ?? "-"}`));
+    expect(store.state("a")?.decisions.map((s) => [s.number, s.kind])).toEqual([[20, "suggestion"], [21, "suggestion"], [22, "question"]]);
 
-    await store.decide("tk", "a", 20, "approve", null);
-    await store.decide("tk", "a", 21, "deny", null);
+    // a question needs words; a non-member, a closed or unlabelled issue and a PR-free number that is not waiting are refused
+    await expect(store.decide("tk", "a", 22, "approve", "  ")).rejects.toMatchObject({ status: 400 });
+    await expect(store.decide("stranger", "a", 22, "approve", "a")).rejects.toMatchObject({ status: 403 });
+    await expect(store.decide("tk", "a", 23, "approve", null)).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "a", 24, "approve", null)).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "a", 25, "approve", null)).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "a", 26, "approve", "x")).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "a", 99, "approve", null)).rejects.toMatchObject({ status: 404 });
+    await expect(store.decide("tk", "nope", 22, "approve", "a")).rejects.toMatchObject({ status: 404 });
+    live.set(21, { ...live.get(21)!, state: "closed" });
+    await expect(store.decide("tk", "a", 21, "deny", null)).rejects.toMatchObject({ status: 404 });
+    live.set(21, labelled(21, ["needs-triage"]));
+    expect(writes).toEqual([]);
+
+    // two members answering at once: the second is refused, not duplicated
+    const first = store.decide("tk", "a", 22, "approve", "Use port b.\nIt is free.");
+    await expect(store.decide("tk", "a", 22, "approve", "other")).rejects.toMatchObject({ status: 409 });
+    await first;
     expect(writes).toEqual([
-      "label o/a#20 approved",
-      "comment o/a#20 ✅ Approved in the hive hub by tk.",
-      "comment o/a#21 Declined in the hive hub by tk.",
-      "close o/a#21",
+      "comment o/a#22 **Answered** by @tk.\n\n> Use port b.\n> It is free.\n\n_via the hive hub, as signed in by @tk_",
+      "labels o/a#22 p1,ready-for-agent",
     ]);
-    expect(seen).toEqual(["approve 20 -", "deny 21 -"]);
-    expect(store.state("a")?.suggestions).toEqual([]);
-    await expect(store.decide("tk", "a", 7, "approve", null)).rejects.toMatchObject({ status: 404 });
+    writes.length = 0;
+    await store.decide("tk", "a", 20, "approve", null);
+    expect(writes).toEqual([
+      "comment o/a#20 **Approved** by @tk.\n\n_via the hive hub, as signed in by @tk_",
+      "labels o/a#20 ready-for-agent",
+    ]);
+    writes.length = 0;
+    await store.decide("tk", "a", 21, "deny", "not our game");
+    expect(writes).toEqual(["comment o/a#21 **Declined** by @tk.\n\n> not our game\n\n_via the hive hub, as signed in by @tk_", "close o/a#21"]);
+    expect(seen).toEqual(["approve question 22 Use port b.\nIt is free.", "approve suggestion 20 -", "deny suggestion 21 not our game"]);
+    expect(store.state("a")?.decisions).toEqual([]);
   });
-});
 
-
-describe("owner decisions", () => {
-  const conf = 'REPO="o/a"\nDECISIONS_ISSUE=1   # decisions\nOWNER="tk"\n';
-  const body = "## Open\n- [ ] **#154 H1** Server default port 24600?\n- [ ] **Hold Q** pick one\n## Decided\n- [x] **Old Q** settled. Rule: contradiction\n";
-  function make(issueBody: { v: string }, writes: string[], clock = { t: 1_000_000 }, db = new HubDb(":memory:"), extra: Account[] = []) {
+  it("does not relabel when the comment fails, and keeps the item listed", async () => {
+    const db = new HubDb(":memory:");
+    const q: GhIssue = { number: 30, title: "Q", html_url: "u30", body: "Pick one", labels: [{ name: "ready-for-human" }], assignees: [], user: null, state: "open" };
+    const writes: string[] = [];
     const gh = {
       ...fakeGitHub,
-      roster: async () => [...accounts, { handle: "sam", displayName: "Sam", rank: 2, reserve: false }, { handle: "Pat", displayName: "Pat", rank: 3, reserve: false }, ...extra],
-      file: async (_r: string, path: string) => (path === "hive.conf" ? { text: conf, sha: "c" } : { text: "# Roadmap", sha: "1" }),
-      issue: async (_r: string, n: number) => (n === 1 ? { number: 1, title: "Owner decisions", html_url: "u1", body: issueBody.v, labels: [], assignees: [], user: null, state: "open" } : null),
-      comment: async (repo: string, n: number, text: string) => void writes.push(`comment ${repo}#${n} ${text}`),
+      openIssues: async () => [q],
+      issue: async () => q,
+      setLabels: async () => void writes.push("labels"),
+      comment: async () => { throw new GitHubError(403, "no"); },
     } as unknown as GitHub;
-    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {}, now: () => clock.t });
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {} });
     stores.push(store);
-    return store;
-  }
-
-  it("lists the open items; any member answers, on the issue; the answer hides once the item leaves Open", async () => {
-    const b = { v: body };
-    const writes: string[] = [];
-    const store = make(b, writes);
-    const seen: string[] = [];
-    store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.label} ${a.answer}`));
     await store.refreshGitHub("a", true);
-    const dec = store.state("a")!.decisions!;
-    expect(dec).toMatchObject({ issue: 1, url: "u1" });
-    expect(dec.decided).toEqual([{ label: "Old Q", text: "settled.", rule: "contradiction" }]);
-    expect(dec.items.map((i) => [i.label, i.answered])).toEqual([["#154 H1", null], ["Hold Q", null]]);
-
-    await expect(store.answerDecision("tk", "a", "gone", "yes")).rejects.toMatchObject({ status: 404 });
-    await expect(store.answerDecision("mallory", "a", "#154 H1", "no")).rejects.toMatchObject({ status: 403 });
-    expect(writes).toHaveLength(0);
-    await store.answerDecision("sam", "a", "#154 H1", "Yes, 24600. SSN 123-45-6789");
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatch(/^comment o\/a#1 \*\*#154 H1\*\*: Yes, 24600\./);
-    expect(writes[0]).not.toContain("123-45-6789");
-    expect(writes[0]).toMatch(/answered in the hive hub by @sam$/);
-    expect(seen).toHaveLength(1);
-    expect(store.state("a")!.decisions!.items[0].answered).toMatchObject({ by: "sam" });
-
-    // the triagemaster moves it to Decided: the hub forgets its answer
-    b.v = "## Open\n- [ ] **Hold Q** pick one\n## Decided\n- [x] **#154 H1** 24600\n";
-    await store.refreshGitHub("a", true);
-    expect(store.state("a")!.decisions!.items.map((i) => [i.label, i.answered])).toEqual([["Hold Q", null]]);
-  });
-
-  it("another member overrides within 24h (announced); after 24h the first answer is final", async () => {
-    const clock = { t: 1_000_000 };
-    const writes: string[] = [];
-    const store = make({ v: body }, writes, clock);
-    const seen: string[] = [];
-    store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.answer} ${a.overrides ? `over ${a.overrides.by}` : "first"}`));
-    await store.refreshGitHub("a", true);
-    await store.answerDecision("sam", "a", "Hold Q", "yes");
-    clock.t += 23 * 3600;
-    await store.answerDecision("pat", "a", "Hold Q", "no");
-    expect(seen).toEqual(["sam yes first", "pat no over sam"]);
-    expect(writes[1]).toContain("overrides @sam");
-    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ by: "pat", answer: "no", firstAt: 1_000_000 });
-    // the window runs from the first answer, not the override
-    clock.t += 2 * 3600;
-    await expect(store.answerDecision("sam", "a", "Hold Q", "yes again")).rejects.toMatchObject({ status: 409 });
-    expect(seen).toHaveLength(2);
-    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ by: "pat", answer: "no" });
-  });
-
-  it("pings every member once when a decision has waited 24h unanswered", async () => {
-    const clock = { t: 1_000_000 };
-    const b = { v: body };
-    const store = make(b, [], clock);
-    const pings: string[] = [];
-    store.onDecisionOverdue((o) => pings.push(`${o.label} ${[...o.members].sort().join(",")}`));
-    await store.refreshGitHub("a", true);
-    clock.t += 24 * 3600 - 1;
-    await store.refreshGitHub("a", true);
-    expect(pings).toEqual([]);
-    await store.answerDecision("sam", "a", "Hold Q", "yes"); // answered: never pinged
-    clock.t += 1;
-    await store.refreshGitHub("a", true);
-    expect(pings).toEqual(["#154 H1 Pat,sam,tk"]);
-    clock.t += 5 * 3600;
-    await store.refreshGitHub("a", true);
-    store.checkDecisionPings("a");
-    expect(pings).toHaveLength(1);
-  });
-
-  it("keeps the answer after the TM moves the item to Decided; an override within 24h is accepted and says it replaces", async () => {
-    const clock = { t: 1_000_000 };
-    const b = { v: body };
-    const store = make(b, [], clock);
-    const seen: string[] = [];
-    store.onOwnerAnswer((a) => seen.push(`${a.login} ${a.label} ${a.overrides ? `replaces ${a.overrides.by}:${a.overrides.answer}` : a.revises ? `revises ${a.revises.answer}` : "first"}`));
-    await store.refreshGitHub("a", true);
-    await store.answerDecision("sam", "a", "Hold Q", "yes");
-    b.v = "## Open\n- [ ] **#154 H1** Server default port 24600?\n## Decided\n- [x] **Hold Q** yes\n";
-    clock.t += 3600;
-    await store.refreshGitHub("a", true);
-    await store.answerDecision("pat", "a", "Hold Q", "no");
-    await store.answerDecision("pat", "a", "Hold Q", "no, really");
-    expect(seen).toEqual(["sam Hold Q first", "Pat Hold Q replaces sam:yes".replace("Pat", "pat"), "pat Hold Q revises no"]);
-    // an item never answered and not open is still 404
-    await expect(store.answerDecision("sam", "a", "ghost", "x")).rejects.toMatchObject({ status: 404 });
-    // after the window the row is cleaned up and the item stays gone
-    clock.t += 24 * 3600;
-    await store.refreshGitHub("a", true);
-    await expect(store.answerDecision("sam", "a", "Hold Q", "again")).rejects.toMatchObject({ status: 404 });
-  });
-
-  it("two answers in a row: the second is an override (decided before any await)", async () => {
-    const store = make({ v: body }, []);
-    const seen: string[] = [];
-    store.onOwnerAnswer((a) => seen.push(a.overrides ? "override" : "first"));
-    await store.refreshGitHub("a", true);
-    await Promise.all([store.answerDecision("sam", "a", "Hold Q", "yes"), store.answerDecision("pat", "a", "Hold Q", "no")]);
-    expect(seen.sort()).toEqual(["first", "override"]);
-  });
-
-  it("the window is exactly 24h: the last second overrides, the next refuses; a legacy first_at=0 row counts from 'at'", async () => {
-    const clock = { t: 1_000_000 };
-    const db = new HubDb(":memory:");
-    const store = make({ v: body }, [], clock, db);
-    await store.refreshGitHub("a", true);
-    await store.answerDecision("sam", "a", "Hold Q", "yes");
-    db.raw.prepare("UPDATE owner_answers SET first_at = 0").run(); // as a row written before the column existed
-    clock.t += 24 * 3600 - 1;
-    await store.answerDecision("pat", "a", "Hold Q", "no");
-    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ final: false, firstAt: 1_000_000, windowEndsAt: 1_000_000 + 24 * 3600 });
-    clock.t += 1;
-    expect(store.state("a")!.decisions!.items[1].answered).toMatchObject({ final: true });
-    await expect(store.answerDecision("sam", "a", "Hold Q", "x")).rejects.toMatchObject({ status: 409 });
-  });
-
-  it("pings: pinged_at survives a reopen, a failed post is retried, reserve accounts are not pinged", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hubdec-"));
-    const file = join(dir, "hub.db");
-    const clock = { t: 1_000_000 };
-    const extra: Account[] = [{ handle: "rsv", displayName: "R", rank: 9, reserve: true }];
-    let store = make({ v: body }, [], clock, new HubDb(file), extra);
-    const pings: string[] = [];
-    let fail = true;
-    store.onDecisionOverdue((o) => {
-      if (fail) throw new Error("post failed");
-      pings.push(o.members.sort().join(","));
-    });
-    await store.refreshGitHub("a", true);
-    clock.t += 24 * 3600;
-    await store.refreshGitHub("a", true);
-    expect(pings).toEqual([]);
-    fail = false;
-    await store.refreshGitHub("a", true); // retried; both open items
-    expect(pings).toEqual(["Pat,sam,tk", "Pat,sam,tk"]);
-    store.stop();
-    store = make({ v: body }, [], clock, new HubDb(file), extra);
-    store.onDecisionOverdue((o) => pings.push("again " + o.label));
-    await store.refreshGitHub("a", true);
-    expect(pings).toHaveLength(2);
-  });
-
-  it("health light: red for silent machines, one owner ping per episode that survives a restart, failed post retried", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hubhealth-"));
-    const file = join(dir, "hub.db");
-    const clock = { t: Math.floor(Date.now() / 1000) };
-    let store = make({ v: body }, [], clock, new HubDb(file));
-    await store.refreshGitHub("a", true);
-    const h = store.healthFor("a")!;
-    expect(h.level).toBe("red");
-    expect(h.reasons.map((r) => r.key)).toContain("machine-down:tk");
-    expect(store.healthFor("studio")!.level).toBe("red");
-    expect(store.healthFor("nope")).toBeNull();
-    const pings: string[] = [];
-    let fail = true;
-    store.onHealthRed((x) => {
-      if (fail) throw new Error("post failed");
-      pings.push(x.level);
-    });
-    store.checkHealthPing();
-    clock.t += 29 * 60;
-    store.checkHealthPing();
-    expect(pings).toEqual([]);
-    clock.t += 60;
-    store.checkHealthPing(); // threshold reached, but the post fails
-    expect(pings).toEqual([]);
-    fail = false;
-    store.checkHealthPing(); // retried
-    store.checkHealthPing();
-    clock.t += 3600;
-    store.checkHealthPing();
-    expect(pings).toEqual(["red"]);
-    store.stop();
-    store = make({ v: body }, [], clock, new HubDb(file));
-    store.onHealthRed((x) => pings.push("again " + x.level));
-    await store.refreshGitHub("a", true);
-    store.checkHealthPing();
-    expect(pings).toEqual(["red"]);
+    await expect(store.decide("tk", "a", 30, "approve", "yes")).rejects.toBeInstanceOf(GitHubError);
+    expect(writes).toEqual([]);
+    expect(store.state("a")?.decisions.map((d) => d.number)).toEqual([30]);
   });
 });
 

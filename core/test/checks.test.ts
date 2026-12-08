@@ -44,7 +44,7 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07", "P08"]));
   });
 
   it("M02 counts node running cli.js daemon, not a shell or a grep that mentions it", () => {
