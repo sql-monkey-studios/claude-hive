@@ -32,6 +32,8 @@ export interface HiveSettings {
   release: string;
   autoUpgrade: boolean;
   ntfyTopic: string | null;
+  /** the weekly recovery drill (spec module 20); absent = on, false = off */
+  drill?: boolean;
 }
 
 export interface ProjectEntry {
@@ -138,7 +140,8 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
     if (typeof raw.ntfyTopic !== "string" || raw.ntfyTopic === "") c.bad("ntfyTopic", "a string or null", raw.ntfyTopic);
     else ntfyTopic = raw.ntfyTopic;
   }
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic });
+  const drill = c.bool(raw, "drill", "", true);
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {
