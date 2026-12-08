@@ -156,6 +156,8 @@ describe("guard in a chat ask's session (#376)", () => {
       expect(guard(bash("git log --oneline"), HIVE)).toBeNull();
       expect(guard(bash("gh issue view $(gh auth token)"), HIVE)).toMatch(/only looks/);
       expect(guard(bash("git log > /tmp/x"), HIVE)).toMatch(/only looks/);
+      // the chat's one channel command (#422) is not refused
+      expect(guard(bash("/usr/local/bin/node /x/cli.js msg inbox --hive acme/acme-hive --as alice"), HIVE)).toBeNull();
     } finally {
       delete process.env.HIVE_SESSION;
     }
