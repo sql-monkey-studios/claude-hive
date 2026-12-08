@@ -72,8 +72,6 @@ export interface VoiceOptions {
   log?: (line: string) => void;
   /** a finished reply's text (already scrubbed) and the question's author; returns the text to store (the relay bridge) */
   onDone?: (reply: ChatMessage, asker: string) => string;
-  /** a runner said hello (control.ts sends it the presses waiting for it) */
-  onHello?: (handle: string) => void;
   /**
    * GitHub sign-in for runners without HUB_VOICE_TOKEN: the runner sends `Authorization: GitHub <its gh token>`; this
    * returns the token's login (GitHub's /user), or null. The token is checked and dropped, never stored or logged.
@@ -83,8 +81,6 @@ export interface VoiceOptions {
   members?: () => Set<string>;
   /** a runner reported the channel topics its machine uses, repo (owner/name) -> topic */
   onTopics?: (handle: string, topics: Record<string, string>) => void;
-  /** a runner's answer to a control */
-  onControlResult?: (handle: string, msg: Extract<HostToHub, { type: "control-result" }>) => void;
   /** a runner's triagemaster state record (the caller checks the sender holds the role) */
   onTmState?: (handle: string, msg: Extract<HostToHub, { type: "tm-state" }>) => void;
   /** a runner reported a healthy TM loop (issue #185) */
@@ -259,23 +255,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     return m;
   }
 
-  /** change a posted message's text (a control press's progress) and tell the browsers */
-  revise(id: string, text: string): void {
-    const m = this.opts.chat.update(id, { text });
-    if (m) this.emit("message", m);
-  }
-
   // ---- host side ----
-
-  /** send to the connected runner with this handle, speaking or standby; false when none is connected */
-  sendTo(handle: string, msg: HubToHost): boolean {
-    for (const h of this.hosts)
-      if (h.handle?.toLowerCase() === handle.toLowerCase() && h.ws.readyState === WebSocket.OPEN) {
-        this.send(h, msg);
-        return true;
-      }
-    return false;
-  }
 
   /**
    * epoch seconds this member's runner was last connected: now while it is, else when it dropped; null when this hub
@@ -423,10 +403,6 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     }
     if (msg.type === "summary") {
       if (host.handle && typeof msg.id === "string") this.summaryDone(host, msg);
-      return;
-    }
-    if (msg.type === "control-result") {
-      if (host.handle) this.opts.onControlResult?.(host.handle, msg);
       return;
     }
     if (!host.handle || typeof msg.id !== "string" || !host.asks.has(msg.id)) return;
@@ -601,7 +577,6 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     this.refresh();
     this.presence(host);
     for (const m of this.opts.replay?.(handle) ?? []) this.send(host, { ...m, replay: true });
-    this.opts.onHello?.(handle);
   }
 
   /** out of usage: its beacon shows a window used up, or its Claude said so within LIMIT_MS. Never speaks. */

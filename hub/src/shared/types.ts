@@ -113,8 +113,6 @@ export interface ProjectState {
   decisions: DecisionItem[];
   /** how the hub reads this project's public #<id>-bugs Discord channel (issue #377); null when the site does not show it */
   intake: IntakeStatus | null;
-  /** button presses still on their way (queued or sent) and those finished in the last 10 minutes, oldest first */
-  controls: Control[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
   epics: Epic[];
   /** hive: the new hive's config repo read (projects.json, accounts/), present when the site shows a new hive */
@@ -425,29 +423,6 @@ export interface AskContext {
   history: ChatMessage[];
 }
 
-/** the hub's buttons (docs/hub/voice-protocol.md, "Controls"): each runs one allowlisted hive-control.sh verb on a member's machine */
-export type ControlAction = "ticketmaker";
-export const CONTROL_VALUES: Record<ControlAction, readonly string[]> = { ticketmaker: ["on", "off"] };
-export interface ControlState {
-  ticketmaker: "on" | "off";
-}
-export interface Control {
-  id: string;
-  project: string;
-  /** the account whose machine runs it */
-  target: string;
-  action: ControlAction;
-  value: string;
-  /** who pressed the button */
-  by: string;
-  /** queued: the machine is offline; sent: waiting for its answer */
-  status: "queued" | "sent" | "done" | "failed" | "expired" | "replaced";
-  error: string | null;
-  /** epoch seconds */
-  created: number;
-  updated: number;
-}
-
 export type HostToHub =
   | { type: "hello"; handle: string; version: string }
   | { type: "topics"; topics: Record<string, string> }
@@ -462,7 +437,6 @@ export type HostToHub =
   | { type: "msg"; id: string; repo: string; mtype: string; text: string }
   /** this machine's channel listener reads hub messages (hive-msg.sh listen is alive): beacons may go hub-only once everyone does */
   | { type: "cap"; repos: string[] }
-  | { type: "control-result"; id: string; ok: boolean; state?: ControlState; error?: string }
   | { type: "delta"; id: string; text: string }
   | { type: "done"; id: string; text: string }
   | { type: "error"; id: string; error: string }
@@ -487,7 +461,6 @@ export type HubToHost =
    * `legacy` counts roster accounts that have not said their listener reads the channel; while it is above 0 a beacon also goes to ntfy.
    */
   | { type: "msg-ack"; id: string; ok: boolean; legacy?: number; error?: string }
-  | { type: "control"; id: string; repo: string; action: ControlAction; value: string }
   /** one plain model run with no tools for the What's new headline (issue #178); answered with `summary` */
   | { type: "summarize"; id: string; prompt: string };
 

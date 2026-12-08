@@ -1,7 +1,7 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { AccountLimits, ChannelMessage, Control, EpicDetail, Gate, IntakeStatus, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionItem, Usage, Verdict } from "../shared/types.js";
+import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionItem, Usage, Verdict } from "../shared/types.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
 import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
@@ -145,8 +145,8 @@ export class HubStore {
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
-    // the decisions-issue tables (#380) are gone with their feature
-    deps.db.raw.exec("DROP TABLE IF EXISTS owner_answers; DROP TABLE IF EXISTS decision_clock;");
+    // the decisions-issue tables (#380) and the account buttons' table (#381) are gone with their features
+    deps.db.raw.exec("DROP TABLE IF EXISTS owner_answers; DROP TABLE IF EXISTS decision_clock; DROP TABLE IF EXISTS controls;");
     deps.db.raw.exec(`CREATE TABLE IF NOT EXISTS channel_topics (project TEXT PRIMARY KEY, topic TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tm_ticks (handle TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
     for (const r of deps.db.raw.prepare("SELECT handle, at FROM tm_ticks").all() as { handle: string; at: number }[]) this.tmTicks.set(r.handle, r.at);
@@ -341,10 +341,7 @@ export class HubStore {
     return out;
   }
 
-  /** the project's control presses (control.ts), set once the controls exist */
-  controlsFor: (id: string) => Control[] = () => [];
-
-  /** tell a project's listeners its state changed (a control press moved) */
+  /** tell a project's listeners its state changed (the TM's state record or tick moved) */
   touch(id: string): void {
     this.changed(id);
   }
@@ -382,7 +379,6 @@ export class HubStore {
       ticks: (h) => this.tmTicks.get(h.toLowerCase()) ?? null,
       // on the site's hive the old channel is not a source: the config repo read is
       sources: site ? { github: d.github, channel: { ok: true, at: null, error: null }, hive: siteSource(site) } : { github: d.github, channel: d.channel },
-      controls: this.controlsFor(id),
       intake: this.deps.intake?.status(id) ?? null,
       ...(site
         ? {

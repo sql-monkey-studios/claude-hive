@@ -21,8 +21,8 @@ export interface HubConfig {
   studio?: { repo: string };
   projects: ProjectConfig[];
   /**
-   * the hives this hub serves under /h/<owner>/<config-repo>/ (issue #326): each a config repo, owner/name. Missing or
-   * empty: the multi-hive routes and the hive machine protocol serve nothing.
+   * the hives this hub serves (issue #326): each a config repo, owner/name. Missing or empty: the hive machine protocol
+   * and the site serve nothing.
    */
   hives?: string[];
   /**

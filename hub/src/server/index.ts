@@ -14,7 +14,6 @@ import { HubStore, isHiveRepo } from "./store.js";
 import { decisionNote, Relay } from "./relay.js";
 import { VoiceHub, type VoiceOptions } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
-import { Controls } from "./control.js";
 import { Followups } from "./followups.js";
 import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
 import { attachmentLink } from "./attachments.js";
@@ -179,8 +178,6 @@ const voice: VoiceHub = new VoiceHub({
     f.done.catch((e: unknown) => console.log(`hub: follow-up from the voice failed: ${e instanceof Error ? e.message : String(e)}`));
     return relay?.handleReply({ ...reply, text: f.text }, asker) ?? f.text;
   },
-  onHello: (handle) => controls.online(handle),
-  onControlResult: (handle, msg) => controls.result(handle, msg),
 });
 /** what a chat ask carries (chat.ts askContext): the open tab's state, the studio, the tab's history */
 const chatContext = (tab: string, replyId: string) =>
@@ -231,19 +228,6 @@ const machineContext = (tab: string, replyId: string): Record<string, unknown> =
     activity: site ? site.events(nowS - ACTIVITY_S).slice(-ACTIVITY_MAX) : [],
   };
 };
-const controls = new Controls({
-  db: db.raw,
-  send: (handle, msg) => voice.sendTo(handle, msg),
-  post: (m) => voice.post(m),
-  revise: (id, text) => voice.revise(id, text),
-  project: (id) => {
-    const s = store.state(id);
-    return s ? { name: s.name, repo: s.repo, accounts: s.accounts } : null;
-  },
-  changed: (id) => store.touch(id),
-});
-store.controlsFor = (id) => controls.forProject(id);
-setInterval(() => controls.expire(), 10 * 60_000).unref();
 relay = new Relay({
   db: db.raw,
   projects: () => store.projects().map((p) => ({ id: p.id, name: p.name })),
@@ -345,11 +329,9 @@ if (hiveProtocol)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
 const app = createApp({
-  config, env, store, voice, controls, followups, transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, followups, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
-  ...(hiveProtocol && hiveWriter
-    ? { hives: { protocol: hiveProtocol, membership: hiveMembership, decisions: hiveDecisions, writer: hiveWriter, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName }
-    : {}),
+  ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });
 
 const web = "dist/web";

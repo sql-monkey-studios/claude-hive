@@ -125,26 +125,6 @@ describe("app", () => {
     expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny   not our game ", "sam pf 5 approve yes"]);
     calls.length = 0;
   });
-  it("takes a button press for the project, and refuses without controls", async () => {
-    const pressed: unknown[] = [];
-    const controls = {
-      request: (by: string, project: string, action: unknown, value: unknown) => {
-        if (action !== "ticketmaker") throw Object.assign(new Error("not an allowed control"), { status: 400 });
-        pressed.push([by, project, action, value]);
-        return { id: "c1", project, target: "tk", action: "ticketmaker" as const, value: String(value), by, status: "queued" as const, error: null, created: 1, updated: 1 };
-      },
-    };
-    const withControls = createApp({ config, env, store, voice, controls });
-    const post = (a: typeof app, body: unknown) =>
-      a.request("/api/projects/pf/control", { method: "POST", headers: { ...cookie("sam").headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    expect((await withControls.request("/api/projects/pf/control", { method: "POST" })).status).toBe(401);
-    const r = await post(withControls, { action: "ticketmaker", value: "off" });
-    expect(r.status).toBe(202);
-    expect(await r.json()).toMatchObject({ id: "c1", status: "queued" });
-    expect(pressed).toEqual([["sam", "pf", "ticketmaker", "off"]]);
-    expect((await post(withControls, { action: "shell", value: "ls" })).status).toBe(400);
-    expect((await post(app, { action: "ticketmaker", value: "off" })).status).toBe(404);
-  });
   it("serves an epic's ticket tree, studio included", async () => {
     expect((await app.request("/api/epics/pf/5")).status).toBe(401);
     expect(await (await app.request("/api/epics/pf/5", cookie("tk"))).json()).toMatchObject({ title: "E pf" });
