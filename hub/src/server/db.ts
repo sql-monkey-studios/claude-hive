@@ -21,7 +21,9 @@ export class HubDb {
     -- machine_capable = accounts whose listener has said it reads the hub channel (so beacons may go hub-only)
     CREATE TABLE IF NOT EXISTS machine_twin (project TEXT NOT NULL, hv_id TEXT NOT NULL, ntfy_id TEXT, ntfy_time INTEGER, PRIMARY KEY (project, hv_id));
     CREATE INDEX IF NOT EXISTS machine_twin_ntfy ON machine_twin (project, ntfy_id);
-    CREATE TABLE IF NOT EXISTS machine_capable (handle TEXT NOT NULL, repo TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (handle, repo));`);
+    CREATE TABLE IF NOT EXISTS machine_capable (handle TEXT NOT NULL, repo TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (handle, repo));
+    CREATE TABLE IF NOT EXISTS discord_cursor (channel TEXT PRIMARY KEY, last_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS discord_intake (message_id TEXT PRIMARY KEY, channel TEXT NOT NULL, project TEXT NOT NULL, issue INTEGER, at INTEGER NOT NULL);`);
     // the chat transcript lives next to the database (on Fly, the /data volume); an in-memory database keeps none
     this.chat = new ChatLog(this.db, path === ":memory:" ? null : join(dirname(path), "chat-transcript.txt"));
   }

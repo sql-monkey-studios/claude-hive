@@ -111,6 +111,8 @@ export interface ProjectState {
   gates: Gate[];
   /** what waits on a human: open ready-for-human issues and Discord reports labelled needs-triage, oldest first */
   decisions: DecisionItem[];
+  /** how the hub reads this project's public #<id>-bugs Discord channel (issue #377); null when the site does not show it */
+  intake: IntakeStatus | null;
   /** button presses still on their way (queued or sent) and those finished in the last 10 minutes, oldest first */
   controls: Control[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
@@ -558,6 +560,16 @@ export interface DecisionItem {
   quote: string;
   discordId: string | null;
   labels: string[];
+}
+
+/** the Discord intake of one project's public bug channel (issue #377) */
+export interface IntakeStatus {
+  /** "on": the hub reads the channel; "off": it cannot (see reason); "no-channel": the server has no #<id>-bugs channel */
+  state: "on" | "off" | "no-channel";
+  /** the channel name without #, <project id>-bugs; null when the hub is off before any read */
+  channel: string | null;
+  /** why it is not on, or the last read error while it is on; null when all is well */
+  reason: string | null;
 }
 
 export type Verdict = "approve" | "deny";

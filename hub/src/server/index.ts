@@ -8,6 +8,7 @@ import { WhatsNew, anthropicSummarizer, voiceSummarizer } from "./whatsnew.js";
 import { loadConfig, loadEnv, siteHive } from "./config.js";
 import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
+import { DiscordIntake, IntakeLedger, discordRest } from "./discord.js";
 import { askContext } from "./chat.js";
 import { HubStore, isHiveRepo } from "./store.js";
 import { decisionNote, Relay } from "./relay.js";
@@ -57,7 +58,18 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
 const siteName = hiveProtocol ? siteHive(config) : null;
 const site = hiveProtocol && siteName ? new SiteHive({ hive: siteName, view: (h) => hiveProtocol.view(h), decisions: hiveDecisions, db: db.raw }) : null;
 // store and voice reference each other; the explicit types break the inference cycle
-const store: HubStore = new HubStore({ config, db, github, topics, ...(site ? { site } : {}) });
+// the Discord bug-channel intake (issue #377): off without DISCORD_BOT_TOKEN and DISCORD_GUILD_ID, and the site says so
+const discord = new DiscordIntake({
+  api: env.discordToken ? discordRest(env.discordToken) : null,
+  guildId: env.discordGuildId,
+  projects: config.projects,
+  ledger: new IntakeLedger(db.raw),
+  github,
+  log: (line) => console.log(`hub: ${line}`),
+});
+const store: HubStore = new HubStore({ config, db, github, topics, intake: discord, ...(site ? { site } : {}) });
+setInterval(() => void discord.tick(), 60_000).unref();
+void discord.tick();
 /** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
 const readSite = async () => {
   if (!site) return;
