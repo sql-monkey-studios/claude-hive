@@ -138,8 +138,9 @@ const jobChangeOk = (c: unknown): boolean =>
   (c.model === undefined || (typeof c.model === "string" && MODEL_RE.test(c.model))) &&
   (c.effort === undefined || (EFFORTS as readonly unknown[]).includes(c.effort));
 
-/** the models change (#428): an object of known jobs, each with a change to its model, its effort or both */
-export const modelsChangeOk = (v: unknown): boolean => isObj(v) && Object.entries(v).every(([job, change]) => (MODEL_JOBS as readonly string[]).includes(job) && jobChangeOk(change));
+/** the models change (#428): an object of known jobs (at least one), each with a change to its model, its effort or both */
+export const modelsChangeOk = (v: unknown): boolean =>
+  isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([job, change]) => (MODEL_JOBS as readonly string[]).includes(job) && jobChangeOk(change));
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
   if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?, models?}");

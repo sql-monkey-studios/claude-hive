@@ -1,6 +1,9 @@
 // The model per job (#428): a pass's job from its start reason, the risky-review rule, and the model the hive settings give.
-import { describe, expect, it } from "vitest";
-import { changedPaths, isRiskyName, passJob, passSetting, reviewIsRisky } from "../src/models.js";
+import { beforeEach, describe, expect, it } from "vitest";
+import { changedPaths, clearPathsCache, isRiskyName, passJob, passSetting, reviewIsRisky } from "../src/models.js";
+
+// the risky-PR paths are cached per head commit (models.ts): each test starts with an empty cache
+beforeEach(clearPathsCache);
 import type { GhAs } from "../src/io/ghas.js";
 import { err, ok } from "../src/result.js";
 import type { HiveConfig, HiveSettings } from "../src/shared/config.js";
@@ -61,6 +64,7 @@ describe("passJob: the job from the pass's start reason", () => {
 });
 
 describe("the risky-review rule", () => {
+  beforeEach(clearPathsCache);
   it("names saves and persistence, networking and online play, and logins and tokens", () => {
     for (const name of ["src/save/slots.ts", "Assets/SaveGame.cs", "src/persistence.ts", "db/migrations/001.sql", "src/net/socket.ts", "online/lobby.ts", "auth/login.ts", "src/tokens.ts", "src/SignIn.tsx", "oauth/callback.ts", "password-reset.md"]) {
       expect(isRiskyName(name), name).toBe(true);
@@ -69,6 +73,11 @@ describe("the risky-review rule", () => {
 
   it("leaves ordinary gameplay, UI and docs alone", () => {
     for (const name of ["src/ui/menu.ts", "src/combat/damage.ts", "assets/sprites/hero.png", "docs/design.md", "README.md"]) expect(isRiskyName(name), name).toBe(false);
+  });
+
+  it("matches whole words and path segments, not substrings", () => {
+    for (const name of ["hub/src/server/store.ts", "src/author.ts", "src/saved.ts", "src/localStorage.ts", "src/tokenizer.ts", "src/database.ts"]) expect(isRiskyName(name), name).toBe(false);
+    for (const name of ["scripts/SaveGame.gd", "core/src/auth/login.ts", "net/socket.ts", "tokens.ts", "src/WebSocket.ts", "sign-in.ts", "src/userCredentials.ts"]) expect(isRiskyName(name), name).toBe(true);
   });
 
   it("reads the paths of gh pr view --json files, and null for anything else", () => {
@@ -98,6 +107,32 @@ describe("the risky-review rule", () => {
     expect(await reviewIsRisky(fakeGh({}), "bob", hive, null)).toBe(true);
     const broken: TrackerSnapshot = { hive: hive.id, fetchedAt: 0, projects: { [REPO]: err("graphql failed") } };
     expect(await reviewIsRisky(fakeGh({}), "bob", hive, broken)).toBe(true);
+  });
+});
+
+describe("a triagemaster pass that will review", () => {
+  it("is risky when an unreviewed PR it will review is risky, whatever started the pass, and not when they are all safe", async () => {
+    const gh = fakeGh({ 3: ["src/ui/menu.ts"], 4: ["src/save/slots.ts"] });
+    expect(passJob("triagemaster", "untriaged acme/game#9", false)).toBe("tmPass");
+    const risky = await reviewIsRisky(gh, "tm", hive, snap([pr({ number: 3 }), pr({ number: 4 })]), "tmPass");
+    expect(risky).toBe(true);
+    expect(passSetting(settings, "tmPass", risky)).toEqual({ model: "opus", effort: "high" });
+    const safe = await reviewIsRisky(gh, "tm", hive, snap([pr({ number: 3 }), pr({ number: 4, labels: ["review-passed"] })]), "tmPass");
+    expect(safe).toBe(false);
+    expect(passSetting(settings, "tmPass", safe)).toEqual({ model: "sonnet", effort: "high" });
+  });
+
+  it("checks only the PRs it will review, and reads each head commit's files once", async () => {
+    const gh = fakeGh({ 13: ["src/ui/a.ts"] });
+    const s = snap([pr({ number: 13, headSha: "once" }), pr({ number: 14, isDraft: true })]);
+    await reviewIsRisky(gh, "tm", hive, s, "tmPass");
+    await reviewIsRisky(gh, "tm", hive, s, "tmPass");
+    expect(gh.calls).toHaveLength(1);
+  });
+
+  it("is not risky with nothing to review or an unreadable tracker", async () => {
+    expect(await reviewIsRisky(fakeGh({}), "tm", hive, snap([]), "tmPass")).toBe(false);
+    expect(await reviewIsRisky(fakeGh({}), "tm", hive, null, "tmPass")).toBe(false);
   });
 });
 

@@ -17,28 +17,73 @@ export function passJob(role: "triagemaster" | "developer", why: string, message
 }
 
 /**
- * a changed path or a label that names a risky area, matched case-insensitively: saves and persistence, networking and
- * online play, logins, tokens and passwords. Kept as one list so the rule is easy to read and to change.
+ * the words a risky area goes by: saves and persistence, networking and online play, logins, tokens and passwords.
+ * Matched whole, never as a substring (server, author, saved, localStorage and tokenizer are not risky).
  */
-export const RISKY_RE = /save|persist|storage|database|migrat|network|online|multiplayer|socket|netcode|server|auth|login|logon|sign-?in|token|oauth|password|credential/i;
-export const isRiskyName = (name: string): boolean => RISKY_RE.test(name);
+const RISKY_WORDS = new Set([
+  "save", "saves", "savegame", "persist", "persistence", "migration", "migrations", "network", "networking", "netcode", "online", "multiplayer",
+  "socket", "websocket", "relay", "auth", "oauth", "login", "signin", "token", "tokens", "password", "credential", "credentials", "secret", "secrets",
+]);
+
+/** the lower-case words of a path or label: split on / . _ - space and camelCase (SaveGame -> save, game; sign-in -> sign, in) */
+function wordsOf(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** true when a changed path or a label has a risky word, or two adjacent words that make one (save+game, sign+in, web+socket) */
+export function isRiskyName(name: string): boolean {
+  for (const seg of name.split(/[\\/\s]+/)) {
+    const w = wordsOf(seg);
+    if (w.some((x) => RISKY_WORDS.has(x))) return true;
+    for (let i = 0; i + 1 < w.length; i++) if (RISKY_WORDS.has(w[i]! + w[i + 1]!)) return true;
+  }
+  return false;
+}
+
+/** the paths each PR changes, by repo#number@headSha: a PR's files do not change under one head commit */
+const pathsCache = new Map<string, string[]>();
+/** forget the cached paths (tests) */
+export const clearPathsCache = (): void => pathsCache.clear();
 
 /**
- * true when a PR that needs review touches a risky area (its labels, or the paths it changes). A PR whose paths cannot
- * be read, and a tracker that is missing or unreadable, count as risky: when the hive cannot tell, it uses the stronger model.
+ * true when the PRs this pass will review touch a risky area (their labels, or the paths they change). A review pass
+ * reviews its start reason's PR and the triagemaster pass reviews every unreviewed PR, so both check the same set: the
+ * open PRs that are not drafts and carry neither review label. A PR whose paths cannot be read counts as risky; so does
+ * an unreadable tracker for a review pass (a triagemaster pass with nothing known to review is not risky).
  */
-export async function reviewIsRisky(gh: Pick<GhAs, "run">, login: string, hive: HiveConfig, tracker: TrackerSnapshot | null): Promise<boolean> {
-  if (!tracker) return true;
+export async function reviewIsRisky(
+  gh: Pick<GhAs, "run">,
+  login: string,
+  hive: HiveConfig,
+  tracker: TrackerSnapshot | null,
+  job: "review" | "tmPass" = "review",
+): Promise<boolean> {
+  const unknown = job === "review";
+  if (!tracker) return unknown;
   for (const p of hive.projects) {
     const s = tracker.projects[p.repo];
-    if (!s || !s.ok) return true;
+    if (!s || !s.ok) {
+      if (unknown) return true;
+      continue;
+    }
     for (const pr of s.value.prs) {
       if (pr.isDraft || pr.labels.includes("review-passed") || pr.labels.includes("review-blocked")) continue;
       if (pr.labels.some(isRiskyName)) return true;
-      const r = await gh.run(login, ["pr", "view", String(pr.number), "-R", p.repo, "--json", "files"]);
-      if (!r.ok) return true;
-      const paths = changedPaths(r.value);
-      if (paths === null || paths.some(isRiskyName)) return true;
+      const key = `${p.repo}#${pr.number}@${pr.headSha}`;
+      let paths = pathsCache.get(key);
+      if (!paths) {
+        const r = await gh.run(login, ["pr", "view", String(pr.number), "-R", p.repo, "--json", "files"]);
+        const got = r.ok ? changedPaths(r.value) : null;
+        if (got === null) return true;
+        paths = got;
+        pathsCache.set(key, paths);
+      }
+      if (paths.some(isRiskyName)) return true;
     }
   }
   return false;
@@ -61,8 +106,8 @@ export function changedPaths(json: string): string[] | null {
   }
 }
 
-/** the model and effort for a pass of this job; risky only matters to a review pass */
+/** the model and effort for a pass of this job; risky only matters to a pass that reviews (a review pass, or a triagemaster pass with PRs to review) */
 export function passSetting(settings: HiveSettings, job: PassJob, risky: boolean): JobModel {
-  const key: ModelJob = job === "review" ? (risky ? "reviewRisky" : "reviewPass") : job;
+  const key: ModelJob = job === "review" || (job === "tmPass" && risky) ? (risky ? "reviewRisky" : "reviewPass") : job;
   return settingOf(settings, key);
 }

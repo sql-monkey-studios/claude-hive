@@ -58,6 +58,9 @@ describe("schemas", () => {
       { devPass: "claude-" },
       { devPass: "Opus" },
       { devPass: "sonnet; rm -rf" },
+      { devPass: "sonnet[1m" },
+      { devPass: "opus 4" },
+      { devPass: "claude-x[1m];ls" },
       { devPass: 3 },
       { devPass: { model: "sonnet" } },
       { devPass: { effort: "high" } },
@@ -65,15 +68,21 @@ describe("schemas", () => {
       { devPass: { model: "sonnet", effort: "high", budget: 9 } },
       { devPass: { model: "gpt-5", effort: "high" } },
       { devPass: null },
-      { devPass: "sonnet", rewrite: "opus" },
       "opus",
     ];
     for (const models of bad) {
       const r = parseHiveSettings({ ...base, models });
       expect(r.ok, JSON.stringify(models)).toBe(false);
     }
-    const r = parseHiveSettings({ ...base, models: { devPass: { model: "sonnet", effort: "extreme" }, rewrite: "opus" } });
-    if (!r.ok) expect(r.error).toMatch(/models\.devPass\.effort.*models\.rewrite is not a job/);
+    const r = parseHiveSettings({ ...base, models: { devPass: { model: "sonnet", effort: "extreme" } } });
+    if (!r.ok) expect(r.error).toMatch(/models\.devPass\.effort/);
+  });
+
+  // a newer release may add a job: this release ignores it, and a model id may carry the [1m] context suffix
+  it("ignores a job this release does not know, and accepts a [1m] model id", () => {
+    const base = { name: "n", hubUrl: "https://h", release: "v2.0.0" };
+    const r = parseHiveSettings({ ...base, models: { devPass: "claude-opus-4-5[1m]", rewrite: "opus" } });
+    expect(r).toEqual({ ok: true, value: expect.objectContaining({ models: { devPass: { model: "claude-opus-4-5[1m]", effort: "high" } } }) });
   });
 
   it("names the default for each job, one per row, in the site's order", () => {
