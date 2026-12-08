@@ -253,7 +253,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
     const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
-    const role = cur.live?.tm?.login === o.login ? "triagemaster" : "developer";
+    const role = cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase() ? "triagemaster" : "developer";
     const wake = workFor({
       login: o.login,
       role,
@@ -274,7 +274,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     }
     // the pass's model is the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
     const job = passJob(role, wake.why, wake.messagesOnly === true);
-    const model = passModel(cur.hive.settings, job, job === "review" && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker)));
+    const model = passModel(cur.hive.settings, job, (job === "review" || job === "tmPass") && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker, job)));
     o.log(`session ${o.login}: starting pass: ${wake.why} (model ${model})`);
     const doneCmd = cmdLine([...o.cliCmd, "pass-done", o.hive, o.login]);
     const msgCmd = cmdLine([...o.cliCmd, "msg"]);

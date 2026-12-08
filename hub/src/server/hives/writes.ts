@@ -126,7 +126,7 @@ export function updateAccount(cur: unknown, update: unknown): WriteResult<unknow
 
 /** the models change (#428): an object of known jobs, each a haiku, sonnet, opus or claude-* model id */
 export const modelsChangeOk = (v: unknown): boolean =>
-  isObj(v) && Object.entries(v).every(([job, model]) => (MODEL_JOBS as readonly string[]).includes(job) && typeof model === "string" && MODEL_RE.test(model));
+  isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([job, model]) => (MODEL_JOBS as readonly string[]).includes(job) && typeof model === "string" && MODEL_RE.test(model));
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
   if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?, models?}");
