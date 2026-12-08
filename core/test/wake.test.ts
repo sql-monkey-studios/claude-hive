@@ -3,7 +3,7 @@ import type { HiveConfig } from "../src/shared/config.js";
 import type { Pace } from "../src/pace.js";
 import { err, ok } from "../src/result.js";
 import type { Issue, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
-import { RETRY_MS, STALL_MS, workFor, type WakeInput } from "../src/wake.js";
+import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
 const REPO = "acme/game";
@@ -90,6 +90,38 @@ describe("wake gate (#373)", () => {
     expect(wake({ tracker: snap({ issues: [issue({ number: 4, labels: ["ready-for-human"], assignees: ["alice"], updatedAt: fresh })] }) }).work).toBe(true);
     // activity before the last pass ended was that pass's own
     expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: iso(NOW - RETRY_MS) })] }) }).work).toBe(false);
+  });
+
+  describe("#415: no hourly pass for work that only waits on live verification", () => {
+    it("an assigned ready ticket labelled verifying gives no key, so the developer is idle, not trying again", () => {
+      const t = issue({ number: 336, labels: [READY, VERIFYING_LABEL], assignees: ["alice"] });
+      for (const last of [lastPass([]), lastPass(null), lastPass([`ticket:${REPO}#336`], { endedAt: NOW - RETRY_MS })])
+        expect(wake({ tracker: snap({ issues: [t] }), last })).toMatchObject({ work: false, why: "idle: no assigned ticket or own PR needing action", keys: [] });
+      // the same ticket without the label is still standing work
+      expect(wake({ tracker: snap({ issues: [issue({ number: 336, labels: [READY], assignees: ["alice"] })] }), last: null }).keys).toEqual([`ticket:${REPO}#336`]);
+      // reopened by the hub as fix-failed with the label still on: work again
+      expect(wake({ tracker: snap({ issues: [issue({ number: 336, labels: [READY, VERIFYING_LABEL, "fix-failed"], assignees: ["alice"] })] }), last: lastPass([]) }).keys).toEqual([`ticket:${REPO}#336`]);
+    });
+
+    it("a verifying ticket is not a stall the TM chases", () => {
+      const quiet = (labels: string[]) => snap({ issues: [issue({ number: 8, labels, assignees: ["bob"], updatedAt: iso(NOW - STALL_MS - 60_000) })] });
+      expect(wake({ role: "triagemaster", tracker: quiet([READY, VERIFYING_LABEL]) }).work).toBe(false);
+      expect(wake({ role: "triagemaster", tracker: quiet([READY]) }).work).toBe(true);
+    });
+
+    it("the account's own newest comment is not activity; anyone else's is, and so is a later update", () => {
+      const fresh = iso(NOW - 60_000);
+      const mine = { author: "Alice", updatedAt: fresh };
+      const t = (o: Partial<Parameters<typeof issue>[0]>) => snap({ issues: [issue({ number: 4, labels: ["ready-for-human"], assignees: ["alice"], updatedAt: fresh, ...o })] });
+      expect(wake({ tracker: t({ lastComment: mine }) }).work).toBe(false);
+      expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: fresh, lastComment: mine })] }) }).work).toBe(false);
+      expect(wake({ tracker: t({ lastComment: { author: "bob", updatedAt: fresh } }) })).toMatchObject({ work: true, why: `activity on ${REPO}#4 since the last pass` });
+      expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: fresh, lastComment: { author: "bob", updatedAt: fresh } })] }) }).work).toBe(true);
+      // something else changed the item after the account's own comment (a label, an edit, a push)
+      expect(wake({ tracker: t({ lastComment: { author: "alice", updatedAt: iso(NOW - 60_000 - OWN_WRITE_SLACK_MS - 1000) } }) }).work).toBe(true);
+      // no comment known: any update since the last pass is activity, as before
+      expect(wake({ tracker: t({ lastComment: null }) }).work).toBe(true);
+    });
   });
 
   it("standing work the last pass left unchanged waits RETRY_MS; changed work, an unclean end or no record wakes at once", () => {

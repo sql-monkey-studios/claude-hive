@@ -23,4 +23,8 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
 6. **Hand over.** Do not review, label or merge it. The TM reviews it and the merger merges it. Watch it on later
    passes: fix what a `review-blocked` review found, push, and say in a PR comment what you fixed; rebase when an
    `[INTEGRATOR]` comment asks.
-7. **Clean up** after it merges: `git -C projects/<owner>__<repo> worktree remove "$PWD/work/<your login>/<owner>__<repo>/<n>"`.
+7. **Waiting on live verification.** If every PR for the ticket has merged and the ticket stays open only until the
+   fix is seen working live (its PRs said `Refs #<n>`, or it says "closes once …"), label it `verifying`:
+   `gh issue edit <n> -R <owner>/<repo> --add-label verifying`. The wake gate then gives it no pass of its own; the hub's
+   live verification closes it, or it is reopened as `fix-failed`. Take the label off if more code work turns up.
+8. **Clean up** after it merges: `git -C projects/<owner>__<repo> worktree remove "$PWD/work/<your login>/<owner>__<repo>/<n>"`.

@@ -7,7 +7,7 @@ import { atlasCheck } from "../atlas.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
 
 export const CONFIG_STALE_MS = 5 * 60_000;
-export const GATE_LABELS = ["review-passed", "review-blocked", "conflict-risk"];
+export const GATE_LABELS = ["review-passed", "review-blocked", "conflict-risk", "verifying"];
 
 const r = (id: string, scope: string, status: Status, detail: string): CheckResult => ({ id, scope, status, detail });
 const unknown = (id: string, scope: string, x: { ok: false; error: string }) => r(id, scope, "UNKNOWN", x.error);

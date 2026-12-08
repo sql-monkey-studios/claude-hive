@@ -37,6 +37,13 @@ export interface Pr {
   mergeable: string;
   reviewDecision: string | null;
   checks: PrCheck[];
+  /** the newest comment's author and last edit, so the wake gate can tell the account's own comment from activity (#415) */
+  lastComment?: LastComment | null;
+}
+
+export interface LastComment {
+  author: string;
+  updatedAt: string;
 }
 
 export interface Issue {
@@ -46,6 +53,7 @@ export interface Issue {
   assignees: string[];
   createdAt: string;
   updatedAt: string;
+  lastComment?: LastComment | null;
 }
 
 export interface ProjectSnapshot {
@@ -64,6 +72,8 @@ export interface TrackerSnapshot {
   projects: Record<string, Result<ProjectSnapshot>>;
 }
 
+const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
+
 const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
   nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }`;
 
@@ -73,13 +83,18 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
-      labels(first: 50) { nodes { name } } ${CHECKS} } }
+      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
-    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } } }
+    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} } }
 } }`;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+function parseLastComment(n: any): LastComment | null {
+  const c = n.comments?.nodes?.[0];
+  return c ? { author: c.author?.login ?? "ghost", updatedAt: c.updatedAt } : null;
+}
+
 function parsePr(n: any): Result<Pr> {
   const commit = n.commits?.nodes?.[0]?.commit;
   const rollup = commit?.statusCheckRollup;
@@ -104,6 +119,7 @@ function parsePr(n: any): Result<Pr> {
     mergeable: n.mergeable,
     reviewDecision: n.reviewDecision ?? null,
     checks,
+    lastComment: parseLastComment(n),
   });
 }
 
@@ -150,6 +166,7 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
           assignees: (n.assignees?.nodes ?? []).map((a: any) => a.login),
           createdAt: n.createdAt,
           updatedAt: n.updatedAt,
+          lastComment: parseLastComment(n),
         });
       moreIssues = repoData.issues.pageInfo.hasNextPage;
       issueAfter = repoData.issues.pageInfo.endCursor;

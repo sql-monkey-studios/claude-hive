@@ -37,7 +37,7 @@ export function world(files: Record<string, string> = {}): FakeIo {
     .on("gh api repos/acme/acme-hive", out("{}"))
     .on("gh api repos/tkneeland/claude-hive/git/ref/tags/", out("{}"))
     .on(`gh api repos/${PROJ} --jq .permissions.push`, out("true\n"))
-    .on(`gh api repos/${PROJ}/labels`, out("review-passed\nreview-blocked\nconflict-risk\nbug\n"))
+    .on(`gh api repos/${PROJ}/labels`, out("review-passed\nreview-blocked\nconflict-risk\nverifying\nbug\n"))
     .on("gh api graphql", out(JSON.stringify(graphqlRepo())))
     .on("git -C", (args) => {
       const cmd = args.slice(2).join(" ");
@@ -71,10 +71,11 @@ export interface FakePr {
   headRef?: string;
   mergeable?: string;
   checks?: { name: string; status: string; conclusion: string | null }[];
+  lastComment?: { author: string; updatedAt: string };
 }
 
 /** a GitHub GraphQL answer for one repository page */
-export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string }[]; morePrs?: boolean } = {}) {
+export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string } }[]; morePrs?: boolean } = {}) {
   return {
     data: {
       repository: {
@@ -93,6 +94,7 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             reviewDecision: null,
             author: { login: p.author ?? "alice" },
             labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
+            comments: { nodes: p.lastComment ? [{ author: { login: p.lastComment.author }, updatedAt: p.lastComment.updatedAt }] : [] },
             commits: {
               nodes: [
                 {
@@ -120,6 +122,7 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             updatedAt: i.updatedAt ?? "2026-12-01T00:00:00Z",
             labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
             assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) },
+            comments: { nodes: i.lastComment ? [{ author: { login: i.lastComment.author }, updatedAt: i.lastComment.updatedAt }] : [] },
           })),
         },
       },
