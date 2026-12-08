@@ -16,7 +16,7 @@ import { ASK_TIMEOUT_MS, MAX_ANSWER, parseAsk, type AnswerMsg, type AskMsg } fro
 import type { GhAs } from "./io/ghas.js";
 import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { configDirEnv } from "./session.js";
+import { cmdLine, configDirEnv } from "./session.js";
 import { errorText, type Result } from "./result.js";
 
 /** how often the child's output is read for new text */
@@ -29,20 +29,6 @@ export const ASK_MAX_TURNS = 40;
 
 export type SendAnswer = (a: AnswerMsg) => Result<void>;
 
-/** the read-only tool rules a chat session gets (Bash patterns; Read/Grep/Glob are always allowed) */
-export function chatAllowed(repos: string[], inboxCmd?: string): string[] {
-  const read = [
-    "git log", "git show", "git diff", "git status", "git branch --list", "git blame", "git ls-files", "git rev-parse", "git cat-file", "git shortlog",
-    "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks", "gh run list", "gh run view", "gh repo view",
-    "ls", "pwd",
-  ].map((c) => `Bash(${c}:*)`);
-  // the one write: a ticket, in a repo the hive owns (the model is told to put -R first)
-  const create = repos.filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => `Bash(gh issue create -R ${r}:*)`);
-  // the one agent-channel command: an exact rule (no `:*`), so no other argument, --as or `send` is allowed (#422)
-  const inbox = inboxCmd ? [`Bash(${inboxCmd})`] : [];
-  return ["Read", "Grep", "Glob", ...read, ...create, ...inbox];
-}
-
 /**
  * the chat session's read-only agent-channel command; --hive and --as because its HIVE_SESSION is ask:<hive>:<login> (#422).
  * undefined when it could not sit inside an exact `Bash(...)` rule (a paren, comma, star, quote or line break in it)
@@ -53,8 +39,22 @@ export function chatInboxCmd(cliCmd: string[], hive: string, login: string): str
   return parts.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
 }
 
+/** the read-only tool rules a chat session gets (Bash patterns; Read/Grep/Glob are always allowed) */
+export function chatAllowed(repos: string[], inboxCmd?: string): string[] {
+  const read = [
+    "git log", "git show", "git diff", "git status", "git branch --list", "git blame", "git ls-files", "git rev-parse", "git cat-file", "git shortlog",
+    "gh issue view", "gh issue list", "gh pr view", "gh pr list", "gh pr diff", "gh pr checks", "gh run list", "gh run view", "gh repo view",
+    "ls", "pwd",
+  ].map((c) => `Bash(${c}:*)`);
+  // the one write: a ticket, in a repo the hive owns (the model is told to put -R first)
+  const create = repos.filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => `Bash(gh issue create -R ${r}:*)`);
+  // the one agent-channel command: an exact rule (no `:*`), so no other argument, --as, `send` or `status` is allowed (#422)
+  const inbox = inboxCmd ? [`Bash(${inboxCmd})`] : [];
+  return ["Read", "Grep", "Glob", ...read, ...create, ...inbox];
+}
+
 /** what a chat session may never do, whatever the allow list says (belt and braces) */
-export function chatDenied(claudeConfigDir: string): string[] {
+export function chatDenied(claudeConfigDir: string, cliCmd?: string[]): string[] {
   const cfg = claudeConfigDir.startsWith("~") ? `~${claudeConfigDir.slice(1)}` : claudeConfigDir;
   const secret = ["~/.ssh/**", "~/.config/gh/**", "~/.config/**", "~/.aws/**", "~/.gnupg/**", "~/.netrc", "~/.npmrc", "~/.git-credentials", "~/.docker/**", "~/.claude/**", `${cfg.replace(/[\\/]+$/, "")}/**`, "**/.env", "**/.env.*", "**/*.pem", "**/*.key"];
   return [
@@ -63,6 +63,8 @@ export function chatDenied(claudeConfigDir: string): string[] {
     "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh auth:*)", "Bash(gh pr create:*)", "Bash(gh pr review:*)", "Bash(gh issue edit:*)", "Bash(gh issue comment:*)", "Bash(gh issue close:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(env:*)", "Bash(printenv:*)", "Bash(rm:*)",
     // gh reads a file itself for these (a body or template from disk), so Read denies never see it: the allowed create must not take them
     "Bash(gh * -F*)", "Bash(gh * --body-file*)", "Bash(gh * -T*)", "Bash(gh * --template*)",
+    // the machine's CLI: a chat reads its own inbox and never sends; `status` prints every hive's undelivered FIREs
+    ...(cliCmd?.length ? [`Bash(${cmdLine([...cliCmd, "msg", "send"])}:*)`, `Bash(${cmdLine([...cliCmd, "status"])}:*)`] : []),
   ];
 }
 
@@ -74,7 +76,7 @@ export function chatSystemPrompt(a: AskMsg, hiveName: string, repos: string[], c
   return [
     `You answer questions on the website chat of the Claude Hive "${hiveName}" (config repo ${a.hive}), as its triagemaster. You run headless: never use AskUserQuestion. Your reply streams to the site as chat text, so write plain, short, correct prose (markdown is fine) and answer in the first line.`,
     `You are omniscient about this hive, read-only. Look things up instead of guessing:`,
-    `- ${contextFile} (JSON) is what the hub knows right now: the hive's machines, accounts and their usage, the TM, failing checks, FIREs, the activity feed and this chat tab's history. Read it first for anything about machines, usage or activity.`,
+    `- ${contextFile} (JSON) is what the hub knows right now: the hive's machines, accounts and their usage, the TM, failing checks, FIREs, the activity feed and this chat tab's history. Its "machines" entries hold every machine's live sessions: for each running session, the ticket or PR its pass is on, why the pass started, its branch and its latest steps; and each machine's daemon, fires and merger log tails and its agent-channel inbox. Read it first for anything about machines, sessions, usage or activity. Each machine's entry is a snapshot taken when the hub last heard from it.`,
     `- ./projects/<owner>__<repo> are the main checkouts of every project (${repos.join(", ") || "none"}); ./config is the hive's config repo. Read, grep and use read-only git there.`,
     `- gh lookups work as the triagemaster account: gh issue/pr view and list, gh pr diff and checks, gh run list/view. Use them for open issues, PRs and CI.`,
     ...inbox,
@@ -134,7 +136,7 @@ export interface AskerOptions {
   pluginDir: string;
   /** the hive's elected TM here is `login`, per the hub's live state this run */
   isTm: (hive: string, login: string) => boolean;
-  /** node path + cli.js path: lets a chat session run `msg inbox` (#422) */
+  /** how this daemon runs its CLI (node, cli.js): lets a chat session run its own `msg inbox` (#422); absent: it may not */
   cliCmd?: string[];
   log: (s: string) => void;
 }
@@ -226,7 +228,7 @@ export class Asker {
         "--plugin-dir", this.o.pluginDir,
         "--tools", "Read,Grep,Glob,Bash",
         "--allowedTools", chatAllowed([ask.hive, ...repos], inboxCmd).join(","),
-        "--disallowedTools", chatDenied(acct.claudeConfigDir).join(","),
+        "--disallowedTools", chatDenied(acct.claudeConfigDir, this.o.cliCmd).join(","),
         "--add-dir", join(this.p.hive(ask.hive), "projects"), "--add-dir", this.p.config(ask.hive), "--add-dir", this.p.cache,
         "--max-turns", String(ASK_MAX_TURNS),
         // a machine whose user settings bypass permissions would otherwise make the allow list meaningless: default mode denies

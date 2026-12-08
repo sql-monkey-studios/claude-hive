@@ -28,6 +28,11 @@ export interface SuperviseReport {
   records: ChildRecord[];
 }
 
+/** a child's own log file: its id with the characters a file name cannot hold replaced (session:owner/repo:login → session_owner_repo_login.log) */
+export function childLogFile(p: Paths, id: string): string {
+  return join(p.logs, `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}.log`);
+}
+
 export function readChildren(io: Io, p: Paths): ChildRecord[] {
   const r = readJson<ChildRecord[]>(io, p.children);
   return r.ok && Array.isArray(r.value) ? r.value : [];
@@ -65,7 +70,7 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
       continue;
     }
     rec.crashLoop = false;
-    const s = io.spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, logFile: join(p.logs, `${spec.id.replace(/[^A-Za-z0-9_.-]/g, "_")}.log`) });
+    const s = io.spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, logFile: childLogFile(p, spec.id) });
     if (s.ok) {
       rec.pid = s.value.pid;
       rec.starts.push(now);

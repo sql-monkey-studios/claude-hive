@@ -49,6 +49,33 @@ export interface Usage {
   hive?: { version: string | null; modified: boolean; checkout: string | null } | null;
 }
 
+/**
+ * What an account's session is doing now (#423), from its machine's activity: why its pass started (or why it is idle),
+ * the ticket or PR it is on, its branch, and its latest steps (oldest first; the site shows the last and the tail on request)
+ */
+export interface AccountNow {
+  /** the machine the session runs on */
+  machine: string;
+  /** whether the session's process is alive */
+  running: boolean;
+  /** why its current pass started, e.g. "assigned ticket owner/repo#3"; null between passes */
+  why: string | null;
+  /** between passes: why no pass runs now; null during one */
+  idle: string | null;
+  /** the ticket or PR the reason names, owner/repo#n; null when none */
+  ref: string | null;
+  /** the branch the pass created or pushed; null when unknown */
+  branch: string | null;
+  /** epoch s its current pass started; null between passes */
+  since: number | null;
+  /** the latest step, one line; null when there is none */
+  latest: string | null;
+  /** the latest steps, oldest first, one line each */
+  steps: string[];
+  /** epoch s the hub received this activity */
+  at: number;
+}
+
 export interface AccountState {
   handle: string;
   displayName: string;
@@ -65,6 +92,8 @@ export interface AccountState {
   maxWorkers?: number | null;
   /** the new hive: the machines it reports from; absent from the old hive */
   machines?: string[];
+  /** what its session is doing now (#423); null or absent when no machine has reported a session for it */
+  now?: AccountNow | null;
 }
 
 export type TicketState = "queued" | "working" | "in review" | "review passed" | "review blocked";
@@ -214,7 +243,7 @@ export interface StudioState {
   members?: string[];
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
-  accounts: { handle: string; displayName: string; active: boolean; limits: AccountLimits }[];
+  accounts: { handle: string; displayName: string; active: boolean; limits: AccountLimits; now?: AccountNow | null }[];
   /** studio-wide hive settings (defaults filled in); the old hive's, unused while `hive` is set */
   settings: StudioSettings;
   /**

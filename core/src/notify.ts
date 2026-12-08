@@ -40,7 +40,9 @@ export interface Delivery {
 }
 
 const stateFile = (p: Paths) => join(p.cache, "fires.json");
-const logFile = (p: Paths) => join(p.logs, "fires.log");
+/** the FIREs this machine raised, one line each (the machine's activity shows its tail, #423) */
+export const firesLog = (p: Paths) => join(p.logs, "fires.log");
+const logFile = firesLog;
 
 export function readFires(io: Io, p: Paths): FireState {
   const r = readJson<FireState>(io, stateFile(p));

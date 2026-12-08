@@ -40,7 +40,7 @@ import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } 
 import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
 import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
-import { HubLink, wsConnect } from "./hublink.js";
+import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
 import { atlasReport } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
@@ -228,6 +228,8 @@ async function main(argv: string[]): Promise<number> {
       link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), cliCmd: [process.execPath, cli], log }));
       // the agent channel's outbox goes out every few seconds, not once a tick (channel.ts, #383)
       const flush = setInterval(() => link.flushOutbox(), CHANNEL_FLUSH_MS);
+      // what the machine is doing goes to the hub when it changed, at most every 15 s (activity.ts, #423)
+      const activity = setInterval(() => link.flushActivity(), ACTIVITY_FLUSH_MS);
       const code = await runDaemon(io, p, {
         release: await release(),
         bootTarget,
@@ -243,6 +245,7 @@ async function main(argv: string[]): Promise<number> {
         upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
       });
       clearInterval(flush);
+      clearInterval(activity);
       link.closeAll();
       if (code === RESTART_CODE) {
         restartOnWindows();

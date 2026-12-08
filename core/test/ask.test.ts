@@ -114,7 +114,11 @@ describe("ask: running claude", () => {
     await settle(sent);
     const a = io.spawned.at(-1)!.args;
     expect(a[a.indexOf("--allowedTools") + 1]).toContain(`Bash(node /x/cli.js msg inbox --hive ${HIVE} --as alice)`);
-    for (const d of a[a.indexOf("--disallowedTools") + 1]!.split(",")) expect(d).not.toMatch(/node|msg/);
+    const denied = a[a.indexOf("--disallowedTools") + 1]!.split(",");
+    // no deny shadows the one allowed inbox command; sending and `status` (every hive's FIREs) stay denied
+    for (const d of denied) expect(d).not.toMatch(/msg inbox/);
+    expect(denied).toContain("Bash(node /x/cli.js msg send:*)");
+    expect(denied).toContain("Bash(node /x/cli.js status:*)");
   });
 
   it("a chat ask without a cliCmd gets no channel rule", async () => {
@@ -250,5 +254,55 @@ describe("hub link: asks", () => {
     expect(link.isTm(HIVE, "alice")).toBe(true);
     socks[0]!.on.message(live("m-2"));
     expect(link.isTm(HIVE, "alice")).toBe(false);
+  });
+});
+
+describe("the chat's machine commands (#423, review): the exact inbox command only, never status or send", () => {
+  const cli = ["/usr/local/bin/node", "/home/me/.claude-hive/current/core/dist/cli.js"];
+  const prefix = `${cli[0]} ${cli[1]}`;
+
+  it("the inbox is one exact rule: --hive and --as fixed, no wildcard, no status", () => {
+    const cmd = chatInboxCmd(cli, HIVE, "alice")!;
+    expect(cmd).toBe(`${prefix} msg inbox --hive ${HIVE} --as alice`);
+    const allowed = chatAllowed([HIVE], cmd);
+    expect(allowed).toContain(`Bash(${cmd})`);
+    expect(allowed.filter((r) => r.includes("msg"))).toEqual([`Bash(${cmd})`]);
+    expect(allowed.join("\n")).not.toMatch(/cli\.js[^)\n]*:\*\)/);
+    expect(allowed.join("\n")).not.toContain(`${prefix} status`);
+    expect(chatAllowed([HIVE]).join("\n")).not.toContain(prefix);
+  });
+
+  it("a command with an unsafe character gets no rule", () => {
+    for (const bad of ["a)b", "a(b", "a,b", "a*b", "a\nb", 'a"b']) {
+      expect(chatInboxCmd(["node", `/x/${bad}/cli.js`], HIVE, "alice")).toBeUndefined();
+      expect(chatInboxCmd(cli, bad, "alice")).toBeUndefined();
+    }
+  });
+
+  it("status and send are denied, and the prompt names neither status nor a send", () => {
+    const denied = chatDenied("~/.claude", cli);
+    expect(denied).toContain(`Bash(${prefix} status:*)`);
+    expect(denied).toContain(`Bash(${prefix} msg send:*)`);
+    const sys = chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", chatInboxCmd(cli, HIVE, "alice"));
+    expect(sys).toContain(`running exactly \`${prefix} msg inbox --hive ${HIVE} --as alice\``);
+    expect(sys).not.toContain(`${prefix} status`);
+    expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json")).not.toContain("msg inbox");
+  });
+
+  it("a chat ask runs with the exact inbox allowed and status denied", async () => {
+    const io = world(hiveFiles());
+    const asker = new Asker(io, P, new GhAs(io), { pluginDir: "/plugin", isTm: () => true, cliCmd: cli, log: () => {} });
+    drive(io, "a-1", [result("ok")]);
+    const sent: AnswerMsg[] = [];
+    asker.handle(ask(), "alice", [HIVE], (a) => {
+      sent.push(a);
+      return ok(undefined);
+    });
+    await settle(sent);
+    const a = io.spawned.at(-1)!.args;
+    const allowed = a[a.indexOf("--allowedTools") + 1]!;
+    expect(allowed).toContain(`Bash(${prefix} msg inbox --hive ${HIVE} --as alice)`);
+    expect(allowed).not.toContain(`${prefix} status`);
+    expect(a[a.indexOf("--disallowedTools") + 1]).toContain(`Bash(${prefix} status:*)`);
   });
 });
