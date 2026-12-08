@@ -607,9 +607,7 @@ function AutoFile({ handle, value, editable, busy, disabled, onSave }: {
 const SETTING_ROWS: { name: keyof StudioSettings; label: string; unit: string; hint: string }[] = [
   { name: "resetSpendHours", label: "Reset-day spend", unit: "hours", hint: "This close to someone's weekly reset, their weekly stop is ignored so leftover credits get used. 100% still stops." },
   { name: "offlineHours", label: "Offline after", unit: "hours", hint: "A machine silent this long counts as offline: no triagemaster role, no work handed back to it." },
-  { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },
-  { name: "digestHour", label: "Daily digest", unit: "hour, ET (0-23)", hint: "Once a day, from this hour (ET), the hive posts a digest of what is waiting on people: ready-for-human issues, suggestions, blocked PRs, FIREs, failing checks, silent machines, and what merged in the last day." },
-];
+  { name: "readyTicketMin", label: "Ready tickets", unit: "minimum", hint: "The triagemaster files and assigns more when someone has fewer ready tickets than this." },];
 
 const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
   { mode: "full", label: "Full", hint: "Files its own ideas and bug hunts, plus everything people report." },

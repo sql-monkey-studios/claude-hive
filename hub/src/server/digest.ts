@@ -1,11 +1,13 @@
-// The daily digest (issue #384): once a day, at the studio's digest hour (ET), the hive posts to the site's chat what is
-// waiting on people: open ready-for-human issues, Discord suggestions waiting for a yes or no, PRs the review blocked,
+// The daily digest (issue #384): once a day, at 9:00 ET, the hive posts to the site's chat what is waiting on people: open ready-for-human issues, Discord suggestions waiting for a yes or no, PRs the review blocked,
 // open FIREs, failing checks, silent machines, no triagemaster, and what merged in the last day. The content comes from
 // the hub's own view (the site's snapshot and each project's state), the same lists the hub's Decisions panel shows.
 // Delivery is the site's chat only; phone push is a follow-up.
-import { etStamp } from "../shared/pace.js";
 import type { DecisionItem, Merge, PullRequest } from "../shared/types.js";
 
+/** the digest posts once a day from this hour, New York time (9:00 ET); a fixed value, not a setting */
+export const DIGEST_HOUR = 9;
+/** the digest's header, from DIGEST_HOUR */
+export const DIGEST_HEADER = `Daily at ${DIGEST_HOUR}:00 ET: what is waiting on people.`;
 /** a digest counts what merged in the last day */
 export const DIGEST_DAY_S = 24 * 3600;
 /** items listed per section; the rest are counted */
@@ -88,8 +90,8 @@ const clip = (s: string) => {
 const perProject = (projects: DigestProject[], key: "questions" | "suggestions" | "blocked" | "merged"): string[] =>
   projects.flatMap((p) => p[key].map((i) => `${p.name} ${i.ref}: ${clip(i.title)}`));
 
-/** the digest's text: a header, the waiting sections, then what merged; `now` is epoch seconds */
-export function buildDigest(now: number, projects: DigestProject[], hive: DigestHive): string {
+/** the digest's text: a header, the waiting sections, then what merged */
+export function buildDigest(projects: DigestProject[], hive: DigestHive): string {
   const waiting: { title: string; lines: string[] }[] = [
     { title: "ready-for-human issues", lines: perProject(projects, "questions") },
     { title: "Suggestions waiting for a yes or no", lines: perProject(projects, "suggestions") },
@@ -111,15 +113,13 @@ export function buildDigest(now: number, projects: DigestProject[], hive: Digest
           ...(s.lines.length > DIGEST_LIST ? [`- and ${s.lines.length - DIGEST_LIST} more`] : []),
         ];
   return [
-    `Daily digest, ${etStamp(now, now)}: what is waiting on people.`,
+    DIGEST_HEADER,
     ...(count === 0 ? ["Nothing is waiting on people."] : waiting.flatMap(block)),
     ...block(merged),
   ].join("\n");
 }
 
 export interface DailyDigestDeps {
-  /** the studio's digest hour (ET, 0-23) */
-  hour(): number;
   /** the digest's inputs; null while the site's hive is not read yet */
   input(now: number): { projects: DigestProject[]; hive: DigestHive } | null;
   /** whether the chat already has this message id */
@@ -131,8 +131,8 @@ export interface DailyDigestDeps {
 }
 
 /**
- * Posts today's digest once the New York hour has reached the digest hour. The message id is the day, so a restart or
- * a second check never posts it twice; a check that throws (a failed read or post) is retried by the next one.
+ * Posts today's digest once the New York hour has reached DIGEST_HOUR. The message id is the day, so a restart or a
+ * second check never posts it twice; a check that throws (a failed read or post) is retried by the next one.
  */
 export class DailyDigest {
   constructor(private d: DailyDigestDeps) {}
@@ -141,12 +141,12 @@ export class DailyDigest {
   check(): string | null {
     const now = Math.floor((this.d.now ?? Date.now)() / 1000);
     const { day, hour } = etDayHour(now);
-    if (hour < this.d.hour()) return null;
+    if (hour < DIGEST_HOUR) return null;
     const id = `digest-${day}`;
     if (this.d.has(id)) return null;
     const input = this.d.input(now);
     if (!input) return null;
-    this.d.post({ id, text: buildDigest(now, input.projects, input.hive) });
+    this.d.post({ id, text: buildDigest(input.projects, input.hive) });
     return id;
   }
 }

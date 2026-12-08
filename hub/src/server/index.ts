@@ -265,9 +265,8 @@ store.onHealthRed((h, since) => {
   voice.post({ author: "hive", text: `${who ? `${who}: ` : ""}the hive has been red for ${mins} minutes and the triagemaster hasn't cleared it: ${h.line}`, tab: "studio", status: "done", replyTo: null, host: null, redacted: false });
 });
 setInterval(() => store.checkHealthPing(), 60_000).unref();
-// the daily digest (issue #384): once a day at the studio's digest hour (ET), what is waiting on people, into the site's chat
+// the daily digest (issue #384): once a day at 9:00 ET, what is waiting on people, into the site's chat
 const digest = new DailyDigest({
-  hour: () => store.settings().digestHour,
   input: (now) => store.digestInput(now),
   has: (id) => db.chat.get(id) !== null,
   post: (m) => void voice.post({ ...m, author: "hive", tab: "studio", status: "done", replyTo: null, host: null, redacted: false }),

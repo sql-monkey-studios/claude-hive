@@ -227,7 +227,7 @@ describe("studio hive state", () => {
 
   it("lets any member change studio settings, writing every key", async () => {
     const { store, files, commits } = await makeStore({ "hive/settings.conf": "offline_hours=8\n" }, [acct("tkneeland", 1), acct("sam", 2)]);
-    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5, digestHour: 9 });
+    expect(store.studioState().settings).toEqual({ resetSpendHours: 24, offlineHours: 8, readyTicketMin: 5 });
     await expect(store.setSettings("outsider", { resetSpendHours: 12 })).rejects.toMatchObject({ status: 403 });
     await expect(store.setSettings("tkneeland", { resetSpendHours: 99 })).rejects.toMatchObject({ status: 400 });
     await expect(store.setSettings("tkneeland", { bogus: 5 } as never)).rejects.toMatchObject({ status: 400 });
@@ -339,11 +339,6 @@ describe("studio hive state", () => {
     files["hive/settings.conf"] = written;
     await store.setSettings("tkneeland", { readyTicketMin: 7 });
     expect(store.settings()).toMatchObject({ offlineHours: 9, readyTicketMin: 7 });
-    // the digest hour is a whole hour of the day, saved as digest_hour
-    await store.setSettings("tkneeland", { digestHour: 7 });
-    expect(store.settings().digestHour).toBe(7);
-    expect(files["hive/settings.conf"]).toContain("digest_hour=7");
-    await expect(store.setSettings("tkneeland", { digestHour: 24 })).rejects.toThrow("digestHour must be a whole number from 0 to 23");
     // once the hold is over, GitHub is the source again
     files["hive/settings.conf"] = "offline_hours=12\n";
     const now = Date.now();

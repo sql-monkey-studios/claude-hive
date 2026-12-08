@@ -11,8 +11,8 @@ const render = (editable: boolean) =>
 describe("Hive settings (web)", () => {
   it("shows an editable number input per setting, and Save, to a member who may edit", () => {
     const html = render(true);
-    expect(html.match(/<input type="number"/g)).toHaveLength(4);
-    for (const label of ["Reset-day spend, hours", "Offline after, hours", "Ready tickets, minimum", "Daily digest, hour, ET (0-23)"]) expect(html).toContain(`aria-label="${label}"`);
+    expect(html.match(/<input type="number"/g)).toHaveLength(3);
+    for (const label of ["Reset-day spend, hours", "Offline after, hours", "Ready tickets, minimum"]) expect(html).toContain(`aria-label="${label}"`);
     expect(html).not.toMatch(/<input[^>]*(readonly|disabled)/);
     expect(html).toContain('type="submit"');
     expect(html).not.toContain("chat");

@@ -188,10 +188,8 @@ export interface StudioSettings {
   offlineHours: number;
   /** ready_ticket_min: the triagemaster files and assigns more when someone has fewer ready tickets than this */
   readyTicketMin: number;
-  /** digest_hour: the hour (ET, 0-23) the hive posts its daily digest of what is waiting on people to the site's chat (issue #384) */
-  digestHour: number;
 }
-export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5, digestHour: 9 };
+export const STUDIO_SETTINGS_DEFAULTS: StudioSettings = { resetSpendHours: 24, offlineHours: 6, readyTicketMin: 5 };
 
 /**
  * a game's ticket-maker (studio hive/ticket-maker.conf, any studio member can change it). full: the triagemaster also files its own ideas and bug
@@ -206,7 +204,6 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
   resetSpendHours: { key: "reset_spend_hours", min: 0, max: 72 },
   offlineHours: { key: "offline_hours", min: 1, max: 48 },
   readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
-  digestHour: { key: "digest_hour", min: 0, max: 23 },
 };
 
 /** the studio hive's shared config, from the studio repo */

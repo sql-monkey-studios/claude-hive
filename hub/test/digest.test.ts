@@ -1,8 +1,7 @@
-// The daily digest (issue #384): what is waiting on people, from the hub's view, posted once a day at the digest hour (ET)
+// The daily digest (issue #384): what is waiting on people, from the hub's view, posted once a day at 9:00 ET
 // into the site's chat.
 import { describe, expect, it } from "vitest";
-import { DIGEST_LIST, DailyDigest, buildDigest, digestProject, etDayHour, type DigestHive, type DigestProject } from "../src/server/digest.js";
-import { parseSettings } from "../src/server/parse.js";
+import { DIGEST_HOUR, DIGEST_LIST, DailyDigest, buildDigest, digestProject, etDayHour, type DigestHive, type DigestProject } from "../src/server/digest.js";
 import type { DecisionItem, Merge, PullRequest } from "../src/shared/types.js";
 
 // 2026-12-07 09:00 EST (New York is UTC-5 in December): the digest hour
@@ -66,8 +65,8 @@ describe("digestProject", () => {
 
 describe("buildDigest", () => {
   it("says so when nothing waits, and still lists what merged", () => {
-    const text = buildDigest(NINE_ET, [{ ...EMPTY, merged: [{ ref: "#20", title: "Fix the map" }] }], QUIET_HIVE);
-    expect(text).toBe(["Daily digest, 9:00 AM ET: what is waiting on people.", "Nothing is waiting on people.", "Merged in the last 24 hours (1):", "- ttt #20: Fix the map"].join("\n"));
+    const text = buildDigest([{ ...EMPTY, merged: [{ ref: "#20", title: "Fix the map" }] }], QUIET_HIVE);
+    expect(text).toBe(["Daily at 9:00 ET: what is waiting on people.", "Nothing is waiting on people.", "Merged in the last 24 hours (1):", "- ttt #20: Fix the map"].join("\n"));
   });
 
   it("lists every waiting section with its count, project and reference", () => {
@@ -82,8 +81,8 @@ describe("buildDigest", () => {
       noTriagemaster: true,
       configError: "404 hive/projects.json",
     };
-    expect(buildDigest(NINE_ET, projects, hive).split("\n")).toEqual([
-      "Daily digest, 9:00 AM ET: what is waiting on people.",
+    expect(buildDigest(projects, hive).split("\n")).toEqual([
+      "Daily at 9:00 ET: what is waiting on people.",
       "ready-for-human issues (1):",
       "- bbq #7: Rotate the key",
       "Suggestions waiting for a yes or no (1):",
@@ -105,7 +104,7 @@ describe("buildDigest", () => {
 
   it("lists at most DIGEST_LIST items a section and counts the rest", () => {
     const blocked = Array.from({ length: DIGEST_LIST + 2 }, (_, i) => ({ ref: `#${i + 1}`, title: `PR ${i + 1}` }));
-    const lines = buildDigest(NINE_ET, [{ ...EMPTY, blocked }], QUIET_HIVE).split("\n");
+    const lines = buildDigest([{ ...EMPTY, blocked }], QUIET_HIVE).split("\n");
     expect(lines[1]).toBe(`PRs blocked in review (${DIGEST_LIST + 2}):`);
     expect(lines.filter((l) => l.startsWith("- ttt #"))).toHaveLength(DIGEST_LIST);
     expect(lines.at(-1)).toBe("- and 2 more");
@@ -113,7 +112,7 @@ describe("buildDigest", () => {
 
   it("keeps each item to one line", () => {
     const long = `${"word ".repeat(60)}\nand a second line`;
-    const text = buildDigest(NINE_ET, [{ ...EMPTY, suggestions: [{ ref: "#1", title: long }] }], QUIET_HIVE);
+    const text = buildDigest([{ ...EMPTY, suggestions: [{ ref: "#1", title: long }] }], QUIET_HIVE);
     const line = text.split("\n").find((l) => l.startsWith("- ttt #1"))!;
     expect(line.length).toBeLessThanOrEqual(180);
     expect(line.endsWith("…")).toBe(true);
@@ -122,10 +121,9 @@ describe("buildDigest", () => {
 
 describe("DailyDigest", () => {
   const input = { projects: [{ ...EMPTY, questions: [{ ref: "#7", title: "Rotate the key" }] }], hive: QUIET_HIVE };
-  const make = (over: { now?: number; hour?: number; has?: (id: string) => boolean; input?: () => typeof input | null }) => {
+  const make = (over: { now?: number; has?: (id: string) => boolean; input?: () => typeof input | null }) => {
     const posted: { id: string; text: string }[] = [];
     const d = new DailyDigest({
-      hour: () => over.hour ?? 9,
       input: () => (over.input ? over.input() : input),
       has: over.has ?? (() => false),
       post: (m) => posted.push(m),
@@ -163,16 +161,10 @@ describe("DailyDigest", () => {
     expect(posted).toHaveLength(1);
   });
 
-  it("honours a later digest hour the owner sets", () => {
-    const { d, posted } = make({ hour: 15 });
-    expect(d.check()).toBeNull();
-    expect(posted).toEqual([]);
-  });
-});
-
-describe("digest_hour setting", () => {
-  it("reads a whole hour from 0 to 23 and refuses anything outside it", () => {
-    expect(parseSettings("digest_hour=7")).toEqual({ digestHour: 7 });
-    expect(parseSettings("digest_hour=24")).toEqual({});
+  it("posts at the fixed 9:00 ET, not at any other hour", () => {
+    expect(DIGEST_HOUR).toBe(9);
+    // 13:59Z is 08:59 ET: nothing yet; 14:00Z is 09:00 ET: posted
+    expect(make({ now: NINE_ET - 60 }).d.check()).toBeNull();
+    expect(make({ now: NINE_ET + 3600 }).d.check()).toBe("digest-2026-12-07");
   });
 });
