@@ -21,7 +21,7 @@ import {
 import { Followups } from "./followups.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
-import { isMaxWorkers } from "../shared/types.js";
+import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
 import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 import type { WhatsNew } from "./whatsnew.js";
@@ -50,9 +50,8 @@ export interface StoreView {
   setTicketMaker(login: string, repo: string, mode: unknown): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
-  decide(login: string, id: string, n: number, verdict: "approve" | "deny", reason: string | null): Promise<void>;
-  /** a member answers an open item on the project's decisions issue */
-  answerDecision(login: string, id: string, key: string, answer: string): Promise<void>;
+  /** a member answers something waiting on a human: comments as the member (named in the body) and relabels */
+  decide(login: string, id: string, n: number, verdict: "approve" | "deny", text: string | null): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
 }
@@ -385,27 +384,18 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  /** a member's yes or no on a Discord suggestion; deny takes an optional {reason} */
-  app.post("/api/projects/:id/suggestions/:n/:verdict", async (c) => {
-    const verdict = c.req.param("verdict");
+  /** a member's answer to an item in the Decisions panel: {verdict: "approve" | "deny", text?}; approve needs text for a question */
+  app.post("/api/projects/:id/decisions/:n", async (c) => {
     const n = Number(c.req.param("n"));
-    if ((verdict !== "approve" && verdict !== "deny") || !Number.isInteger(n) || n <= 0) return c.json({ error: "not found" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { reason?: unknown } | null;
-    const reason = typeof body?.reason === "string" && body.reason.trim() ? body.reason : null;
+    if (!/^\d{1,9}$/.test(c.req.param("n")) || n <= 0) return c.json({ error: "not found" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { verdict?: unknown; text?: unknown } | null;
+    const verdict = body?.verdict;
+    if (verdict !== "approve" && verdict !== "deny") return c.json({ error: "verdict must be approve or deny" }, 400);
+    if (body?.text !== undefined && body.text !== null && typeof body.text !== "string") return c.json({ error: "text must be a string" }, 400);
+    const text = typeof body?.text === "string" ? body.text : null;
+    if (text && text.trim().length > DECISION_TEXT_MAX) return c.json({ error: `text is limited to ${DECISION_TEXT_MAX} characters` }, 413);
     try {
-      await store.decide(c.get("login"), c.req.param("id"), n, verdict, reason);
-      return c.body(null, 204);
-    } catch (e) {
-      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
-    }
-  });
-
-  /** a member's answer to an open decision: {key, answer} */
-  app.post("/api/projects/:id/decisions", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { key?: unknown; answer?: unknown } | null;
-    if (typeof body?.key !== "string" || typeof body.answer !== "string" || !body.answer.trim()) return c.json({ error: "key and answer are required" }, 400);
-    try {
-      await store.answerDecision(c.get("login"), c.req.param("id"), body.key, body.answer);
+      await store.decide(c.get("login"), c.req.param("id"), n, verdict, text);
       return c.body(null, 204);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

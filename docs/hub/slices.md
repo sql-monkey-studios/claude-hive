@@ -47,9 +47,11 @@ per-game studio mode, `hive/ticket-maker.conf`, set in the hub's Ticket-maker pa
 
 ## 5. The remaining panels
 
-PRs (review-passed, review-blocked, awaiting merge); digest decisions answered inline and written back to the decisions
-issue (a Decisions panel lists the open items of hive.conf's DECISIONS_ISSUE; any member answers, as a comment on
-that issue, and the triagemaster is asked to apply it and move the item to Decided; everyone else gets Discuss); incoming
+PRs (review-passed, review-blocked, awaiting merge); one Decisions panel per project listing its open
+`ready-for-human` issues and the `needs-triage` reports filed from Discord intake (#380). A member answers or approves
+from the panel: the hub comments on the issue (its shared token posts it, the body names the signed-in member) and
+relabels it `ready-for-agent`, removing `ready-for-human` and `needs-triage`; declining closes it as not planned. The old
+decisions issue (`DECISIONS_ISSUE`) is no longer read; incoming
 Discord reports; history; the Roadmap panel per game; the Studio tab backed by the `studio` repo. Plus the
 sensitive-identifier scrubber on everything the hub stores.
 

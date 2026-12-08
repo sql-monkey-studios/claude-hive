@@ -10,6 +10,7 @@ import type { Live } from "../resolve.js";
 import type { ProjectSnapshot } from "../tracker.js";
 import type { SessionState } from "../session.js";
 import type { UsageRead } from "../pace.js";
+import type { AccessFile } from "../access.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
 
@@ -31,6 +32,10 @@ export interface ProjectFacts {
   push: Record<string, Result<boolean>>;
   /** open issues and PRs from the hive's tracker snapshot */
   tracker: Result<ProjectSnapshot>;
+  /** the default branch's tracked files, from the checkout's last fetch (P05) */
+  files: Result<string[]>;
+  /** the text of `.atlas/manifest.json` on the default branch; null when the branch has none (P04) */
+  atlas: Result<string | null>;
 }
 
 export interface HiveFacts {
@@ -47,6 +52,8 @@ export interface HiveFacts {
   live: Live | null;
   /** per serving account: its session runner's last state */
   sessions: Record<string, SessionState>;
+  /** the last access sync this machine wrote for the hive (only the TM's machine writes one; check P08) */
+  access: Result<AccessFile>;
 }
 
 export interface Facts {
@@ -70,4 +77,6 @@ export interface Facts {
   hives: HiveFacts[];
   /** per account on this machine: its usage snapshot (check A03) */
   usage: Record<string, UsageRead>;
+  /** why the machine is throttled now (null when fine), or why that is not known (M07) */
+  throttle: Result<string | null>;
 }

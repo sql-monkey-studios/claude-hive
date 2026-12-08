@@ -42,6 +42,8 @@ export function world(files: Record<string, string> = {}): FakeIo {
       if (cmd.startsWith("branch --show-current")) return out("main\n");
       if (cmd.startsWith("status")) return out("");
       if (cmd.startsWith("rev-parse")) return out("abc1234def\n");
+      if (cmd.startsWith("ls-tree")) return out("README.md\n.atlas/manifest.json\n");
+      if (cmd.startsWith("show ")) return out(JSON.stringify({ guardrails_mode: "off", human_only_states: ["ready-for-human", "closed"] }));
       return out("");
     })
     // a signed-in Claude Code login, the usage endpoint and a calm machine (usage and pace, #333)
