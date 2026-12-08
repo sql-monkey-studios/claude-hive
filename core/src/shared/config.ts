@@ -34,6 +34,37 @@ export interface HiveSettings {
   ntfyTopic: string | null;
   /** the weekly recovery drill (spec module 20); absent = on, false = off */
   drill?: boolean;
+  /** the model per job (#428), only the jobs the file names; the rest run on DEFAULT_MODELS (see modelOf) */
+  models?: Partial<HiveModels>;
+}
+
+/** the jobs that run on a model of the hive's choosing (#428): a pass by its start reason, a chat ask, a What's-new summary */
+export const MODEL_JOBS = ["devPass", "reviewPass", "reviewRisky", "tmPass", "wake", "chat", "summary"] as const;
+export type ModelJob = (typeof MODEL_JOBS)[number];
+export type HiveModels = Record<ModelJob, string>;
+
+/** the cheapest model that does each job without losing quality (#428); a job the file does not name runs on its default */
+export const DEFAULT_MODELS: HiveModels = {
+  devPass: "sonnet",
+  reviewPass: "sonnet",
+  reviewRisky: "opus",
+  tmPass: "sonnet",
+  wake: "haiku",
+  chat: "sonnet",
+  summary: "haiku",
+};
+
+/** a model the hive passes to `claude --model`: an alias (haiku, sonnet, opus) or a full claude-* model id */
+export const MODEL_RE = /^(haiku|sonnet|opus|claude-[a-z0-9.-]+)$/;
+
+/** the model a job runs on: the hive.json setting, else the default (#428) */
+export function modelOf(settings: { models?: Partial<HiveModels> }, job: ModelJob): string {
+  return settings.models?.[job] ?? DEFAULT_MODELS[job];
+}
+
+/** every job's model, the hive's choice or the default (#428): what the site's Models rows show */
+export function hiveModels(settings: { models?: Partial<HiveModels> }): HiveModels {
+  return Object.fromEntries(MODEL_JOBS.map((job) => [job, modelOf(settings, job)])) as HiveModels;
 }
 
 export interface ProjectEntry {
@@ -97,6 +128,21 @@ class Checker {
     }
     return v;
   }
+  /** hive.json's `models`: an object of job -> model; a job no one lists is a problem (never a silent default) */
+  models(o: Obj): Partial<HiveModels> | undefined {
+    if (o.models === undefined) return undefined;
+    if (!isObj(o.models)) {
+      this.bad("models", `an object of ${MODEL_JOBS.join(", ")} (each haiku, sonnet, opus or a claude-* id)`, o.models);
+      return undefined;
+    }
+    const out: Partial<HiveModels> = {};
+    for (const [job, model] of Object.entries(o.models)) {
+      if (!(MODEL_JOBS as readonly string[]).includes(job)) this.problems.push(`hive.json: models.${job} is not a job (${MODEL_JOBS.join(", ")})`);
+      else if (typeof model !== "string" || !MODEL_RE.test(model)) this.bad(`models.${job}`, "haiku, sonnet, opus or a claude-* model id", model);
+      else out[job as ModelJob] = model;
+    }
+    return out;
+  }
   done<T>(value: T): Parsed<T> {
     return this.problems.length ? err(this.problems.join("; ")) : ok(value);
   }
@@ -141,7 +187,8 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
     else ntfyTopic = raw.ntfyTopic;
   }
   const drill = c.bool(raw, "drill", "", true);
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }) });
+  const models = c.models(raw);
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {

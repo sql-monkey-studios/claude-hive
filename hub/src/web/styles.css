@@ -315,6 +315,7 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .settings .btn { align-self: flex-start; }
 @media (max-width: 640px) { .settings .setting-hint { padding-left: 0; } }
 .settings input[type="text"] { width: 12em; }
+.settings select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .stack-item { flex-wrap: wrap; }
 .stack-actions { display: flex; align-items: center; gap: 8px; }
 .stack-actions .switch-label { min-width: 4.5em; }
