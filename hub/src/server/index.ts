@@ -26,6 +26,7 @@ import { studioActivity } from "./hives/activity.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { SiteHive, siteProjects } from "./sitehive.js";
+import { DailyDigest } from "./digest.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -264,6 +265,20 @@ store.onHealthRed((h, since) => {
   voice.post({ author: "hive", text: `${who ? `${who}: ` : ""}the hive has been red for ${mins} minutes and the triagemaster hasn't cleared it: ${h.line}`, tab: "studio", status: "done", replyTo: null, host: null, redacted: false });
 });
 setInterval(() => store.checkHealthPing(), 60_000).unref();
+// the daily digest (issue #384): once a day at 9:00 ET, what is waiting on people, into the site's chat
+const digest = new DailyDigest({
+  input: (now) => store.digestInput(now),
+  has: (id) => db.chat.get(id) !== null,
+  post: (m) => void voice.post({ ...m, author: "hive", tab: "studio", status: "done", replyTo: null, host: null, redacted: false }),
+});
+setInterval(() => {
+  // a failed read or post is retried by the next minute's check (nothing was marked posted)
+  try {
+    digest.check();
+  } catch (e) {
+    console.log(`hub: daily digest failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}, 60_000).unref();
 // each tick: the hub's own FIREs and elections for every hive, then every reporting machine gets its live frame
 if (hiveProtocol)
   setInterval(() => {
