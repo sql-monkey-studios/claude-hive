@@ -4,6 +4,7 @@ import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, Lim
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
+import { DEFAULT_MODELS, EFFORTS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -759,6 +760,61 @@ function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   );
 }
 
+/** the jobs that run on a model the hive chooses (#428), in the order the Models section shows them */
+const MODEL_ROWS: { job: ModelJob; label: string; hint: string }[] = [
+  { job: "devPass", label: "Dev pass", hint: "Works its assigned ticket: plans, starts workers, opens the PR." },
+  { job: "reviewPass", label: "Review pass", hint: "Reviews another account's PR and approves or asks for fixes." },
+  { job: "reviewRisky", label: "Review, risky PR", hint: "Review of a PR touching saves, networking/online, or logins/tokens." },
+  { job: "tmPass", label: "Triagemaster pass", hint: "Coordinator: assigns tickets, spots stalls, files tickets from epics, writes decision items." },
+  { job: "wake", label: "Messages only", hint: "Short pass started only by a channel message." },
+  { job: "chat", label: "Site chat", hint: "Answers questions on the site chat; read-only." },
+  { job: "summary", label: "What's new summary", hint: "Writes the site's What's new paragraph." },
+];
+const MODEL_CHOICES = ["haiku", "sonnet", "opus"];
+
+/** the Models section (#428): a model and an effort select per job, the defaults beside them; a full claude-* id from the file is shown as it is */
+export function HiveModels({ models, editable, disabled, onSave }: {
+  models: Record<ModelJob, JobModel>;
+  editable: boolean;
+  disabled: boolean;
+  onSave: (job: ModelJob, change: { model?: string; effort?: Effort }) => void;
+}) {
+  return (
+    <div className="settings">
+      {MODEL_ROWS.map(({ job, label, hint }) => {
+        const { model, effort } = models[job];
+        const dflt = DEFAULT_MODELS[job];
+        const choices = MODEL_CHOICES.includes(model) ? MODEL_CHOICES : [...MODEL_CHOICES, model];
+        return (
+          <div className="setting" key={job}>
+            <label>
+              <span className="setting-label">{label}</span>
+              <select value={model} disabled={!editable || disabled} onChange={(e) => onSave(job, { model: e.target.value })} aria-label={`${label} model`}>
+                {choices.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+              <select value={effort} disabled={!editable || disabled} onChange={(e) => onSave(job, { effort: e.target.value as Effort })} aria-label={`${label} effort`}>
+                {EFFORTS.map((e) => (
+                  <option key={e} value={e}>
+                    {e}
+                  </option>
+                ))}
+              </select>
+              <span className="muted small">
+                default {dflt.model}, {dflt.effort}
+              </span>
+            </label>
+            <span className="muted small setting-hint">{hint}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** add a project to the hive by its GitHub repo (#379) */
 function AddProject({ disabled, busy, onAdd }: { disabled: boolean; busy: boolean; onAdd: (repo: string) => Promise<void> }) {
   const [repo, setRepo] = useState("");
@@ -923,6 +979,21 @@ function Studio({ login }: { login: string }) {
           <p className="muted small">The site shows no hive yet: its settings appear once its config repo is read.</p>
         )}
       </section>
+      {state.hive && (
+        <section className="panel">
+          <h2>Models</h2>
+          <p className="muted small">
+            The model each job runs on: every pass or answer of that job uses the model chosen here, from its next start. The default shows beside each choice.
+            {!canEdit && " Only hive members can change these."}
+          </p>
+          <HiveModels
+            models={state.hive.models}
+            editable={canEdit}
+            disabled={busy !== null}
+            onSave={(job, change) => void run("hive", () => putJson<StudioState>("/api/studio/hive", { models: { [job]: change } }))}
+          />
+        </section>
+      )}
       <section className="panel">
         <h2>Ticket-maker</h2>
         <p className="muted small">

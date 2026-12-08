@@ -167,6 +167,21 @@ describe("config-repo writes", () => {
     }
   });
 
+  it("#428: sets one job's model or effort and keeps the other jobs the file already names", async () => {
+    expect((await writer.updateSettings(HIVE, "ann", { models: { devPass: { model: "opus" } } })).ok).toBe(true);
+    expect(gh.json("hive.json")).toMatchObject({ models: { devPass: { model: "opus", effort: "high" } }, extra: "kept" });
+    expect((await writer.updateSettings(HIVE, "ann", { models: { wake: { model: "claude-haiku-5-5", effort: "max" } } })).ok).toBe(true);
+    expect((await writer.updateSettings(HIVE, "ann", { models: { devPass: { effort: "low" } } })).ok).toBe(true);
+    expect((gh.json("hive.json") as { models: unknown }).models).toEqual({
+      devPass: { model: "opus", effort: "low" },
+      wake: { model: "claude-haiku-5-5", effort: "max" },
+    });
+    for (const bad of [{ devPass: { model: "gpt-5" } }, { devPass: { effort: "extreme" } }, { devPass: {} }, { devPass: { budget: 1 } }, { rewrite: { model: "opus" } }]) {
+      expect(await writer.updateSettings(HIVE, "ann", { models: bad }), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
+    }
+    expect(gh.json("hive.json")).toMatchObject({ models: { devPass: { model: "opus", effort: "low" } } });
+  });
+
   it("retries once from a fresh read when someone commits in between", async () => {
     gh.raceOn = "projects.json";
     expect((await writer.addProject(HIVE, "ann", "acme/new-game")).ok).toBe(true);
@@ -221,6 +236,33 @@ describe("the changes, pure", () => {
   it("keeps a limits key the hub no longer writes as it is when other changes land; reserve is no account setting", () => {
     expect(updateAccount({ limits: { reserve: 1, fiveHourStop: 80 }, paused: false }, { paused: true })).toEqual({ ok: true, value: { limits: { reserve: 1, fiveHourStop: 80 }, paused: true } });
     expect(updateAccount(undefined, { reserve: true })).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it("#428: a models change is per job: a model, an effort or both, merged onto that job only; the rest of the file's models stay", () => {
+    // no models yet: the named job gets its change on the job's default
+    expect(updateSettings({ name: "A" }, { models: { devPass: { model: "opus" } } })).toEqual({ ok: true, value: { name: "A", models: { devPass: { model: "opus", effort: "high" } } } });
+    // a model string the file holds becomes {model, effort} on the job it changes; the other job is left as the file has it
+    expect(updateSettings({ name: "A", models: { wake: "haiku", devPass: "sonnet" } }, { models: { devPass: { model: "claude-opus-4-1" } } })).toEqual({
+      ok: true,
+      value: { name: "A", models: { wake: "haiku", devPass: { model: "claude-opus-4-1", effort: "high" } } },
+    });
+    // an effort-only change keeps the model
+    expect(updateSettings({ name: "A", models: { tmPass: { model: "opus", effort: "low" } } }, { models: { tmPass: { effort: "max" } } })).toEqual({
+      ok: true,
+      value: { name: "A", models: { tmPass: { model: "opus", effort: "max" } } },
+    });
+    for (const bad of [
+      { models: { devPass: "gpt-5" } },
+      { models: { devPass: { model: "gpt-5" } } },
+      { models: { devPass: { effort: "extreme" } } },
+      { models: { devPass: {} } },
+      { models: { devPass: { budget: 1 } } },
+      { models: { rewrite: { model: "opus" } } },
+      { models: "opus" },
+      { models: { devPass: 3 } },
+    ]) {
+      expect(updateSettings({ name: "A" }, bad), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
+    }
   });
 
   it("turns the weekly recovery drill off and on, and accepts nothing else for it", () => {

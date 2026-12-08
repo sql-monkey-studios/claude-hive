@@ -29,6 +29,7 @@ import { err, ok, type Result } from "./result.js";
 import { scrub, sessionTokenEnv } from "./token.js";
 import { tokenCommand } from "./io/tokenstore.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
+import { passJob, passSetting, reviewIsRisky } from "./models.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -252,9 +253,10 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
     const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
+    const role = cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase() ? "triagemaster" : "developer";
     const wake = workFor({
       login: o.login,
-      role: cur.live?.tm?.login === o.login ? "triagemaster" : "developer",
+      role,
       hive: cur.hive,
       tracker,
       pace: usage[o.login]?.pace ?? null,
@@ -270,7 +272,10 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
-    o.log(`session ${o.login}: starting pass: ${wake.why}`);
+    // the pass's model and effort are the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
+    const job = passJob(role, wake.why, wake.messagesOnly === true);
+    const setting = passSetting(cur.hive.settings, job, (job === "review" || job === "tmPass") && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker, job)));
+    o.log(`session ${o.login}: starting pass: ${wake.why} (model ${setting.model}, effort ${setting.effort})`);
     const doneCmd = cmdLine([...o.cliCmd, "pass-done", o.hive, o.login]);
     const msgCmd = cmdLine([...o.cliCmd, "msg"]);
     const memory = readTeamMemory(io, p, o.hive);
@@ -315,7 +320,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const run = io.start(
       "claude",
       // stream-json (#423): the pass's log holds each step as it happens, so the machine's activity can show the latest ones
-      ["-p", startMsg, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"],
+      ["-p", startMsg, "--model", setting.model, "--effort", setting.effort, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"],
       {
         cwd: o.cwd,
         logFile: f.log,

@@ -1,8 +1,8 @@
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { gatherFacts } from "../src/checks/gather.js";
 import { runChecks } from "../src/checks/rules.js";
-import type { HiveConfig } from "../src/shared/config.js";
+import type { HiveConfig, HiveModels } from "../src/shared/config.js";
 import { loadMachine } from "../src/config/load.js";
 import type { FakeIo } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
@@ -16,6 +16,7 @@ import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, me
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out } from "../src/io/fake.js";
+import { clearPathsCache } from "../src/models.js";
 import { putToken } from "../src/io/tokenstore.js";
 
 const hive: HiveConfig = {
@@ -91,7 +92,8 @@ describe("session runner", () => {
     await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
     const s = io.spawned[0]!;
     expect(s.cmd).toBe("claude");
-    expect(s.args).toEqual(["-p", "Start your pass now.", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]);
+    // alice's assigned ticket is a dev pass, which runs on the default dev model (#428)
+    expect(s.args).toEqual(["-p", "Start your pass now.", "--model", "sonnet", "--effort", "high", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]);
     expect(s.cwd).toBe(P.hive(HIVE));
     expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });
@@ -489,6 +491,100 @@ describe("team memory in the prompt (#385)", () => {
     await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
     const sent = io.readFile(files.prompt);
     expect(sent.ok && sent.value).not.toContain("# Team memory");
+  });
+});
+
+// #428: each pass runs on the model its job gets from hive.json's models (the default when the file names none)
+describe("the model per job (#428)", () => {
+  beforeEach(clearPathsCache);
+  const withModels = (models?: Partial<HiveModels>): HiveConfig => ({ ...hive, settings: { ...hive.settings, ...(models ? { models } : {}) } });
+  const tmLive: Live = { tm: { login: "alice", machineId: "m-1", since: 0 }, receivedAt: 0 };
+  const flagArg = (io: FakeIo, n: number, flag: string) => {
+    const a = io.spawned[n]!.args;
+    return a[a.indexOf(flag) + 1];
+  };
+  const modelArg = (io: FakeIo, n: number) => flagArg(io, n, "--model");
+  const effortArg = (io: FakeIo, n: number) => flagArg(io, n, "--effort");
+  const endAfterFive = (_n: number, t: number, end: (code: number) => void) => t >= 5 * 60_000 && end(0);
+
+  it("a developer's ticket pass runs on the dev model and effort: sonnet at high by default, the hive's choice when it names one, logged", async () => {
+    const io = world();
+    const logs: string[] = [];
+    await loop(io, 1, endAfterFive, { log: (l) => logs.push(l) });
+    expect([modelArg(io, 0), effortArg(io, 0)]).toEqual(["sonnet", "high"]);
+    expect(logs.some((l) => /starting pass: .* \(model sonnet, effort high\)$/.test(l))).toBe(true);
+    const io2 = world();
+    await loop(io2, 1, endAfterFive, { current: () => ({ hive: withModels({ devPass: { model: "claude-opus-4-1", effort: "max" } }), live, why: null }) });
+    expect([modelArg(io2, 0), effortArg(io2, 0)]).toEqual(["claude-opus-4-1", "max"]);
+  });
+
+  it("a channel-message-only wake runs on the wake model (haiku by default)", async () => {
+    const inboxAt = (io: FakeIo) => {
+      const recvAt = io.now() - 1000;
+      writeJson(io, P.inbox(HIVE), { messages: [{ type: "channel", id: "q-3", hive: HIVE, from: "bob", kind: "ASK", to: "alice", ref: null, text: "ping", at: recvAt - 1000, recvAt }] });
+    };
+    const io = world();
+    io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [] }))));
+    inboxAt(io);
+    await loop(io, 1, endAfterFive);
+    expect(modelArg(io, 0)).toBe("haiku");
+    const io2 = world();
+    io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [] }))));
+    inboxAt(io2);
+    await loop(io2, 1, endAfterFive, { current: () => ({ hive: withModels({ wake: { model: "sonnet", effort: "medium" } }), live, why: null }) });
+    expect([modelArg(io2, 0), effortArg(io2, 0)]).toEqual(["sonnet", "medium"]);
+  });
+
+  it("a triagemaster pass runs on the triagemaster model", async () => {
+    const io = world();
+    io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [{ number: 8, labels: [] }] }))));
+    await loop(io, 1, endAfterFive, { current: () => ({ hive: withModels({ tmPass: { model: "opus", effort: "xhigh" } }), live: tmLive, why: null }) });
+    expect([modelArg(io, 0), effortArg(io, 0)]).toEqual(["opus", "xhigh"]);
+  });
+
+  it("a PR review runs on the review model, and on the risky one when the PR's paths touch saves", async () => {
+    const io = world();
+    io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 3, author: "bob", labels: [] }] }))));
+    io.on("gh pr view 3", out(JSON.stringify({ files: [{ path: "src/ui/menu.ts" }] })));
+    await loop(io, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    expect(modelArg(io, 0)).toBe("sonnet");
+    expect(io.calls.some((c) => c.startsWith("gh pr view 3 -R acme/game --json files"))).toBe(true);
+    const io2 = world();
+    // the same PR at the same head commit: the cache would answer with the first run's paths, so clear it for this run
+    clearPathsCache();
+    io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 3, author: "bob", labels: [] }] }))));
+    io2.on("gh pr view 3", out(JSON.stringify({ files: [{ path: "src/save/slots.ts" }] })));
+    await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    expect(modelArg(io2, 0)).toBe("opus");
+  });
+
+  it("a PR with a networking label is risky without reading its paths, and a PR whose paths cannot be read is risky too", async () => {
+    const io = world();
+    io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 4, author: "bob", labels: ["networking"] }] }))));
+    await loop(io, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    expect(modelArg(io, 0)).toBe("opus");
+    expect(io.calls.some((c) => c.startsWith("gh pr view"))).toBe(false);
+    const io2 = world();
+    io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 5, author: "bob", labels: [] }] }))));
+    await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    expect(modelArg(io2, 0)).toBe("opus");
+  });
+
+  it("a model the site changes runs on the next pass, not the one already running", async () => {
+    const io = world();
+    let cfg = withModels();
+    await loop(
+      io,
+      2,
+      (n, t, end) => {
+        if (t < 5 * 60_000) return;
+        // the first pass ends unclean, so the second starts at once; the site's change lands between them
+        if (n === 0) cfg = withModels({ devPass: { model: "claude-opus-4-1", effort: "max" } });
+        end(n === 0 ? 1 : 0);
+      },
+      { current: () => ({ hive: cfg, live, why: null }) },
+    );
+    expect([modelArg(io, 0), effortArg(io, 0), modelArg(io, 1), effortArg(io, 1)]).toEqual(["sonnet", "high", "claude-opus-4-1", "max"]);
   });
 });
 

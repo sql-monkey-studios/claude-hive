@@ -3,6 +3,7 @@
 // reads the file and its blob sha, applies one change, validates the result by the core's rules and commits over that
 // sha, retrying once from a fresh read if someone committed in between. A bad request is a 400 and changes nothing. A
 // write GitHub refuses or cannot take is a 502 or 409 and a FIRE, which clears on the next good write of that file.
+import { EFFORTS, MODEL_JOBS, MODEL_RE, fileSetting, type Effort, type ModelJob } from "../../shared/core/config.js";
 import type { Parsed } from "../../shared/core/protocol.js";
 import { PROJECT_RE, RELEASE_RE, json, parseAccount, parseHive, parseProjects } from "./decisions.js";
 import type { HiveGitHub } from "./github.js";
@@ -49,6 +50,14 @@ export interface SettingsUpdate {
   autoUpgrade?: boolean;
   ntfyTopic?: string | null;
   drill?: boolean;
+  /** the jobs to change (#428): each job's model, effort or both; the other jobs the file names are kept as they are */
+  models?: Partial<Record<ModelJob, JobChange>>;
+}
+
+/** one job's change (#428): its model, its effort, or both */
+export interface JobChange {
+  model?: string;
+  effort?: Effort;
 }
 
 const projectList = (cur: unknown): WriteResult<Obj[]> =>
@@ -121,11 +130,25 @@ export function updateAccount(cur: unknown, update: unknown): WriteResult<unknow
   return { ok: true, value: next };
 }
 
+/** one job's change: only model and effort, at least one, each a value hive.json accepts (#428) */
+const jobChangeOk = (c: unknown): boolean =>
+  isObj(c) &&
+  Object.keys(c).length > 0 &&
+  Object.keys(c).every((k) => k === "model" || k === "effort") &&
+  (c.model === undefined || (typeof c.model === "string" && MODEL_RE.test(c.model))) &&
+  (c.effort === undefined || (EFFORTS as readonly unknown[]).includes(c.effort));
+
+/** the models change (#428): an object of known jobs (at least one), each with a change to its model, its effort or both */
+export const modelsChangeOk = (v: unknown): boolean =>
+  isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([job, change]) => (MODEL_JOBS as readonly string[]).includes(job) && jobChangeOk(change));
+
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?}");
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?, models?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic", "drill"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic", "drill", "models"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  if (update.models !== undefined && !modelsChangeOk(update.models))
+    return bad(`models must name jobs (${MODEL_JOBS.join(", ")}), each with a model (haiku, sonnet, opus or a claude-* id), an effort (${EFFORTS.join(", ")}) or both`);
   if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
   if (update.autoUpgrade !== undefined && typeof update.autoUpgrade !== "boolean") return bad("autoUpgrade must be true or false");
   if (update.drill !== undefined && typeof update.drill !== "boolean") return bad("drill must be true or false");
@@ -133,7 +156,17 @@ export function updateSettings(cur: unknown, update: unknown): WriteResult<unkno
     return bad("ntfyTopic must be letters, digits, _ or - (at most 64), or null to turn it off");
   if (cur === undefined) return stale("hive.json does not exist in the config repo");
   if (!isObj(cur)) return stale("hive.json is not a JSON object; fix it in git first");
-  return { ok: true, value: { ...cur, ...update } };
+  const next: Obj = { ...cur, ...update };
+  // a models change lands job by job: each named job takes its change on what the file has for it; the other jobs stay as they are
+  if (isObj(update.models)) {
+    const models: Obj = { ...(isObj(cur.models) ? cur.models : {}) };
+    for (const [job, change] of Object.entries(update.models) as [ModelJob, JobChange][]) {
+      const was = fileSetting(job, models[job]);
+      models[job] = { model: change.model ?? was.model, effort: change.effort ?? was.effort };
+    }
+    next.models = models;
+  }
+  return { ok: true, value: next };
 }
 
 // ---- the writer ----

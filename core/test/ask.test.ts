@@ -1,5 +1,6 @@
 // The site's chat answered on the TM's machine (#376): the ask is validated, one `claude -p` runs as the TM account with
 // read-only tools, its output streams back as `answer` frames, and nothing else can steer it.
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Asker, chatAllowed, chatDenied, chatInboxCmd, chatPrompt, chatSystemPrompt, readStream } from "../src/ask.js";
 import { HubLink, type Connect } from "../src/hublink.js";
@@ -14,8 +15,8 @@ const ask = (over: Partial<AskMsg> = {}): AskMsg => ({ type: "ask", id: "a-1", h
 const asst = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n";
 const result = (text: string, bad = false) => JSON.stringify({ type: "result", subtype: bad ? "error_max_turns" : "success", is_error: bad, result: text }) + "\n";
 
-function setup(tm = true, opt: { cliCmd?: string[] } = {}) {
-  const io = world(hiveFiles());
+function setup(tm = true, opt: { cliCmd?: string[] } = {}, files: Record<string, string> = {}) {
+  const io = world(hiveFiles(files));
   const sent: AnswerMsg[] = [];
   const logs: string[] = [];
   const asker = new Asker(io, P, new GhAs(io), { pluginDir: "/plugin", isTm: () => tm, ...opt, log: (s) => logs.push(s) });
@@ -129,6 +130,33 @@ describe("ask: running claude", () => {
     await settle(sent);
     const a = io.spawned.at(-1)!.args;
     expect(a[a.indexOf("--allowedTools") + 1]).not.toContain("msg");
+  });
+
+  // #428: the chat ask and the What's-new summary each run on their own model and effort from hive.json, the defaults when it names none
+  it("runs a chat ask on the chat setting and a summary on the summary setting, the defaults when the hive names none", async () => {
+    const flag = (args: string[], f: string) => args[args.indexOf(f) + 1];
+    const dflt = setup();
+    drive(dflt.io, "a-1", [result("ok")]);
+    dflt.asker.handle(ask(), "alice", [HIVE], dflt.send);
+    await settle(dflt.sent);
+    expect([flag(dflt.io.spawned.at(-1)!.args, "--model"), flag(dflt.io.spawned.at(-1)!.args, "--effort")]).toEqual(["sonnet", "high"]);
+    const sum = setup();
+    drive(sum.io, "s-1", [result("A good week.")]);
+    sum.asker.handle(ask({ id: "s-1", kind: "summary", tab: "", from: "hub", text: "Summarise" }), "alice", [HIVE], sum.send);
+    await settle(sum.sent);
+    expect([flag(sum.io.spawned.at(-1)!.args, "--model"), flag(sum.io.spawned.at(-1)!.args, "--effort")]).toEqual(["haiku", "medium"]);
+    // a model string takes the job's default effort; an object takes both of its fields
+    const named = { [join(P.config(HIVE), "hive.json")]: JSON.stringify({ name: "Acme", hubUrl: "https://hub.example", release: "v2.0.0", autoUpgrade: false, models: { chat: { model: "opus", effort: "max" }, summary: "claude-haiku-5-5" } }) };
+    const chat = setup(true, {}, named);
+    drive(chat.io, "a-2", [result("ok")]);
+    chat.asker.handle(ask({ id: "a-2" }), "alice", [HIVE], chat.send);
+    await settle(chat.sent);
+    expect([flag(chat.io.spawned.at(-1)!.args, "--model"), flag(chat.io.spawned.at(-1)!.args, "--effort")]).toEqual(["opus", "max"]);
+    const summary = setup(true, {}, named);
+    drive(summary.io, "s-2", [result("ok")]);
+    summary.asker.handle(ask({ id: "s-2", kind: "summary", tab: "", from: "hub", text: "Summarise" }), "alice", [HIVE], summary.send);
+    await settle(summary.sent);
+    expect([flag(summary.io.spawned.at(-1)!.args, "--model"), flag(summary.io.spawned.at(-1)!.args, "--effort")]).toEqual(["claude-haiku-5-5", "medium"]);
   });
 
   it("a summary runs with no tools and no plugin", async () => {
