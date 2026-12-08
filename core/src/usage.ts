@@ -17,6 +17,7 @@ import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { pace, paceLimits, readyCount, USAGE_STALE_MS, type Pace, type UsageRead } from "./pace.js";
 import { err, ok, type Result } from "./result.js";
+import { getToken, tokenMeta } from "./io/tokenstore.js";
 import type { UsageSnapshot as ReportUsage } from "./shared/protocol.js";
 import { readThrottle } from "./throttle.js";
 import { readTracker, type TrackerSnapshot } from "./tracker.js";
@@ -105,12 +106,23 @@ export function accessToken(raw: string, now: number): Result<string> {
 /** the largest epoch ms Date can hold; a bigger "time" would make toISOString throw inside the checks */
 const MAX_DATE_MS = 8.64e15;
 
+/** when an account's Claude sign-in ends, and whether that is its long-lived token (#426) or the normal login */
+export interface SignIn {
+  endsAt: number | null;
+  longLived: boolean;
+}
+
 /**
- * When the account's Claude sign-in ends (check A07, #389): the refresh token's expiry in epoch ms, read from the same
- * login refreshUsage reads. The access token's expiresAt is not this: it renews every few hours. null when the login
- * records no such field; an error when the login cannot be read. Only the number leaves this function.
+ * When the account's Claude sign-in ends (check A07, #389, #426). A long-lived token stored on this machine (`hive token`)
+ * is what sessions run with, so its estimated end (from its record; the keychain is not touched) is the sign-in's end.
+ * Without one it is the normal login's refresh-token expiry (not the access token's, which renews every few hours),
+ * read from the same login refreshUsage reads; null when the login records no such field, an error when it cannot be
+ * read. Only the date leaves this function.
  */
-export async function signInEnds(io: Io, a: MachineAccount): Promise<Result<number | null>> {
+export async function signInEnds(io: Io, p: Paths, a: MachineAccount): Promise<Result<SignIn>> {
+  const meta = tokenMeta(io, p, a.login);
+  if (!meta.ok) return err(meta.error);
+  if (meta.value) return ok({ endsAt: meta.value.endsAt, longLived: true });
   const creds = await readCredentials(io, a);
   if (!creds.ok) return err(creds.error);
   let c: unknown;
@@ -120,9 +132,9 @@ export async function signInEnds(io: Io, a: MachineAccount): Promise<Result<numb
     return err("the Claude Code credentials are not valid JSON");
   }
   const v = (c as { claudeAiOauth?: { refreshTokenExpiresAt?: unknown } } | null)?.claudeAiOauth?.refreshTokenExpiresAt;
-  if (v === undefined || v === null) return ok(null);
+  if (v === undefined || v === null) return ok({ endsAt: null, longLived: false });
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > MAX_DATE_MS) return err(`the sign-in end in the Claude Code login is not a time (${typeof v})`);
-  return ok(v);
+  return ok({ endsAt: v, longLived: false });
 }
 
 /** one window of the endpoint's answer: utilization floored, resets_at (ISO with offset and fractions) to epoch ms */
@@ -203,17 +215,25 @@ export async function refreshUsage(io: Io, p: Paths, a: MachineAccount, everyMs 
     return r.ok ? ok({ ...file, attempted: true }) : err(`usage ${a.login}: cannot write the snapshot: ${r.error}`);
   };
   const keep = prev?.snapshot ?? null;
+  // the normal login first; sessions that run on the long-lived token (#426) no longer refresh it, so when it has
+  // lapsed the stored long-lived token is tried instead (the endpoint may refuse it; then that is recorded)
   const creds = await readCredentials(io, a);
-  if (!creds.ok) return write(keep, creds.error);
-  const token = accessToken(creds.value, now);
-  if (!token.ok) return write(keep, token.error);
+  const login: Result<string> = creds.ok ? accessToken(creds.value, now) : creds;
+  let bearer = login.ok ? login.value : "";
+  let viaLongLived = false;
+  if (!login.ok) {
+    const long = await getToken(io, p, a.login);
+    if (!long.ok || long.value === null) return write(keep, login.error);
+    bearer = long.value;
+    viaLongLived = true;
+  }
   const res = await io.http(USAGE_URL, {
     method: "GET",
-    headers: { Authorization: `Bearer ${token.value}`, "anthropic-beta": "oauth-2025-04-20" },
+    headers: { Authorization: `Bearer ${bearer}`, "anthropic-beta": "oauth-2025-04-20" },
     timeoutMs: 20_000,
   });
   if (!res.ok) return write(keep, `usage endpoint unreachable: ${res.error}`);
-  if (res.value.status !== 200) return write(keep, `usage endpoint answered HTTP ${res.value.status}`);
+  if (res.value.status !== 200) return write(keep, `usage endpoint answered HTTP ${res.value.status}${viaLongLived && (res.value.status === 401 || res.value.status === 403) ? " (the login lapsed and the long-lived token is not allowed to read usage: sign in once with CLAUDE_CONFIG_DIR set to the account's dir)" : ""}`);
   const snap = parseUsageBody(res.value.body, now);
   return snap.ok ? write(snap.value, null) : write(keep, snap.error);
 }

@@ -75,6 +75,25 @@ describe("hive install", () => {
     expect(o2.said.find((l) => l.includes("Atlas is missing (A08)"))).toContain("CLAUDE_CONFIG_DIR=~/.claude");
   });
 
+  // #426: a browser sign-in once makes the account's Claude sign-in last a year; it never fails the install
+  it("makes the long-lived sign-in when given a terminal step, and says the one command when not or when it fails", async () => {
+    const asked: string[] = [];
+    const io = fresh();
+    const o = opts({ token: async (login) => (asked.push(login), ok(undefined)) });
+    expect(await install(io, P, new GhAs(io), o)).toEqual(ok(undefined));
+    expect(asked).toEqual(["alice"]);
+    expect(o.said).toContain("alice: long-lived Claude sign-in stored");
+    const io2 = fresh();
+    const o2 = opts();
+    expect(await install(io2, P, new GhAs(io2), o2)).toEqual(ok(undefined));
+    expect(o2.said.find((l) => l.includes("hive token --account alice"))).toContain("once");
+    const io3 = fresh();
+    const o3 = opts({ token: async () => ({ ok: false as const, error: "the browser was closed" }) });
+    expect(await install(io3, P, new GhAs(io3), o3)).toEqual(ok(undefined));
+    expect(o3.booted).toBe(1);
+    expect(o3.said.find((l) => l.includes("no long-lived sign-in yet"))).toContain("hive token --account alice");
+  });
+
   it("run again, it keeps the machineId and adds nothing twice", async () => {
     const io = fresh();
     await install(io, P, new GhAs(io), opts());

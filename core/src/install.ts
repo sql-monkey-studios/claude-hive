@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { atlasReport } from "./atlas.js";
 import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
+import { tokenCommand } from "./io/tokenstore.js";
 import { readJson, runOk, stripBom, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { installRelease, npmCli, releaseGit, switchTo, TAG_RE } from "./release.js";
@@ -111,6 +112,8 @@ export interface InstallOptions {
   newId: () => string;
   /** install the boot entry for the installed release (boot.ts), which starts the daemon */
   boot: () => Promise<Result<string>>;
+  /** make the account's long-lived Claude sign-in (#426); left out where nobody is at the terminal */
+  token?: (login: string) => Promise<Result<void>>;
   say: (line: string) => void;
 }
 
@@ -163,6 +166,12 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
   // 4b. Atlas (#397): every ticket is built with /atlas-implement. Its marketplace is an org marketplace GitHub logins
   // cannot clone, so this verifies and says the fix; it never fails the install
   for (const l of atlasReport(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
+
+  // 4c. the long-lived sign-in (#426): a browser sign-in once, then a login expiry never comes up. Never fails the install.
+  if (o.token) {
+    const t = await o.token(o.login);
+    o.say(t.ok ? `${o.login}: long-lived Claude sign-in stored` : `${o.login}: no long-lived sign-in yet (${t.error}). Run \`${tokenCommand(o.login)}\` when you can.`);
+  } else o.say(`${o.login}: run \`${tokenCommand(o.login)}\` once to make its Claude sign-in last a year.`);
 
   // 5. the boot entry, which also starts the daemon now
   if (o.keepOldSystem) {

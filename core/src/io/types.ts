@@ -28,6 +28,16 @@ export interface SpawnOptions {
   dropEnvPrefix?: string;
 }
 
+export interface CaptureOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  /** inherited variables starting with this are not passed on */
+  dropEnvPrefix?: string;
+  onOut: (chunk: string) => void;
+  /** default 10 minutes (a browser sign-in) */
+  timeoutMs?: number;
+}
+
 export interface ProcessInfo {
   pid: number;
   ppid: number;
@@ -45,6 +55,8 @@ export interface Io {
   /** the last `bytes` bytes of a file as text (its first line may be cut): a bounded read for logs that grow */
   tail(path: string, bytes: number): Result<string>;
   writeFile(path: string, data: string): Result<void>;
+  /** write a secret: its folder 0700 and the file 0600 from the moment it exists (Windows: the user's own folder); replaces the file */
+  writeSecret(path: string, data: string): Result<void>;
   exists(path: string): boolean;
   mkdirp(path: string): Result<void>;
   remove(path: string): Result<void>;
@@ -58,6 +70,11 @@ export interface Io {
 
   /** run to completion. A non-zero exit is NOT an error here (see RunOutput.code); not being able to run it is. */
   run(cmd: string, args: string[], opts?: RunOptions): Promise<Result<RunOutput>>;
+  /**
+   * run a child that needs the person at the terminal (stdin is theirs) and hand its stdout and stderr, as they arrive
+   * in chunks, to `onOut` instead of the screen. Resolves with the exit code (null when killed by a signal).
+   */
+  capture(cmd: string, args: string[], opts: CaptureOptions): Promise<Result<number | null>>;
   /** start a detached long-running child */
   spawn(cmd: string, args: string[], opts: SpawnOptions): Result<{ pid: number }>;
   /** start a child and get its exit code (null when killed by a signal) when it ends; kill(pid) ends its whole group */

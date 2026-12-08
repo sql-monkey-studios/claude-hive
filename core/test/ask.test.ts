@@ -5,6 +5,7 @@ import { Asker, chatAllowed, chatDenied, chatInboxCmd, chatPrompt, chatSystemPro
 import { HubLink, type Connect } from "../src/hublink.js";
 import { GhAs } from "../src/io/ghas.js";
 import { ok } from "../src/result.js";
+import { putToken } from "../src/io/tokenstore.js";
 import { ASK_TIMEOUT_MS, type AnswerMsg, type AskMsg } from "../src/shared/protocol.js";
 import { HIVE, PROJ, P, hiveFiles, world } from "./helpers.js";
 import type { FakeIo } from "../src/io/fake.js";
@@ -164,6 +165,20 @@ describe("ask: running claude", () => {
     await settle(slow.sent);
     expect(slow.sent).toEqual([{ type: "answer", id: "a-1", error: expect.stringMatching(/no answer within 5 minutes/) }]);
     expect(slow.io.killed.length).toBe(1);
+  });
+
+  // #426: the chat runs on the account's long-lived token, and nothing it says reaches the hub with a token in it
+  it("runs with the stored token and scrubs it from every frame sent to the hub", async () => {
+    const TOKEN = `sk-ant-oat01-${"a1B2c3D4e5-_".repeat(8)}`;
+    const { io, asker, sent, send } = setup();
+    io.platform = "linux";
+    await putToken(io, P, "alice", TOKEN);
+    drive(io, "a-1", [asst(`the env has ${TOKEN} in it`), result(`the env has ${TOKEN} in it`)]);
+    asker.handle(ask(), "alice", [HIVE], send);
+    await settle(sent);
+    expect(io.spawned.at(-1)!.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    expect(JSON.stringify(sent)).not.toContain(TOKEN);
+    expect(sent.at(-1)).toEqual({ type: "answer", id: "a-1", done: "the env has [token] in it" });
   });
 
   it("caps the reply at MAX_ANSWER", async () => {

@@ -1,5 +1,5 @@
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { err, errorText, ok, type Result } from "../result.js";
@@ -49,6 +49,17 @@ export function realIo(): Io {
         writeFileSync(tmp, data);
         renameSync(tmp, p);
       }, `write ${p}`),
+    writeSecret: (p, data) =>
+      attempt(() => {
+        const dir = dirname(p);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (process.platform !== "win32") chmodSync(dir, 0o700);
+        // created 0600 (a tmp name per process), so the secret is never readable by others, not even briefly
+        const tmp = `${p}.tmp-${process.pid}`;
+        writeFileSync(tmp, data, { mode: 0o600 });
+        if (process.platform !== "win32") chmodSync(tmp, 0o600);
+        renameSync(tmp, p);
+      }, `write secret ${p}`),
     exists: (p) => existsSync(p),
     mkdirp: (p) => attempt(() => void mkdirSync(p, { recursive: true }), `mkdir ${p}`),
     // Windows keeps a file locked for a moment after the process holding it is stopped (EBUSY/EPERM), so retry
@@ -86,6 +97,29 @@ export function realIo(): Io {
           },
         );
         if (opts.input !== undefined) child.stdin?.end(opts.input);
+      }),
+
+    capture: (cmd, args, opts) =>
+      new Promise((resolve) => {
+        const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !opts.dropEnvPrefix || !k.startsWith(opts.dropEnvPrefix)));
+        let child;
+        try {
+          child = nodeSpawn(cmd, args, { cwd: opts.cwd, env: { ...inherited, ...opts.env }, stdio: ["inherit", "pipe", "pipe"], windowsHide: true });
+        } catch (e) {
+          resolve(err(`capture ${cmd}: ${errorText(e)}`));
+          return;
+        }
+        const timer = setTimeout(() => child.kill("SIGTERM"), opts.timeoutMs ?? 600_000);
+        child.stdout?.setEncoding("utf8").on("data", opts.onOut);
+        child.stderr?.setEncoding("utf8").on("data", opts.onOut);
+        child.on("error", (e) => {
+          clearTimeout(timer);
+          resolve(err(`${cmd}: ${e.message}`));
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          resolve(ok(code));
+        });
       }),
 
     spawn: (cmd, args, opts: SpawnOptions) =>

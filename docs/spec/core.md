@@ -173,7 +173,7 @@ scope) and drives the health light from them.
 | A04 | account | its session runner is running unless paused, out of usage, or idle by pace |
 | A05 | account | push access to every project of its hives |
 | A06 | account | at most one hive in `hives` until multi-hive is on |
-| A07 | account | the Claude sign-in (the login's refresh-token expiry) ends more than 3 days ahead; a login that records no end passes; an unreadable login is UNKNOWN |
+| A07 | account | the Claude sign-in ends more than 3 days ahead (the login's refresh-token expiry), or, when `hive token` stored a long-lived token (#426: `claude setup-token`, kept in the macOS Keychain / a 0600 file / Windows DPAPI, handed to sessions and chat as CLAUDE_CODE_OAUTH_TOKEN), more than 14 days ahead of its estimated end (a year after it was made); a login that records no end passes; an unreadable one is UNKNOWN. Every fix line is `hive token --account <login>` |
 | A08 | account | the account's Claude Code can load Atlas (`atlas-implement` skill in an org-synced `plugins/synced/<org>/atlas*` folder, or an enabled `atlas@…` plugin in `installed_plugins.json`); an unreadable `installed_plugins.json` is UNKNOWN. Atlas is an org marketplace, so `hive install`/`upgrade` verify and print the fix rather than install (#397) |
 | P01 | project | main checkout exists, on the default branch, clean, at the remote head (± 1 tick) |
 | P02 | project | (TM machine) exactly one merger child for it |
