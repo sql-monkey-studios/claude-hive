@@ -7,7 +7,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { ATTACHMENT_ID, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from "./attachments.js";
-import type { Attachment, ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, VoiceStatus } from "../shared/types.js";
+import type { Attachment, ChatMessage, LimitsUpdate, ChatState, Control, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -43,10 +43,11 @@ export interface StoreView {
   healthFor(scope: string): Health | null;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
+  setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown }): Promise<void>;
+  changeProject(login: string, action: "add" | "remove" | "pause", repo: unknown, paused?: unknown): Promise<void>;
   /** an account's ticket limits; 403 unless the login is a studio member */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
   /** studio-wide settings; 403 unless a studio member, 400 for an unknown key or out-of-range value */
-  setSettings(login: string, update: Partial<StudioSettings>): Promise<void>;
   setTicketMaker(login: string, repo: string, mode: unknown): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
@@ -289,33 +290,19 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   /**
-   * an account's ticket limits: {fiveHour, weekly, autoFile?}. fiveHour/weekly: an integer 1-100 or null for the game's default.
-   * autoFile: boolean or null for the game's default; left out keeps the current value.
+   * an account's limits: {fiveHour, weekly, maxWorkers?}. fiveHour/weekly: an integer 1-100 or null for core's default;
+   * maxWorkers: an integer 1-6 or null for the default; left out keeps the current value.
    */
   app.put("/api/studio/accounts/:handle/limits", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; autoFile?: unknown; maxWorkers?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; maxWorkers?: unknown } | null;
     const ok = (v: unknown) => v === null || isLimitPct(v);
-    const okAuto = (v: unknown) => v === undefined || v === null || typeof v === "boolean";
     const okWorkers = (v: unknown) => v === undefined || v === null || isMaxWorkers(v);
-    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okAuto(body.autoFile) || !okWorkers(body.maxWorkers))
-      return c.json({ error: "body must be {fiveHour, weekly, autoFile?, maxWorkers?}: fiveHour and weekly each an integer 1-100 or null, autoFile a boolean or null, maxWorkers an integer 1-6 or null" }, 400);
+    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okWorkers(body.maxWorkers))
+      return c.json({ error: "body must be {fiveHour, weekly, maxWorkers?}: fiveHour and weekly each an integer 1-100 or null, maxWorkers an integer 1-6 or null" }, 400);
     try {
       const update: LimitsUpdate = { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null };
-      if (body.autoFile !== undefined) update.autoFile = body.autoFile as boolean | null;
       if (body.maxWorkers !== undefined) update.maxWorkers = body.maxWorkers as number | null;
       await store.setLimits(c.get("login"), c.req.param("handle"), update);
-      return c.json(store.studioState());
-    } catch (e) {
-      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
-    }
-  });
-
-  /** studio-wide hive settings: any subset of StudioSettings, each a whole number in its range. Any studio member. */
-  app.put("/api/studio/settings", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be an object of settings" }, 400);
-    try {
-      await store.setSettings(c.get("login"), body as Partial<StudioSettings>);
       return c.json(store.studioState());
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
@@ -346,6 +333,34 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }
   });
+
+  /** the site's hive's settings (#379): {release?, autoUpgrade?}; any member */
+  app.put("/api/studio/hive", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { release?: unknown; autoUpgrade?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be {release?, autoUpgrade?}" }, 400);
+    try {
+      await store.setHiveSettings(c.get("login"), body);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** the site's hive's projects (#379): POST {repo} adds, DELETE {repo} removes, PATCH {repo, paused} pauses or unpauses */
+  const project = (action: "add" | "remove" | "pause") => async (c: Context<Vars>) => {
+    const body = (await c.req.json().catch(() => null)) as { repo?: unknown; paused?: unknown } | null;
+    if (typeof body?.repo !== "string") return c.json({ error: "body must be {repo}" }, 400);
+    if (action === "pause" && typeof body.paused !== "boolean") return c.json({ error: "body must be {repo, paused: boolean}" }, 400);
+    try {
+      await store.changeProject(c.get("login"), action, body.repo, body.paused);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  };
+  app.post("/api/studio/projects", project("add"));
+  app.delete("/api/studio/projects", project("remove"));
+  app.patch("/api/studio/projects", project("pause"));
 
   app.put("/api/studio/stack", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { repos?: unknown } | null;
