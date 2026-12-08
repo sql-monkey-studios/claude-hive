@@ -69,12 +69,12 @@ describe("the plugin as shipped", () => {
     }
   });
 
-  it("hive-ticket names every branch <type>/issue-<n>-<slug>, always with a / (#420: a name without one can match a `*` protection rule)", () => {
+  // #420: a branch name without a / can match a `*` protection rule, which refuses every push after the first.
+  it("hive-ticket names every branch <type>/issue-<n>-<slug>", () => {
     const md = readFileSync(join(plugin, "skills/hive-ticket/SKILL.md"), "utf8");
-    const branches = [...md.matchAll(/-b (\S+)/g)].map((m) => m[1]!);
+    const branches = [...md.matchAll(/worktree add .* -b (\S+)/g)].map((m) => m[1]!);
     expect(branches.length).toBeGreaterThan(0);
     for (const b of branches) {
-      expect(b, b).toContain("/");
       expect(b, b).toMatch(/^<type>\/issue-<n>-<short-slug>$/);
     }
   });

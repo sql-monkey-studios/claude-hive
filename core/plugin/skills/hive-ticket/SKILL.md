@@ -16,8 +16,7 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
    `git -C projects/<owner>__<repo> fetch origin` then
    `git -C projects/<owner>__<repo> worktree add "$PWD/work/<your login>/<owner>__<repo>/<n>" -b <type>/issue-<n>-<short-slug> origin/<default branch>`,
    where `<type>` is `feat`, `fix`, `docs`, `chore`, `test` or `refactor`. The branch name always has a `/`: a name
-   without one can match a repository's `*` branch protection rule, and then every push after the first is refused
-   (match3#252).
+   without one can match a repository's `*` branch protection rule, and then every push after the first is refused.
 4. **Build it** in that worktree with `/atlas-implement`, following the session rules on planning and red-teaming.
    The project's own `CLAUDE.md` and Atlas setup apply there.
 5. **Open the PR**: push the branch, then `gh pr create -R <owner>/<repo>` with a body that says `Closes #<n>`,
