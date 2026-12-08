@@ -99,6 +99,8 @@ never stored):
 | `live` | hub → machine, on change and every tick | per hive: current TM (login + machineId + since), assignments, paused-now, upgrade target |
 | `fire` | machine → hub | a FIRE the machine raises itself (section 7) |
 | `claim` | machine → hub | an account starting on this machine; the hub refuses if it is live on another machine (round 10 item 3) |
+| `channel` | machine → hub | one agent-channel message a session wrote (`hive msg`, #383): ASK, ANSWER, CLAIM, RELEASE or INFO, `to` a login, `tm` or everyone; sent on the writing account's own connection, answered by `channel-ack` on it |
+| `channel` | hub → machines of the hive's members | the relayed message with the sender's login and the hub's clock; each machine keeps it in the hive's inbox and wakes the addressed account's pass |
 
 The hub raises a FIRE itself when a machine that was reporting stops for 3 ticks, when any check is FAIL for 5
 minutes, and when a config-repo write fails. The TM is elected by the hub only, from the succession order in the

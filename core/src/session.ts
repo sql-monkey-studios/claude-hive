@@ -26,6 +26,7 @@ import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
 import { err, ok, type Result } from "./result.js";
+import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -47,6 +48,8 @@ export interface SessionState {
   idleWhy: string | null;
   /** the standing work (wake.ts keys) when the last pass started (#373); absent in older state files */
   wakeKeys?: string[] | null;
+  /** when the last pass built its start message: agent-channel messages received after it are new (#383); absent before the first pass */
+  inboxSeen?: number | null;
 }
 
 export interface SessionFiles {
@@ -77,6 +80,8 @@ export interface PromptInput {
   usage?: Record<string, { pace: Pace; usage: UsageRead }>;
   /** the team memory (memory.md in the config repo, #385); null or absent when there is none: the prompt gets no section */
   memory?: string | null;
+  /** the `hive msg` command line the agent channel runs (channel.ts, #383); absent: the prompt names no channel command */
+  msgCmd?: string;
 }
 
 /** an account's worker cap when its accounts/<login>.json sets none (the old hive's default, rule 3); pace owns it */
@@ -158,6 +163,9 @@ export function buildPrompt(i: PromptInput): string {
     `Accounts:\n${accounts || "- none listed in the config repo"}`,
     `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,
     `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash.`,
+    ...(i.msgCmd
+      ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
+      : []),
   ].join("\n\n");
 }
 
@@ -249,6 +257,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     // keep the snapshot fresh ourselves: an idle session must not depend on anything else refreshing it (stale = fail open = a pass)
     const tracker = await trackerFor(io, p, o.hive, cur.hive.projects.map((x) => x.repo), o.login);
     const usage = promptUsages(io, p, cur.hive, o.login);
+    // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
+    const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
+    const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
     const wake = workFor({
       login: o.login,
       role: cur.live?.tm?.login === o.login ? "triagemaster" : "developer",
@@ -256,6 +267,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       tracker,
       pace: usage[o.login]?.pace ?? null,
       last: st.last ? { endedAt: st.last.endedAt, clean: st.last.code === 0 && st.last.why === null, keys: st.wakeKeys ?? null } : null,
+      messages: mail.wake,
       now: io.now(),
     });
     if (!wake.work) {
@@ -268,10 +280,16 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     }
     o.log(`session ${o.login}: starting pass: ${wake.why}`);
     const doneCmd = [...o.cliCmd, "pass-done", o.hive, o.login].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
+    const msgCmd = [...o.cliCmd, "msg"].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, rules: plugin.value, usage, memory: memoryOf() });
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf() });
     const fp0 = fingerprint(prompt);
+    // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
+    const passAt = io.now();
+    const startMsg = ["Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
+      .filter(Boolean)
+      .join("\n\n");
     const wrote = io.writeFile(f.prompt, prompt);
     if (!wrote.ok) {
       st.idleWhy = `cannot write the prompt: ${wrote.error}`;
@@ -290,10 +308,11 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     st.passStartedAt = startedAt;
     st.idleWhy = null;
     st.wakeKeys = wake.keys;
+    st.inboxSeen = passAt;
     writeJson(io, f.state, st);
     const run = io.start(
       "claude",
-      ["-p", "Start your pass now.", "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions"],
+      ["-p", startMsg, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions"],
       {
         cwd: o.cwd,
         logFile: f.log,
@@ -324,7 +343,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
           else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf() })) !== fp0)
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf() })) !== fp0)
             why = "the hive's rules, config or role changed";
         }
         if (why) {

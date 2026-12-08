@@ -114,6 +114,12 @@ describe("wake gate (#373)", () => {
     expect(wake({ tracker: red("s2"), last: lastPass(k) }).work).toBe(true);
   });
 
+  it("#383: a message addressed to the account is work at once, even with nothing else to do; none is idle", () => {
+    expect(wake({ messages: 1 })).toMatchObject({ work: true, why: "1 new agent-channel message(s) for alice" });
+    expect(wake({ messages: 0 })).toMatchObject({ work: false });
+    expect(wake({})).toMatchObject({ work: false });
+  });
+
   describe("triagemaster", () => {
     const tm = (o: Partial<WakeInput>) => wake({ role: "triagemaster", ...o });
 

@@ -87,7 +87,28 @@ export interface ClaimMsg {
  */
 export type AnswerMsg = { type: "answer"; id: string } & ({ delta: string } | { done: string } | { error: string });
 
-export type MachineToHub = ReportMsg | FireMsg | ClaimMsg | AnswerMsg;
+/** the kinds of agent-channel message (#383): a question, its answer, a ticket claim or release, and a note */
+export const CHANNEL_KINDS = ["ASK", "ANSWER", "CLAIM", "RELEASE", "INFO"] as const;
+export type ChannelKind = (typeof CHANNEL_KINDS)[number];
+/** the longest agent-channel message text */
+export const MAX_CHANNEL_TEXT = 2000;
+
+/**
+ * machine → hub: one agent-channel message a session wrote (#383), sent on the connection of the account that wrote it.
+ * `to`: an account's login, "tm" (the hive's triagemaster) or null for every account of the hive. `ref`: the id of the
+ * ASK an ANSWER replies to. The hub answers with a `channel-ack` on the same connection.
+ */
+export interface ChannelMsg {
+  type: "channel";
+  id: string;
+  hive: string;
+  kind: ChannelKind;
+  to: string | null;
+  ref: string | null;
+  text: string;
+}
+
+export type MachineToHub = ReportMsg | FireMsg | ClaimMsg | AnswerMsg | ChannelMsg;
 
 export interface TmHolder {
   login: string;
@@ -180,9 +201,31 @@ export interface AskMsg {
   context: Record<string, unknown>;
 }
 
-export type HubToMachine = LiveMsg | ClaimResultMsg | ProtocolErrorMsg | AskMsg;
+/** hub → machine: a channel message of a hive, relayed to the machines of its members; `from` is the sender's login */
+export interface ChannelDeliverMsg {
+  type: "channel";
+  id: string;
+  hive: string;
+  from: string;
+  kind: ChannelKind;
+  to: string | null;
+  ref: string | null;
+  text: string;
+  /** the hub's clock, epoch ms */
+  at: number;
+}
 
-export const MACHINE_TYPES: readonly MachineToHub["type"][] = ["report", "fire", "claim", "answer"];
+/** hub → machine: the answer to a channel message, on the connection it was sent on; ok false carries why */
+export interface ChannelAckMsg {
+  type: "channel-ack";
+  id: string;
+  ok: boolean;
+  error?: string;
+}
+
+export type HubToMachine = LiveMsg | ClaimResultMsg | ProtocolErrorMsg | AskMsg | ChannelDeliverMsg | ChannelAckMsg;
+
+export const MACHINE_TYPES: readonly MachineToHub["type"][] = ["report", "fire", "claim", "answer", "channel"];
 
 export const isMachineType = (t: unknown): t is MachineToHub["type"] => typeof t === "string" && (MACHINE_TYPES as readonly string[]).includes(t);
 
@@ -340,6 +383,60 @@ function parseAnswer(raw: Obj): Parsed<AnswerMsg> {
   return p.done("answer", k === "delta" ? { type: "answer", id, delta: text } : k === "done" ? { type: "answer", id, done: text } : { type: "answer", id, error: text });
 }
 
+/** the agent channel's `to`: null (everyone), "tm", or an account's login */
+function channelTo(p: Problems, raw: Obj, path: string): string | null {
+  const to = raw.to ?? null;
+  if (to === null) return null;
+  if (typeof to === "string" && (to === "tm" || LOGIN.test(to))) return to;
+  p.bad(`${path}to`, 'null, "tm" or a GitHub login', to);
+  return null;
+}
+
+/** the agent channel's `ref`: null, or the id of the ASK an answer replies to */
+function channelRef(p: Problems, raw: Obj, path: string): string | null {
+  const ref = raw.ref ?? null;
+  if (ref === null) return null;
+  if (typeof ref === "string" && ASK_ID.test(ref)) return ref;
+  p.bad(`${path}ref`, "null or an id", ref);
+  return null;
+}
+
+/** the agent channel's `kind` */
+function channelKind(p: Problems, raw: Obj, path: string): ChannelKind {
+  const kind = raw.kind;
+  if (typeof kind === "string" && (CHANNEL_KINDS as readonly string[]).includes(kind)) return kind as ChannelKind;
+  p.bad(`${path}kind`, CHANNEL_KINDS.join(", "), kind);
+  return "INFO";
+}
+
+/** validate a `channel` a session's machine sent: checked by the machine before it sends, and by the hub on arrival */
+export function parseChannelMsg(raw: unknown): Parsed<ChannelMsg> {
+  if (!isObj(raw)) return { ok: false, error: "a channel message must be a JSON object" };
+  const p = new Problems();
+  const id = p.str(raw, "id", "", ASK_ID);
+  const hive = p.str(raw, "hive", "", REPO);
+  const kind = channelKind(p, raw, "");
+  const to = channelTo(p, raw, "");
+  const ref = channelRef(p, raw, "");
+  const text = p.str(raw, "text", "", undefined, MAX_CHANNEL_TEXT);
+  return p.done("channel", { type: "channel", id, hive, kind, to, ref, text });
+}
+
+/** validate a `channel` the hub relayed to this machine */
+export function parseChannelDeliver(raw: unknown): Parsed<ChannelDeliverMsg> {
+  if (!isObj(raw) || raw.type !== "channel") return { ok: false, error: "not a channel message" };
+  const p = new Problems();
+  const id = p.str(raw, "id", "", ASK_ID);
+  const hive = p.str(raw, "hive", "", REPO);
+  const from = p.str(raw, "from", "", LOGIN);
+  const kind = channelKind(p, raw, "");
+  const to = channelTo(p, raw, "");
+  const ref = channelRef(p, raw, "");
+  const text = p.str(raw, "text", "", undefined, MAX_CHANNEL_TEXT);
+  const at = p.num(raw, "at", "");
+  return p.done("channel", { type: "channel", id, hive, from, kind, to, ref, text, at });
+}
+
 /** validate an `ask` the hub sent (the machine side, #376): ids, sizes and shape, so nothing unchecked reaches claude */
 export function parseAsk(raw: unknown): Parsed<AskMsg> {
   if (!isObj(raw) || raw.type !== "ask") return { ok: false, error: "not an ask" };
@@ -369,6 +466,7 @@ export function parseMachineMessage(raw: unknown): Parsed<MachineToHub> {
   if (raw.type === "fire") return parseFire(raw);
   if (raw.type === "claim") return parseClaim(raw);
   if (raw.type === "answer") return parseAnswer(raw);
+  if (raw.type === "channel") return parseChannelMsg(raw);
   return { ok: false, error: `unknown frame type ${JSON.stringify(raw.type)}` };
 }
 

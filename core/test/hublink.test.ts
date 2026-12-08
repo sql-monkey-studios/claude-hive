@@ -11,6 +11,8 @@ import type { TickStatus } from "../src/daemon.js";
 import { ok, type Result } from "../src/result.js";
 import { usageFile } from "../src/usage.js";
 import { HIVE, P, world } from "./helpers.js";
+import { CHANNEL_RESEND_MS, OUTBOX_EXPIRE_MS, ackFile, outboxFile, readInbox } from "../src/channel.js";
+import { readJson } from "../src/io/types.js";
 
 const OTHER = "acme/side-hive";
 
@@ -196,6 +198,83 @@ describe("hub link", () => {
   it("the websocket URL for a hubUrl", () => {
     expect(wsUrl("https://hive-hub.fly.dev")).toBe("wss://hive-hub.fly.dev/voice/ws");
     expect(wsUrl("http://localhost:8787/x?y=1")).toBe("ws://localhost:8787/voice/ws");
+  });
+});
+
+describe("the agent channel on the hub link (#383)", () => {
+  const writeOutbox = (io: ReturnType<typeof setup>["io"], id: string, over: Record<string, unknown> = {}) =>
+    writeJson(io, outboxFile(P, id), { id, hive: HIVE, kind: "ASK", to: "tm", ref: null, text: "can I take work?", login: "alice", queuedAt: io.now(), ...over });
+  const sentChannels = (sock: { sent: any[] }) => sock.sent.filter((x) => x.type === "channel");
+  const relayed = (id: string, hive = HIVE, over: Record<string, unknown> = {}) => ({ type: "channel", id, hive, from: "bob", kind: "INFO", to: null, ref: null, text: "stall on #7", at: 9, ...over });
+
+  it("an outbox message goes out once on its writer's own connection, and the hub's ack settles it", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    writeOutbox(io, "m1");
+    link.flushOutbox();
+    expect(sentChannels(hub.socks[0]!)).toEqual([{ type: "channel", id: "m1", hive: HIVE, kind: "ASK", to: "tm", ref: null, text: "can I take work?" }]);
+    // on the wire and not yet acked: not sent again at the next flush
+    link.flushOutbox();
+    expect(sentChannels(hub.socks[0]!)).toHaveLength(1);
+    hub.socks[0]!.on.message(JSON.stringify({ type: "channel-ack", id: "m1", ok: true }));
+    expect(io.exists(outboxFile(P, "m1"))).toBe(false);
+    expect(readJson(io, ackFile(P, "m1"))).toEqual({ ok: true, value: { id: "m1", ok: true, at: io.now() } });
+  });
+
+  it("a refused message is settled with the hub's reason, and an account with no connection here waits in the outbox", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    writeOutbox(io, "m2");
+    writeOutbox(io, "m3", { login: "bob" });
+    link.flushOutbox();
+    expect(sentChannels(hub.socks[0]!).map((x) => x.id)).toEqual(["m2"]);
+    expect(io.exists(outboxFile(P, "m3"))).toBe(true);
+    hub.socks[0]!.on.message(JSON.stringify({ type: "channel-ack", id: "m2", ok: false, error: "alice is not a member" }));
+    expect(readJson(io, ackFile(P, "m2"))).toMatchObject({ ok: true, value: { id: "m2", ok: false, error: "alice is not a member" } });
+    expect(io.exists(outboxFile(P, "m2"))).toBe(false);
+  });
+
+  it("a message with no ack is sent again after CHANNEL_RESEND_MS, and one not sent within a day is given up on", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    writeOutbox(io, "m4");
+    link.flushOutbox();
+    io.setNow(io.now() + CHANNEL_RESEND_MS);
+    link.flushOutbox();
+    expect(sentChannels(hub.socks[0]!).map((x) => x.id)).toEqual(["m4", "m4"]);
+    io.setNow(io.now() + OUTBOX_EXPIRE_MS);
+    link.flushOutbox();
+    expect(readJson(io, ackFile(P, "m4"))).toMatchObject({ ok: true, value: { ok: false, error: expect.stringMatching(/not sent within a day/) } });
+  });
+
+  it("a protocol-error about the channel refuses the messages on the wire, which are then not sent again", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    writeOutbox(io, "m5");
+    link.flushOutbox();
+    hub.socks[0]!.on.message(JSON.stringify({ type: "protocol-error", about: "channel", error: "this hub does not relay the agent channel" }));
+    expect(readJson(io, ackFile(P, "m5"))).toMatchObject({ ok: true, value: { ok: false, error: "this hub does not relay the agent channel" } });
+    expect(io.exists(outboxFile(P, "m5"))).toBe(false);
+  });
+
+  it("a relayed message is kept in the inbox of the hive it names, once; another hive's is not kept here", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    hub.socks[0]!.on.message(JSON.stringify(relayed("r1")));
+    hub.socks[0]!.on.message(JSON.stringify(relayed("r1")));
+    hub.socks[0]!.on.message(JSON.stringify(relayed("r2", OTHER)));
+    expect(readInbox(io, P, HIVE)).toEqual([{ ...relayed("r1"), recvAt: io.now() }]);
+    expect(readInbox(io, P, OTHER)).toEqual([]);
+  });
+
+  it("a relayed message that is not valid is kept out and makes the next report an error", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    hub.socks[0]!.on.message(JSON.stringify({ ...relayed("r3"), from: undefined }));
+    expect(readInbox(io, P, HIVE)).toEqual([]);
+    const r = link.report(status());
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/a channel message that is not valid: channel: from must be/);
   });
 });
 

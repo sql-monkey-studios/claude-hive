@@ -49,7 +49,17 @@ async function start(opts: Partial<VoiceOptions> = {}, machines = true) {
     },
     members: () => new Set(["tk"]),
     helloMs: 300,
-    ...(machines ? { machines: { admit: (l) => protocol.admit(l), handle: (l, m) => protocol.handle(l, m), live: (l, id) => protocol.liveFor(l, id) } } : {}),
+    ...(machines
+      ? {
+          machines: {
+            admit: (l) => protocol.admit(l),
+            handle: (l, m) => protocol.handle(l, m),
+            live: (l, id) => protocol.liveFor(l, id),
+            channel: (l, m) => protocol.channel(l, m),
+            memberOf: (h, l) => protocol.memberOf(h, l),
+          },
+        }
+      : {}),
     ...opts,
   });
   server = createServer((_req, res) => res.end("ok"));
@@ -171,6 +181,38 @@ describe("hive machine frames on /voice/ws", () => {
     if (typeof c === "number") throw new Error("refused");
     c.ws.send(JSON.stringify(report("m1", "tk")));
     expect(await next(c.inbox, "protocol-error")).toEqual({ type: "protocol-error", about: "report", error: "this hub does not take hive machine frames" });
+  });
+
+  it("#383: a member's channel message is acked to its sender and relayed to another member's machine, not back to the sender", async () => {
+    await start();
+    const a = await connect("tok-ann");
+    const b = await connect("tok-tk");
+    if (typeof a === "number" || typeof b === "number") throw new Error("refused");
+    b.ws.send(JSON.stringify(report("m2", "tk")));
+    await next(b.inbox, "live");
+    a.ws.send(JSON.stringify(report("m1", "ann")));
+    await next(a.inbox, "live");
+    a.ws.send(JSON.stringify({ type: "channel", id: "c1", hive: HIVE, kind: "INFO", to: null, ref: null, text: "stall on #7" }));
+    expect(await next(a.inbox, "channel-ack")).toEqual({ type: "channel-ack", id: "c1", ok: true });
+    expect(await next(b.inbox, "channel")).toMatchObject({ type: "channel", id: "c1", hive: HIVE, from: "ann", kind: "INFO", to: null, text: "stall on #7" });
+    await sleep(100);
+    expect(a.inbox.some((m) => (m as { type: string }).type === "channel")).toBe(false);
+  });
+
+  it("#383: a machine whose account is no longer a member of the hive is not sent its messages", async () => {
+    await start();
+    const a = await connect("tok-ann");
+    const b = await connect("tok-tk");
+    if (typeof a === "number" || typeof b === "number") throw new Error("refused");
+    b.ws.send(JSON.stringify(report("m2", "tk")));
+    await next(b.inbox, "live");
+    a.ws.send(JSON.stringify(report("m1", "ann")));
+    await next(a.inbox, "live");
+    collaborators.delete("tk");
+    a.ws.send(JSON.stringify({ type: "channel", id: "c2", hive: HIVE, kind: "INFO", to: null, ref: null, text: "for members only" }));
+    expect(await next(a.inbox, "channel-ack")).toEqual({ type: "channel-ack", id: "c2", ok: true });
+    await sleep(100);
+    expect(b.inbox.some((m) => (m as { type: string }).type === "channel")).toBe(false);
   });
 
   it("pushes live to reporting machines when a hive's TM changes", async () => {

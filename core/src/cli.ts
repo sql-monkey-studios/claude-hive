@@ -13,6 +13,8 @@
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
 //   hive session <hive> <login>                        (a daemon child) the account's Claude session runner
 //   hive pass-done <hive> <login>                      (run by a session) this pass worked
+//   hive msg send <ASK|ANSWER|CLAIM|RELEASE|INFO> ... | hive msg inbox
+//                                                      (run by a session) the hive's agent channel (channel.ts, #383)
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +36,7 @@ import { fetchProject } from "./tracker.js";
 import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } from "./session.js";
 import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
+import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
 import { HubLink, wsConnect } from "./hublink.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
@@ -184,6 +187,8 @@ async function main(argv: string[]): Promise<number> {
       const link = new HubLink(io, p, new GhAs(io), await wsConnect());
       // the site's chat is answered here when this machine holds the TM (#376)
       link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), log }));
+      // the agent channel's outbox goes out every few seconds, not once a tick (channel.ts, #383)
+      const flush = setInterval(() => link.flushOutbox(), CHANNEL_FLUSH_MS);
       const code = await runDaemon(io, p, {
         release: await release(),
         bootTarget,
@@ -198,6 +203,7 @@ async function main(argv: string[]): Promise<number> {
         fire: async (f) => link.fire(f),
         upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
       });
+      clearInterval(flush);
       link.closeAll();
       if (code === RESTART_CODE) {
         restartOnWindows();
@@ -330,6 +336,8 @@ async function main(argv: string[]): Promise<number> {
       const r = markDone(io, p, hive, login);
       return r.ok ? 0 : 1;
     }
+    case "msg":
+      return msgCommand(io, p, rest, { env: process.env, say: (line) => console.log(line) });
     case "cutover": {
       const apply = rest.includes("--apply");
       const r = await cutover(io, { apply, archiveDir: p.root });
@@ -355,7 +363,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | cutover [--apply] | version");
+      console.log("usage: hive install [<hive>] | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | cutover [--apply] | msg send|inbox | version");
       return cmd ? 1 : 0;
   }
 }

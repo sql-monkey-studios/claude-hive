@@ -10,9 +10,10 @@
 import { readChildren } from "./supervise.js";
 import type { HiveConfig, MachineConfig } from "./shared/config.js";
 import type { Asker } from "./ask.js";
-import { scopeHive, type AnswerMsg, type ClaimMsg, type FireMsg, type HubToMachine, type LiveHive, type ReportMsg } from "./shared/protocol.js";
+import { parseChannelDeliver, scopeHive, type AnswerMsg, type ChannelMsg, type ClaimMsg, type FireMsg, type HubToMachine, type LiveHive, type ReportMsg } from "./shared/protocol.js";
+import { CHANNEL_RESEND_MS, OUTBOX_EXPIRE_MS, ackFile, appendInbox, outboxFile, pruneAcks, readOutbox, type AckEntry } from "./channel.js";
 import type { GhAs } from "./io/ghas.js";
-import { readJson, type Io } from "./io/types.js";
+import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { servedHives, type Live } from "./resolve.js";
 import { err, errorText, ok, type Result } from "./result.js";
@@ -75,6 +76,8 @@ export class HubLink {
   private asker: Asker | null = null;
   /** the recovery drill (drill.ts) has the hub connection blocked until this time; 0 = not blocked */
   private blockedUntil = 0;
+  /** outbox messages on the wire, by id, with when they were sent: no ack by CHANNEL_RESEND_MS sends them again (channel.ts) */
+  private inFlight = new Map<string, number>();
 
   constructor(
     private io: Io,
@@ -214,12 +217,22 @@ export class HubLink {
       this.asker.handle(m, c.login, c.hives, send);
       return;
     }
+    if (m.type === "channel") {
+      this.receiveChannel(c, m);
+      return;
+    }
+    if (m.type === "channel-ack") {
+      if (this.inFlight.has(m.id)) this.finishOutbox(m.id, m.ok, m.error);
+      return;
+    }
     if (m.type === "claim-result") {
       if (m.login !== c.login) return;
       c.claim = m.ok ? { state: "ok" } : { state: "refused", why: m.error ?? (m.heldBy ? `live on machine ${m.heldBy}` : "refused") };
       if (!m.ok) c.problems.push(`the hub refused ${c.login} on this machine: ${c.claim.state === "refused" ? c.claim.why : ""}`);
     } else if (m.type === "protocol-error") {
       c.problems.push(`the hub refused a ${m.about}: ${m.error}`);
+      // a channel frame has no id in a protocol-error: every message on the wire is refused with it
+      if (m.about === "channel") for (const id of [...this.inFlight.keys()]) this.finishOutbox(id, false, m.error);
     } else if (m.type === "live") {
       const at = this.io.now();
       for (const h of m.hives) if (c.hives.some((x) => x.toLowerCase() === h.hive.toLowerCase())) this.lives.set(h.hive.toLowerCase(), toLive(h, at));
@@ -278,6 +291,67 @@ export class HubLink {
         else failed.push(`${h}: ${s.error}`);
       }
     return failed.length ? err(`FIRE not sent to ${failed.join("; ")}`) : ok(undefined);
+  }
+
+  /**
+   * send the outbox (channel.ts, #383): each message a session wrote goes out once, as a `channel` frame on its account's
+   * own connection, and the hub's `channel-ack` settles it. A message whose account has no open connection waits for the
+   * next flush; one not sent within OUTBOX_EXPIRE_MS is given up on, and one with no ack is sent again after CHANNEL_RESEND_MS.
+   */
+  flushOutbox(): void {
+    const now = this.io.now();
+    pruneAcks(this.io, this.p, now);
+    const names = this.io.list(this.p.channelOutbox);
+    if (!names.ok) return;
+    for (const name of names.value) {
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -".json".length);
+      const sent = this.inFlight.get(id);
+      if (sent !== undefined && now - sent < CHANNEL_RESEND_MS) continue;
+      const read = readOutbox(this.io, this.p, id);
+      if (!read.ok) {
+        this.finishOutbox(id, false, read.error);
+        continue;
+      }
+      const e = read.value;
+      if (now - e.queuedAt >= OUTBOX_EXPIRE_MS) {
+        this.finishOutbox(id, false, "not sent within a day: the daemon could not reach the hub");
+        continue;
+      }
+      const c = this.connFor(e.hive, e.login);
+      if (!c) continue;
+      const frame: ChannelMsg = { type: "channel", id: e.id, hive: e.hive, kind: e.kind, to: e.to, ref: e.ref, text: e.text };
+      if (!c.sock!.send(JSON.stringify(frame)).ok) continue;
+      this.inFlight.set(id, now);
+    }
+  }
+
+  /** the open connection signed in as `login` that serves `hive`: a message goes out on its writer's own connection */
+  private connFor(hive: string, login: string): Conn | undefined {
+    return [...this.conns.values()].find((c) => c.open && !!c.sock && c.login.toLowerCase() === login.toLowerCase() && c.hives.some((h) => h.toLowerCase() === hive.toLowerCase()));
+  }
+
+  /** settle an outbox message: its ack for `hive msg send` is written, then the outbox file goes (kept on a failed write, so it is sent again) */
+  private finishOutbox(id: string, ok: boolean, error?: string): void {
+    this.inFlight.delete(id);
+    const ack: AckEntry = { id, ok, ...(error ? { error } : {}), at: this.io.now() };
+    const written = writeJson(this.io, ackFile(this.p, id), ack);
+    if (!written.ok) return;
+    this.io.remove(outboxFile(this.p, id));
+  }
+
+  /** a channel message the hub relayed (#383): kept in the inbox of the hive it names, once; a hive this connection does not serve is ignored */
+  private receiveChannel(c: Conn, raw: unknown): void {
+    const parsed = parseChannelDeliver(raw);
+    if (!parsed.ok) {
+      c.problems.push(`the hub relayed a channel message that is not valid: ${parsed.error}`);
+      return;
+    }
+    const msg = parsed.value;
+    const hive = c.hives.find((h) => h.toLowerCase() === msg.hive.toLowerCase());
+    if (!hive) return;
+    const kept = appendInbox(this.io, this.p, hive, msg, this.io.now());
+    if (!kept.ok) c.problems.push(`channel message ${msg.id} for ${hive} not kept: ${kept.error}`);
   }
 
   /** the account's claim on this machine was accepted by the hub */

@@ -41,6 +41,8 @@ export interface WakeInput {
   pace: Pace | null;
   /** the last pass: when it ended, whether it ended cleanly (exit 0, not cut short), and the standing keys at its start */
   last: { endedAt: number; clean: boolean; keys: string[] | null } | null;
+  /** agent-channel messages addressed to this account that arrived since the last pass started (channel.ts, #383) */
+  messages?: number;
   now: number;
 }
 
@@ -71,7 +73,8 @@ export function workFor(i: WakeInput): Wake {
   const since = (at: string) => lastEnd === null || Date.parse(at) > lastEnd;
   /** went quiet for STALL_MS, and crossed that line after the last pass ended (each stall wakes the TM once) */
   const stalled = (at: string) => i.now - Date.parse(at) > STALL_MS && (lastEnd === null || Date.parse(at) + STALL_MS > lastEnd);
-  const events: string[] = [];
+  // a message addressed to this account is work at once; a broadcast waits for the next pass that starts for other work
+  const events: string[] = i.messages ? [`${i.messages} new agent-channel message(s) for ${i.login}`] : [];
   const keys: { key: string; why: string }[] = [];
   for (const p of i.hive.projects) {
     const s = t.projects[p.repo];
