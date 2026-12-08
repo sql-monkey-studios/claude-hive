@@ -20,6 +20,10 @@ export interface PrCheck {
   status: string;
   /** null while running */
   conclusion: CheckState | null;
+  /** when this run started (check runs only); null while queued. Picks the newest run of a name (#432) */
+  startedAt?: string | null;
+  /** the Actions workflow (its id) a check run belongs to; only runs of one workflow's job collapse to the newest (#432) */
+  workflow?: string | null;
 }
 
 export interface Pr {
@@ -89,7 +93,7 @@ export interface TrackerSnapshot {
 const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
 
 const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
-  nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }`;
+  nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
 
 export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
   const s = (v: string) => JSON.stringify(v);
@@ -121,7 +125,8 @@ function parsePr(n: any): Result<Pr> {
   if (rollup?.contexts?.pageInfo?.hasNextPage) return err(`PR #${n.number} has over 100 checks; not read in full`);
   const checks: PrCheck[] = (rollup?.contexts?.nodes ?? []).map((c: any) =>
     c.__typename === "CheckRun"
-      ? { name: c.name, status: c.status, conclusion: c.conclusion ?? null }
+      ? { name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.startedAt ?? null,
+          workflow: c.checkSuite?.workflowRun?.workflow?.databaseId != null ? String(c.checkSuite.workflowRun.workflow.databaseId) : null }
       : // a commit status: PENDING is still running, anything else is final
         { name: c.context, status: c.state === "PENDING" ? "PENDING" : "COMPLETED", conclusion: c.state === "PENDING" ? null : c.state },
   );
@@ -224,10 +229,42 @@ export async function trackerFor(io: Io, p: Paths, hive: string, repos: string[]
   return snap;
 }
 
+/**
+ * The newest run of each Actions job (workflow id and name) (#432). A head commit can carry several runs of one job (each
+ * `labeled` event starts a new review-gate run; a re-run of an old run fails again), and only the newest one counts, as
+ * for GitHub's own required checks. A queued run (no startedAt yet) is the newest; on a start-time tie (one-second
+ * precision) a pending or failed run beats a green one. Commit statuses and runs from no known workflow never collapse:
+ * a real failure is never hidden behind a same-named check from somewhere else.
+ */
+export function newestChecks(checks: PrCheck[]): PrCheck[] {
+  const time = (c: PrCheck) => (c.startedAt == null ? "\uffff" : c.startedAt);
+  const weight = (c: PrCheck) => (c.status !== "COMPLETED" ? 2 : c.conclusion && GREEN.includes(c.conclusion) ? 0 : 1);
+  const newer = (c: PrCheck, prev: PrCheck) =>
+    time(c) > time(prev) || (time(c) === time(prev) && weight(c) >= weight(prev));
+  const out: PrCheck[] = [];
+  const byJob = new Map<string, number>();
+  for (const c of checks) {
+    if (c.workflow == null) {
+      out.push(c);
+      continue;
+    }
+    const id = `${c.workflow}\u0000${c.name}`;
+    const at = byJob.get(id);
+    if (at === undefined) {
+      byJob.set(id, out.length);
+      out.push(c);
+    } else if (newer(c, out[at]!)) out[at] = c;
+  }
+  return out;
+}
+
+const GREEN: CheckState[] = ["SUCCESS", "SKIPPED", "NEUTRAL"];
+
 /** every check on the PR has finished and none failed (pickfight's shards start late: never merge on the first green) */
 export function checksDoneAndGreen(pr: Pr): { done: boolean; green: boolean; pending: string[]; failed: string[] } {
-  const pending = pr.checks.filter((c) => c.status !== "COMPLETED").map((c) => c.name);
+  const checks = newestChecks(pr.checks);
+  const pending = checks.filter((c) => c.status !== "COMPLETED").map((c) => c.name);
   const bad: CheckState[] = ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "ERROR"];
-  const failed = pr.checks.filter((c) => c.conclusion !== null && bad.includes(c.conclusion)).map((c) => c.name);
+  const failed = checks.filter((c) => c.conclusion !== null && bad.includes(c.conclusion)).map((c) => c.name);
   return { done: pending.length === 0, green: failed.length === 0, pending, failed };
 }

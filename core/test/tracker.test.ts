@@ -85,6 +85,55 @@ describe("tracker", () => {
     pr.checks[1] = { name: "shard-3", status: "COMPLETED", conclusion: "TIMED_OUT" };
     expect(checksDoneAndGreen(pr)).toMatchObject({ done: true, green: false, failed: ["shard-3"] });
   });
+
+  it("judges only the newest run of each check name (#432: a stale failed review-gate run blocked pickfight#1370)", () => {
+    const old = { name: "review-passed", status: "COMPLETED", conclusion: "FAILURE" as const, startedAt: "2026-12-08T16:40:42Z", workflow: "7" };
+    const newer = { name: "review-passed", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T16:58:18Z", workflow: "7" };
+    const ci = { name: "ci", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T16:22:14Z" };
+    // old failure listed after the newer success, as GitHub's rollup can order them
+    expect(checksDoneAndGreen({ checks: [ci, newer, old] } as Pr)).toEqual({ done: true, green: true, pending: [], failed: [] });
+    // newer failure beats an older success
+    const newFail = { ...old, startedAt: "2026-12-08T17:00:00Z" };
+    expect(checksDoneAndGreen({ checks: [ci, newer, newFail] } as Pr)).toMatchObject({ green: false, failed: ["review-passed"] });
+    // a queued re-run (not started yet) is the newest: pending, not green on the old success
+    const queued = { name: "review-passed", status: "QUEUED", conclusion: null, startedAt: null, workflow: "7" };
+    expect(checksDoneAndGreen({ checks: [ci, queued, newer] } as Pr)).toMatchObject({ done: false, green: true, pending: ["review-passed"] });
+    // two runs started in the same second: the failed one wins, in either order
+    const tie = { ...old, startedAt: newer.startedAt };
+    expect(checksDoneAndGreen({ checks: [tie, newer] } as Pr)).toMatchObject({ green: false });
+    expect(checksDoneAndGreen({ checks: [newer, tie] } as Pr)).toMatchObject({ green: false });
+  });
+
+  it("never collapses a commit status or a run from no known workflow into a same-named check (#432)", () => {
+    const status = { name: "build", status: "COMPLETED", conclusion: "FAILURE" as const };
+    const external = { name: "build", status: "COMPLETED", conclusion: "FAILURE" as const, startedAt: "2026-12-08T16:00:00Z", workflow: null };
+    const actions = { name: "build", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T17:00:00Z", workflow: "7" };
+    expect(checksDoneAndGreen({ checks: [status, actions] } as Pr)).toMatchObject({ green: false, failed: ["build"] });
+    expect(checksDoneAndGreen({ checks: [external, actions] } as Pr)).toMatchObject({ green: false, failed: ["build"] });
+  });
+
+  it("keeps two workflows' jobs of one name apart: a failure in one is not hidden by the other (#432)", () => {
+    const a = { name: "build", status: "COMPLETED", conclusion: "FAILURE" as const, startedAt: "2026-12-08T16:00:00Z", workflow: "1" };
+    const b = { name: "build", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T17:00:00Z", workflow: "2" };
+    expect(checksDoneAndGreen({ checks: [a, b] } as Pr)).toMatchObject({ green: false, failed: ["build"] });
+  });
+
+  it("reads each check run's start time so the merger can pick the newest (#432)", async () => {
+    const io = world();
+    const checks = [
+      { name: "review-passed", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-08T16:58:18Z", workflow: "414040685" },
+      { name: "review-passed", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-08T16:40:42Z", workflow: "414040685" },
+    ];
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [{ number: 1370, labels: ["review-passed"], checks }] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.prs[0].checks.map((c) => c.startedAt)).toEqual(["2026-12-08T16:58:18Z", "2026-12-08T16:40:42Z"]);
+    expect(r.value.prs[0].checks.map((c) => c.workflow)).toEqual(["414040685", "414040685"]);
+    expect(checksDoneAndGreen(r.value.prs[0])).toMatchObject({ done: true, green: true });
+    expect(io.calls.find((c) => c.startsWith("gh api graphql"))).toContain("startedAt");
+    expect(io.calls.find((c) => c.startsWith("gh api graphql"))).toContain("databaseId");
+  });
 });
 
 describe("checks P06, P07 and P09", () => {

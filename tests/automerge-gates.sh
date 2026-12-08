@@ -77,6 +77,13 @@ run "zero checks (REQUIRE_CI default)" none "PR_JSON=$(J '.statusCheckRollup=[]'
 run "zero checks with REQUIRE_CI=0" merge REQUIRE_CI=0 "PR_JSON=$(J '.statusCheckRollup=[]')"
 run "failing check" none "PR_JSON=$(J '.statusCheckRollup += [{"conclusion":"FAILURE"}]')"
 run "pending check" none "PR_JSON=$(J '.statusCheckRollup += [{"conclusion":"","status":"IN_PROGRESS"}]')"
+# #432: only the newest run of a check counts
+run "older failed run of a check, newer run green" merge "PR_JSON=$(J '.statusCheckRollup=[{"__typename":"CheckRun","name":"review-passed","workflowName":"gate","conclusion":"SUCCESS","startedAt":"2026-12-08T16:58:18Z"},{"__typename":"CheckRun","name":"review-passed","workflowName":"gate","conclusion":"FAILURE","startedAt":"2026-12-08T16:40:42Z"}]')"
+run "newer failed run of a check after an older green" none "PR_JSON=$(J '.statusCheckRollup=[{"__typename":"CheckRun","name":"review-passed","workflowName":"gate","conclusion":"SUCCESS","startedAt":"2026-12-08T16:40:42Z"},{"__typename":"CheckRun","name":"review-passed","workflowName":"gate","conclusion":"FAILURE","startedAt":"2026-12-08T16:58:18Z"}]')"
+run "newer queued run of a check after an older green" none "PR_JSON=$(J '.statusCheckRollup=[{"__typename":"CheckRun","name":"review-passed","workflowName":"gate","conclusion":"SUCCESS","startedAt":"2026-12-08T16:40:42Z"},{"__typename":"CheckRun","name":"review-passed","workflowName":"gate","conclusion":"","status":"QUEUED","startedAt":"0001-01-01T00:00:00Z"}]')"
+run "stale failure of one check does not hide a failure of another" none "PR_JSON=$(J '.statusCheckRollup=[{"__typename":"CheckRun","name":"a","workflowName":"w","conclusion":"SUCCESS","startedAt":"2026-12-08T16:58:18Z"},{"__typename":"CheckRun","name":"a","workflowName":"w","conclusion":"FAILURE","startedAt":"2026-12-08T16:40:42Z"},{"name":"b","conclusion":"FAILURE","startedAt":"2026-12-08T16:00:00Z"}]')"
+run "same-second tie: the failed run wins" none "PR_JSON=$(J '.statusCheckRollup=[{"__typename":"CheckRun","name":"g","workflowName":"w","conclusion":"FAILURE","startedAt":"2026-12-08T16:58:18Z"},{"__typename":"CheckRun","name":"g","workflowName":"w","conclusion":"SUCCESS","startedAt":"2026-12-08T16:58:18Z"}]')"
+run "a failed commit status is not hidden by a green check run of its name" none "PR_JSON=$(J '.statusCheckRollup=[{"__typename":"StatusContext","context":"build","state":"FAILURE"},{"__typename":"CheckRun","name":"build","workflowName":"w","conclusion":"SUCCESS","startedAt":"2026-12-08T16:58:18Z"}]')"
 run "draft" none "PR_JSON=$(J '.isDraft=true')"
 run "conflicting" none "PR_JSON=$(J '.mergeable="CONFLICTING"')"
 run "ticket-only conflict-risk, non-TM account" none "GQL_OUT=false issue-3-x" ISSUE_3=conflict-risk
