@@ -75,6 +75,8 @@ export interface PromptInput {
   rules: string;
   /** pace and usage of the accounts this machine has snapshots for (#333); an account without one reads "not reported" */
   usage?: Record<string, { pace: Pace; usage: UsageRead }>;
+  /** the team memory (memory.md in the config repo, #385); null or absent when there is none: the prompt gets no section */
+  memory?: string | null;
 }
 
 /** an account's worker cap when its accounts/<login>.json sets none (the old hive's default, rule 3); pace owns it */
@@ -84,6 +86,40 @@ const usageWords = (i: PromptInput, login: string) => {
   const u = i.usage?.[login];
   return u ? promptUsage(u.pace, u.usage) : "usage not reported yet (unknown)";
 };
+
+/** the team's memory file, at the root of the hive's config repo (#385) */
+export const TEAM_MEMORY_FILE = "memory.md";
+/** the most characters of memory.md a session's prompt carries (about 2,000 tokens); the rest is cut, with a note */
+export const TEAM_MEMORY_MAX_CHARS = 8000;
+
+/** memory.md from the config clone: null when the file is missing or blank, so the prompt gets no team memory section */
+export function readTeamMemory(io: Io, p: Paths, hive: string): Result<string | null> {
+  const path = join(p.config(hive), TEAM_MEMORY_FILE);
+  if (!io.exists(path)) return ok(null);
+  const r = io.readFile(path);
+  if (!r.ok) return r;
+  return ok(r.value.trim() ? r.value : null);
+}
+
+/** the memory as a prompt shows it: the whole file, or its whole lines under the cap, then a note that the rest is cut */
+export function memoryText(text: string, max = TEAM_MEMORY_MAX_CHARS): string {
+  const body = text.trim();
+  if (body.length <= max) return body;
+  const cut = body.slice(0, max);
+  const lastLine = cut.lastIndexOf("\n");
+  const shown = (lastLine > 0 ? cut.slice(0, lastLine) : cut).trimEnd();
+  return `${shown}\n\n[${TEAM_MEMORY_FILE} is ${body.length} characters, over the ${max}-character cap: the rest is not in any session's prompt. Shorten it: remove stale lines in the PR that adds one.]`;
+}
+
+/** the team memory section of a pass's prompt, and how a session adds a line to it (#385) */
+export function teamMemorySection(hive: string, text: string): string {
+  return [
+    `# Team memory (${TEAM_MEMORY_FILE} in the config repo ${hive})`,
+    "The team's shared preferences for how the hive works, learned from the devs' feedback. Follow them unless the hive rules or a project's rules say otherwise.",
+    memoryText(text),
+    `To add a line: when a dev gives feedback that applies to the whole team, add one dated line to ${TEAM_MEMORY_FILE} with who said it, in a small PR to the config repo ${hive} that you carry through to merged. Change or remove a line when it goes stale. Make that change in a fresh checkout under ./work/<your login>/, never in ./config, which the runner resets on every sync. Do not keep a private copy that contradicts it.`,
+  ].join("\n\n");
+}
 
 /** the appended system prompt for one pass: the hive rules from the plugin, then this pass's context (spec section 9) */
 export function buildPrompt(i: PromptInput): string {
@@ -100,9 +136,11 @@ export function buildPrompt(i: PromptInput): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([login, a]) => `- ${login}${a.paused ? ": paused (assign nothing)" : `: max workers ${a.maxWorkers ?? DEFAULT_MAX_WORKERS}`}; ${usageWords(i, login)}`)
     .join("\n");
+  const memory = i.memory && i.memory.trim() ? teamMemorySection(i.hive.id, i.memory) : null;
   return [
     i.rules.trim(),
     "---",
+    ...(memory ? [memory, "---"] : []),
     "# This pass",
     `You are the Claude Hive session for account ${i.login} in the hive "${i.hive.settings.name}" (config repo ${i.hive.id}). Your role this pass: ${role}.`,
     `You run headless and unattended: never use AskUserQuestion.`,
@@ -161,6 +199,11 @@ export function configDirEnv(io: Io, dir: string): Record<string, string> {
 
 export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<void> {
   const f = sessionFiles(p, o.hive, o.login);
+  // read at every prompt build, so a memory.md change the daemon synced ends the running pass like any other prompt change (#385)
+  const memoryOf = () => {
+    const m = readTeamMemory(io, p, o.hive);
+    return m.ok ? m.value : null;
+  };
   let passes = 0;
   for (;;) {
     if (o.maxPasses !== undefined && passes >= o.maxPasses) return;
@@ -217,7 +260,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     }
     o.log(`session ${o.login}: starting pass: ${wake.why}`);
     const doneCmd = [...o.cliCmd, "pass-done", o.hive, o.login].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, rules: plugin.value, usage });
+    const memory = readTeamMemory(io, p, o.hive);
+    if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, rules: plugin.value, usage, memory: memoryOf() });
     const fp0 = fingerprint(prompt);
     const wrote = io.writeFile(f.prompt, prompt);
     if (!wrote.ok) {
@@ -271,7 +316,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
           else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login) })) !== fp0)
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf() })) !== fp0)
             why = "the hive's rules, config or role changed";
         }
         if (why) {
