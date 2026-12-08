@@ -240,35 +240,29 @@ export interface DecisionNote {
   ask: string;
 }
 
-/** the chat line and the triagemaster hand-off for a hub decision on a Discord suggestion */
+/** the chat line and the triagemaster hand-off for a member's answer from the Decisions panel */
 export function decisionNote(d: {
   login: string;
   verdict: "approve" | "deny";
   reason: string | null;
   projectName: string;
-  suggestion: { number: number; title: string; url: string; author: string | null };
+  item: { kind: "question" | "suggestion"; number: number; title: string; url: string; author: string | null };
 }): DecisionNote {
-  const s = d.suggestion;
-  const who = s.author ? ` from ${s.author}` : "";
+  const s = d.item;
+  const who = s.author && s.kind === "suggestion" ? ` from ${s.author}` : "";
   if (d.verdict === "approve") {
+    const verb = s.kind === "question" ? "answered" : "approved";
     return {
-      chat: `✅ **${d.login} approved** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}`,
-      ask: `#${s.number} approved in the hub: set ready-for-agent, priority and assignee; do NOT reply on Discord (issue #273), comment on the ticket.`,
+      chat: `✅ **${d.login} ${verb}** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}`,
+      ask: `#${s.number} ${verb} in the hub by ${d.login}: now ready-for-agent, note on the ticket. Set priority and assignee if missing; do NOT reply on Discord (#273).`,
     };
   }
   return {
     chat: `🚫 **${d.login} declined** [#${s.number}](${s.url}) on ${d.projectName}${who}: ${s.title}${d.reason ? `\n\nReason: ${d.reason}` : ""}`,
-    ask: d.reason
-      ? `#${s.number} declined in the hub and closed. The reason is on the ticket; do NOT reply on Discord (issue #273).`
-      : `#${s.number} declined in the hub and closed. Say "not planned for now" on the ticket; do NOT reply on Discord (issue #273).`,
+    ask: s.kind === "question"
+      ? `#${s.number} declined in the hub by ${d.login} and closed${d.reason ? "; the reason is on the ticket" : ""}. Nothing more to do.`
+      : d.reason
+        ? `#${s.number} declined in the hub and closed. The reason is on the ticket; do NOT reply on Discord (issue #273).`
+        : `#${s.number} declined in the hub and closed. Say "not planned for now" on the ticket; do NOT reply on Discord (issue #273).`,
   };
-}
-
-/** the ask to the triagemaster for a decision answered in the hub: apply it at once; an override or revision means re-apply */
-export function answerAsk(a: { issue: number; login: string; label: string; answer: string; overrides: { by: string; answer: string } | null; revises: { answer: string } | null }): string {
-  if (a.overrides)
-    return `Decision on #${a.issue} replaces ${a.overrides.answer} by ${a.overrides.by}; update the decision. ${a.label}: ${a.answer}, answered in the hub by ${a.login}. It may already be under Decided: re-apply it there.`;
-  if (a.revises)
-    return `Decision on #${a.issue}: ${a.login} revises their earlier answer ${a.revises.answer}; update the decision. ${a.label}: ${a.answer}. It may already be under Decided: re-apply it there.`;
-  return `Decision on #${a.issue} answered in the hub by ${a.login}. ${a.label}: ${a.answer}. Any studio member may decide these; another may override within 24h of the first answer. Apply it and move the item from Open to Decided on #${a.issue}.`;
 }

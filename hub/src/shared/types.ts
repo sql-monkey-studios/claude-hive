@@ -107,12 +107,10 @@ export interface ProjectState {
   prs: PullRequest[];
   /** PRs merged in the last 7 days, newest first */
   merges: Merge[];
-  /** Discord reports waiting for a yes or no: open needs-triage issues with a source Discord message */
-  suggestions: Suggestion[];
   /** plain tickets an epic depends on (the tree's gates) */
   gates: Gate[];
-  /** the decisions issue's open items; null when hive.conf names no DECISIONS_ISSUE */
-  decisions: OwnerDecisions | null;
+  /** what waits on a human: open ready-for-human issues and Discord reports labelled needs-triage, oldest first */
+  decisions: DecisionItem[];
   /** button presses still on their way (queued or sent) and those finished in the last 10 minutes, oldest first */
   controls: Control[];
   /** issues labelled epic, open and closed, in issue order: the roadmap map */
@@ -425,52 +423,6 @@ export interface AskContext {
   history: ChatMessage[];
 }
 
-/** how long another member can override a decision's first answer, and how long a decision waits before the admin ping */
-export const DECISION_WINDOW_S = 24 * 3600;
-
-/** why the hive asks a human instead of deciding alone (template/docs/agents/hive.md, "Ask or decide") */
-export type DecisionRule = "owner-call" | "review-bug" | "ticket-maker" | "contradiction" | "secret";
-export const DECISION_RULES: Record<DecisionRule, string> = {
-  "owner-call": "A product, design or priority call that only a human can make.",
-  "review-bug": "A reviewer found a bug outside the PR's scope; a member approves filing it.",
-  "ticket-maker": "Ticket-maker is in suggestions mode, so a member approves before a ticket is filed.",
-  contradiction: "The change would replace or bypass something already settled; a member confirms.",
-  secret: "It needs a credential, store submission or account the hive must never handle itself.",
-};
-export const DECISION_RULE_IDS = Object.keys(DECISION_RULES) as DecisionRule[];
-
-/** one open item on a project's owner-decisions issue (the "## Open" checklist) */
-export interface OwnerDecision {
-  /** the item's bold label, or its first words: how an answer finds it again */
-  key: string;
-  label: string;
-  /** the question: the rest of the line (markdown) without its Options/Recommended/Next/Rule tags */
-  text: string;
-  /** `Options: a; b` tag: the answers on offer (empty when untagged) */
-  options: string[];
-  /** `Recommended: x` tag */
-  recommended: string | null;
-  /** `Next: y` tag: what happens once it is answered */
-  next: string | null;
-  /** why the hive asks: the `Rule:` tag, else inferred from the label */
-  rule: DecisionRule;
-  /** answered in the hub (any member may override until firstAt + 24h, then it is final), waiting for the triagemaster to apply it and move it out of Open */
-  answered: { by: string; at: number; firstAt: number; windowEndsAt: number; final: boolean; answer: string } | null;
-}
-/** a settled item under "## Decided" (a checked box) */
-export interface DecidedItem {
-  label: string;
-  text: string;
-  rule: DecisionRule;
-}
-export interface OwnerDecisions {
-  issue: number;
-  url: string;
-  items: OwnerDecision[];
-  /** the "## Decided" checked items, in issue order */
-  decided: DecidedItem[];
-}
-
 /** the hub's buttons (docs/hub/voice-protocol.md, "Controls"): each runs one allowlisted hive-control.sh verb on a member's machine */
 export type ControlAction = "ticketmaker";
 export const CONTROL_VALUES: Record<ControlAction, readonly string[]> = { ticketmaker: ["on", "off"] };
@@ -595,22 +547,28 @@ export interface ProjectProgress {
   underway: number;
 }
 
-export interface Suggestion {
+/** one thing waiting on a human in a project's repo: a ready-for-human issue, or a Discord report labelled needs-triage */
+export interface DecisionItem {
+  /** "question": an open ready-for-human issue; "suggestion": a needs-triage report filed from Discord intake */
+  kind: "question" | "suggestion";
   number: number;
-  /** the hive's ticket title: its reading of the report */
+  /** the ticket title (for a suggestion, the hive's reading of the report) */
   title: string;
   url: string;
-  /** who posted it on Discord, when the ticket names them */
+  /** a question: the opener's login; a suggestion: who posted it on Discord, when the ticket names them */
   author: string | null;
-  /** the Discord channel, without # */
+  /** the Discord channel, without # (suggestions only) */
   channel: string | null;
-  /** the poster's words, quoted from the ticket (or its first paragraph) */
+  /** a suggestion: the poster's words; a question: the start of the issue body */
   quote: string;
-  discordId: string;
+  discordId: string | null;
   labels: string[];
 }
 
 export type Verdict = "approve" | "deny";
+
+/** the longest answer or reason a member can post from the Decisions panel */
+export const DECISION_TEXT_MAX = 2000;
 
 /** a plain ticket (not an epic) that an epic depends on */
 export interface Gate {

@@ -167,6 +167,11 @@ export class GitHub {
     await this.write(`/repos/${repo}/issues/${n}/labels`, "POST", { labels: [name] });
   }
 
+  /** replaces an issue's whole label set in one call (labels that do not exist yet are created by GitHub) */
+  async setLabels(repo: string, n: number, labels: string[]): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { labels });
+  }
+
   /** the paths a PR changed (up to 300) */
   async pullFiles(repo: string, n: number): Promise<string[]> {
     const out: string[] = [];
