@@ -90,10 +90,17 @@ describe("session runner", () => {
     await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
     const s = io.spawned[0]!;
     expect(s.cmd).toBe("claude");
-    expect(s.args).toEqual(["-p", "Start your pass now.", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions"]);
+    expect(s.args).toEqual(["-p", "Start your pass now.", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]);
     expect(s.cwd).toBe(P.hive(HIVE));
     expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });
+  });
+
+  it("each pass has its own log: the previous pass's stream moves to <log>.1 when the next one starts (#423)", async () => {
+    const io = world({ [files.log]: "the previous pass's stream\n" });
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    expect(io.files.get(`${files.log}.1`)).toBe("the previous pass's stream\n");
+    expect(readSession(io, files).passWhy).toBeNull();
   });
 
   // 2026-12-04: CLAUDE_CONFIG_DIR=~/.claude made claude look for another keychain entry: "Not logged in"

@@ -8,6 +8,7 @@ import {
   PROTOCOL_TICK_MS,
   STALE_TICKS,
   scopeHive,
+  type ActivityMsg,
   type ChannelAckMsg,
   type ChannelDeliverMsg,
   type ChannelMsg,
@@ -17,6 +18,7 @@ import {
   type HubToMachine,
   type LiveHive,
   type LiveMsg,
+  type MachineActivity,
   type MachineToHub,
   type Parsed,
   type ReportMsg,
@@ -26,6 +28,7 @@ import {
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./decisions.js";
 import { elect, newElectionMemory, type ElectionMemory, type LiveAccount } from "./election.js";
 import type { CheckRow, FireRow, LiveStore, MachineRow } from "./live-store.js";
+import { scrubActivity } from "./machine-activity.js";
 import { scrub } from "../scrub.js";
 
 export const STALE_MS = STALE_TICKS * PROTOCOL_TICK_MS;
@@ -55,6 +58,8 @@ export interface HiveProtocolDeps {
   deliver?: (hive: string, fire: FireRow, topic: string) => Promise<Parsed<string>>;
   /** these hives' live state changed: push `live` to their machines now */
   changed?: (hives: string[]) => void;
+  /** a machine's activity (#423) was stored: the site re-reads, so its account rows show it */
+  activityChanged?: () => void;
 }
 
 export interface HiveView {
@@ -130,7 +135,25 @@ export class HiveProtocol {
     if (msg.type === "answer") return [{ type: "protocol-error", about: "answer", error: "an answer must come on the connection the ask was sent to" }];
     // channel messages are relayed to other machines by the voice hub (channel()), which takes them before they get here
     if (msg.type === "channel") return [{ type: "protocol-error", about: "channel", error: "channel messages are relayed by the voice connection" }];
+    if (msg.type === "activity") return this.activity(login, msg);
     return [await this.claim(login, msg)];
+  }
+
+  /**
+   * a machine's activity (#423) on a connection signed in as a member of a served hive: kept as the machine's latest, scrubbed
+   * again here. Activity names no hive of its own, so membership of any served hive is what admits it.
+   */
+  private async activity(signedIn: string, msg: ActivityMsg): Promise<HubToMachine[]> {
+    const member = await this.memberHives(signedIn);
+    if (member.errors.length) return [{ type: "protocol-error", about: "activity", error: member.errors.join("; ") }];
+    if (!member.hives.length) return [{ type: "protocol-error", about: "activity", error: `${signedIn} is not a member of a hive on this hub` }];
+    this.storeActivity(msg.machineId, msg.activity);
+    return [];
+  }
+
+  private storeActivity(machineId: string, activity: MachineActivity): void {
+    this.d.store.putActivity(machineId, scrubActivity(activity), this.now());
+    this.d.activityChanged?.();
   }
 
   /**
@@ -183,6 +206,7 @@ export class HiveProtocol {
     const named = new Map<string, string>();
     for (const a of msg.accounts) for (const h of a.hives) named.set(lc(h), h);
     const changed: string[] = [];
+    let accepted = false;
     for (const [key, asNamed] of named) {
       const hive = this.served.get(key);
       const m = hive ? await this.d.membership.isMember(hive, signedIn) : ({ ok: true, value: false } as const);
@@ -195,9 +219,12 @@ export class HiveProtocol {
         errors.push(`${asNamed}: no such hive on this hub for ${signedIn}`);
         continue;
       }
+      accepted = true;
       if (await this.reportFor(hive, signedIn, msg, at, errors)) changed.push(hive);
     }
     if (!named.size) errors.push("the report names no hive (every account's hives list is empty)");
+    // what the machine is doing (#423) rides on its report: kept once, when at least one of its hives was accepted
+    if (msg.activity && accepted) this.storeActivity(msg.machineId, msg.activity);
     if (changed.length) this.d.changed?.(changed);
     return errors.length ? [{ type: "protocol-error", about: "report", error: errors.join("; ") }] : [];
   }

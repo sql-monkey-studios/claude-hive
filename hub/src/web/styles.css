@@ -291,6 +291,13 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .member, .stack-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
 .member img { width: 28px; height: 28px; border-radius: 50%; }
 .member { flex-wrap: wrap; }
+/* what an account's session is doing now (#423): one line, its steps on request */
+.now-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; min-width: 0; }
+.member .now-line { flex-basis: 100%; padding-left: 66px; }
+.now-line .now-text { min-width: 0; overflow-wrap: anywhere; }
+.now-toggle { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
+.now-steps { flex-basis: 100%; margin: 4px 0 0; padding-left: 18px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
+.now-steps li { overflow-wrap: anywhere; }
 .limits { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-left: 66px; }
 .limits label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .limits select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }

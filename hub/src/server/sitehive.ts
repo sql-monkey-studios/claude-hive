@@ -14,6 +14,7 @@ import type { HealthReason } from "../shared/health.js";
 import { etStamp } from "../shared/pace.js";
 import type { AccountLimits, AccountState, ChannelMessage, SourceStatus, TicketMakerMode, Usage } from "../shared/types.js";
 import type { UsageSnapshot } from "../shared/core/protocol.js";
+import { accountNow, type MachineActivityRow } from "./hives/machine-activity.js";
 
 export interface SiteSnapshot {
   hive: string;
@@ -201,9 +202,11 @@ export const CORE_LIMIT_DEFAULTS = { fiveHourStop: 90, weeklyStop: 100 };
  * Online: a machine reporting it is not stale. Usage: its newest report. Display names come from the old roster when
  * it knows the login.
  */
-export function siteAccounts(s: SiteSnapshot, roster: Account[] = []): AccountState[] {
+export function siteAccounts(s: SiteSnapshot, roster: Account[] = [], activity: MachineActivityRow[] = []): AccountState[] {
   const { view, decisions } = s;
   const stale = new Map(view.machines.map((m) => [m.machineId, m.stale]));
+  // what the machines are doing (#423): a machine the hub hears from counts; a silent one's activity is no longer "now"
+  const machines = activity.map((r) => ({ machineId: r.machineId, fresh: stale.get(r.machineId) === false, reportedAt: r.reportedAt, activity: r.activity }));
   const logins = new Map<string, string>();
   for (const k of Object.keys(decisions?.accounts ?? {})) logins.set(k, k);
   for (const a of view.accounts) logins.set(lc(a.login), a.login);
@@ -227,6 +230,7 @@ export function siteAccounts(s: SiteSnapshot, roster: Account[] = []): AccountSt
         paused: a.paused,
         maxWorkers: a.maxWorkers,
         machines: [...new Set(rows.map((r) => r.machineId))],
+        now: accountNow(s.hive, a.login, machines),
       } satisfies AccountState;
     });
 }

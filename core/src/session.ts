@@ -50,6 +50,8 @@ export interface SessionState {
   wakeKeys?: string[] | null;
   /** when the last pass built its start message: agent-channel messages received after it are new (#383); absent before the first pass */
   inboxSeen?: number | null;
+  /** why the running pass started (wake.ts), for the machine's activity (#423); null between passes, absent in older state files */
+  passWhy?: string | null;
 }
 
 export interface SessionFiles {
@@ -183,6 +185,9 @@ export function loadPlugin(io: Io, pluginDir: string): Result<string> {
   return ok(rules.value);
 }
 
+/** a command line as a shell reads it: words with spaces in double quotes (the session's done and msg commands, the chat's allowed ones) */
+export const cmdLine = (parts: string[]): string => parts.map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
+
 export const fingerprint = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 export interface LoopOptions {
@@ -278,8 +283,8 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       continue;
     }
     o.log(`session ${o.login}: starting pass: ${wake.why}`);
-    const doneCmd = [...o.cliCmd, "pass-done", o.hive, o.login].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
-    const msgCmd = [...o.cliCmd, "msg"].map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
+    const doneCmd = cmdLine([...o.cliCmd, "pass-done", o.hive, o.login]);
+    const msgCmd = cmdLine([...o.cliCmd, "msg"]);
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
     const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf() });
@@ -307,11 +312,19 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     st.passStartedAt = startedAt;
     st.idleWhy = null;
     st.wakeKeys = wake.keys;
+    st.passWhy = wake.why;
     st.inboxSeen = passAt;
     writeJson(io, f.state, st);
+    // one log per pass (#423): the stream-json of this pass goes to the session's log, the previous pass's to <log>.1, so a
+    // log never grows across passes and the machine's activity reads the current pass from the log's end
+    if (io.exists(f.log)) {
+      const rotated = io.rename(f.log, `${f.log}.1`);
+      if (!rotated.ok) o.log(`session ${o.login}: could not move the last pass's log aside, this pass appends to it: ${rotated.error}`);
+    }
     const run = io.start(
       "claude",
-      ["-p", startMsg, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions"],
+      // stream-json (#423): the pass's log holds each step as it happens, so the machine's activity can show the latest ones
+      ["-p", startMsg, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"],
       {
         cwd: o.cwd,
         logFile: f.log,
@@ -376,6 +389,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     }
     s.crashLoop = s.short >= SHORT_PASS_MAX;
     s.passStartedAt = null;
+    s.passWhy = null;
     s.last = { endedAt, code, why, seconds };
     s.idleWhy = limited ? `out of usage: ${limit}` : "between passes";
     writeJson(io, f.state, s);

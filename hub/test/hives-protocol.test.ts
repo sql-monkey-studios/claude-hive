@@ -8,7 +8,7 @@ import { elect } from "../src/server/hives/election.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { studioActivity } from "../src/server/hives/activity.js";
 import { HiveProtocol, STALE_MS } from "../src/server/hives/protocol.js";
-import type { CheckReport, HubToMachine, ReportMsg } from "../src/shared/core/protocol.js";
+import type { ActivityMsg, CheckReport, HubToMachine, MachineActivity, ReportMsg } from "../src/shared/core/protocol.js";
 import { FAIL_FIRE_MS, PROTOCOL_TICK_MS } from "../src/shared/core/protocol.js";
 
 const HIVE = "acme/acme-hive";
@@ -57,12 +57,17 @@ function make(restart = false) {
     decisions: { get: async (hive) => ({ decisions: decisions.get(hive.toLowerCase()) ?? null, error: decisionErrors.get(hive.toLowerCase()) ?? null }) },
     log: (l) => logs.push(l),
     changed: (h) => changed.push(h),
+    activityChanged: () => {
+      activityEvents += 1;
+    },
     deliver: async (hive, fire, topic) => {
       delivered.push({ hive, text: fire.text, topic });
       return { ok: true, value: "ntfy 200" };
     },
   });
 }
+/** how many times the site was told a machine's activity changed (#423) */
+let activityEvents = 0;
 
 beforeEach(() => {
   now = 1_000_000_000_000;
@@ -79,6 +84,7 @@ beforeEach(() => {
   changed = [];
   delivered = [];
   logs = [];
+  activityEvents = 0;
   make();
 });
 
@@ -381,5 +387,54 @@ describe("LiveStore reads for fix verification (#388)", () => {
     s.putChecks("a/h1", "m1", [{ id: "H02", scope: "machine", status: "FAIL", detail: "x" }], 1000);
     s.putChecks("a/h2", "m1", [{ id: "D06", scope: "machine", status: "PASS", detail: "" }], 2000);
     expect(s.allChecks().map((c) => `${c.hive}:${c.id}:${c.status}`).sort()).toEqual(["a/h1:H02:FAIL", "a/h2:D06:PASS"]);
+  });
+});
+
+describe("machine activity (#423)", () => {
+  const session = (): MachineActivity["children"][number] => ({
+    id: `session:${HIVE}:tk`, kind: "session", hive: HIVE, account: "tk", project: null, running: true, startedAt: now, why: "assigned ticket acme/game#3", idle: null, ref: "acme/game#3", branch: null,
+    steps: ["said: on it", "tool Bash: gh issue view 3 --token ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+  });
+  const activity = (over: Partial<MachineActivity> = {}): MachineActivity => ({ at: now, children: [session()], logs: [{ name: "daemon.log", text: "tick ok" }], inbox: [], ...over });
+  const frame = (machineId: string, a: MachineActivity): ActivityMsg => ({ type: "activity", machineId, activity: a });
+
+  it("a member's activity frame is kept as its machine's latest, scrubbed, and the site is told", async () => {
+    expect(await protocol.handle("tk", frame("m1", activity()))).toEqual([]);
+    const rows = store.activityRows();
+    expect(rows.map((r) => r.machineId)).toEqual(["m1"]);
+    expect(rows[0]!.reportedAt).toBe(now);
+    const step = rows[0]!.activity.children[0]!.steps[1]!;
+    expect(step).not.toContain("ghp_");
+    expect(step).toContain("[redacted]");
+    expect(activityEvents).toBe(1);
+  });
+
+  it("the newest activity from a machine replaces its last", async () => {
+    await protocol.handle("tk", frame("m1", activity()));
+    now += 15_000;
+    await protocol.handle("tk", frame("m1", activity({ children: [] })));
+    const rows = store.activityRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.activity.children).toEqual([]);
+    expect(rows[0]!.reportedAt).toBe(now);
+  });
+
+  it("a login that is a member of no served hive is refused, and its activity is not kept", async () => {
+    const out = await protocol.handle("stranger", frame("m9", activity()));
+    expect(out).toEqual([{ type: "protocol-error", about: "activity", error: "stranger is not a member of a hive on this hub" }]);
+    expect(store.activityRows()).toEqual([]);
+    expect(activityEvents).toBe(0);
+  });
+
+  it("a report carries its activity, which is kept; a report from an older core keeps what was there", async () => {
+    await protocol.handle("tk", { ...report("m1", [{ login: "tk" }]), activity: activity() });
+    expect(store.activityRows()[0]!.activity.children).toHaveLength(1);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(store.activityRows()[0]!.activity.children).toHaveLength(1);
+  });
+
+  it("a report none of whose hives the login is a member of keeps no activity", async () => {
+    await protocol.handle("eve", { ...report("m2", [{ login: "eve", hives: [HIVE] }]), activity: activity() });
+    expect(store.activityRows()).toEqual([]);
   });
 });

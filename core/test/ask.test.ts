@@ -1,7 +1,7 @@
 // The site's chat answered on the TM's machine (#376): the ask is validated, one `claude -p` runs as the TM account with
 // read-only tools, its output streams back as `answer` frames, and nothing else can steer it.
 import { describe, expect, it } from "vitest";
-import { Asker, chatAllowed, chatDenied, chatPrompt, chatSystemPrompt, readStream } from "../src/ask.js";
+import { Asker, chatAllowed, chatCommands, chatDenied, chatPrompt, chatSystemPrompt, readStream } from "../src/ask.js";
 import { HubLink, type Connect } from "../src/hublink.js";
 import { GhAs } from "../src/io/ghas.js";
 import { ok } from "../src/result.js";
@@ -205,5 +205,52 @@ describe("hub link: asks", () => {
     expect(link.isTm(HIVE, "alice")).toBe(true);
     socks[0]!.on.message(live("m-2"));
     expect(link.isTm(HIVE, "alice")).toBe(false);
+  });
+});
+
+describe("the chat's machine commands (#423): this daemon's own read-only status and inbox", () => {
+  const cli = ["/usr/local/bin/node", "/home/me/.claude-hive/current/core/dist/cli.js"];
+  const prefix = `${cli[0]} ${cli[1]}`;
+
+  it("none without the daemon's CLI, and a node path with spaces is quoted as a dev session's msg command is", () => {
+    expect(chatCommands(undefined, HIVE, "alice")).toBeNull();
+    const c = chatCommands(["C:\\Program Files\\node.exe", "C:\\hive\\cli.js"], HIVE, "alice")!;
+    expect(c.status).toBe('"C:\\Program Files\\node.exe" C:\\hive\\cli.js status');
+    expect(c.inbox).toBe('"C:\\Program Files\\node.exe" C:\\hive\\cli.js msg inbox');
+  });
+
+  it("the allow list names status and msg inbox, never msg send; the deny list names msg send", () => {
+    const c = chatCommands(cli, HIVE, "alice")!;
+    const allowed = chatAllowed([HIVE], c);
+    expect(allowed).toContain(`Bash(${prefix} status:*)`);
+    expect(allowed).toContain(`Bash(${prefix} msg inbox:*)`);
+    expect(allowed.join("\n")).not.toContain("msg send");
+    expect(chatDenied("~/.claude", c)).toContain(`Bash(${prefix} msg send:*)`);
+    // without the daemon's CLI the chat gets none of them
+    expect(chatAllowed([HIVE]).join("\n")).not.toContain(prefix);
+  });
+
+  it("the prompt says the context holds every machine's live sessions, and gives the exact commands", () => {
+    const c = chatCommands(cli, HIVE, "alice")!;
+    const sys = chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", c);
+    expect(sys).toContain("hold every machine's live sessions");
+    expect(sys).toContain(`\`${prefix} status\``);
+    expect(sys).toContain(`\`${prefix} msg inbox --hive ${HIVE} --as alice\``);
+    expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json")).not.toContain("msg inbox");
+  });
+
+  it("a chat ask runs with those commands allowed", async () => {
+    const io = world(hiveFiles());
+    const asker = new Asker(io, P, new GhAs(io), { pluginDir: "/plugin", isTm: () => true, cliCmd: cli, log: () => {} });
+    drive(io, "a-1", [result("ok")]);
+    const sent: AnswerMsg[] = [];
+    asker.handle(ask(), "alice", [HIVE], (a) => {
+      sent.push(a);
+      return ok(undefined);
+    });
+    await settle(sent);
+    const a = io.spawned.at(-1)!.args;
+    expect(a[a.indexOf("--allowedTools") + 1]).toContain(`Bash(${prefix} status:*)`);
+    expect(a[a.indexOf("--disallowedTools") + 1]).toContain(`Bash(${prefix} msg send:*)`);
   });
 });

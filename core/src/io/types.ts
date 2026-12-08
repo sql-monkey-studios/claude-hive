@@ -42,6 +42,8 @@ export interface Io {
   pid: number;
 
   readFile(path: string): Result<string>;
+  /** the last `bytes` bytes of a file as text (its first line may be cut): a bounded read for logs that grow */
+  tail(path: string, bytes: number): Result<string>;
   writeFile(path: string, data: string): Result<void>;
   exists(path: string): boolean;
   mkdirp(path: string): Result<void>;

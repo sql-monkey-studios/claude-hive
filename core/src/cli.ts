@@ -40,7 +40,7 @@ import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } 
 import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
 import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
-import { HubLink, wsConnect } from "./hublink.js";
+import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
 import { atlasReport } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
@@ -225,9 +225,12 @@ async function main(argv: string[]): Promise<number> {
       }
       const link = new HubLink(io, p, new GhAs(io), await wsConnect());
       // the site's chat is answered here when this machine holds the TM (#376)
-      link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), log }));
+      // the chat may run this daemon's own read-only `status` and `msg inbox`, as the dev sessions run `msg` (#423)
+      link.setAsker(new Asker(io, p, new GhAs(io), { pluginDir: join(dirname(dirname(cli)), "plugin"), isTm: (h, l) => link.isTm(h, l), cliCmd: [process.execPath, cli], log }));
       // the agent channel's outbox goes out every few seconds, not once a tick (channel.ts, #383)
       const flush = setInterval(() => link.flushOutbox(), CHANNEL_FLUSH_MS);
+      // what the machine is doing goes to the hub when it changed, at most every 15 s (activity.ts, #423)
+      const activity = setInterval(() => link.flushActivity(), ACTIVITY_FLUSH_MS);
       const code = await runDaemon(io, p, {
         release: await release(),
         bootTarget,
@@ -243,6 +246,7 @@ async function main(argv: string[]): Promise<number> {
         upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
       });
       clearInterval(flush);
+      clearInterval(activity);
       link.closeAll();
       if (code === RESTART_CODE) {
         restartOnWindows();

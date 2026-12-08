@@ -6,7 +6,7 @@ import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
-import type { LiveHive } from "../src/shared/protocol.js";
+import { ACTIVITY_MIN_MS, type LiveHive } from "../src/shared/protocol.js";
 import type { TickStatus } from "../src/daemon.js";
 import { ok, type Result } from "../src/result.js";
 import { usageFile } from "../src/usage.js";
@@ -97,7 +97,7 @@ describe("hub link", () => {
     writeJson(io, P.children, [{ id: "merger:x", kind: "merger", pid: 7, starts: [], crashLoop: false, lastError: null }]);
     await link.sync(m, configs);
     expect(link.report(status())).toEqual({ ok: true, value: undefined });
-    const r = hub.socks[0]!.sent.find((x) => x.type === "report");
+    const { activity, ...r } = hub.socks[0]!.sent.find((x) => x.type === "report") as Record<string, unknown>;
     expect(r).toEqual({
       type: "report",
       machineId: "m-1",
@@ -108,6 +108,9 @@ describe("hub link", () => {
       checks: [{ id: "M01", scope: "machine", status: "PASS", detail: "" }],
       asks: true,
     });
+    // what the machine is doing (#423) rides along on the first connection
+    expect(activity).toMatchObject({ children: [{ id: "merger:x", kind: "merger", why: "merger", steps: [] }], inbox: [] });
+    expect((activity as { logs: { name: string }[] }).logs.map((l) => l.name)).toEqual(["daemon.log", "fires.log", "merger_x.log"]);
   });
 
   it("#333: the report carries the account's usage snapshot once the daemon has read one", async () => {
@@ -275,6 +278,60 @@ describe("the agent channel on the hub link (#383)", () => {
     const r = link.report(status());
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(/a channel message that is not valid: channel: from must be/);
+  });
+});
+
+describe("machine activity to the hub (#423)", () => {
+  const sent = (hub: ReturnType<typeof fakeHub>, type: string) => hub.socks.flatMap((s) => s.sent).filter((x) => x.type === type);
+
+  it("a report carries the activity once per hub, on its first connection, not on every account's", async () => {
+    const { link, hub, configs, m } = setup(fakeHub(), [
+      { login: "alice", claudeConfigDir: "~", hives: [HIVE] },
+      { login: "bob", claudeConfigDir: "~", hives: [HIVE] },
+    ]);
+    await link.sync(m, configs);
+    link.report(status());
+    const reports = sent(hub, "report") as { activity?: unknown }[];
+    expect(reports).toHaveLength(2);
+    expect(reports.filter((r) => r.activity !== undefined)).toHaveLength(1);
+  });
+
+  it("flushActivity sends the activity on the first connection when it changed, and not again while it is the same", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    link.flushActivity();
+    expect(sent(hub, "activity")).toHaveLength(1);
+    expect(sent(hub, "activity")[0]).toMatchObject({ type: "activity", machineId: "m-1", activity: { children: [], inbox: [] } });
+    // the same activity a while later is not sent again
+    io.setNow(io.now() + 60_000);
+    link.flushActivity();
+    expect(sent(hub, "activity")).toHaveLength(1);
+  });
+
+  it("a change is sent at most once every ACTIVITY_MIN_MS", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    link.flushActivity();
+    // a change: a new merger child with a log line
+    writeJson(io, P.children, [{ id: "merger:x", kind: "merger", pid: null, starts: [], crashLoop: false, lastError: null }]);
+    io.files.set(`${P.logs}/merger_x.log`, "merged [3]\n");
+    io.setNow(io.now() + 5_000);
+    link.flushActivity();
+    expect(sent(hub, "activity")).toHaveLength(1);
+    io.setNow(io.now() + ACTIVITY_MIN_MS);
+    link.flushActivity();
+    expect(sent(hub, "activity")).toHaveLength(2);
+    expect((sent(hub, "activity")[1] as { activity: { children: { steps: string[] }[] } }).activity.children[0]!.steps).toEqual(["merged [3]"]);
+  });
+
+  it("nothing is sent with no open connection, and the next flush sends it once one is open", async () => {
+    const { io, link, hub, configs, m } = setup();
+    link.flushActivity();
+    expect(sent(hub, "activity")).toHaveLength(0);
+    await link.sync(m, configs);
+    io.setNow(io.now() + 60_000);
+    link.flushActivity();
+    expect(sent(hub, "activity")).toHaveLength(1);
   });
 });
 

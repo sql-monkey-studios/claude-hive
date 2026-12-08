@@ -24,6 +24,16 @@ describe("scrub: redacts", () => {
     ["ABA", "ABA: 011000015", `ABA: ${R}`],
     ["17-digit account", "Account 12345678901234567", `Account ${R}`],
     ["two numbers in one text", "ssn 123-45-6789 and ein 12-3456789", `ssn ${R} and ein ${R}`],
+    ["GitHub token", "push with ghp_abcdefghijklmnopqrstuvwxyz0123456789 now", `push with ${R} now`],
+    ["GitHub fine-grained token", "github_pat_11ABCDEFG0_abcdefghijklmnopqrstuvwxyz", R],
+    ["Anthropic key", "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz", `key ${R}`],
+    ["AWS access key id", "AKIAABCDEFGHIJKLMNOP is the id", `${R} is the id`],
+    ["Slack token", "xoxb-1234567890-abcdefghij", R],
+    ["GITHUB_TOKEN assignment keeps its name", "GITHUB_TOKEN=abcdef123456", `GITHUB_TOKEN=${R}`],
+    ["password in a sentence", "the password: correct-horse-battery", `the password: ${R}`],
+    ["JSON-quoted secret", `{"api_key": "abcd1234efgh5678"}`, `{"api_key": "${R}"}`],
+    ["Authorization header keeps its scheme", "Authorization: Bearer abc.def.ghi-jkl", `Authorization: Bearer ${R}`],
+    ["private key block", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", R],
   ])("%s", (_name, input, want) => {
     expect(scrub(input)).toEqual({ text: want, redacted: true });
   });
@@ -51,6 +61,10 @@ describe("scrub: passes through", () => {
     ["git sha", "commit 4111111111111111abc"],
     ["decimals", "pi 3.14159265358979"],
     ["plain text", "Hello hive, what's next?"],
+    ["the word token in prose", "the token budget is fine, tokens: 3"],
+    ["a short value after token", "token: 8"],
+    ["a branch named for a token", "push feat/token-budget-fix"],
+    ["a PEM header without a key", "see the -----BEGIN CERTIFICATE----- section"],
   ])("%s", (_name, input) => {
     expect(scrub(input)).toEqual({ text: input, redacted: false });
   });
