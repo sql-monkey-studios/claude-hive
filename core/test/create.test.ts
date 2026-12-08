@@ -1,6 +1,6 @@
 // `hive create` (#335): faked gh and flyctl, in one stateful "world" so a re-run sees what the first run made.
 import { describe, expect, it } from "vitest";
-import { create, defaultApp, PENDING_MARKER, type CreateOptions } from "../src/create.js";
+import { create, defaultApp, hubConfig, PENDING_MARKER, type CreateOptions } from "../src/create.js";
 import { fakeIo, out, type FakeIo } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { ok } from "../src/result.js";
@@ -262,6 +262,93 @@ describe("hive create", () => {
     const w = world();
     await run(w, { flyOrg: "acme-org" });
     expect(w.io.calls).toContain(`flyctl apps create ${APP} --org=acme-org`);
+  });
+
+  it("writes a hub config the hub accepts: no projects, the new hive served (hub loadConfig allows this shape)", async () => {
+    expect(JSON.parse(hubConfig("acme/new-hive", "new-hive"))).toEqual({ hiveName: "new-hive", studioName: "new-hive", projects: [], hives: ["acme/new-hive"] });
+    const w = world();
+    let seen = "";
+    w.io.on("flyctl deploy", () => ((seen = w.io.files.get(`${STAGE}/hub/hub.config.json`) ?? ""), out("")));
+    await fullRun(w);
+    expect(JSON.parse(seen).hives).toEqual(["acme/new-hive"]);
+  });
+
+  it("rejects a --release that is not a vX.Y.Z tag before changing anything", async () => {
+    const w = world();
+    for (const release of ["2.0.3", "main", "v2", "latest"]) expect(errOf((await run(w, { release })).r), release).toMatch(/not a release tag/);
+    expect(w.io.calls).toEqual([]);
+    userSecrets(w);
+    expect((await run(w, { release: "v3.1.0" })).r.ok).toBe(true);
+    expect(JSON.parse(w.repo!.get("hive.json")!).release).toBe("v3.1.0");
+  });
+
+  it("lets a different --fly-app replace the recorded one when that app was never created (name taken elsewhere)", async () => {
+    const w = world();
+    w.io.on("flyctl apps create", (a) => (a[2] === "taken-name" ? out("", 1, "Name has already been taken") : (w.apps.add(a[2]!), out(""))));
+    expect(errOf((await run(w, { flyApp: "taken-name" })).r)).toMatch(/could not create Fly app taken-name/);
+    expect(JSON.parse(w.repo!.get(PENDING_MARKER)!).app).toBe("taken-name");
+    const { r, said } = await run(w, { flyApp: "free-name", flyOrg: "acme-org" });
+    expect(errOf(r)).toMatch(/paused/);
+    expect(said.join("\n")).toMatch(/taken-name was never created: using free-name in org acme-org/);
+    expect(JSON.parse(w.repo!.get(PENDING_MARKER)!)).toEqual({ app: "free-name", org: "acme-org" });
+    expect(w.apps.has("free-name")).toBe(true);
+    userSecrets(w);
+    expect((await run(w)).r.ok).toBe(true);
+    expect(JSON.parse(w.repo!.get("hive.json")!).hubUrl).toBe("https://free-name.fly.dev");
+  });
+
+  it("lets a different --fly-org replace the recorded one when the app was never created, but not when it exists", async () => {
+    const w = world();
+    w.failOn = "apps create";
+    w.io.on("flyctl apps create", () => out("", 1, "org not found"));
+    await run(w, { flyOrg: "wrong-org" });
+    expect(JSON.parse(w.repo!.get(PENDING_MARKER)!).org).toBe("wrong-org");
+    w.io.on("flyctl apps create", (a) => (w.apps.add(a[2]!), out("")));
+    expect(errOf((await run(w, { flyOrg: "right-org" })).r)).toMatch(/paused/);
+    expect(JSON.parse(w.repo!.get(PENDING_MARKER)!).org).toBe("right-org");
+    expect(w.io.calls).toContain(`flyctl apps create ${APP} --org=right-org`);
+    expect(errOf((await run(w, { flyOrg: "other-org" })).r)).toMatch(/does not match/);
+  });
+
+  it("refuses a new --fly-app that already exists in the account, even when the recorded one was never created", async () => {
+    const w = world();
+    w.io.on("flyctl apps create", () => out("", 1, "taken"));
+    await run(w, { flyApp: "first-try" });
+    w.apps.add("someone-elses");
+    expect(errOf((await run(w, { flyApp: "someone-elses" })).r)).toMatch(/already exists.*never deploys over/);
+    expect(JSON.parse(w.repo!.get(PENDING_MARKER)!).app).toBe("first-try");
+  });
+
+  it("refuses a --fly-org on a re-run when the recorded app was made with no org, and leaves the marker alone", async () => {
+    const w = world();
+    expect(errOf((await run(w)).r)).toMatch(/paused/);
+    const before = w.repo!.get(PENDING_MARKER);
+    const { r, said } = await run(w, { flyOrg: "acme-org" });
+    expect(errOf(r)).toMatch(/default Fly org; --fly-org acme-org does not match/);
+    expect(said.join("\n")).not.toMatch(/never created/);
+    expect(w.repo!.get(PENDING_MARKER)).toBe(before);
+  });
+
+  it("reports an error, not ready, when the marker's sha cannot be looked up (anything but a 404)", async () => {
+    const w = world();
+    userSecrets(w);
+    w.failOn = "--jq .sha";
+    const { r, said } = await run(w);
+    expect(errOf(r)).toMatch(/could not look up .*hive-create-pending/);
+    expect(said.join("\n")).not.toMatch(/is ready/);
+    w.failOn = null;
+    expect((await run(w)).r.ok).toBe(true);
+  });
+
+  it("marks the secrets pause as paused, not failed", async () => {
+    const w = world();
+    const { r } = await run(w);
+    expect(r).toMatchObject({ ok: false, paused: true });
+    expect(errOf(r)).toContain("hive create acme/new-hive");
+    expect(errOf(r)).not.toMatch(/FAILED|not failed/);
+    userSecrets(w);
+    w.failOn = "deploy";
+    expect((await run(w)).r).not.toHaveProperty("paused");
   });
 
   it("checks names before doing anything", async () => {

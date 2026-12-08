@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { CONFIG_TOPIC, latestTag } from "./install.js";
 import type { GhAs } from "./io/ghas.js";
 import type { Io } from "./io/types.js";
+import { TAG_RE } from "./release.js";
 import { err, ok, type Result } from "./result.js";
 
 export const PENDING_MARKER = ".hive-create-pending";
@@ -74,6 +75,9 @@ export interface CreateOptions {
   stage?: (repoRoot: string) => Result<Staged>;
 }
 
+/** what `create` returns: done, failed, or paused (waiting for the user's own secrets: not a failure, its own exit code) */
+export type CreateResult = Result<void> | { ok: false; error: string; paused: true };
+
 export function defaultApp(hive: string): string {
   const [owner, name] = hive.split("/") as [string, string];
   const slug = `${owner}-${name}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -118,12 +122,13 @@ interface Pending {
 
 const isEmptyRepoError = (e: string) => /empty|HTTP 409/i.test(e);
 
-export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Result<void>> {
+export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<CreateResult> {
   const [owner, name] = o.hive.split("/");
   if (!owner || !name || o.hive.split("/").length !== 2 || !OWNER_RE.test(owner) || !REPO_NAME_RE.test(name) || name === "." || name === ".." || name.endsWith(".git")) return err(`${o.hive} is not a valid owner/name`);
   if (!OWNER_RE.test(o.login)) return err(`${o.login} is not a valid GitHub login`);
   if (o.flyApp !== null && !APP_RE.test(o.flyApp)) return err(`Fly app name "${o.flyApp}" is not valid (3-30 lowercase letters, digits, dashes, starting with a letter); pass --fly-app`);
   if (o.flyOrg !== null && !ORG_RE.test(o.flyOrg)) return err(`Fly org "${o.flyOrg}" is not valid`);
+  if (o.release !== null && !TAG_RE.test(o.release)) return err(`--release ${o.release} is not a release tag (vX.Y.Z). Nothing was changed.`);
   if (o.flyApp === PRODUCTION_APP) return err(`${PRODUCTION_APP} is the production hub's app; pick another --fly-app. Nothing was changed.`);
 
   if (o.dryRun) {
@@ -135,7 +140,7 @@ export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Result
 
   let secret: string | null = null;
   const scrub = (s: string) => (secret ? s.split(secret).join("***") : s);
-  const fail = (m: string): Result<void> => err(`${scrub(m)}\nFix that and run the same command again: it resumes where it stopped.`);
+  const fail = (m: string): CreateResult => err(`${scrub(m)}\nFix that and run the same command again: it resumes where it stopped.`);
   const fly = async (args: string[], input?: string): Promise<Result<string>> => {
     const r = await io.run("flyctl", args, { input, timeoutMs: 900_000 });
     if (!r.ok) return err(scrub(r.error));
@@ -179,26 +184,37 @@ export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Result
       o.say(`${o.hive} exists but is empty (an earlier run stopped early): resuming`);
     } else return err(`could not check ${o.hive}: ${m.error}`);
   }
-  if (pending) {
-    if (o.flyApp && o.flyApp !== pending.app) return err(`${o.hive} is half-made with Fly app ${pending.app}; --fly-app ${o.flyApp} does not match. Re-run without --fly-app, or delete the repo to start over. Nothing was changed.`);
-    if (o.flyOrg && pending.org && o.flyOrg !== pending.org) return err(`${o.hive} is half-made in Fly org ${pending.org}; --fly-org ${o.flyOrg} does not match. Nothing was changed.`);
-  }
-  const app = pending?.app ?? o.flyApp ?? defaultApp(o.hive);
-  const flyOrg = pending ? (pending.org ?? o.flyOrg) : o.flyOrg;
-  const hubUrl = `https://${app}.fly.dev`;
-  const org = flyOrg ? [`--org=${flyOrg}`] : [];
-
   // an app this run did not create is never deployed over: a fresh hive needs a fresh app name
   const apps = await names(["apps", "list", "--json"]);
   if (!apps.ok) return err(`${apps.error}. Nothing was changed.`);
+  // The marker is written before `flyctl apps create`, which can fail (a name taken in another Fly account is invisible
+  // to `apps list`). When the recorded app is not in the user's account it was never made, so a different --fly-app or
+  // --fly-org replaces it; when it is there, a mismatch is still refused.
+  const recordedMade = pending !== null && apps.value.includes(pending.app);
+  if (pending && recordedMade) {
+    if (o.flyApp && o.flyApp !== pending.app) return err(`${o.hive} is half-made with Fly app ${pending.app}; --fly-app ${o.flyApp} does not match. Re-run without --fly-app, or delete the repo to start over. Nothing was changed.`);
+    // the app already lives in the recorded org (none recorded: flyctl's default org), so any other --fly-org is refused
+    if (o.flyOrg && o.flyOrg !== pending.org) return err(`${o.hive} is half-made with Fly app ${pending.app} in ${pending.org ? `Fly org ${pending.org}` : "your default Fly org"}; --fly-org ${o.flyOrg} does not match. Re-run without --fly-org. Nothing was changed.`);
+  }
+  const app = pending ? (recordedMade ? pending.app : (o.flyApp ?? pending.app)) : (o.flyApp ?? defaultApp(o.hive));
+  const flyOrg = pending ? (recordedMade ? pending.org : (o.flyOrg ?? pending.org)) : o.flyOrg;
+  const hubUrl = `https://${app}.fly.dev`;
+  const org = flyOrg ? [`--org=${flyOrg}`] : [];
   const appThere = apps.value.includes(app);
-  if (appThere && !pending) return err(`Fly app ${app} already exists, and create never deploys over an app it did not make. Pass another --fly-app. Nothing was changed.`);
+  if (appThere && (!pending || !recordedMade)) return err(`Fly app ${app} already exists, and create never deploys over an app it did not make. Pass another --fly-app. Nothing was changed.`);
 
   // 3. the config repo, seeded marker first so a failure here resumes
   if (!repoThere) {
     const c = await gh.run(o.login, ["repo", "create", o.hive, "--private", "--description", `Claude Hive config: ${name}`]);
     if (!c.ok) return err(`could not create ${o.hive}: ${c.error}`);
     o.say(`created private repo ${o.hive}`);
+  }
+  if (pending && (app !== pending.app || flyOrg !== pending.org)) {
+    const msha = await gh.api(o.login, `repos/${o.hive}/contents/${PENDING_MARKER}`, "--jq", ".sha");
+    if (!msha.ok || !msha.value.trim()) return fail(`could not read ${PENDING_MARKER} in ${o.hive}${msha.ok ? "" : `: ${msha.error}`}`);
+    const mw = await gh.api(o.login, "-X", "PUT", `repos/${o.hive}/contents/${PENDING_MARKER}`, "-f", "message=hive create: new Fly app", "-f", `content=${b64(json({ app, org: flyOrg }))}`, "-f", `sha=${msha.value.trim()}`);
+    if (!mw.ok) return fail(`could not update ${PENDING_MARKER} in ${o.hive}: ${mw.error}`);
+    o.say(`Fly app ${pending.app} was never created: using ${app}${flyOrg ? ` in org ${flyOrg}` : ""} instead`);
   }
   const seeds: [string, string][] = [[PENDING_MARKER, json({ app, org: flyOrg })], ...seedFiles({ login: o.login, name })];
   for (const [path, text] of seeds) {
@@ -240,12 +256,15 @@ export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Result
   // the hub crash-loops without these, and they are the user's own credentials: never handled here
   const missing = USER_SECRETS.filter((k) => !have.value.includes(k));
   if (missing.length)
-    return err(
-      `paused (not failed): the hub will not start without ${missing.join(", ")}. Set them yourself, straight to Fly (create never sees them):\n` +
+    return {
+      ok: false,
+      paused: true,
+      error:
+      `paused, nothing is wrong: the hub will not start without ${missing.join(", ")}. Set them yourself, straight to Fly (create never sees them):\n` +
         `  flyctl secrets set --stage -a ${app} GITHUB_TOKEN=<a token that can read ${o.hive} and list its collaborators> GITHUB_CLIENT_ID=<oauth app id> GITHUB_CLIENT_SECRET=<oauth app secret>\n` +
         `  (GitHub OAuth app callback URL: ${hubUrl}/auth/callback; see hub/README.md)\n` +
-        `then run the same command again: it resumes and deploys.`,
-    );
+        `then run \`hive create ${o.hive}\` again (same options): it resumes and deploys.`,
+    };
 
   // 6. the hub, built from a private copy of this release's hub/
   const st = (o.stage ?? stageHubReal)(o.repoRoot);
@@ -285,6 +304,7 @@ export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Result
   const top = await gh.api(o.login, "-X", "PUT", `repos/${o.hive}/topics`, "-H", "Accept: application/vnd.github+json", "-f", `names[]=${CONFIG_TOPIC}`);
   if (!top.ok) return fail(`could not add the ${CONFIG_TOPIC} topic: ${top.error}`);
   const sha = await gh.api(o.login, `repos/${o.hive}/contents/${PENDING_MARKER}`, "--jq", ".sha");
+  if (!sha.ok && !/HTTP 404|Not Found/i.test(sha.error)) return fail(`could not look up ${PENDING_MARKER} to remove it: ${sha.error}`);
   if (sha.ok && sha.value.trim()) {
     const del = await gh.api(o.login, "-X", "DELETE", `repos/${o.hive}/contents/${PENDING_MARKER}`, "-f", "message=hive create: done", "-f", `sha=${sha.value.trim()}`);
     if (!del.ok) return fail(`could not remove ${PENDING_MARKER}: ${del.error}`);

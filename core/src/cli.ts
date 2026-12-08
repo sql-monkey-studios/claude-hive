@@ -7,7 +7,8 @@
 //   hive cutover [--apply]                              list (or, with --apply, remove) every remnant of the old system
 //   hive install [<owner/config-repo>] [--release <tag>] [--account <login>] [--claude-config-dir <dir>] [--keep-old-system]
 //                                                      set up this machine: cutover, release, machine.json, boot entry
-//   hive create <owner/name> [--fly-app <name>] [--fly-org <org>] [--dry-run]
+//   hive create <owner/name> [--fly-app <name>] [--fly-org <org>] [--release <tag>] [--account <login>] [--dry-run]
+//                                                      exit 0 done, 1 failed, 2 paused for your own Fly secrets (set them, re-run)
 //                                                      a new hive: private config repo + the hub on your own Fly account
 //   hive join [<owner/config-repo>] [--account <login>] list the hives this login can see, or join one
 //   hive version
@@ -172,7 +173,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const hive = positional(rest, valued)[0];
       if (!hive) {
-        console.log("usage: hive create <owner/name> [--fly-app <name>] [--fly-org <org>] [--dry-run]");
+        console.log("usage: hive create <owner/name> [--fly-app <name>] [--fly-org <org>] [--release <vX.Y.Z>] [--account <login>] [--dry-run]\n  exit codes: 0 done, 1 failed, 2 paused (set the hub's GitHub secrets on Fly, then run the same command again)");
         return 1;
       }
       const login = await loginFrom(rest);
@@ -188,6 +189,10 @@ async function main(argv: string[]): Promise<number> {
         say: (l) => console.log(l),
       });
       if (!r.ok) {
+        if ("paused" in r) {
+          console.log(`PAUSED: ${r.error}`);
+          return 2;
+        }
         console.log(`FAILED: ${r.error}`);
         return 1;
       }

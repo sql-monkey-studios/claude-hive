@@ -60,7 +60,9 @@ export interface HubEnv {
 export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
   const c = JSON.parse(readFileSync(path, "utf8")) as HubConfig;
   if ("owners" in c) console.warn(`${path}: "owners" is ignored; every roster member may change studio controls (#130)`);
-  if (!c.hiveName || !Array.isArray(c.projects) || c.projects.length === 0) throw new Error(`${path}: needs hiveName and projects`);
+  // a new hive (\`hive create\`, #335) has no projects yet: an empty list is fine when the hub serves a hive, which holds them
+  const served = Array.isArray(c.hives) && c.hives.length > 0;
+  if (!c.hiveName || !Array.isArray(c.projects) || (c.projects.length === 0 && !served)) throw new Error(`${path}: needs hiveName and projects`);
   const ids = new Set<string>();
   for (const p of c.projects) {
     if (!/^[a-z0-9-]+$/.test(p.id)) throw new Error(`${path}: project id "${p.id}" must be lowercase letters, digits and dashes`);
