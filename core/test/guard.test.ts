@@ -119,6 +119,15 @@ describe("the plugin as shipped", () => {
     }
   });
 
+  it("the hand-off rule carries the decision block the hub reads: its marker, its labels and a recommendation", () => {
+    // the template sits inside item 9 of section 2, indented under its number
+    const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/^ {3}/gm, "");
+    const block = /```\n(<!-- hive-decision -->\n\*\*Question:\*\* .+\n\*\*Context:\*\*\n[\s\S]*?\n\*\*Options:\*\*\n[\s\S]*?\n\*\*Recommended:\*\* .+)\n```/.exec(rules);
+    expect(block, "the decision block template in rules/hive.md").not.toBeNull();
+    expect(rules).toContain("A hand-off without the block is not allowed");
+    for (const s of ["hive-triage", "hive-review"]) expect(readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8")).toMatch(/decision\s+block/);
+  });
+
   it("every skill the rules name exists", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8");
     const named = [...rules.matchAll(/claude-hive:([a-z-]+)/g)].map((m) => m[1]!);

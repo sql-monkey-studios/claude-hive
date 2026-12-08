@@ -26,6 +26,8 @@ import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
 import { err, ok, type Result } from "./result.js";
+import { scrub, sessionTokenEnv } from "./token.js";
+import { tokenCommand } from "./io/tokenstore.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
 import { passJob, passSetting, reviewIsRisky } from "./models.js";
 
@@ -152,6 +154,7 @@ export function buildPrompt(i: PromptInput): string {
     "# This pass",
     `You are the Claude Hive session for account ${i.login} in the hive "${i.hive.settings.name}" (config repo ${i.hive.id}). Your role this pass: ${role}.`,
     `You run headless and unattended: never use AskUserQuestion.`,
+    `Your environment may hold a Claude sign-in token (CLAUDE_CODE_OAUTH_TOKEN). Never print, echo, log, commit, paste or send it anywhere (no \`env\`, \`printenv\`, \`set\`, no reading /proc/*/environ), and never put an environment dump in a PR, issue, comment, report or message.`,
     // pace's max workers for this account now (#333): 0 at a stop, 1 while AHEAD or UNKNOWN
     `Your max workers: ${i.usage?.[i.login]?.pace.maxWorkers ?? me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`,
     `Projects, in priority order:\n${projects}`,
@@ -200,15 +203,8 @@ export interface LoopOptions {
   maxPasses?: number;
 }
 
-/**
- * CLAUDE_CONFIG_DIR for an account, or nothing for the default ~/.claude: on macOS Claude Code keeps its login in a
- * keychain entry named after the config dir when the variable is set, so setting it to the default dir loses the
- * login the person made with a plain `claude` (2026-12-04: the first real session said "Not logged in").
- */
-export function configDirEnv(io: Io, dir: string): Record<string, string> {
-  const full = expandHome(io, dir).replace(/[\\/]+$/, "");
-  return full === join(io.home, ".claude") ? {} : { CLAUDE_CONFIG_DIR: full };
-}
+import { configDirEnv } from "./configdir.js";
+export { configDirEnv };
 
 export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<void> {
   const f = sessionFiles(p, o.hive, o.login);
@@ -311,6 +307,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       const rotated = io.rename(f.log, `${f.log}.1`);
       if (!rotated.ok) o.log(`session ${o.login}: could not move the last pass's log aside, this pass appends to it: ${rotated.error}`);
     }
+    // the account's long-lived sign-in (#426); a stored one that cannot be read is said (never its value) and the pass uses the normal login
+    const tok = await sessionTokenEnv(io, p, o.login);
+    if (tok.problem) o.log(`session ${o.login}: long-lived token not used: ${tok.problem}`);
     const startedAt = io.now();
     st.passStartedAt = startedAt;
     st.idleWhy = null;
@@ -326,7 +325,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
         cwd: o.cwd,
         logFile: f.log,
         dropEnvPrefix: "CLAUDE",
-        env: { ...ghEnv.value, ...configDirEnv(io, o.claudeConfigDir), HIVE_SESSION: sessionId(o.hive, o.login) },
+        env: { ...ghEnv.value, ...configDirEnv(io, o.claudeConfigDir), ...tok.env, HIVE_SESSION: sessionId(o.hive, o.login) },
       },
     );
     passes++;
@@ -363,6 +362,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
         }
       }
     }
+    // whatever the pass printed, the token is not left in its log (#426)
+    const scrubbed = scrubLog(io, f.log, tok.token);
+    if (!scrubbed.ok) o.log(`session ${o.login}: ${scrubbed.error}`);
     const endedAt = io.now();
     const seconds = Math.round((endedAt - startedAt) / 1000);
     const doneAt = readJson<number>(io, f.done);
@@ -379,7 +381,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     } else if (endedAt - startedAt < SHORT_PASS_MS && !why && !worked) {
       s.short += 1;
       s.backoffMs = Math.min(BACKOFF_MAX_MS, BETWEEN_PASSES_MS * 2 ** s.short);
-      o.log(`session ${o.login}: short pass #${s.short} (${seconds} s, exit ${code}): claude is exiting at once`);
+      o.log(`session ${o.login}: short pass #${s.short} (${seconds} s, exit ${code}): claude is exiting at once${tok.token && refused(io, f.log) ? `; it may be refusing the long-lived token: run \`${tokenCommand(o.login)}\`` : ""}`);
     } else {
       s.short = 0;
       s.backoffMs = 0;
@@ -392,6 +394,26 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     writeJson(io, f.state, s);
     await io.sleep(BETWEEN_PASSES_MS);
   }
+}
+
+/** rewrite a log without any Claude token in it (the token's own value and anything shaped like one) */
+export function scrubLog(io: Io, file: string, token: string | null): Result<void> {
+  if (!io.exists(file)) return ok(undefined);
+  const raw = io.readFile(file);
+  if (!raw.ok) return err(`cannot read ${file} to remove a token from it: ${raw.error}`);
+  const clean = scrub(raw.value, token);
+  if (clean === raw.value) return ok(undefined);
+  const w = io.writeFile(file, clean);
+  if (w.ok) return w;
+  // the rewrite failed: a log that may hold a token is not kept
+  const rm = io.remove(file);
+  return rm.ok ? err(`could not clean ${file} (${w.error}); deleted it so no token stays in a log`) : err(`${file} MAY STILL HOLD A TOKEN: could not clean it (${w.error}) or delete it (${rm.error}); delete it by hand`);
+}
+
+/** the log's tail reads like an authentication refusal */
+function refused(io: Io, file: string): boolean {
+  const raw = io.readFile(file);
+  return raw.ok && /authentication_error|invalid (api key|bearer|token|x-api-key)|oauth token has (expired|been revoked)|(api error|status|http)[: =]+401|not logged in/i.test(raw.value.slice(-4000));
 }
 
 /** `hive pass-done <hive> <login>`: the session says this pass worked */

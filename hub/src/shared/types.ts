@@ -552,6 +552,21 @@ export interface ProjectProgress {
   underway: number;
 }
 
+/**
+ * The hand-off block a session writes when it gives a ticket to a person (hive.md section 2): the question, its context,
+ * the options when there are any, and what the hive would do. The Decisions panel answers from it.
+ */
+export interface DecisionBlock {
+  /** one line, the question */
+  question: string;
+  /** plain lines that assume no knowledge of the ticket; "" when none */
+  context: string;
+  /** the options a person may pick; empty when the question is open */
+  options: string[];
+  /** what the hive would do, and why: the answer "Yes" accepts it */
+  recommended: string;
+}
+
 /** one thing waiting on a human in a project's repo: a ready-for-human issue, or a Discord report labelled needs-triage */
 export interface DecisionItem {
   /** "question": an open ready-for-human issue; "suggestion": a needs-triage report filed from Discord intake */
@@ -568,6 +583,12 @@ export interface DecisionItem {
   quote: string;
   discordId: string | null;
   labels: string[];
+  /** a question: its newest decision block; null while the hive is still writing one ("being rewritten"). Suggestions: null */
+  block: DecisionBlock | null;
+  /** epoch seconds the item has waited: since its hand-off block was written, else since the issue was opened; null when unknown */
+  waitingSince: number | null;
+  /** how many open issues and epics wait on this one (a Depends on line or a blocked-by link); the list is most blocking first */
+  blocking: number;
 }
 
 /** the Discord intake of one project's public bug channel (issue #377) */
