@@ -274,6 +274,7 @@ describe("HubStore", () => {
       [23, labelled(23, ["ready-for-agent"])],
       [24, labelled(24, ["needs-triage"], "Found it myself, no Discord")],
       [25, labelled(25, ["needs-triage", "approved"])],
+      // an epic waiting on a human is a decision too (#427)
       [26, labelled(26, ["ready-for-human", "epic"], "an epic")],
     ]);
     const writes: string[] = [];
@@ -290,7 +291,7 @@ describe("HubStore", () => {
     await store.refreshGitHub("a", true);
     const seen: string[] = [];
     store.onDecision((d) => seen.push(`${d.verdict} ${d.item.kind} ${d.item.number} ${d.reason ?? "-"}`));
-    expect(store.state("a")?.decisions.map((s) => [s.number, s.kind])).toEqual([[20, "suggestion"], [21, "suggestion"], [22, "question"]]);
+    expect(store.state("a")?.decisions.map((s) => [s.number, s.kind])).toEqual([[20, "suggestion"], [21, "suggestion"], [22, "question"], [26, "question"]]);
 
     // a question needs words; a non-member, a closed or unlabelled issue and a PR-free number that is not waiting are refused
     await expect(store.decide("tk", "a", 22, "approve", "  ")).rejects.toMatchObject({ status: 400 });
@@ -298,7 +299,6 @@ describe("HubStore", () => {
     await expect(store.decide("tk", "a", 23, "approve", null)).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "a", 24, "approve", null)).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "a", 25, "approve", null)).rejects.toMatchObject({ status: 404 });
-    await expect(store.decide("tk", "a", 26, "approve", "x")).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "a", 99, "approve", null)).rejects.toMatchObject({ status: 404 });
     await expect(store.decide("tk", "nope", 22, "approve", "a")).rejects.toMatchObject({ status: 404 });
     live.set(21, { ...live.get(21)!, state: "closed" });
@@ -321,9 +321,13 @@ describe("HubStore", () => {
       "labels o/a#20 ready-for-agent",
     ]);
     writes.length = 0;
+    // an epic waiting on a human is answered like any question, and keeps its epic label (#427)
+    await store.decide("tk", "a", 26, "approve", "Plan it.");
+    expect(writes).toEqual(["comment o/a#26 Decision (via site, tk): Plan it.", "labels o/a#26 epic,ready-for-agent"]);
+    writes.length = 0;
     await store.decide("tk", "a", 21, "deny", "not our game");
     expect(writes).toEqual(["comment o/a#21 **Declined** by @tk.\n\n> not our game\n\n_via the hive hub, as signed in by @tk_", "close o/a#21"]);
-    expect(seen).toEqual(["approve question 22 Use port b.\nIt is free.", "approve suggestion 20 -", "deny suggestion 21 not our game"]);
+    expect(seen).toEqual(["approve question 22 Use port b.\nIt is free.", "approve suggestion 20 -", "approve question 26 Plan it.", "deny suggestion 21 not our game"]);
     expect(store.state("a")?.decisions).toEqual([]);
   });
 

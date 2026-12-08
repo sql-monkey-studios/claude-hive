@@ -749,7 +749,11 @@ export class HubStore {
 
   /** the logins whose decision blocks count: the hive's accounts (anyone else may comment, and must not reach the panel) */
   private memberLogins(d: ProjectData): Set<string> {
-    return new Set([...this.roster().accounts, ...d.accounts].map((a) => a.handle.toLowerCase()));
+    const s = new Set([...this.roster().accounts, ...d.accounts].map((a) => a.handle.toLowerCase()));
+    // the site's hive: its accounts are the members (the old rosters are empty there, so no block would ever count)
+    const site = this.site();
+    if (site) for (const a of siteAccounts(site)) s.add(a.handle.toLowerCase());
+    return s;
   }
 
   private decisionSources(issue: GhIssue, comments: GhComment[]): DecisionSource[] {
@@ -769,7 +773,7 @@ export class HubStore {
     // the member set is part of what a block was read with: a roster that was empty or short at startup filled in later
     const memberKey = [...members].sort().join(",");
     for (const i of d.issues) {
-      if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human") || i.labels.some((l) => l.name === "epic")) continue;
+      if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human")) continue;
       const prev = d.decisionReads.get(i.number);
       if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === memberKey) {
         next.set(i.number, prev);

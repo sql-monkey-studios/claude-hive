@@ -243,7 +243,8 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, num
       const labels = i.labels.map((l) => l.name);
       const base = { number: i.number, title: i.title, url: i.html_url, labels, blocking: waiting.get(i.number) ?? 0 };
       const opened = isoToEpoch(i.created_at);
-      if (has(i, "epic")) return [];
+      // an epic waiting on a human is a decision too (#427: the TM writes blocks on the most-blocking epics first)
+      if (has(i, "epic") && !has(i, "ready-for-human")) return [];
       if (has(i, "ready-for-human")) {
         const first = body.split(/\n\s*\n/).map((p) => p.trim()).find(Boolean) ?? "";
         const read = opts.reads?.get(i.number);
