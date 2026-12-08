@@ -21,12 +21,14 @@ import {
   parseMachineMessage,
   type AnswerMsg,
   type AskMsg,
+  type ChannelMsg,
   type HubToMachine,
   type LiveMsg,
   type MachineToHub,
   type Parsed,
 } from "../shared/core/protocol.js";
 import type { ChatLog } from "./chat.js";
+import type { ChannelRelay } from "./hives/protocol.js";
 import { scrub } from "./scrub.js";
 
 export const VOICE_PATH = "/voice/ws";
@@ -110,6 +112,10 @@ export interface VoiceOptions {
     admit(login: string): Promise<Parsed<boolean>>;
     handle(login: string, msg: MachineToHub): Promise<HubToMachine[]>;
     live(login: string, machineId: string): Promise<LiveMsg>;
+    /** the agent channel (#383): the sender's answer and the frame to relay; absent: channel frames get a protocol-error */
+    channel?(login: string, msg: ChannelMsg): Promise<ChannelRelay>;
+    /** whether a login is a member of a hive: the relay goes only to machines whose account is (absent: no relay) */
+    memberOf?(hive: string, login: string): Promise<Parsed<boolean>>;
   };
   /**
    * the chat's hive and its elected TM (#376): the TM's machine answers every tab while its connection (signed in as the
@@ -482,6 +488,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     // only a core that advertises `asks` may be the TM's chat speaker: an older one drops the ask and the chat waits for its deadline (#376)
     if (msg.type === "report") host.canAsk = msg.asks === true;
     try {
+      if (msg.type === "channel") return await this.channelFrame(host, msg);
       for (const out of await this.opts.machines.handle(host.verified, msg)) this.send(host, out);
       if (msg.type !== "fire" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
       // a machine that reports may be the TM's: it takes the chat's tabs now, not at the next re-rank (#376)
@@ -491,6 +498,30 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
       this.opts.log?.(`machine: ${msg.type} from ${host.verified} failed: ${why}`);
       refuse(`hub error: ${why}`);
     }
+  }
+
+  /**
+   * an agent-channel message (#383) from a machine: answered on its connection, then relayed to every other connected
+   * machine whose signed-in account is a member of the message's hive (the hub's scope for it). A refused message is
+   * not relayed.
+   */
+  private async channelFrame(host: Host, msg: ChannelMsg): Promise<void> {
+    const m = this.opts.machines;
+    if (!m?.channel || !m.memberOf) return this.send(host, { type: "protocol-error", about: "channel", error: "this hub does not relay the agent channel" });
+    const r = await m.channel(host.verified!, msg);
+    this.send(host, r.ack);
+    if (!r.relay) return this.opts.log?.(`voice: channel ${msg.id} from ${host.verified} refused: ${r.ack.error ?? "refused"}`);
+    let relayed = 0;
+    for (const h of [...this.hosts]) {
+      if (h === host || !h.verified || !h.machineId || h.ws.readyState !== WebSocket.OPEN) continue;
+      const member = await m.memberOf(r.relay.hive, h.verified);
+      if (!member.ok) this.opts.log?.(`voice: channel ${msg.id} not relayed to ${h.verified}: ${member.error}`);
+      else if (member.value) {
+        this.send(h, r.relay.frame);
+        relayed++;
+      }
+    }
+    this.opts.log?.(`voice: channel ${msg.kind} ${msg.id} from ${host.verified} on ${r.relay.hive} relayed to ${relayed} other machine(s)`);
   }
 
   /** send every reporting machine its `live` frame (each tick, and when a hive's live state changes) */

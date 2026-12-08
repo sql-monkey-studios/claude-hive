@@ -108,6 +108,12 @@ export class SiteHive implements SiteReader {
     db.prepare("DELETE FROM site_hive_event WHERE hive = ? AND at < ?").run(key, nowS - KEEP_S);
   }
 
+  /** an agent-channel message of the site's hive (#383), kept with the other events so it shows in the activity feed */
+  note(hive: string, kind: string, who: string, text: string, atMs: number): void {
+    if (lc(hive) !== lc(this.d.hive)) return;
+    this.d.db.prepare("INSERT INTO site_hive_event (hive, at, kind, who, text) VALUES (?, ?, ?, ?, ?)").run(lc(this.d.hive), Math.floor(atMs / 1000), kind, who, text);
+  }
+
   events(sinceS: number): ChannelMessage[] {
     const rows = this.d.db
       .prepare("SELECT id, at, kind, who, text FROM site_hive_event WHERE hive = ? AND at >= ? ORDER BY at, id")

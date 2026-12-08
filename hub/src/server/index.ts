@@ -58,6 +58,8 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
       },
       log: (line) => console.log(`hub: ${line}`),
       activity: studioActivity(db),
+      // the agent channel's messages (#383) show in the site's activity feed
+      channelEvent: (h, e) => site?.note(h, e.kind, e.from, e.text, e.at),
     })
   : null;
 // writes to a hive's config repo (#327), committed as the signed-in member; a failed write is a FIRE
@@ -103,7 +105,15 @@ const hiveWriter: ConfigWriter | null = hiveProtocol
   : null;
 const voice: VoiceHub = new VoiceHub({
   ...(hiveProtocol
-    ? { machines: { admit: (l: string) => hiveProtocol.admit(l), handle: (l, m) => hiveProtocol.handle(l, m), live: (l, id) => hiveProtocol.liveFor(l, id) } satisfies NonNullable<VoiceOptions["machines"]> }
+    ? {
+        machines: {
+          admit: (l: string) => hiveProtocol.admit(l),
+          handle: (l, m) => hiveProtocol.handle(l, m),
+          live: (l, id) => hiveProtocol.liveFor(l, id),
+          channel: (l, m) => hiveProtocol.channel(l, m),
+          memberOf: (h, l) => hiveProtocol.memberOf(h, l),
+        } satisfies NonNullable<VoiceOptions["machines"]>,
+      }
     : {}),
   chat: db.chat,
   token: env.voiceToken,

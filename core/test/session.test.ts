@@ -384,6 +384,58 @@ describe("an account out of usage is not a crash loop (#374)", () => {
   });
 });
 
+describe("the agent channel in the runner (#383)", () => {
+  /** nothing to do on the tracker, so only a message can start a pass; the claude run ends on its own at the next tick */
+  const idle = (io: FakeIo) => {
+    installPlugin(io);
+    io.on("gh api graphql -f", () => out(JSON.stringify(graphqlRepo({ issues: [] }))));
+    io.onSleep = () => {
+      const last = io.spawned[io.spawned.length - 1];
+      if (last && io.procs.has(last.pid)) io.exits.get(last.pid)?.(0);
+    };
+  };
+  const run = (io: FakeIo, maxPasses: number) =>
+    runSessionLoop(io, P, { hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: PLUGIN, cliCmd: ["hive"], gh: new GhAs(io), log: () => {}, current: () => ({ hive, live, why: null }), maxPasses });
+
+  it("a message addressed to the account starts its pass; the start message carries it, and the next pass does not repeat it", async () => {
+    const io = world();
+    idle(io);
+    const recvAt = io.now() - 1000;
+    writeJson(io, P.inbox(HIVE), { messages: [{ type: "channel", id: "q-1", hive: HIVE, from: "bob", kind: "ASK", to: "alice", ref: null, text: "can you take #9?", at: io.now() - 2000, recvAt }] });
+    await run(io, 1);
+    expect(io.spawned).toHaveLength(1);
+    const args = io.spawned[0]!.args;
+    const start = args[args.indexOf("-p") + 1]!;
+    expect(start).toMatch(/^Start your pass now\.\n\nAgent channel: 1 message\(s\)/);
+    expect(start).toContain("[q-1] ASK from @bob to @alice");
+    expect(start).toContain("can you take #9?");
+    // the prompt file stays the same, so a message arriving mid-pass cannot end the pass
+    expect(io.files.get(files.prompt)).not.toContain("can you take #9?");
+    expect(readSession(io, files).inboxSeen).toBeGreaterThanOrEqual(recvAt);
+  });
+
+  it("a message the last pass already started with starts nothing", async () => {
+    const io = world();
+    idle(io);
+    const recvAt = io.now() - 1000;
+    writeJson(io, P.inbox(HIVE), { messages: [{ type: "channel", id: "q-2", hive: HIVE, from: "bob", kind: "ASK", to: "alice", ref: null, text: "old", at: recvAt, recvAt }] });
+    writeJson(io, files.state, { passStartedAt: null, short: 0, crashLoop: false, backoffMs: 0, last: null, idleWhy: null, inboxSeen: io.now() });
+    let ticks = 0;
+    io.onSleep = () => {
+      if (++ticks === 3) throw new Error("stop after three ticks");
+    };
+    await expect(run(io, 1)).rejects.toThrow("stop after three ticks");
+    expect(io.spawned).toEqual([]);
+    expect(readSession(io, files).idleWhy).toBe("idle: no assigned ticket or own PR needing action");
+  });
+
+  it("the prompt names the channel command when the runner gives it one", () => {
+    const base = { login: "alice", hive, live, doneCmd: "hive pass-done", rules: RULES };
+    expect(buildPrompt(base)).not.toContain("agent channel");
+    expect(buildPrompt({ ...base, msgCmd: "/node /rel/cli.js msg" })).toContain("`/node /rel/cli.js msg send <ASK|ANSWER|CLAIM|RELEASE|INFO>");
+  });
+});
+
 describe("team memory in the prompt (#385)", () => {
   const MEMORY = "- 2026-12-07 (Bob): reviews go to Alice first.\n";
   const memoryPath = join(P.config(HIVE), "memory.md");

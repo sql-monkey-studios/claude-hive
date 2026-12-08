@@ -8,6 +8,9 @@ import {
   PROTOCOL_TICK_MS,
   STALE_TICKS,
   scopeHive,
+  type ChannelAckMsg,
+  type ChannelDeliverMsg,
+  type ChannelMsg,
   type ClaimMsg,
   type ClaimResultMsg,
   type FireMsg,
@@ -23,8 +26,17 @@ import {
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./decisions.js";
 import { elect, newElectionMemory, type ElectionMemory, type LiveAccount } from "./election.js";
 import type { CheckRow, FireRow, LiveStore, MachineRow } from "./live-store.js";
+import { scrub } from "../scrub.js";
 
 export const STALE_MS = STALE_TICKS * PROTOCOL_TICK_MS;
+/** channel messages one account may send in a minute: a session that loops must not flood the hive's machines (#383) */
+export const CHANNEL_PER_MIN = 30;
+
+/** the hub's answer to a channel message, and the frame to relay to the hive's machines (none when refused) */
+export interface ChannelRelay {
+  ack: ChannelAckMsg;
+  relay: { hive: string; frame: ChannelDeliverMsg } | null;
+}
 
 export interface HiveProtocolDeps {
   /** the config repos this hub serves (hub.config.json `hives`), owner/name */
@@ -37,6 +49,8 @@ export interface HiveProtocolDeps {
   log?: (line: string) => void;
   /** a hive event worth the site's activity feed (a TM change and why), the line naming the hive */
   activity?: (hive: string, line: string) => void;
+  /** an agent-channel message (#383) for the site's activity feed: its kind, sender, scrubbed text and the hub's clock (epoch ms) */
+  channelEvent?: (hive: string, e: { kind: string; from: string; text: string; at: number }) => void;
   /** send a FIRE to the hive's ntfy topic; resolves to a note on how it went, or the error */
   deliver?: (hive: string, fire: FireRow, topic: string) => Promise<Parsed<string>>;
   /** these hives' live state changed: push `live` to their machines now */
@@ -70,6 +84,8 @@ export class HiveProtocol {
   private configErrorSince = new Map<string, number>();
   /** per hive (lowercase): the election's hysteresis memory, in process only */
   private memory = new Map<string, ElectionMemory>();
+  /** per account (lowercase): the minute of its channel sends and how many (CHANNEL_PER_MIN), in process only */
+  private channelWindow = new Map<string, { minute: number; n: number }>();
 
   constructor(private d: HiveProtocolDeps) {
     this.now = d.now ?? Date.now;
@@ -121,7 +137,45 @@ export class HiveProtocol {
     if (msg.type === "fire") return this.fire(login, msg);
     // the chat's answers (#376) belong to the voice hub, which takes them before they get here
     if (msg.type === "answer") return [{ type: "protocol-error", about: "answer", error: "an answer must come on the connection the ask was sent to" }];
+    // channel messages are relayed to other machines by the voice hub (channel()), which takes them before they get here
+    if (msg.type === "channel") return [{ type: "protocol-error", about: "channel", error: "channel messages are relayed by the voice connection" }];
     return [await this.claim(login, msg)];
+  }
+
+  /**
+   * a member's agent-channel message (#383) on a connection signed in as `login`: refused unless the sender and, for a
+   * login it is addressed to, that login are members of a hive this hub serves. The text is scrubbed, recorded in the
+   * activity feed, and relayed to the hive's machines by the caller. An account sends CHANNEL_PER_MIN a minute at most.
+   */
+  async channel(login: string, msg: ChannelMsg): Promise<ChannelRelay> {
+    const refuse = (error: string): ChannelRelay => ({ ack: { type: "channel-ack", id: msg.id, ok: false, error }, relay: null });
+    const hive = this.served.get(lc(msg.hive));
+    if (!hive) return refuse(`${msg.hive}: no such hive on this hub`);
+    const sender = await this.d.membership.isMember(hive, login);
+    if (!sender.ok) return refuse(sender.error);
+    if (!sender.value) return refuse(`${login} is not a member of ${hive}`);
+    if (msg.to !== null && msg.to !== "tm") {
+      const to = await this.d.membership.isMember(hive, msg.to);
+      if (!to.ok) return refuse(to.error);
+      if (!to.value) return refuse(`${msg.to} is not a member of ${hive}`);
+    }
+    const at = this.now();
+    const minute = Math.floor(at / 60_000);
+    const seen = this.channelWindow.get(lc(login));
+    const n = seen && seen.minute === minute ? seen.n + 1 : 1;
+    this.channelWindow.set(lc(login), { minute, n });
+    if (n > CHANNEL_PER_MIN) return refuse(`rate limit: ${CHANNEL_PER_MIN} channel messages a minute`);
+    const text = scrub(msg.text).text;
+    const addressed = [msg.to ? `to ${msg.to}` : null, msg.ref ? `re ${msg.ref}` : null].filter(Boolean).join(" ");
+    this.d.channelEvent?.(hive, { kind: msg.kind, from: login, text: addressed ? `${addressed}: ${text}` : text, at });
+    const frame: ChannelDeliverMsg = { type: "channel", id: msg.id, hive, from: login, kind: msg.kind, to: msg.to, ref: msg.ref, text, at };
+    return { ack: { type: "channel-ack", id: msg.id, ok: true }, relay: { hive, frame } };
+  }
+
+  /** is `login` a member of `hive` for the relay's scope; a failed check is an error, never a no */
+  async memberOf(hive: string, login: string): Promise<Parsed<boolean>> {
+    const h = this.served.get(lc(hive));
+    return h ? this.d.membership.isMember(h, login) : { ok: true, value: false };
   }
 
   /** the hive's elected TM now, or null (the chat's answerer, #376) */
