@@ -37,9 +37,9 @@ describe("guard: refused", () => {
 describe("guard: allowed", () => {
   it.each([
     ["fetch in a project's checkout", bash("git -C projects/acme__game fetch origin")],
-    ["a worktree from a project's checkout", bash(`git -C projects/acme__game worktree add "$PWD/work/alice/acme__game/12" -b 12-fix origin/main`)],
-    ["work in a worktree", bash("cd work/alice/acme__game/12 && git add -A && git commit -m fix && git push -u origin 12-fix")],
-    ["a force push of a feature branch after a rebase", bash("git push --force-with-lease origin 12-fix", `${HIVE}/work/alice/acme__game/12`)],
+    ["a worktree from a project's checkout", bash(`git -C projects/acme__game worktree add "$PWD/work/alice/acme__game/12" -b fix/issue-12-x origin/main`)],
+    ["work in a worktree", bash("cd work/alice/acme__game/12 && git add -A && git commit -m fix && git push -u origin fix/issue-12-x")],
+    ["a force push of a feature branch after a rebase", bash("git push --force-with-lease origin fix/issue-12-x", `${HIVE}/work/alice/acme__game/12`)],
     ["reading a project's checkout", bash("git -C projects/acme__game log --oneline -5")],
     ["an edit in a worktree", edit("work/alice/acme__game/12/src/a.ts")],
     ["an edit outside the hive folder", edit("/tmp/notes.md")],
@@ -66,6 +66,16 @@ describe("the plugin as shipped", () => {
     for (const s of ["hive-ticket", "hive-review", "hive-triage"]) {
       const md = readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8");
       expect(md).toMatch(new RegExp(`^---\\nname: ${s}\\ndescription: .+\\n---\\n`));
+    }
+  });
+
+  it("hive-ticket names every branch <type>/issue-<n>-<slug>, always with a / (#420: a name without one can match a `*` protection rule)", () => {
+    const md = readFileSync(join(plugin, "skills/hive-ticket/SKILL.md"), "utf8");
+    const branches = [...md.matchAll(/-b (\S+)/g)].map((m) => m[1]!);
+    expect(branches.length).toBeGreaterThan(0);
+    for (const b of branches) {
+      expect(b, b).toContain("/");
+      expect(b, b).toMatch(/^<type>\/issue-<n>-<short-slug>$/);
     }
   });
 
