@@ -123,8 +123,16 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
 }
 
 /** Claude Code's stored login, as the keychain or .credentials.json holds it */
-export function claudeCreds(o: { token?: string; expiresAt?: number } = {}) {
-  return JSON.stringify({ claudeAiOauth: { accessToken: o.token ?? "sk-ant-oat-SECRET", refreshToken: "sk-ant-ort-REFRESH", expiresAt: o.expiresAt ?? Date.UTC(2026, 11, 5) } });
+export function claudeCreds(o: { token?: string; expiresAt?: number; signInEnds?: number } = {}) {
+  return JSON.stringify({
+    claudeAiOauth: {
+      accessToken: o.token ?? "sk-ant-oat-SECRET",
+      refreshToken: "sk-ant-ort-REFRESH",
+      expiresAt: o.expiresAt ?? Date.UTC(2026, 11, 5),
+      // the sign-in's end (check A07): the refresh token's expiry, far ahead unless a test says otherwise
+      refreshTokenExpiresAt: o.signInEnds ?? Date.UTC(2027, 0, 15),
+    },
+  });
 }
 
 /** the usage endpoint's answer: utilization and resets_at as the endpoint writes them (ISO with fractions and an offset) */

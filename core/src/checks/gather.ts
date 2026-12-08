@@ -12,7 +12,7 @@ import { err, ok, type Result } from "../result.js";
 import { readChildren } from "../supervise.js";
 import { trackerFor } from "../tracker.js";
 import { readSession, sessionFiles } from "../session.js";
-import { readUsage } from "../usage.js";
+import { readUsage, signInEnds } from "../usage.js";
 import { readAccess } from "../access.js";
 import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
 
@@ -74,6 +74,10 @@ export async function gatherFacts(
       hives.push({ id, accounts, sync: readConfigSync(io, p, id), config, member, releaseTag, projects, live: live.ok ? live.value : null, sessions, access: readAccess(io, p, id) });
     }
 
+  // one keychain read per account, in turn (the keychain may prompt)
+  const signIn: Facts["signIn"] = {};
+  if (machine.ok) for (const a of machine.value.accounts) signIn[a.login] = await signInEnds(io, a);
+
   return {
     now: io.now(),
     machine,
@@ -89,5 +93,6 @@ export async function gatherFacts(
     machineId: machine.ok ? machine.value.machineId : null,
     hives,
     usage: machine.ok ? Object.fromEntries(machine.value.accounts.map((a) => [a.login, readUsage(io, p, a.login)])) : {},
+    signIn,
   };
 }
