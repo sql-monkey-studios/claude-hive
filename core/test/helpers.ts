@@ -74,8 +74,17 @@ export interface FakePr {
   lastComment?: { author: string; updatedAt: string };
 }
 
+export interface FakeMerged {
+  number: number;
+  mergedAt: string;
+  labels?: string[];
+  author?: string;
+  mergedBy?: string;
+  baseRef?: string;
+}
+
 /** a GitHub GraphQL answer for one repository page */
-export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string } }[]; morePrs?: boolean } = {}) {
+export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string } }[]; morePrs?: boolean; merged?: FakeMerged[] } = {}) {
   return {
     data: {
       repository: {
@@ -123,6 +132,16 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
             assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) },
             comments: { nodes: i.lastComment ? [{ author: { login: i.lastComment.author }, updatedAt: i.lastComment.updatedAt }] : [] },
+          })),
+        },
+        merged: {
+          nodes: (o.merged ?? []).map((m) => ({
+            number: m.number,
+            mergedAt: m.mergedAt,
+            baseRefName: m.baseRef ?? "main",
+            author: { login: m.author ?? "alice" },
+            mergedBy: { login: m.mergedBy ?? "tm" },
+            labels: { nodes: (m.labels ?? []).map((name) => ({ name })) },
           })),
         },
       },

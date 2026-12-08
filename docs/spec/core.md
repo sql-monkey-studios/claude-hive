@@ -183,6 +183,7 @@ scope) and drives the health light from them.
 | P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out |
 | P07 | project | no open non-draft PR waiting on the gate > 2 h |
 | P08 | project | collaborators equal the config repo's (access-sync) |
+| P09 | project | every PR merged into the default branch in the last 24 h has `review-passed` and not `review-blocked` (bots excepted); clears when the TM labels it `review-passed` after the fact (#417) |
 
 ### 8a. The recovery drill (module 20, `core/src/drill.ts`)
 
@@ -224,8 +225,13 @@ The plugin carries what a session loads on demand and what guards it:
   `claude-hive:hive-review` (the TM's review and the `review-passed` / `review-blocked` mark the merger reads) and
   `claude-hive:hive-triage` (triage, filing bar, ticket-maker modes, assigning by headroom).
 - **A guard hook** (PreToolUse, `core/src/plugin/guard.ts`, compiled into the release) that refuses AskUserQuestion,
-  `gh pr merge`, a push to a default branch, git changes or edits in `projects/` checkouts, and edits to the config
-  repo. It is a backstop for the rules, not a security boundary.
+  a PR merge, a push to a default branch, git changes or edits in `projects/` checkouts, and edits to the config
+  repo. It is a backstop for the rules, not a security boundary. A PR merge is refused in every form a session can
+  write it (#417): `gh … pr merge` anywhere in the command (flags before `pr`, env prefixes, a path to gh, `bash -c`,
+  `eval`, `$(…)`, xargs, a merging alias), `gh api` / curl / `Invoke-RestMethod` on `pulls/<n>/merge`,
+  `mergePullRequest` and `enablePullRequestAutoMerge`; the `PowerShell` tool is judged like Bash, and an MCP tool
+  whose name merges a PR is refused. A guard that throws refuses (exit 2): Claude Code lets a call through on any
+  other exit. Check P09 catches a merge the guard missed.
 
 The runner starts no pass while the rules file is missing or empty or the guard or hook file is missing (the reason
 shows as the session's idle reason), and ends a pass when the rules change. The project's own `CLAUDE.md` and Atlas

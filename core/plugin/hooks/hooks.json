@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit",
+        "matcher": "Bash|PowerShell|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit|mcp__.*[Mm]erge.*",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/../dist/plugin/guard.js\"", "timeout": 10 }]
       }
     ]

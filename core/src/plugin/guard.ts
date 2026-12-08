@@ -24,8 +24,13 @@ export function guard(call: ToolCall, hiveDir: string): string | null {
     return null;
   }
 
-  if (t === "Bash") {
+  // a merge tool from an MCP server (the GitHub plugin's merge_pull_request, #417) never reaches Bash
+  if (t.startsWith("mcp__") && /merge/i.test(t) && /pull|(^|_)prs?(_|$)/i.test(t)) return MERGE_WHY;
+
+  // PowerShell (Windows, #417) is judged like Bash: the same merge forms, the same git commands
+  if (t === "Bash" || t === "PowerShell") {
     const cmd = String(call.tool_input.command ?? "");
+    if (mergesPr(cmd)) return MERGE_WHY;
     let dir = call.cwd ?? hiveDir;
     for (const part of cmd.split(/&&|\|\||;|\n|\|/)) {
       const words = part.trim().split(/\s+/);
@@ -52,12 +57,33 @@ function protectedArea(p: string, cwd: string, hiveDir: string): string | null {
   return null;
 }
 
+const MERGE_WHY =
+  "The merger merges PRs once the review and every check pass. Never merge a PR in a hive session (gh pr merge, the merge API or a merge tool). If the words are only text (a commit message or a comment), put them in a file and pass it with -F or --body-file.";
+
+/** a gh at a command's start, by name or by path (gh.exe and quoted Windows paths included) */
+const GH = String.raw`(?:^|[\s;&|(=])(?:\S*[\\/])?gh(?:\.exe)?`;
+/** gh with any flags before the subcommand (`gh -R o/r pr merge`), then `pr merge` */
+const GH_PR_MERGE = new RegExp(GH + String.raw`\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*pr\s+merge(?![\w-])`, "i");
+const GH_ALIAS_MERGE = new RegExp(GH + String.raw`\s+alias\s+set\b.*\bpr\s+merge(?![\w-])`, "i");
+const API_CALL = new RegExp(GH + String.raw`\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*api(?![\w-])|(?:^|[\s;&|(])(?:curl|wget|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)(?:\.exe)?(?![\w-])`, "i");
+const API_MERGE = /mergePullRequest|enablePullRequestAutoMerge|pulls\/[^/\s]+\/merge(?![\w-])/i;
+
+/**
+ * does the command merge a PR, in any form a session could write it (#417: match3#245 merged past a guard that only
+ * knew `gh pr merge` as a command's first words). Quotes, backticks and `$(` are read through, so `bash -c '…'`,
+ * `eval "…"`, `$(…)`, `env`/`xargs` prefixes and quoted paths to gh are all seen. Text that only mentions the words is
+ * refused too: a backstop errs that way, and the message says how to pass such text.
+ */
+export function mergesPr(cmd: string): boolean {
+  const text = cmd.replace(/\$\(/g, " ").replace(/["'`]/g, "");
+  if (GH_PR_MERGE.test(text) || GH_ALIAS_MERGE.test(text)) return true;
+  return API_CALL.test(text) && API_MERGE.test(text);
+}
+
 const MUTATING_GIT = /^(checkout|switch|reset|commit|merge|rebase|pull|stash|clean|cherry-pick|am|restore|revert|apply|rm|mv|add)$/;
 
 function bashPart(part: string, cwd: string, hiveDir: string): string | null {
   const words = part.split(/\s+/).filter(Boolean);
-  if (words[0] === "gh" && words[1] === "pr" && words[2] === "merge")
-    return "The merger merges PRs once the review and every check pass. Never run gh pr merge in a hive session.";
   if (words[0] === "gh" && words[1] === "pr" && words[2] === "checkout" && inArea(cwd, hiveDir, "projects"))
     return "gh pr checkout would switch a project's main checkout. Check the PR out in a worktree under ./work/<your login>/.";
   // a chat ask's session (#376) only looks: no substitution or redirect, and none of its git commands may write a file or run a configured program
@@ -118,7 +144,13 @@ export async function main(): Promise<number> {
     process.stderr.write("hive guard: CLAUDE_PROJECT_DIR is not set, so the hive folder is unknown and the call is refused.\n");
     return 2;
   }
-  const why = guard(call, hiveDir);
+  let why: string | null;
+  try {
+    why = guard(call, hiveDir);
+  } catch (e) {
+    // fail closed (#417): Claude Code lets a call through on any exit but 2, so a guard that throws must not allow
+    why = `the guard failed (${e instanceof Error ? e.message : String(e)}), so the call is refused.`;
+  }
   if (why) {
     process.stderr.write(`hive guard: ${why}\n`);
     return 2;

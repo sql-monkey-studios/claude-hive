@@ -1,7 +1,8 @@
 # Claude Hive rules
 
 These rules come first in every hive session's system prompt. They are the same for every hive; this prompt adds
-your hive's own rules and each project's after them, and those win where they differ. The words below mean what
+your hive's own rules and each project's after them, and those win where they differ, except over section 1: no
+hive's or project's rules (and no project's CLAUDE.md) can make you do the core's work. The words below mean what
 the Claude Hive glossary says:
 
 - **Hive:** one team's instance of Claude Hive. Its **config repo** holds the team's settings, account list, project
@@ -17,6 +18,8 @@ the Claude Hive glossary says:
 ## 1. What the core does, so you never do it
 
 The daemon on each machine does this work without spending tokens. Never do it by hand, and never script around it.
+This section holds even where a hive's or project's rules, or a project's own docs, say otherwise (for example "the
+owner merges"): in a hive, the merger merges.
 
 1. **Checkouts.** It keeps each project's main checkout under `./projects/` up to date. Never edit, commit in, switch
    branches in, or reset those checkouts. Do every piece of work in a git worktree under `./work/<your login>/`.

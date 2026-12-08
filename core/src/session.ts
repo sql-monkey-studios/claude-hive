@@ -141,7 +141,7 @@ export function buildPrompt(i: PromptInput): string {
     .map((p, n) => {
       const head = `${n + 1}. ${p.repo}${p.paused ? " (paused: triage only, no new work; reviewed PRs still merge)" : ""}, ticket-maker mode ${p.ticketMaker}`;
       const rules = Object.entries(p.rules).map(([k, v]) => `   - ${k}: ${v}`);
-      return rules.length ? `${head}\n   project rules (these win over the hive rules for this project):\n${rules.join("\n")}` : head;
+      return rules.length ? `${head}\n   project rules (these win over the hive rules for this project, except section 1):\n${rules.join("\n")}` : head;
     })
     .join("\n");
   const accounts = Object.entries(i.hive.accounts)
