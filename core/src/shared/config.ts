@@ -55,7 +55,7 @@ export const DEFAULT_MODELS: HiveModels = {
 };
 
 /** a model the hive passes to `claude --model`: an alias (haiku, sonnet, opus) or a full claude-* model id */
-export const MODEL_RE = /^(haiku|sonnet|opus|claude-[a-z0-9.-]+)$/;
+export const MODEL_RE = /^(haiku|sonnet|opus|claude-[a-z0-9.-]+(\[1m\])?)$/;
 
 /** the model a job runs on: the hive.json setting, else the default (#428) */
 export function modelOf(settings: { models?: Partial<HiveModels> }, job: ModelJob): string {
@@ -128,7 +128,7 @@ class Checker {
     }
     return v;
   }
-  /** hive.json's `models`: an object of job -> model; a job no one lists is a problem (never a silent default) */
+  /** hive.json's `models`: an object of job -> model; a job this release does not know is ignored (a newer release may add one); a bad model for a known job is a problem */
   models(o: Obj): Partial<HiveModels> | undefined {
     if (o.models === undefined) return undefined;
     if (!isObj(o.models)) {
@@ -137,8 +137,8 @@ class Checker {
     }
     const out: Partial<HiveModels> = {};
     for (const [job, model] of Object.entries(o.models)) {
-      if (!(MODEL_JOBS as readonly string[]).includes(job)) this.problems.push(`hive.json: models.${job} is not a job (${MODEL_JOBS.join(", ")})`);
-      else if (typeof model !== "string" || !MODEL_RE.test(model)) this.bad(`models.${job}`, "haiku, sonnet, opus or a claude-* model id", model);
+      if (!(MODEL_JOBS as readonly string[]).includes(job)) continue; // a job a newer release added: this one ignores it
+      if (typeof model !== "string" || !MODEL_RE.test(model)) this.bad(`models.${job}`, "haiku, sonnet, opus or a claude-* model id", model);
       else out[job as ModelJob] = model;
     }
     return out;

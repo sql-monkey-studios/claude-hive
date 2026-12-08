@@ -47,12 +47,18 @@ describe("schemas", () => {
 
   it("rejects a model that is not haiku, sonnet, opus or a claude-* id, a job nobody has, and a models that is not an object", () => {
     const base = { name: "n", hubUrl: "https://h", release: "v2.0.0" };
-    for (const models of [{ devPass: "gpt-5" }, { devPass: "claude-" }, { devPass: "Opus" }, { devPass: "sonnet; rm -rf" }, { devPass: 3 }, { devPass: "sonnet", rewrite: "opus" }, "opus"]) {
+    for (const models of [{ devPass: "gpt-5" }, { devPass: "claude-" }, { devPass: "Opus" }, { devPass: "sonnet; rm -rf" }, { devPass: 3 }, { devPass: "sonnet[1m" }, { devPass: "opus 4" }, { devPass: "claude-x[1m];ls" }, "opus"]) {
       const r = parseHiveSettings({ ...base, models });
       expect(r.ok, JSON.stringify(models)).toBe(false);
     }
     const r = parseHiveSettings({ ...base, models: { devPass: "gpt-5", rewrite: "opus" } });
-    if (!r.ok) expect(r.error).toMatch(/models\.devPass.*models\.rewrite is not a job/);
+    if (!r.ok) expect(r.error).toMatch(/models\.devPass/);
+  });
+
+  it("ignores a job this release does not know, and accepts a [1m] model id", () => {
+    const base = { name: "n", hubUrl: "https://h", release: "v2.0.0" };
+    const r = parseHiveSettings({ ...base, models: { devPass: "claude-opus-4-5[1m]", rewrite: "opus" } });
+    expect(r).toEqual({ ok: true, value: expect.objectContaining({ models: { devPass: "claude-opus-4-5[1m]" } }) });
   });
 
   it("names the default for each job, one per row, in the site's order", () => {

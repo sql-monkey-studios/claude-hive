@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { gatherFacts } from "../src/checks/gather.js";
 import { runChecks } from "../src/checks/rules.js";
 import type { HiveConfig } from "../src/shared/config.js";
@@ -16,7 +16,7 @@ import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, me
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out } from "../src/io/fake.js";
-
+import { clearPathsCache } from "../src/models.js";
 const hive: HiveConfig = {
   id: HIVE,
   settings: { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false, ntfyTopic: null },
@@ -494,7 +494,7 @@ describe("team memory in the prompt (#385)", () => {
 
 // #428: each pass runs on the model its job gets from hive.json's models (the default when the file names none)
 describe("the model per job (#428)", () => {
-  const withModels = (models?: NonNullable<HiveConfig["settings"]["models"]>): HiveConfig => ({ ...hive, settings: { ...hive.settings, ...(models ? { models } : {}) } });
+  beforeEach(clearPathsCache);  const withModels = (models?: NonNullable<HiveConfig["settings"]["models"]>): HiveConfig => ({ ...hive, settings: { ...hive.settings, ...(models ? { models } : {}) } });
   const tmLive: Live = { tm: { login: "alice", machineId: "m-1", since: 0 }, receivedAt: 0 };
   const modelArg = (io: FakeIo, n: number) => {
     const a = io.spawned[n]!.args;
@@ -545,7 +545,7 @@ describe("the model per job (#428)", () => {
     expect(modelArg(io, 0)).toBe("sonnet");
     expect(io.calls.some((c) => c.startsWith("gh pr view 3 -R acme/game --json files"))).toBe(true);
     const io2 = world();
-    io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 3, author: "bob", labels: [] }] }))));
+    clearPathsCache();    io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 3, author: "bob", labels: [] }] }))));
     io2.on("gh pr view 3", out(JSON.stringify({ files: [{ path: "src/save/slots.ts" }] })));
     await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
     expect(modelArg(io2, 0)).toBe("opus");
