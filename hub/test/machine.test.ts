@@ -13,8 +13,8 @@ import { VoiceHub, type VoiceOptions } from "../src/server/voice.js";
 import type { ChannelMessage, HubToHost, StudioState } from "../src/shared/types.js";
 
 const accounts: Account[] = [
-  { handle: "tk", displayName: "TK", rank: 1, reserve: false },
-  { handle: "sam", displayName: "Sam", rank: 2, reserve: false },
+  { handle: "tk", displayName: "TK", rank: 1 },
+  { handle: "sam", displayName: "Sam", rank: 2 },
 ];
 const issues: GhIssue[] = [];
 const fakeGitHub = {

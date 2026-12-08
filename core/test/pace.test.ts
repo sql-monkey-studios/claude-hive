@@ -5,7 +5,6 @@ import { paceChip, paceWhy } from "../../hub/src/shared/pace.js";
 import type { Usage as HubUsage } from "../../hub/src/shared/types.js";
 import { loadHive } from "../src/config/load.js";
 import {
-  handbackTarget,
   limitProblems,
   modeLabel,
   pace,
@@ -13,12 +12,9 @@ import {
   promptUsage,
   rateText,
   readyCount,
-  reserveNeeded,
   shouldStart,
-  takesHandback,
   type Pace,
   type PaceInput,
-  type Peer,
   type UsageRead,
 } from "../src/pace.js";
 import { err, ok } from "../src/result.js";
@@ -40,7 +36,6 @@ interface Vector {
   paused?: boolean;
   ready: number | null;
   throttle?: string | null | { error: string };
-  needed?: boolean | null;
   expect: { state: string; why: string | null; maxWorkers: number; floor: number; stop: string | null; target?: number | null; takeNew?: boolean; stopUntilInMin?: number; hubChip: string };
 }
 const file = JSON.parse(readFileSync(new URL("./pace-vectors.json", import.meta.url), "utf8")) as { now: string; vectors: Vector[] };
@@ -69,7 +64,6 @@ function inputOf(v: Vector): PaceInput {
     limits: paceLimits({ succession: null, paused: v.paused ?? false, maxWorkers: v.maxWorkers ?? null, limits: v.limits ?? {} }),
     ready: v.ready,
     throttle: t === undefined || t === null ? ok(null) : typeof t === "string" ? ok(t) : err(t.error),
-    needed: v.needed,
   };
 }
 
@@ -106,7 +100,7 @@ const base = (over: Partial<PaceInput> = {}): PaceInput => ({ now: NOW, usage: f
 
 describe("pace", () => {
   it("a member without accounts/<login>.json gets the defaults", () => {
-    expect(paceLimits(undefined)).toEqual({ fiveHourStop: 90, weeklyStop: 100, resetSpendHours: 24, paceMargin: 10, reserve: false, maxWorkers: 3, paused: false });
+    expect(paceLimits(undefined)).toEqual({ fiveHourStop: 90, weeklyStop: 100, resetSpendHours: 24, paceMargin: 10, maxWorkers: 3, paused: false });
   });
 
   it("explains every number behind the state, and the last failed refresh", () => {
@@ -148,7 +142,8 @@ describe("limits come from the config repo, validated (H03), never from local fi
     expect(limitProblems({ fiveHourStop: 80, weeklyStop: 95, resetSpendHours: 12, paceMargin: 15, reserve: 1 }, 2)).toEqual([]);
     expect(limitProblems({ weekly: 80 }, null)[0]).toMatch(/limits\.weekly is not a known limit/);
     expect(limitProblems({ paceMargin: 30 }, null)[0]).toMatch(/paceMargin must be a whole number from 5 to 20/);
-    expect(limitProblems({ reserve: 0.5 }, null)).toHaveLength(1);
+    // #390: the dropped reserve key is read as nothing, so an older config file with it still loads
+    expect(limitProblems({ reserve: 0.5 }, null)).toEqual([]);
     expect(limitProblems({}, 0)[0]).toMatch(/maxWorkers must be a whole number from 1 to 6/);
     expect(limitProblems({}, 7)).toHaveLength(1);
   });
@@ -160,6 +155,10 @@ describe("limits come from the config repo, validated (H03), never from local fi
     if (!r.ok) expect(r.error).toContain("accounts/alice.json: limits.fiveHourStp is not a known limit");
     const good = loadHive(acct({ limits: { fiveHourStop: 80 }, maxWorkers: 2 }), P, HIVE);
     expect(good.ok && good.value.accounts.alice).toMatchObject({ limits: { fiveHourStop: 80 }, maxWorkers: 2 });
+    // #390: an older file that still says reserve: 1 loads, and the key does nothing
+    const legacy = loadHive(acct({ limits: { fiveHourStop: 80, reserve: 1 } }), P, HIVE);
+    expect(legacy.ok && legacy.value.accounts.alice).toMatchObject({ limits: { fiveHourStop: 80, reserve: 1 } });
+    expect(legacy.ok && paceLimits(legacy.value.accounts.alice)).toMatchObject({ fiveHourStop: 80, maxWorkers: 3 });
   });
 });
 
@@ -188,64 +187,6 @@ describe("ready count (#216: from the tracker snapshot, never a 0 on no data)", 
     expect(readyCount(t, [proj("acme/a"), proj("acme/broken")], "alice")).toBeNull();
     expect(readyCount(t, [proj("acme/a"), proj("acme/new")], "alice")).toBeNull();
     expect(readyCount(null, [proj("acme/a")], "alice")).toBeNull();
-  });
-});
-
-describe("reserve policy (hive-reserve.sh, hive.md rule 5)", () => {
-  const peer = (login: string, u: UsageRead, limits: Partial<ReturnType<typeof paceLimits>> = {}): Peer => ({ login, usage: u, limits: { ...paceLimits(undefined), ...limits } });
-  const reserve = peer("res", fresh(0, 0), { reserve: true });
-
-  it("not needed while every regular account can work", () => {
-    expect(reserveNeeded([reserve, peer("a", fresh(50, 40)), peer("b", fresh(20, 10))], NOW)).toBe(false);
-  });
-  it("needed when a regular account is at its weekly stop, out of 5-hour with over an hour to go, or not reporting", () => {
-    expect(reserveNeeded([peer("a", fresh(50, 40)), peer("b", fresh(20, 85), { weeklyStop: 80 })], NOW)).toBe(true);
-    expect(reserveNeeded([peer("a", fresh(50, 40)), peer("b", usageOf({ ageMin: 2, u5: 100, r5InMin: 120, u7: 30, r7InH: 96 }))], NOW)).toBe(true);
-    expect(reserveNeeded([peer("a", fresh(50, 40)), peer("b", usageOf({ ageMin: 90, u5: 10, r5InMin: 120, u7: 30, r7InH: 96 }))], NOW)).toBe(true);
-  });
-  it("a 5-hour window that resets within the hour still counts as able", () => {
-    expect(reserveNeeded([peer("a", usageOf({ ageMin: 2, u5: 100, r5InMin: 45, u7: 30, r7InH: 96 }))], NOW)).toBe(false);
-  });
-  it("an unknown weekly use counts as able", () => {
-    expect(reserveNeeded([peer("a", usageOf({ ageMin: 2, u5: 10, r5InMin: 120, u7: null, r7InH: null }))], NOW)).toBe(false);
-  });
-  it("no fresh usage from any regular account: no decision, rather than reading them all as unable", () => {
-    expect(reserveNeeded([reserve, peer("a", usageOf(null)), peer("b", usageOf({ ageMin: 120, u5: 1, r5InMin: 1, u7: 1, r7InH: 1 }))], NOW)).toBeNull();
-    expect(reserveNeeded([reserve], NOW)).toBeNull();
-  });
-  it("#226: a hand-back never goes to an account at its weekly stop, or with an unknown weekly use under a weekly stop", () => {
-    expect(takesHandback(peer("a", fresh(10, 50)), NOW)).toBe(true);
-    expect(takesHandback(peer("a", fresh(10, 85), { weeklyStop: 80 }), NOW)).toBe(false);
-    const noWeek = usageOf({ ageMin: 2, u5: 10, r5InMin: 120, u7: null, r7InH: null });
-    expect(takesHandback(peer("a", noWeek), NOW)).toBe(true);
-    expect(takesHandback(peer("a", noWeek, { weeklyStop: 90 }), NOW)).toBe(false);
-  });
-  it("#390: a paused regular account is switched out, so it cannot work and a reserve is needed", () => {
-    expect(reserveNeeded([peer("a", fresh(50, 40), { paused: true })], NOW)).toBe(true);
-    expect(takesHandback(peer("a", fresh(10, 50), { paused: true }), NOW)).toBe(false);
-  });
-  it("#390: the hand-back goes to the able regular account with the most weekly headroom, never a reserve, and nobody else", () => {
-    const busy = peer("busy", fresh(10, 70));
-    const free = peer("free", fresh(10, 20));
-    expect(handbackTarget([reserve, busy, free], NOW)).toBe("free");
-    expect(handbackTarget([busy, peer("stopped", fresh(10, 85), { weeklyStop: 80 }), peer("paused", fresh(1, 1), { paused: true })], NOW)).toBe("busy");
-    expect(handbackTarget([peer("stopped", fresh(10, 85), { weeklyStop: 80 }), reserve], NOW)).toBeNull();
-    expect(handbackTarget([peer("b", fresh(10, 30)), peer("a", fresh(10, 30))], NOW)).toBe("a");
-  });
-  it("#390: an idle reserve takes no new tickets and carries the hand-back target; a needed one takes tickets and carries none", () => {
-    const idle = pace(base({ limits: { ...paceLimits(undefined), reserve: true }, needed: false, handbackTo: "free" }));
-    expect(idle).toMatchObject({ reserve: true, reserveIdle: true, takeNew: false, floor: 0, handbackTo: "free" });
-    const needed = pace(base({ limits: { ...paceLimits(undefined), reserve: true }, needed: true, handbackTo: "free" }));
-    expect(needed).toMatchObject({ reserve: true, reserveIdle: false, takeNew: true, floor: 1, handbackTo: null });
-    // no word on the regular accounts: takes nothing new either, the same as idle
-    expect(pace(base({ limits: { ...paceLimits(undefined), reserve: true }, needed: null })).takeNew).toBe(false);
-    expect(pace(base()).reserveIdle).toBe(false);
-  });
-  it("#390: the prompt's usage words say whether a reserve is idle or needed", () => {
-    const limits = { ...paceLimits(undefined), reserve: true };
-    expect(promptUsage(pace(base({ limits, needed: false })), fresh(30, 30))).toMatch(/, reserve, idle \(takes no new tickets\)$/);
-    expect(promptUsage(pace(base({ limits, needed: true })), fresh(30, 30))).toMatch(/, reserve, needed \(takes new tickets\)$/);
-    expect(promptUsage(pace(base()), fresh(30, 30))).not.toContain("reserve");
   });
 });
 

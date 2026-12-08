@@ -15,7 +15,7 @@ import type { CheckResult } from "./checks/types.js";
 import type { HiveConfig, MachineAccount } from "./shared/config.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { handbackTarget, pace, paceLimits, readyCount, reserveNeeded, USAGE_STALE_MS, type Pace, type Peer, type UsageRead } from "./pace.js";
+import { pace, paceLimits, readyCount, USAGE_STALE_MS, type Pace, type UsageRead } from "./pace.js";
 import { err, ok, type Result } from "./result.js";
 import type { UsageSnapshot as ReportUsage } from "./shared/protocol.js";
 import { readThrottle } from "./throttle.js";
@@ -285,28 +285,14 @@ export function writePeerUsage(io: Io, p: Paths, peers: Record<string, ReportUsa
   return errors.length ? err(errors.join("; ")) : ok(wrote);
 }
 
-/** every account of the hive as a peer: its usage as this machine has it (peers' come from the hub, writePeerUsage) and its limits */
-export function peersOf(io: Io, p: Paths, hive: HiveConfig): Peer[] {
-  return Object.keys(hive.accounts).map((login) => ({ login, usage: readUsage(io, p, login), limits: paceLimits(hive.accounts[login]) }));
-}
-
-/**
- * This account's pace now, from its snapshot, its limits in the config repo, the hive's tracker and the machine throttle.
- * A reserve account also gets the hive's verdict from its peers' usage (#390): whether a regular account needs it, and
- * where its hand-back goes while it does not.
- */
+/** This account's pace now, from its snapshot, its limits in the config repo, the hive's tracker and the machine throttle. */
 export function paceFor(io: Io, p: Paths, hive: HiveConfig, login: string, tracker: TrackerSnapshot | null): Pace {
-  const now = io.now();
-  const limits = paceLimits(hive.accounts[login]);
-  const peers = limits.reserve ? peersOf(io, p, hive) : [];
   return pace({
-    now,
+    now: io.now(),
     usage: readUsage(io, p, login),
-    limits,
+    limits: paceLimits(hive.accounts[login]),
     ready: readyCount(tracker, hive.projects, login),
     throttle: readThrottle(io, p),
-    needed: limits.reserve ? reserveNeeded(peers, now) : null,
-    handbackTo: limits.reserve ? handbackTarget(peers, now) : null,
   });
 }
 

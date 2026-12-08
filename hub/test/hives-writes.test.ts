@@ -152,18 +152,8 @@ describe("config-repo writes", () => {
     expect(await writer.updateAccount(HIVE, "ann", "bo", { owner: true })).toMatchObject({ ok: false, status: 400 });
   });
 
-  it("makes an account a reserve (limits reserve=1), keeps its other limits, and takes the key away again", async () => {
-    // accounts/TK.json holds limits {weekly: 80}
-    expect((await writer.updateAccount(HIVE, "ann", "tk", { reserve: true })).ok).toBe(true);
-    expect(gh.json("accounts/TK.json")).toEqual({ succession: 1, paused: false, limits: { weekly: 80, reserve: 1 } });
-    expect(gh.commits.at(-1)?.message).toBe("hub: ann set tk reserve=true");
-    expect((await writer.updateAccount(HIVE, "ann", "tk", { reserve: false })).ok).toBe(true);
-    expect(gh.json("accounts/TK.json")).toEqual({ succession: 1, paused: false, limits: { weekly: 80 } });
-    expect(gh.commits.at(-1)?.message).toBe("hub: ann set tk reserve=false");
-  });
-
-  it("refuses a reserve that is not true or false, committing nothing", async () => {
-    expect(await writer.updateAccount(HIVE, "ann", "tk", { reserve: 1 })).toMatchObject({ ok: false, status: 400, error: "reserve must be true or false" });
+  it("refuses reserve, which is no account setting any more, committing nothing", async () => {
+    expect(await writer.updateAccount(HIVE, "ann", "tk", { reserve: true })).toMatchObject({ ok: false, status: 400, error: "unknown account setting reserve" });
     expect(gh.commits).toEqual([]);
   });
 
@@ -228,11 +218,9 @@ describe("the changes, pure", () => {
     expect(updateSettings(undefined, { release: "v2.0.0" })).toMatchObject({ ok: false, status: 409 });
   });
 
-  it("a reserve lives in the account's limits: on sets reserve=1, off takes the key away, and other changes keep it", () => {
-    expect(updateAccount(undefined, { reserve: true })).toEqual({ ok: true, value: { succession: null, paused: false, maxWorkers: null, limits: { reserve: 1 } } });
-    expect(updateAccount({ limits: { reserve: 1, fiveHourStop: 80 } }, { reserve: false })).toEqual({ ok: true, value: { limits: { fiveHourStop: 80 } } });
-    expect(updateAccount({ limits: { reserve: 1 }, paused: false }, { paused: true })).toEqual({ ok: true, value: { limits: { reserve: 1 }, paused: true } });
-    expect(updateAccount({ limits: { fiveHourStop: 80 } }, { reserve: "yes" })).toMatchObject({ ok: false, status: 400 });
+  it("keeps a limits key the hub no longer writes as it is when other changes land; reserve is no account setting", () => {
+    expect(updateAccount({ limits: { reserve: 1, fiveHourStop: 80 }, paused: false }, { paused: true })).toEqual({ ok: true, value: { limits: { reserve: 1, fiveHourStop: 80 }, paused: true } });
+    expect(updateAccount(undefined, { reserve: true })).toMatchObject({ ok: false, status: 400 });
   });
 
   it("turns the weekly recovery drill off and on, and accepts nothing else for it", () => {

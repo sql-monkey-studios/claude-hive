@@ -219,7 +219,7 @@ export function siteAccounts(s: SiteSnapshot, roster: Account[] = []): AccountSt
       return {
         handle: a.login,
         displayName: known?.displayName ?? a.login,
-        role: lc(a.login) === tm ? "triagemaster" : a.limits.reserve === 1 ? "reserve" : "dev",
+        role: lc(a.login) === tm ? "triagemaster" : "dev",
         lastSeen: seen === null ? null : Math.floor(seen / 1000),
         online: rows.some((r) => stale.get(r.machineId) === false),
         active: !a.paused,

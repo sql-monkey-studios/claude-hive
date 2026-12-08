@@ -6,9 +6,9 @@ import { claims, deriveState, progressOf, decisionItems, tickets, toEpics, triag
 const NOW = 1_800_000_000;
 const ok = { ok: true, at: NOW, error: null };
 const accounts: Account[] = [
-  { handle: "tk", displayName: "TK", rank: 1, reserve: false },
-  { handle: "sam", displayName: "Sam", rank: 2, reserve: false },
-  { handle: "spare", displayName: "spare", rank: 9, reserve: true },
+  { handle: "tk", displayName: "TK", rank: 1 },
+  { handle: "sam", displayName: "Sam", rank: 2 },
+  { handle: "spare", displayName: "spare", rank: 9 },
 ];
 let seq = 0;
 const msg = (from: string, type: string, text: string, ago = 60): ChannelMessage => ({ id: `m${seq++}`, time: NOW - ago, from, type, text });
@@ -155,7 +155,7 @@ describe("deriveState", () => {
     const s = deriveState({ id: "p", name: "P", repo: "o/r", now: NOW, accounts, issues: [], recent, latest, sources: { github: ok, channel: ok } });
     // tk last checked in 2h ago, so the role passes to sam, who is online with usage left
     expect(s.triagemaster).toBe("sam");
-    expect(s.accounts.map((a) => [a.handle, a.role, a.online])).toEqual([["tk", "dev", false], ["sam", "triagemaster", true], ["spare", "reserve", false]]);
+    expect(s.accounts.map((a) => [a.handle, a.role, a.online])).toEqual([["tk", "dev", false], ["sam", "triagemaster", true], ["spare", "dev", false]]);
     expect(s.accounts[1].usage?.mode).toBe("AT");
     expect(s.fires.map((f) => f.text)).toEqual(["main red"]);
     expect(s.stream.map((m) => m.type)).toEqual(["FIRE", "INFO"]);

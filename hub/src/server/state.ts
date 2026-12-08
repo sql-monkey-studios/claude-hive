@@ -342,7 +342,7 @@ export function deriveState(s: StateInput): ProjectState {
     return {
       handle: a.handle,
       displayName: a.displayName,
-      role: a.handle === tm ? "triagemaster" : a.reserve ? "reserve" : "dev",
+      role: a.handle === tm ? "triagemaster" : "dev",
       lastSeen,
       online: lastSeen !== null && s.now - lastSeen <= HOUR,
       active: s.hasStudio ? (s.active?.get(a.handle) ?? true) : null,
