@@ -5,7 +5,7 @@ import { buildActivity, capSteps, inboxActivity, logTail, oneLine, passSteps, re
 import { fakeIo } from "../src/io/fake.js";
 import { sessionFiles, type SessionState } from "../src/session.js";
 import { PROJ, HIVE, P, world } from "./helpers.js";
-import { ACTIVITY_INBOX_MAX, ACTIVITY_INBOX_MS, LOG_TAIL_LINES, LOG_TAIL_MAX_CHARS, STEPS_MAX_CHARS, STEP_MAX_CHARS, ACTIVITY_STEPS } from "../src/shared/protocol.js";
+import { ACTIVITY_MAX_CHILDREN, ACTIVITY_INBOX_MAX, ACTIVITY_INBOX_MS, LOG_TAIL_LINES, LOG_TAIL_MAX_CHARS, STEPS_MAX_CHARS, STEP_MAX_CHARS, ACTIVITY_STEPS } from "../src/shared/protocol.js";
 import type { InboxEntry } from "../src/channel.js";
 import { MACHINE_TYPES, parseMachineMessage } from "../src/shared/protocol.js";
 
@@ -119,6 +119,19 @@ describe("logTail: the last lines of a log, scrubbed and capped", () => {
   });
 });
 
+describe("the branch a command names (review)", () => {
+  const b = (command: string) => passSteps(["cut", tool("Bash", { command })].join("\n")).branch;
+  it("does not take a flag or HEAD for a branch", () => {
+    expect(b("git push origin --force-with-lease feat/x")).toBeNull();
+    expect(b("git push origin HEAD")).toBeNull();
+    expect(b("git push -u origin HEAD:feat/x")).toBeNull();
+    expect(b("git push origin feat/real")).toBe("feat/real");
+  });
+  it("cuts a branch to what the hub accepts", () => {
+    expect(b(`git checkout -b ${"x".repeat(300)}`)!.length).toBe(200);
+  });
+});
+
 describe("inboxActivity: the agent-channel messages of the last two hours", () => {
   const entry = (id: string, recvAt: number, over: Partial<InboxEntry> = {}): InboxEntry => ({
     id, hive: HIVE, kind: "INFO", from: "alice", to: null, ref: null, text: `text ${id}`, at: recvAt, recvAt, ...over,
@@ -133,6 +146,11 @@ describe("inboxActivity: the agent-channel messages of the last two hours", () =
     expect(items.map((i) => i.id)).toEqual(["a", "c", "b"]);
     expect(items[0]!.text).not.toContain("ghp_");
     expect(items[2]).toMatchObject({ kind: "ASK", to: "tm", at: NOW - 1000 });
+  });
+
+  it("drops a message whose text is empty once cleaned, so the hub never refuses the report (review)", () => {
+    const io = world({ [P.inbox(HIVE)]: JSON.stringify({ messages: [entry("blank", NOW - 3000, { text: " \n " }), entry("ok", NOW - 1000)] }) });
+    expect(inboxActivity(io, P, NOW).map((i) => i.id)).toEqual(["ok"]);
   });
 
   it("keeps the newest messages up to the cap", () => {
@@ -190,10 +208,42 @@ describe("buildActivity: a machine's children, logs and inbox", () => {
     expect(a.children[0]).toMatchObject({ kind: "merger", project: PROJ, why: `merger for ${PROJ}`, startedAt: NOW - 5000, steps: ["merger acme/game: merged [7] asked [] skipped 2"] });
     expect(a.logs.map((l) => l.name)).toEqual(["daemon.log", "fires.log", "merger_acme_acme-hive_acme_game.log"]);
     expect(a.logs[0]!.text).toBe("tick: 0 actions, 40 pass, 0 not passing");
+    // review: a merger's log belongs to its hive, the daemon's and fires logs are machine-wide
+    expect(a.logs.map((l) => l.hive)).toEqual([null, null, HIVE]);
+  });
+
+  it("a session whose pass was killed (state still has passStartedAt, child gone or pass ended) is not passing (review)", () => {
+    const f = sessionFiles(P, HIVE, "alice");
+    const mk = (pid: number | null, last: SessionState["last"]) => {
+      const state: SessionState = { passStartedAt: NOW - 60_000, short: 0, crashLoop: false, backoffMs: 0, last, idleWhy: "idle: restarted", passWhy: `assigned ticket ${PROJ}#336` };
+      const io = world({
+        [P.children]: JSON.stringify([{ id: sessionId, kind: "session", pid, starts: [NOW - 3_600_000], crashLoop: false, lastError: null, spec: { id: sessionId, kind: "session", hive: HIVE, account: "alice", cmd: "node", args: [] } }]),
+        [f.state]: JSON.stringify(state),
+        [f.log]: [init, said("old steps")].join("\n") + "\n",
+      });
+      io.procs.set(1234, { pid: 1234, ppid: 1, command: "node" });
+      return buildActivity(io, P, NOW).children[0]!;
+    };
+    // the child is dead: no old reason or steps
+    expect(mk(null, null)).toMatchObject({ running: false, why: null, steps: [], idle: "idle: restarted" });
+    expect(mk(999, null)).toMatchObject({ running: false, why: null, steps: [] });
+    // the child lives but a pass ended after this one started
+    expect(mk(1234, { endedAt: NOW - 1000 } as SessionState["last"])).toMatchObject({ why: null, steps: [] });
+    // a live child with the last pass ended before this one started is passing
+    expect(mk(1234, { endedAt: NOW - 120_000 } as SessionState["last"])).toMatchObject({ why: `assigned ticket ${PROJ}#336`, steps: ["said: old steps"] });
+  });
+
+  it("keeps the newest children, not the first (review)", () => {
+    const recs = Array.from({ length: ACTIVITY_MAX_CHILDREN + 3 }, (_, i) => ({ id: `merger:${HIVE}:p${i}`, kind: "merger", pid: null, starts: [], crashLoop: false, lastError: null, spec: { id: `merger:${HIVE}:p${i}`, kind: "merger", hive: HIVE, account: "alice", project: `a/p${i}`, cmd: "node", args: [] } }));
+    const io = world({ [P.children]: JSON.stringify(recs) });
+    const a = buildActivity(io, P, NOW);
+    expect(a.children).toHaveLength(ACTIVITY_MAX_CHILDREN);
+    expect(a.children.at(-1)!.id).toBe(`merger:${HIVE}:p${ACTIVITY_MAX_CHILDREN + 2}`);
+    expect(a.children[0]!.id).toBe(`merger:${HIVE}:p3`);
   });
 
   it("a machine with no children, logs or inbox reports empty lists, never an error", () => {
-    expect(buildActivity(fakeIo(), P, NOW)).toEqual({ at: NOW, children: [], logs: [{ name: "daemon.log", text: "" }, { name: "fires.log", text: "" }], inbox: [] });
+    expect(buildActivity(fakeIo(), P, NOW)).toEqual({ at: NOW, children: [], logs: [{ name: "daemon.log", text: "", hive: null }, { name: "fires.log", text: "", hive: null }], inbox: [] });
   });
 
   it("writes nothing: building the activity only reads", () => {
@@ -224,6 +274,30 @@ describe("the activity on the wire: parsed by the hub and the core alike", () =>
     expect(r.ok).toBe(true);
     if (r.ok && r.value.type === "report") expect(r.value.activity).toEqual(activity);
     else throw new Error("not a report");
+  });
+
+  it("a bad activity drops only the activity: the report stays (review)", () => {
+    const acc = [{ login: "alice", hives: [HIVE], live: true, usage: null }];
+    for (const bad of [
+      { ...activity, inbox: [{ ...activity.inbox[0], text: "" }] },
+      { ...activity, children: [{ ...activity.children[0], branch: "b".repeat(201) }] },
+      { ...activity, children: [{ ...activity.children[0], ref: "r".repeat(201) }] },
+      "not an object",
+    ]) {
+      const r = parseMachineMessage(report({ accounts: acc, activity: bad }));
+      expect(r.ok).toBe(true);
+      if (r.ok && r.value.type === "report") {
+        expect(r.value.accounts[0]!.login).toBe("alice");
+        expect("activity" in r.value).toBe(false);
+      }
+    }
+  });
+
+  it("a log's hive is optional and checked when present (review)", () => {
+    const withHive = { ...activity, logs: [{ name: "m.log", text: "x", hive: HIVE }, { name: "daemon.log", text: "y", hive: null }, { name: "old.log", text: "z" }] };
+    const r = parseMachineMessage({ type: "activity", machineId: "m-1", activity: withHive });
+    expect(r.ok && r.value.type === "activity" && r.value.activity.logs.map((l) => l.hive ?? null)).toEqual([HIVE, null, null]);
+    expect(parseMachineMessage({ type: "activity", machineId: "m-1", activity: { ...activity, logs: [{ name: "m.log", text: "x", hive: "not a repo" }] } }).ok).toBe(false);
   });
 
   it("an activity frame is parsed", () => {

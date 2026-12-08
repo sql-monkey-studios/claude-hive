@@ -43,7 +43,7 @@ export function scrubActivity(a: MachineActivity): MachineActivity {
       branch: cleanOrNull(c.branch),
       steps: c.steps.map(clean),
     })),
-    logs: a.logs.map((l) => ({ name: l.name, text: clean(l.text) })),
+    logs: a.logs.map((l) => ({ name: l.name, text: clean(l.text), ...(l.hive ? { hive: l.hive } : {}) })),
     inbox: a.inbox.map((m) => ({ ...m, from: clean(m.from), text: clean(m.text) })),
   };
 }
@@ -93,6 +93,7 @@ export interface ChatMachine {
   reportedAt: string;
   /** its children, the log tails and the inbox, for the hive: a session of another hive is left out */
   children: { id: string; kind: string; account: string | null; project: string | null; running: boolean; startedAt: string | null; why: string | null; idle: string | null; ref: string | null; branch: string | null; steps: string[] }[];
+  /** the hive's own logs, and the machine-wide logs when this machine serves no other hive */
   logs: { name: string; text: string }[];
   inbox: { id: string; kind: string; from: string; to: string | null; ref: string | null; text: string; at: string }[];
 }
@@ -108,6 +109,8 @@ export function chatMachines(
   accounts: { login: string; machineId: string }[],
   rows: MachineActivityRow[],
   max = CHAT_MACHINES_MAX,
+  /** every hive a machine has reported under (the hub's store); unknown machines count as serving no hive but their sessions' */
+  hivesOf: (machineId: string) => string[] = () => [],
 ): ChatMachine[] {
   const byId = new Map(rows.map((r) => [r.machineId, r]));
   const build = (lv: (typeof CHAT_LEVELS)[number]): ChatMachine[] =>
@@ -115,6 +118,9 @@ export function chatMachines(
       const row = byId.get(m.machineId);
       if (!row) return [];
       const a = scrubActivity(row.activity);
+      // daemon.log and fires.log are machine-wide (they name other hives' work): shown only when this machine serves no other
+      // hive, by what it reported and by the hives its sessions belong to
+      const onlyThisHive = [...hivesOf(m.machineId), ...a.children.map((c) => c.hive ?? hive)].every((h) => lc(h) === lc(hive));
       const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
       return [
         {
@@ -126,7 +132,9 @@ export function chatMachines(
           children: a.children
             .filter((c) => !c.hive || lc(c.hive) === lc(hive))
             .map((c) => ({ id: c.id, kind: c.kind, account: c.account, project: c.project, running: c.running, startedAt: iso(c.startedAt), why: c.why, idle: c.idle, ref: c.ref, branch: c.branch, steps: c.steps })),
-          logs: a.logs.map((l) => ({ name: l.name, text: lv.log === 0 ? "" : tailChars(l.text, lv.log) })),
+          logs: a.logs
+            .filter((l) => (l.hive ? lc(l.hive) === lc(hive) : onlyThisHive))
+            .map((l) => ({ name: l.name, text: lv.log === 0 ? "" : tailChars(l.text, lv.log) })),
           inbox: a.inbox
             .filter((x) => lc(x.hive) === lc(hive))
             .slice(-lv.inbox)

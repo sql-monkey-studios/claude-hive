@@ -240,7 +240,7 @@ const machineContext = (tab: string, replyId: string): Record<string, unknown> =
       : null,
     activity: site ? site.events(nowS - ACTIVITY_S).slice(-ACTIVITY_MAX) : [],
     // every machine of the site's hive: its live sessions (what each pass is on and its latest steps), log tails and inbox (#423)
-    machines: snap ? chatMachines(snap.hive, snap.view.machines, snap.view.accounts, liveStore.activityRows(), CHAT_MACHINES_MAX) : [],
+    machines: snap ? chatMachines(snap.hive, snap.view.machines, snap.view.accounts, liveStore.activityRows(), CHAT_MACHINES_MAX, (id) => liveStore.machineHives(id)) : [],
   };
 };
 relay = new Relay({

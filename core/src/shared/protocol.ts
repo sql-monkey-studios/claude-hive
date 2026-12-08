@@ -110,6 +110,8 @@ export interface LogTail {
   name: string;
   /** its last lines, scrubbed and capped */
   text: string;
+  /** the hive the log belongs to (a merger's log); absent or null for a machine-wide log (daemon.log, fires.log) */
+  hive?: string | null;
 }
 
 /** one agent-channel message in the machine's inbox, as the machine holds it */
@@ -481,7 +483,10 @@ function parseActivity(p: Problems, raw: unknown, path: string): MachineActivity
     }
     // a log tail may be empty (a log nothing wrote to yet), so its text is checked by length alone
     const text = typeof l.text === "string" && l.text.length <= ACTIVITY_LOG_LIMIT ? l.text : (p.bad(`${lat}.text`, `a string of at most ${ACTIVITY_LOG_LIMIT} characters`, typeof l.text === "string" ? `${l.text.length} characters` : l.text), "");
-    return { name: p.str(l, "name", `${lat}.`, undefined, 200), text };
+    // optional (#423): the hive a log belongs to; absent or null is machine-wide (daemon.log, fires.log)
+    const hive = nullableStr(p, l, "hive", `${lat}.`, 200);
+    if (hive !== null && !REPO.test(hive)) p.bad(`${lat}.hive`, "owner/name or null", hive);
+    return { name: p.str(l, "name", `${lat}.`, undefined, 200), text, ...(hive === null ? {} : { hive }) };
   });
   const inbox = listOf(p, raw, "inbox", at, ACTIVITY_MAX_INBOX, (x, iat) => parseInboxItem(p, x, iat));
   return { at: p.num(raw, "at", at), children, logs, inbox };
@@ -547,7 +552,13 @@ function parseReport(raw: Obj): Parsed<ReportMsg> {
   // optional and additive: an older core omits it, and only `true` means anything
   if (raw.asks !== undefined && raw.asks !== true) p.bad("asks", "true or absent", raw.asks);
   // optional and additive (#423): an older core sends no activity
-  const activity = raw.activity === undefined ? undefined : parseActivity(p, raw.activity, "activity");
+  // parsed with its own Problems: a bad activity drops only the activity, never the report (liveness, usage, checks)
+  let activity: MachineActivity | undefined;
+  if (raw.activity !== undefined) {
+    const ap = new Problems();
+    const got = parseActivity(ap, raw.activity, "activity");
+    if (!ap.problems.length) activity = got;
+  }
   return p.done("report", { type: "report", machineId, release, at, accounts, children, checks, ...(raw.asks === true ? { asks: true as const } : {}), ...(activity ? { activity } : {}) });
 }
 

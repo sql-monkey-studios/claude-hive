@@ -103,6 +103,18 @@ describe("session runner", () => {
     expect(readSession(io, files).passWhy).toBeNull();
   });
 
+  it("rotates the log before it writes passStartedAt, so the site never pairs the new reason with the old steps (review)", async () => {
+    const io = world({ [files.log]: "old\n" });
+    const rename = io.rename.bind(io);
+    let startedAtWhenRotated: unknown = "never rotated";
+    io.rename = (from, to) => {
+      if (from === files.log) startedAtWhenRotated = readSession(io, files).passStartedAt ?? null;
+      return rename(from, to);
+    };
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    expect(startedAtWhenRotated).toBeNull();
+  });
+
   // 2026-12-04: CLAUDE_CONFIG_DIR=~/.claude made claude look for another keychain entry: "Not logged in"
   it("leaves CLAUDE_CONFIG_DIR unset for the default ~/.claude, so claude finds its own login", () => {
     const io = world();

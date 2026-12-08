@@ -36,6 +36,8 @@ export const ACTIVITY_TAIL_BYTES = 512 * 1024;
 export const LOG_READ_BYTES = 64 * 1024;
 /** one log line in a tail, at most this many characters (a stream-json line can be long) */
 const LOG_LINE_MAX = 400;
+/** the hub refuses a branch or ref longer than this (protocol.ts parseChild) */
+const ACTIVITY_BRANCH_MAX = 200;
 
 /** the one-line form of a text: whitespace collapsed, cut to max characters */
 export function oneLine(s: string, max = STEP_MAX_CHARS): string {
@@ -55,11 +57,12 @@ export function toolLine(name: string, input: unknown): string {
 }
 
 /** the branch a Bash command creates or pushes, when it does (checkout -b, switch -c, worktree add -b, push origin) */
-const BRANCH = /(?:checkout -[bB]|switch -[cC]|worktree add (?:\S+ )?-b|push(?: -u| --set-upstream)? origin) +([A-Za-z0-9._/-]+)/;
+const BRANCH = /(?:checkout -[bB]|switch -[cC]|worktree add (?:\S+ )?-b|push(?: -u| --set-upstream)? origin) +(?!-|HEAD\b)([A-Za-z0-9._/][A-Za-z0-9._/-]*)/;
 function branchOf(name: string, input: unknown): string | null {
   const command = input && typeof input === "object" ? (input as Record<string, unknown>).command : undefined;
   if (name !== "Bash" || typeof command !== "string") return null;
-  return BRANCH.exec(command)?.[1] ?? null;
+  const b = BRANCH.exec(command)?.[1];
+  return b ? b.slice(0, ACTIVITY_BRANCH_MAX) : null;
 }
 
 /** a ticket or PR the reason names, as owner/repo#n (wake.ts reasons name one: "assigned ticket owner/repo#3") */
@@ -162,7 +165,9 @@ function childActivity(io: Io, p: Paths, rec: ChildRecord): ChildActivity {
   if (spec?.kind === "session" && spec.account) {
     const f = sessionFiles(p, spec.hive, spec.account);
     const st = readSession(io, f);
-    const passing = st.passStartedAt !== null && st.passStartedAt !== undefined;
+    // a pass that was killed (a restart, a crash) leaves passStartedAt set: it is passing only while the child lives and no
+    // pass has ended since it started (the same guard as passesRunning in cli.ts)
+    const passing = running && st.passStartedAt !== null && st.passStartedAt !== undefined && (st.last === null || st.last.endedAt < st.passStartedAt);
     let steps: string[] = [];
     let branch: string | null = null;
     if (passing) {
@@ -184,7 +189,7 @@ function childActivity(io: Io, p: Paths, rec: ChildRecord): ChildActivity {
       startedAt: passing ? st.passStartedAt! : lastStart,
       why,
       idle: passing ? null : clean(st.idleWhy ?? "no pass yet", 300),
-      ref: refOf(why),
+      ref: refOf(why)?.slice(0, ACTIVITY_BRANCH_MAX) ?? null,
       branch,
       steps,
     };
@@ -201,7 +206,7 @@ function childActivity(io: Io, p: Paths, rec: ChildRecord): ChildActivity {
     startedAt: lastStart,
     why,
     idle: null,
-    ref: refOf(why),
+    ref: refOf(why)?.slice(0, ACTIVITY_BRANCH_MAX) ?? null,
     branch: null,
     steps: logSteps(io, childLogFile(p, rec.id)),
   };
@@ -221,7 +226,6 @@ export function inboxActivity(io: Io, p: Paths, now: number): InboxItem[] {
   return entries
     .filter((e) => e.recvAt >= now - ACTIVITY_INBOX_MS)
     .sort((a, b) => a.recvAt - b.recvAt)
-    .slice(-ACTIVITY_INBOX_MAX)
     .map((e) => ({
       hive: e.hive,
       id: e.id,
@@ -231,18 +235,23 @@ export function inboxActivity(io: Io, p: Paths, now: number): InboxItem[] {
       ref: e.ref,
       text: clean(e.text, ACTIVITY_INBOX_TEXT_MAX),
       at: e.recvAt,
-    }));
+    }))
+    // the hub refuses an empty text: a message that is blank once cleaned is not sent
+    .filter((x) => x.text !== "")
+    .slice(-ACTIVITY_INBOX_MAX);
 }
 
 /** what this machine is doing now: every child (the newest ACTIVITY_MAX_CHILDREN), the log tails and the inbox */
 export function buildActivity(io: Io, p: Paths, now: number = io.now()): MachineActivity {
   const records = readChildren(io, p);
-  const children = records.slice(0, ACTIVITY_MAX_CHILDREN).map((rec) => childActivity(io, p, rec));
-  const logFiles: { name: string; file: string }[] = [
-    { name: "daemon.log", file: p.daemonLog },
-    { name: "fires.log", file: firesLog(p) },
-    ...records.filter((rec) => rec.kind === "merger").map((rec) => ({ name: basename(childLogFile(p, rec.id)), file: childLogFile(p, rec.id) })),
+  // the newest records are the ones at the end of the list
+  const children = records.slice(-ACTIVITY_MAX_CHILDREN).map((rec) => childActivity(io, p, rec));
+  // daemon.log and fires.log are machine-wide (hive null); a merger's log belongs to its hive
+  const logFiles: { name: string; file: string; hive: string | null }[] = [
+    { name: "daemon.log", file: p.daemonLog, hive: null },
+    { name: "fires.log", file: firesLog(p), hive: null },
+    ...records.filter((rec) => rec.kind === "merger").slice(-(ACTIVITY_MAX_LOGS - 2)).map((rec) => ({ name: basename(childLogFile(p, rec.id)), file: childLogFile(p, rec.id), hive: rec.spec?.hive ?? null })),
   ];
-  const logs: LogTail[] = logFiles.slice(0, ACTIVITY_MAX_LOGS).map((l) => ({ name: l.name, text: logTail(io, l.file) }));
+  const logs: LogTail[] = logFiles.slice(0, ACTIVITY_MAX_LOGS).map((l) => ({ name: l.name, text: logTail(io, l.file), hive: l.hive }));
   return { at: now, children, logs, inbox: inboxActivity(io, p, now) };
 }

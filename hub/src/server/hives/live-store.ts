@@ -101,6 +101,11 @@ export class LiveStore {
     );
   }
 
+  /** every hive (as stored, lowercase) this machine has reported under */
+  machineHives(machineId: string): string[] {
+    return (this.db.prepare(`SELECT hive FROM hive_machine WHERE machine_id = ?`).all(machineId) as { hive: string }[]).map((r) => r.hive);
+  }
+
   /** what a machine is doing now (#423): its latest activity, kept once per machine (the newest report wins) */
   putActivity(machineId: string, activity: MachineActivity, at: number): void {
     this.db

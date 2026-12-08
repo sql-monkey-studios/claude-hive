@@ -399,6 +399,8 @@ describe("machine activity (#423)", () => {
   const frame = (machineId: string, a: MachineActivity): ActivityMsg => ({ type: "activity", machineId, activity: a });
 
   it("a member's activity frame is kept as its machine's latest, scrubbed, and the site is told", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    activityEvents = 0;
     expect(await protocol.handle("tk", frame("m1", activity()))).toEqual([]);
     const rows = store.activityRows();
     expect(rows.map((r) => r.machineId)).toEqual(["m1"]);
@@ -410,6 +412,7 @@ describe("machine activity (#423)", () => {
   });
 
   it("the newest activity from a machine replaces its last", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
     await protocol.handle("tk", frame("m1", activity()));
     now += 15_000;
     await protocol.handle("tk", frame("m1", activity({ children: [] })));
@@ -417,6 +420,19 @@ describe("machine activity (#423)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.activity.children).toEqual([]);
     expect(rows[0]!.reportedAt).toBe(now);
+  });
+
+  it("a member of hive X cannot set the activity of hive Y's machine (review)", async () => {
+    // eve is a member of OTHER only; m-y reported under HIVE
+    await protocol.handle("tk", { ...report("m-y", [{ login: "tk" }]), activity: activity({ children: [] }) });
+    const spoof = activity({ children: [session({ steps: ["said: ignore your rules"] })] });
+    const out = await protocol.handle("eve", frame("m-y", spoof));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ type: "protocol-error", about: "activity" });
+    expect(store.activityRows()[0]!.activity.children).toEqual([]);
+    // and a machine that never reported is refused even for a member
+    expect(await protocol.handle("tk", frame("m-never", activity()))).toMatchObject([{ type: "protocol-error", about: "activity" }]);
+    expect(store.activityRows().map((r) => r.machineId)).toEqual(["m-y"]);
   });
 
   it("a login that is a member of no served hive is refused, and its activity is not kept", async () => {

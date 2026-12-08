@@ -106,6 +106,26 @@ describe("chatMachines: every machine of the site's hive, for the chat's ask", (
     expect(out[0]!.inbox).toEqual([]);
   });
 
+  it("a log of another hive is left out, and machine-wide logs only when the machine serves just this hive (review)", () => {
+    const other = "rival/rival-hive";
+    const logs = [
+      { name: "daemon.log", text: "tick: rival/rival-hive FIRE", hive: null },
+      { name: "merger_mine.log", text: "mine", hive: HIVE },
+      { name: "merger_theirs.log", text: "their plan", hive: other },
+    ];
+    const rows = [row("m1", activity({ logs }))];
+    // a machine that serves both hives: only this hive's merger log
+    const both = chatMachines(HIVE, view.machines, view.accounts, rows, CHAT_MACHINES_MAX, () => [HIVE.toLowerCase(), other]);
+    expect(both[0]!.logs.map((l) => l.name)).toEqual(["merger_mine.log"]);
+    expect(JSON.stringify(both)).not.toContain("their plan");
+    // a machine whose sessions belong to another hive too, though only this one reported
+    const sessions = chatMachines(HIVE, view.machines, view.accounts, [row("m1", activity({ logs, children: [session(), session({ id: "s2", hive: other })] }))], CHAT_MACHINES_MAX, () => [HIVE]);
+    expect(sessions[0]!.logs.map((l) => l.name)).toEqual(["merger_mine.log"]);
+    // a machine that serves just this hive: machine-wide logs too, never the other hive's
+    const only = chatMachines(HIVE, view.machines, view.accounts, rows, CHAT_MACHINES_MAX, () => [HIVE]);
+    expect(only[0]!.logs.map((l) => l.name)).toEqual(["daemon.log", "merger_mine.log"]);
+  });
+
   it("holds the section to its budget: log tails and the inbox go first, then the machines' steps stay", () => {
     const big = "line of a log that keeps going\n".repeat(2000);
     const rows = ["m1", "m3"].map((id) => row(id, activity({ logs: [{ name: "daemon.log", text: big }, { name: "fires.log", text: big }], inbox: Array.from({ length: 40 }, (_, i) => ({ hive: HIVE, id: `i${i}`, kind: "INFO" as const, from: "tk", to: null, ref: null, text: "x".repeat(400), at: NOW - i })) })));

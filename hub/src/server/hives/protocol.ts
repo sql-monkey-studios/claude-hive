@@ -141,12 +141,17 @@ export class HiveProtocol {
 
   /**
    * a machine's activity (#423) on a connection signed in as a member of a served hive: kept as the machine's latest, scrubbed
-   * again here. Activity names no hive of its own, so membership of any served hive is what admits it.
+   * again here. Activity names no hive of its own: it is admitted for a machine already reported under a hive the login is a member of.
    */
   private async activity(signedIn: string, msg: ActivityMsg): Promise<HubToMachine[]> {
     const member = await this.memberHives(signedIn);
     if (member.errors.length) return [{ type: "protocol-error", about: "activity", error: member.errors.join("; ") }];
     if (!member.hives.length) return [{ type: "protocol-error", about: "activity", error: `${signedIn} is not a member of a hive on this hub` }];
+    // activity names no hive of its own, so it is kept only for a machine already reported under a hive this login is a member
+    // of: a member of hive X cannot set the activity of hive Y's machine, which Y's chat would then read
+    if (!member.hives.some((h) => this.d.store.machine(lc(h), msg.machineId) !== null)) {
+      return [{ type: "protocol-error", about: "activity", error: `machine ${msg.machineId} has not reported under a hive ${signedIn} is a member of` }];
+    }
     this.storeActivity(msg.machineId, msg.activity);
     return [];
   }
@@ -223,7 +228,7 @@ export class HiveProtocol {
       if (await this.reportFor(hive, signedIn, msg, at, errors)) changed.push(hive);
     }
     if (!named.size) errors.push("the report names no hive (every account's hives list is empty)");
-    // what the machine is doing (#423) rides on its report: kept once, when at least one of its hives was accepted
+    // what the machine is doing (#423) rides on its report: kept once, when at least one of its hives was accepted (reportFor has just stored the machine under it)
     if (msg.activity && accepted) this.storeActivity(msg.machineId, msg.activity);
     if (changed.length) this.d.changed?.(changed);
     return errors.length ? [{ type: "protocol-error", about: "report", error: errors.join("; ") }] : [];

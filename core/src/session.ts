@@ -300,6 +300,12 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
+    // one log per pass (#423): the stream-json of this pass goes to the session's log, the previous pass's to <log>.1, so a
+    // log never grows across passes and the machine's activity reads the current pass from the log's end
+    if (io.exists(f.log)) {
+      const rotated = io.rename(f.log, `${f.log}.1`);
+      if (!rotated.ok) o.log(`session ${o.login}: could not move the last pass's log aside, this pass appends to it: ${rotated.error}`);
+    }
     const startedAt = io.now();
     st.passStartedAt = startedAt;
     st.idleWhy = null;
@@ -307,12 +313,6 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     st.passWhy = wake.why;
     st.inboxSeen = passAt;
     writeJson(io, f.state, st);
-    // one log per pass (#423): the stream-json of this pass goes to the session's log, the previous pass's to <log>.1, so a
-    // log never grows across passes and the machine's activity reads the current pass from the log's end
-    if (io.exists(f.log)) {
-      const rotated = io.rename(f.log, `${f.log}.1`);
-      if (!rotated.ok) o.log(`session ${o.login}: could not move the last pass's log aside, this pass appends to it: ${rotated.error}`);
-    }
     const run = io.start(
       "claude",
       // stream-json (#423): the pass's log holds each step as it happens, so the machine's activity can show the latest ones
