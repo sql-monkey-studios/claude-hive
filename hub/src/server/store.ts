@@ -294,12 +294,11 @@ export class HubStore {
       rosterFrom: from,
       // the site's hive: its accounts in succession order, in = not paused, with its stops
       accounts: site
-        ? siteAccounts(site, accounts, this.activityRows()).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused, reserve: a.role === "reserve", limits: siteLimits(site, a.handle), now: a.now ?? null }))
+        ? siteAccounts(site, accounts, this.activityRows()).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused, limits: siteLimits(site, a.handle), now: a.now ?? null }))
         : accounts.map((a) => ({
             handle: a.handle,
             displayName: a.displayName,
             active: this.isActive(a.handle) ?? true,
-            reserve: a.reserve,
             limits: this.limitsOf(a.handle),
           })),
       settings: this.settings(),
@@ -439,7 +438,7 @@ export class HubStore {
       });
     }
     const machines = inputs[0].state.accounts
-      .filter((a) => a.active !== false && a.role !== "reserve")
+      .filter((a) => a.active !== false)
       .map((a) => ({ handle: a.handle, lastSeen: a.lastSeen, usage: a.usage }));
     // a machine whose beacon says drill=fail: its last weekly recovery drill failed (issue #181, hive-drill.sh)
     const drills = machines.filter((m) => m.usage?.drill === "fail").map((m) => ({ key: m.handle, text: `${m.handle}'s machine (hive-drill.sh drill-last)` }));
@@ -580,10 +579,10 @@ export class HubStore {
     return this.deps.now ? this.deps.now() : nowS();
   }
 
-  /** the active, non-reserve members: who the health ping mentions */
+  /** the active members: who the health ping mentions */
   private pingMembers(): string[] {
     const { accounts } = this.roster();
-    return accounts.filter((a) => !a.reserve && (this.isActive(a.handle) ?? true)).map((a) => a.handle);
+    return accounts.filter((a) => this.isActive(a.handle) ?? true).map((a) => a.handle);
   }
 
   /** this project's newest message per sender and type, except USAGE and HELLO, which come from whichever
@@ -948,26 +947,23 @@ export class HubStore {
   }
 
   /**
-   * set an account's 5-hour and weekly stops, and (left out = keep) max workers and whether it is a reserve: any member, on
-   * any account; null = core's default
+   * set an account's 5-hour and weekly stops, and (left out = keep) max workers: any member, on any account; null = core's default
    */
   async setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void> {
     this.requireMember(login, `set ${handle}'s usage stops`);
     const site = this.site();
     if (!site || !this.deps.siteWriter?.()) throw noHive();
     const cur = site.decisions?.accounts[handle.toLowerCase()] ?? DEFAULT_ACCOUNT;
-    // null = core's default: the key is dropped; other limits (reserve, …) are kept
+    // null = core's default: the key is dropped; any other key already in the limits is kept
     const limits: Record<string, number> = { ...cur.limits };
     const put = (k: string, v: number | null) => (v === null ? delete limits[k] : (limits[k] = v));
     put("fiveHourStop", update.fiveHour);
     put("weeklyStop", update.weekly);
     const change: Record<string, unknown> = { limits };
     if (update.maxWorkers !== undefined) change.maxWorkers = update.maxWorkers;
-    // the writer sets or removes limits reserve against the file it reads, so a reserve is never lost to this snapshot
-    if (update.reserve !== undefined) change.reserve = update.reserve;
     await this.siteWrite((w, hive) => w.updateAccount(hive, login, handle, change));
     const v = (n: number | null | undefined) => (n === null || n === undefined ? "default" : String(n));
-    this.announce(login, `set ${handle}'s usage stops: 5h=${v(update.fiveHour)} weekly=${v(update.weekly)}${update.maxWorkers !== undefined ? ` max_workers=${v(update.maxWorkers)}` : ""}${update.reserve !== undefined ? ` reserve=${update.reserve ? "on" : "off"}` : ""}`);
+    this.announce(login, `set ${handle}'s usage stops: 5h=${v(update.fiveHour)} weekly=${v(update.weekly)}${update.maxWorkers !== undefined ? ` max_workers=${v(update.maxWorkers)}` : ""}`);
   }
 
   /** a game's ticket-maker mode: its line in hive/ticket-maker.conf, else full */

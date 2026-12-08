@@ -266,63 +266,6 @@ describe("usage in the hub report and pace for an account", () => {
   });
 });
 
-// #390: a reserve takes work only while a regular account cannot; the peers' usage reaches this machine as the hub's copy
-describe("reserve accounts: needed and hand-back from the peers' usage (#390)", () => {
-  const hiveWith = (bob: Record<string, unknown> = { succession: 2 }) =>
-    world(
-      hiveFiles({
-        [`${P.config(HIVE)}/accounts/res.json`]: JSON.stringify({ succession: 9, limits: { reserve: 1 } }),
-        [`${P.config(HIVE)}/accounts/bob.json`]: JSON.stringify(bob),
-        [`${P.config(HIVE)}/accounts/carol.json`]: JSON.stringify({ succession: 3 }),
-      }),
-    );
-  const load = (io: ReturnType<typeof world>) => {
-    const c = loadHive(io, P, HIVE);
-    if (!c.ok) throw new Error(c.error);
-    return c.value;
-  };
-  /** the regular accounts' weekly use as this machine's cache holds it (fresh, 5-hour window open at 20%) */
-  const reports = (io: ReturnType<typeof world>, weekly: Record<string, number>) =>
-    writePeerUsage(
-      io,
-      P,
-      Object.fromEntries(
-        Object.entries(weekly).map(([login, w]) => [login, { at: io.now(), fiveHour: 20, weekly: w, fiveHourResetsAt: io.now() + 2 * 3600_000, weeklyResetsAt: io.now() + 4 * 86_400_000 }]),
-      ),
-      ["res"],
-    );
-
-  it("every regular account able: the reserve is idle and its hand-back goes to the one with the most weekly headroom", () => {
-    const io = hiveWith();
-    reports(io, { alice: 90, bob: 60, carol: 30 });
-    expect(paceFor(io, P, load(io), "res", null)).toMatchObject({ reserve: true, reserveIdle: true, takeNew: false, floor: 0, handbackTo: "carol" });
-  });
-  it("a regular account at its weekly stop: the reserve is needed, takes tickets and hands nothing back", () => {
-    const io = hiveWith({ succession: 2, limits: { weeklyStop: 50 } });
-    reports(io, { alice: 20, bob: 60, carol: 30 });
-    expect(paceFor(io, P, load(io), "res", null)).toMatchObject({ reserveIdle: false, takeNew: true, floor: 1, handbackTo: null });
-  });
-  it("a paused regular account is switched out, so the reserve is needed", () => {
-    const io = hiveWith({ succession: 2, paused: true });
-    reports(io, { alice: 20, bob: 60, carol: 30 });
-    expect(paceFor(io, P, load(io), "res", null)).toMatchObject({ reserveIdle: false, takeNew: true });
-  });
-  it("a regular account with no usage on this machine is unable, so the reserve is needed", () => {
-    const io = hiveWith();
-    reports(io, { alice: 20, carol: 30 });
-    expect(paceFor(io, P, load(io), "res", null)).toMatchObject({ reserveIdle: false, takeNew: true });
-  });
-  it("no regular account's usage at all: no decision, so the reserve takes nothing new and hands nothing back", () => {
-    const io = hiveWith();
-    expect(paceFor(io, P, load(io), "res", null)).toMatchObject({ reserveIdle: true, takeNew: false, handbackTo: null });
-  });
-  it("an account that is not a reserve never reads the peers' usage: needed and hand-back stay out of its pace", () => {
-    const io = hiveWith();
-    reports(io, { alice: 20, bob: 60, carol: 30 });
-    expect(paceFor(io, P, load(io), "bob", null)).toMatchObject({ reserve: false, reserveIdle: false, takeNew: true, handbackTo: null });
-  });
-});
-
 describe("usage in the session prompt (#330's placeholders)", () => {
   it("the session's own account always, others only with a snapshot on this machine", async () => {
     const io = world(hiveFiles({ [`${P.config(HIVE)}/accounts/bob.json`]: JSON.stringify({ succession: 2 }) }));

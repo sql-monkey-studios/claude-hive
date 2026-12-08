@@ -297,20 +297,18 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   /**
-   * an account's limits: {fiveHour, weekly, maxWorkers?, reserve?}. fiveHour/weekly: an integer 1-100 or null for core's
-   * default; maxWorkers: an integer 1-6 or null for the default; reserve: true or false; each left out keeps the current value.
+   * an account's limits: {fiveHour, weekly, maxWorkers?}. fiveHour/weekly: an integer 1-100 or null for core's default;
+   * maxWorkers: an integer 1-6 or null for the default; each left out keeps the current value.
    */
   app.put("/api/studio/accounts/:handle/limits", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; maxWorkers?: unknown; reserve?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { fiveHour?: unknown; weekly?: unknown; maxWorkers?: unknown } | null;
     const ok = (v: unknown) => v === null || isLimitPct(v);
     const okWorkers = (v: unknown) => v === undefined || v === null || isMaxWorkers(v);
-    const okReserve = (v: unknown) => v === undefined || typeof v === "boolean";
-    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okWorkers(body.maxWorkers) || !okReserve(body.reserve))
-      return c.json({ error: "body must be {fiveHour, weekly, maxWorkers?, reserve?}: fiveHour and weekly each an integer 1-100 or null, maxWorkers an integer 1-6 or null, reserve true or false" }, 400);
+    if (!body || !ok(body.fiveHour) || !ok(body.weekly) || !okWorkers(body.maxWorkers))
+      return c.json({ error: "body must be {fiveHour, weekly, maxWorkers?}: fiveHour and weekly each an integer 1-100 or null, maxWorkers an integer 1-6 or null" }, 400);
     try {
       const update: LimitsUpdate = { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null };
       if (body.maxWorkers !== undefined) update.maxWorkers = body.maxWorkers as number | null;
-      if (body.reserve !== undefined) update.reserve = body.reserve as boolean;
       await store.setLimits(c.get("login"), c.req.param("handle"), update);
       return c.json(store.studioState());
     } catch (e) {

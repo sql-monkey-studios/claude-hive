@@ -38,7 +38,6 @@ export interface Account {
   handle: string;
   displayName: string;
   rank: number;
-  reserve: boolean;
 }
 
 export type Fetch = typeof fetch;
@@ -262,7 +261,6 @@ export class GitHub {
         handle,
         displayName: conf.DISPLAY_NAME || handle,
         rank: /^\d+$/.test(conf.SUCCESSION_RANK ?? "") ? Number(conf.SUCCESSION_RANK) : 9,
-        reserve: conf.RESERVE === "1",
       });
     }
     return accounts.sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle));

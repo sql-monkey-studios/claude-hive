@@ -11,8 +11,6 @@ export const LIMITS = {
   resetSpendHours: { dflt: 24, min: 0, max: 72 },
   /** AHEAD when the 5-hour use is this many points over the target */
   paceMargin: { dflt: 10, min: 5, max: 20 },
-  /** 1: a reserve account, which takes new tickets only while a regular account cannot work */
-  reserve: { dflt: 0, min: 0, max: 1 },
 } as const;
 export type LimitKey = keyof typeof LIMITS;
 

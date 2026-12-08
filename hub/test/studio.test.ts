@@ -52,7 +52,7 @@ function fakeStudio(files: Record<string, string>, studioAccounts: Account[], pr
   return { gh: gh as unknown as GitHub, files, commits, race: () => (raceOnce = true) };
 }
 
-const acct = (handle: string, rank: number): Account => ({ handle, displayName: handle.toUpperCase(), rank, reserve: false });
+const acct = (handle: string, rank: number): Account => ({ handle, displayName: handle.toUpperCase(), rank });
 const projects = [
   { id: "derelict", name: "Derelict", repo: "o/derelict", topicEnv: "A" },
   { id: "pickfight", name: "Pickfight", repo: "o/pickfight", topicEnv: "B" },
@@ -105,10 +105,9 @@ describe("studio hive state", () => {
   });
 
   it("shows each account's limits in force (own line, then \"*\", then 95/90/on)", async () => {
-    const reserve = { ...acct("res", 3), reserve: true };
     const { store } = await makeStore(
       { "hive/account-limits.conf": "# keep me\nsam five_h=90 weekly=70\n" },
-      [acct("tkneeland", 1), acct("sam", 2), reserve],
+      [acct("tkneeland", 1), acct("sam", 2), acct("res", 3)],
     );
     const limits = () => Object.fromEntries(store.studioState().accounts.map((a) => [a.handle, a.limits]));
     const dflt = { fiveHour: 95, weekly: 90, autoFile: true, maxWorkers: 3 };

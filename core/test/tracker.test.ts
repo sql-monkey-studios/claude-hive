@@ -31,6 +31,26 @@ describe("tracker", () => {
     expect(r.value.issues.map((i) => i.lastComment)).toEqual([c, null]);
   });
 
+  it("#417: reads the newest merged PRs once, on the first page, and calls an answer without them an error", async () => {
+    const io = world();
+    let call = 0;
+    const merged = [{ number: 9, mergedAt: "2026-12-04T10:00:00Z", labels: ["review-passed"], mergedBy: "tm" }];
+    io.on("gh api graphql", () => out(JSON.stringify(call++ === 0 ? graphqlRepo({ prs: [{ number: 1 }], morePrs: true, merged }) : graphqlRepo({ prs: [{ number: 2 }] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.merged).toEqual([{ number: 9, author: "alice", mergedBy: "tm", mergedAt: "2026-12-04T10:00:00Z", baseRef: "main", labels: ["review-passed"] }]);
+    const queries = io.calls.filter((c) => c.startsWith("gh api graphql"));
+    expect(queries[0]).toContain("states: MERGED");
+    expect(queries[1]).not.toContain("states: MERGED");
+
+    const io2 = world();
+    const answer = graphqlRepo() as { data: { repository: Record<string, unknown> } };
+    delete answer.data.repository.merged;
+    io2.on("gh api graphql", out(JSON.stringify(answer)));
+    const r2 = await fetchProject(new GhAs(io2), "alice", PROJ);
+    expect(r2.ok).toBe(false);
+  });
+
   it("follows pagination instead of stopping at 100", async () => {
     const io = world();
     let call = 0;
@@ -67,7 +87,7 @@ describe("tracker", () => {
   });
 });
 
-describe("checks P06 and P07", () => {
+describe("checks P06, P07 and P09", () => {
   async function results(answer: object) {
     const io = world(hiveFiles());
     io.on("gh api graphql", out(JSON.stringify(answer)));
@@ -85,9 +105,32 @@ describe("checks P06 and P07", () => {
     expect(one(rs, "P07")).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/#1$/) });
   });
 
-  it("an unreadable tracker makes P06 and P07 UNKNOWN", async () => {
+  it("an unreadable tracker makes P06, P07 and P09 UNKNOWN", async () => {
     const rs = await results({ errors: [{ message: "Bad credentials" }] });
     expect(one(rs, "P06").status).toBe("UNKNOWN");
     expect(one(rs, "P07").status).toBe("UNKNOWN");
+    expect(one(rs, "P09").status).toBe("UNKNOWN");
+  });
+
+  it("P09 (#417) fails on a PR merged in the last 24 h without review-passed, or still review-blocked", async () => {
+    const recent = "2026-12-04T10:00:00Z";
+    const rs = await results(
+      graphqlRepo({
+        merged: [
+          { number: 1, mergedAt: recent, labels: ["review-passed"] },
+          { number: 2, mergedAt: recent, labels: [], mergedBy: "dev" },
+          { number: 3, mergedAt: recent, labels: ["review-passed", "review-blocked"], mergedBy: "dev" },
+          { number: 4, mergedAt: "2026-12-03T11:00:00Z", labels: [] },
+          { number: 5, mergedAt: recent, labels: [], author: "dependabot[bot]" },
+          { number: 6, mergedAt: recent, labels: [], baseRef: "release" },
+        ],
+      }),
+    );
+    expect(one(rs, "P09")).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/^merged without passing review: #2 \(by dev\), #3 \(by dev, review-blocked\);/) });
+  });
+
+  it("P09 passes once the TM labels the merged PR review-passed after the fact", async () => {
+    const rs = await results(graphqlRepo({ merged: [{ number: 2, mergedAt: "2026-12-04T10:00:00Z", labels: ["review-passed"], mergedBy: "dev" }] }));
+    expect(one(rs, "P09").status).toBe("PASS");
   });
 });

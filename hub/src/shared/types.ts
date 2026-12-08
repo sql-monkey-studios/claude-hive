@@ -79,7 +79,7 @@ export interface AccountNow {
 export interface AccountState {
   handle: string;
   displayName: string;
-  role: "triagemaster" | "dev" | "reserve";
+  role: "triagemaster" | "dev";
   /** epoch seconds of the last HELLO or USAGE, null when never heard */
   lastSeen: number | null;
   online: boolean;
@@ -181,11 +181,8 @@ export interface AccountLimits {
   maxWorkers?: number | null;
 }
 
-/**
- * the PUT .../limits body: maxWorkers and reserve left out keep the current value, so older clients that send only
- * fiveHour/weekly don't wipe them. reserve: true makes the account a reserve (limits reserve=1), false takes it off.
- */
-export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { maxWorkers?: number | null; reserve?: boolean };
+/** the PUT .../limits body: maxWorkers left out keeps the current value, so older clients that send only fiveHour/weekly don't wipe it */
+export type LimitsUpdate = Omit<AccountLimits, "autoFile" | "maxWorkers"> & { maxWorkers?: number | null };
 
 /** an account with no line in the limits file */
 /** a usage beacon older than this is stale: hive-beacon.sh's hourly resend gate plus 15 min (BEACON_STALE_SECS in hive-env.sh) */
@@ -246,7 +243,7 @@ export interface StudioState {
   members?: string[];
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
-  accounts: { handle: string; displayName: string; active: boolean; reserve: boolean; limits: AccountLimits; now?: AccountNow | null }[];
+  accounts: { handle: string; displayName: string; active: boolean; limits: AccountLimits; now?: AccountNow | null }[];
   /** studio-wide hive settings (defaults filled in); the old hive's, unused while `hive` is set */
   settings: StudioSettings;
   /**
@@ -370,7 +367,7 @@ export interface TmContext {
 
 export interface TmWorker {
   handle: string;
-  role: "triagemaster" | "dev" | "reserve";
+  role: "triagemaster" | "dev";
   /** switched into the studio hive */
   active: boolean | null;
   weeklyUsed: number | null;
@@ -396,7 +393,7 @@ export const TM_STATE_STALE_SEC = 20 * 60;
 /** one account's live session state in one project, from the beacons, the claims and the channel (issue #250) */
 export interface SessionRow {
   handle: string;
-  role: "triagemaster" | "dev" | "reserve";
+  role: "triagemaster" | "dev";
   /** switched into the studio hive */
   active: boolean | null;
   /** a beacon or HELLO in the last hour */

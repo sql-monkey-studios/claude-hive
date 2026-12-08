@@ -7,7 +7,7 @@ import { GitHubError, type Account, type GhIssue, type GitHub } from "../src/ser
 import { HubStore } from "../src/server/store.js";
 import { parseUsage } from "../src/server/parse.js";
 
-const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }];
+const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1 }];
 const issues: GhIssue[] = [
   { number: 7, title: "Save bug", html_url: "u7", body: null, labels: [{ name: "ready-for-agent" }], assignees: [], user: null },
 ];
@@ -74,7 +74,7 @@ describe("HubStore", () => {
   });
 
   it("keeps TM ticks across a hub restart and relays the verdict per repo (issue #185)", async () => {
-    const two: Account[] = [{ handle: "tk", displayName: "TK", rank: 1, reserve: false }, { handle: "sam", displayName: "Sam", rank: 2, reserve: false }];
+    const two: Account[] = [{ handle: "tk", displayName: "TK", rank: 1 }, { handle: "sam", displayName: "Sam", rank: 2 }];
     const gh = { ...fakeGitHub, roster: async () => two } as unknown as GitHub;
     const now = Math.floor(Date.now() / 1000);
     const ev = (id: string, message: string, ago: number) => JSON.stringify({ id, time: now - ago, event: "message", message });
@@ -156,8 +156,8 @@ describe("HubStore", () => {
     const now = Math.floor(Date.now() / 1000);
     const db = new HubDb(":memory:");
     const roster: Account[] = [
-      { handle: "tk", displayName: "TK", rank: 1, reserve: false },
-      { handle: "sam", displayName: "Sam", rank: 2, reserve: false },
+      { handle: "tk", displayName: "TK", rank: 1 },
+      { handle: "sam", displayName: "Sam", rank: 2 },
     ];
     const gh = {
       ...fakeGitHub,
