@@ -207,6 +207,39 @@ describe("decision items", () => {
       [10, "question", "bot", null, 'Owner: "Fishing rod hook & grapple hook should do more damage."', null],
     ]);
   });
+
+  it("orders most blocking first (open issues and epics that wait on it), then the one waiting longest", () => {
+    const s = decisionItems([
+      issue(1, ["ready-for-human"], "Which port?", { created_at: "2026-11-01T00:00:00Z" }),
+      issue(2, ["ready-for-human"], "Which colour?", { created_at: "2026-12-01T00:00:00Z" }),
+      issue(3, ["ready-for-agent"], "Depends on: #2"),
+      issue(4, ["ready-for-agent"], "Blocked by #2 and #1"),
+      issue(5, ["ready-for-agent"], "Depends on: #1", { state: "closed" }),
+      issue(6, ["ready-for-human"], "Which font?", { created_at: "2026-10-01T00:00:00Z" }),
+      issue(7, ["ready-for-human"], "Which sound?", { created_at: "2026-11-15T00:00:00Z" }),
+    ]);
+    expect(s.map((x) => [x.number, x.blocking])).toEqual([[2, 2], [1, 1], [6, 0], [7, 0]]);
+  });
+
+  it("counts a GitHub blocked-by link from an epic as a wait, and a closed dependent as none", () => {
+    const s = decisionItems([issue(1, ["ready-for-human"], "q"), issue(9, ["epic"], "an epic")], { links: new Map([[9, [1]]]) });
+    expect(s.map((x) => [x.number, x.blocking])).toEqual([[1, 1]]);
+    expect(decisionItems([issue(1, ["ready-for-human"], "q"), issue(9, ["epic"], "Depends on: #1", { state: "closed" })])[0]!.blocking).toBe(0);
+  });
+
+  it("gives a question its newest block, and waits since the block was written (else since the issue opened)", () => {
+    const block = { question: "Which port?", context: "", options: ["a", "b"], recommended: "a, it is free." };
+    const s = decisionItems(
+      [issue(1, ["ready-for-human"], "old text", { created_at: "2026-11-01T00:00:00Z" }), issue(2, ["ready-for-human"], "old text", { created_at: "2026-11-01T00:00:00Z" }), issue(3, ["needs-triage"], discord, { created_at: "2026-11-02T00:00:00Z" })],
+      { reads: new Map([[2, { block, at: 1_800_000_000 }]]) },
+    );
+    // the longest wait first: the Nov 1 issue, the Nov 2 suggestion, then the block written in Jan 2027
+    expect(s.map((x) => [x.number, x.block, x.waitingSince])).toEqual([
+      [1, null, Date.parse("2026-11-01T00:00:00Z") / 1000],
+      [3, null, Date.parse("2026-11-02T00:00:00Z") / 1000],
+      [2, block, 1_800_000_000],
+    ]);
+  });
 });
 
 describe("priority labels (#132)", () => {

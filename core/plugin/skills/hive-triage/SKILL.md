@@ -15,14 +15,33 @@ For each open issue labelled `needs-triage` or with no triage label at all
 
 - **Duplicate, already fixed or stale:** close it with a comment that says which (and links the original).
 - **Needs a person's call** (product, design, priority, money, a secret or an account): label `ready-for-human` and
-  comment the one question, the options and your recommendation.
+  comment the decision block (hive.md section 2, item 9): the one question, its context, the options and your
+  recommendation. A question the project's docs, glossary, ADRs, earlier decisions or team memory already answer is not
+  a call for a person: decide it, and say why in a comment.
 - **Otherwise:** label `ready-for-agent` and one priority (`critical` only for a true outage). Every ticket in
   `tkneeland/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
   edits a file another open ticket lists, `needs-plan` when it has several deliverables or an open design question.
 - A ticket filed by someone who is not a member of the hive, and not approved by one, stays `ready-for-human`
-  titled `Approve? …` until a member relabels it: nobody gets code into a project just by opening an issue. A login
-  is a member when `gh api repos/<config repo>/collaborators/<login>` succeeds (the config repo is named at the top
-  of this prompt).
+  titled `Approve? …`, with its decision block, until a member relabels it: nobody gets code into a project just by
+  opening an issue. A login is a member when `gh api repos/<config repo>/collaborators/<login>` succeeds (the config
+  repo is named at the top of this prompt).
+
+## Decision blocks (the backlog)
+
+Each pass, after triage, rewrite up to three open `ready-for-human` issues that have no decision block yet. The
+Decisions panel shows such an issue as "being rewritten". Check each issue's body and comments for the marker
+`<!-- hive-decision -->`; the newest marker decides, and a marker with no **Question:** or no **Recommended:** is not a
+block. Skip an issue whose own `Depends on:` issues are still open: its decision cannot be asked yet. Take the rest
+oldest first, most blocking first (the number of open issues and epics whose `Depends on:` names it).
+
+For each one:
+
+- **The project's docs, glossary, ADRs, earlier decisions or team memory answer it:** do not ask. Comment the answer
+  and the source that settles it, relabel it `ready-for-agent` and give it one priority. Triage assigns it as usual.
+- **Otherwise:** comment the decision block (hive.md section 2, item 9) as a new comment, and keep `ready-for-human`.
+  The question must be the one the ticket asks: rewrite it, do not invent a new one.
+
+Writing blocks is the backlog's only work: file nothing new for it.
 
 ## Filing
 
@@ -30,7 +49,8 @@ Each project has a ticket-maker mode in this prompt's project list:
 
 - **full:** file tickets from every source below, including your own ideas and bug hunting.
 - **suggestions** (the default): no ideas of your own and no bug hunting. File from members' requests and from CI or
-  main-branch failures. Review bugs and anything else go in as `ready-for-human` titled `Approve? …`.
+  main-branch failures. Review bugs and anything else go in as `ready-for-human` titled `Approve? …`, with its decision
+  block.
 - **off:** file nothing new unless a member asks for it on a ticket or in the hub.
 
 The filing bar, in every mode: each ticket names its source (a documented gap, a member's request, a bug with
@@ -47,7 +67,8 @@ one open issue labelled `epic` is never left idle: read each open epic (`gh issu
 forward. File each as in Triage above (`ready-for-agent`, one priority, a **Touches** list, `Depends on:` where it
 needs another, `Part of #<epic>` in the body, and add it as a sub-issue of the epic). Before each, search open and
 closed issues so nothing duplicates. Skip an epic whose open sub-issues already cover what is next, and stop when the
-epic's work is done: comment that it looks complete and label it `ready-for-human` to close. Filing nothing is fine.
+epic's work is done: comment that it looks complete, with its decision block, and label it `ready-for-human` to close.
+Filing nothing is fine.
 
 ## Assigning
 

@@ -5,6 +5,7 @@
 import { PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type StudioSettings } from "../shared/types.js";
 import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, ProjectProgress, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
+import type { DecisionRead } from "./decision-block.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
 
@@ -29,6 +30,8 @@ export interface StateInput {
   epicLinks?: Map<number, number[]>;
   /** plain tickets the epics depend on */
   gates?: Gate[];
+  /** each open question's newest decision block, read from its comments (store.ts); missing: none yet */
+  decisionReads?: Map<number, DecisionRead>;
   /** the Discord bug-channel intake of this project (discord.ts); null or missing: the site shows no intake line */
   intake?: IntakeStatus | null;
   /** channel messages from the last 24 h, oldest first */
@@ -214,18 +217,37 @@ const DISCORD_ID = /Discord message:\s*(\d{5,})/i;
 const SOURCE = /Source:\s*([^,\n]+?)\s+in\s+#([\w-]+)/i;
 const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
 
-/** what waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report */
-export function decisionItems(issues: GhIssue[]): DecisionItem[] {
+/**
+ * How many open issues and epics wait on each issue: a dependency named in their title or body, or a GitHub blocked-by
+ * link (epics only, from the store's readDeps). Closed issues and pull requests wait on nothing.
+ */
+export function waitingOn(issues: GhIssue[], links: Map<number, number[]> = new Map()): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const i of issues) {
+    if (i.pull_request || i.state === "closed") continue;
+    for (const n of depsOf(i, links.get(i.number))) out.set(n, (out.get(n) ?? 0) + 1);
+  }
+  return out;
+}
+
+/**
+ * What waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report. Most blocking
+ * first (waitingOn), then the one waiting longest, then by number.
+ */
+export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, number[]>; reads?: Map<number, DecisionRead> } = {}): DecisionItem[] {
+  const waiting = waitingOn(issues, opts.links);
   return issues
     .filter((i) => !i.pull_request && (i.state ?? "open") === "open")
     .flatMap((i): DecisionItem[] => {
       const body = i.body ?? "";
       const labels = i.labels.map((l) => l.name);
-      const base = { number: i.number, title: i.title, url: i.html_url, labels };
+      const base = { number: i.number, title: i.title, url: i.html_url, labels, blocking: waiting.get(i.number) ?? 0 };
+      const opened = isoToEpoch(i.created_at);
       if (has(i, "epic")) return [];
       if (has(i, "ready-for-human")) {
         const first = body.split(/\n\s*\n/).map((p) => p.trim()).find(Boolean) ?? "";
-        return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null }];
+        const read = opts.reads?.get(i.number);
+        return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null, block: read?.block ?? null, waitingSince: read?.at ?? opened }];
       }
       // "approved" is a report a member approved before the hub relabelled it itself: the triagemaster has it
       const id = has(i, "needs-triage") && !has(i, "approved") && !has(i, "ready-for-agent") ? DISCORD_ID.exec(body) : null;
@@ -236,9 +258,9 @@ export function decisionItems(issues: GhIssue[]): DecisionItem[] {
         .map((p) => p.trim())
         .find((p) => p && !DISCORD_ID.test(p) && !/^source:/i.test(p));
       const quote = (QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
-      return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id[1] }];
+      return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id[1], block: null, waitingSince: opened }];
     })
-    .sort((a, b) => a.number - b.number);
+    .sort((a, b) => b.blocking - a.blocking || (a.waitingSince ?? Number.MAX_SAFE_INTEGER) - (b.waitingSince ?? Number.MAX_SAFE_INTEGER) || a.number - b.number);
 }
 
 // "Depends on: #35", "Blocked by #12 and #14", "Requires #3, #4", "After #9", "Follow-up to #335", "Builds on #2".
@@ -364,7 +386,7 @@ export function deriveState(s: StateInput): ProjectState {
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    decisions: decisionItems(s.issues),
+    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads }),
     intake: s.intake ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,
@@ -391,7 +413,7 @@ function deriveSiteState(s: StateInput, site: NonNullable<StateInput["site"]>): 
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    decisions: decisionItems(s.issues),
+    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads }),
     intake: s.intake ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
     sources: s.sources,

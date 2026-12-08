@@ -21,8 +21,8 @@ never ships.
    - Style and cleanup notes are advisory: say them, never block on them.
    - A confirmed bug outside the PR's scope is not fixed in this PR. Post it as `[REVIEW-BUG] <file:line> <one line>`
      on the PR. In `full` ticket-maker mode file it as a `ready-for-agent` ticket (search for a duplicate first;
-     source: this PR). In `suggestions` mode file it as `ready-for-human`, titled `Approve? <one line>`, for a member
-     to approve. In `off` mode leave it on the PR.
+     source: this PR). In `suggestions` mode file it as `ready-for-human`, titled `Approve? <one line>`, with its decision
+     block (hive.md section 2, item 9), for a member to approve. In `off` mode leave it on the PR.
 4. **Post the findings** as one PR comment whose first line is exactly `[HIVE-REVIEW]`, then one line per finding,
    or `No blocking findings.` The merger needs this comment for the TM's own conflict-risk PRs; post it on every PR
    so each review leaves the same trail.

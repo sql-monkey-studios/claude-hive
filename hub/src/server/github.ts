@@ -16,9 +16,16 @@ export interface GhIssue {
   pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";
   closed_at?: string | null;
+  created_at?: string;
   updated_at?: string;
   sub_issues_summary?: { total: number; completed: number; percent_completed: number };
   issue_dependencies_summary?: { blocked_by: number; total_blocked_by?: number };
+}
+
+export interface GhComment {
+  body?: string | null;
+  user: { login: string } | null;
+  created_at?: string;
 }
 
 export interface GhMergedPull {
@@ -212,6 +219,20 @@ export class GitHub {
     if (res.status === 404 || res.status === 410) return null;
     if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n}`);
     return (await res.json()) as GhIssue;
+  }
+
+  /** an issue's comments, oldest first, every page (the newest is last, so a short read would hand out a stale decision block) */
+  async issueComments(repo: string, n: number): Promise<GhComment[]> {
+    const out: GhComment[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const res = await this.call(`/repos/${repo}/issues/${n}/comments?per_page=100&page=${page}`);
+      if (res.status === 404 || res.status === 410) return page === 1 ? [] : out;
+      if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}#${n} comments`);
+      const batch = (await res.json()) as GhComment[];
+      out.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return out;
   }
 
   /** an issue's sub-issues (up to 100) */

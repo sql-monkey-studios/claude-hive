@@ -145,6 +145,10 @@ details.stream[open] > summary { margin-bottom: 10px; }
 .btn:disabled { opacity: 0.6; cursor: default; }
 .btn.approve { background: var(--good); border-color: var(--good); color: var(--bg); }
 .sugg .error { color: var(--bad); margin: 8px 0 0; }
+.dec-question { margin: 0 0 6px; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.dec-context, .dec-rec { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dec-label { font-weight: 700; color: var(--honey); }
+.sugg-actions .btn { white-space: normal; text-align: left; max-width: 100%; }
 .btn.deny { border-color: var(--bad); color: var(--bad); }
 .btn.ghost { color: var(--muted); }
 .btn:not(:disabled):hover { filter: brightness(1.12); }

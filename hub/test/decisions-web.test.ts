@@ -1,24 +1,67 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DecisionList } from "../src/web/App";
-import type { DecisionItem } from "../src/shared/types";
+import { DecisionList, waitingFor } from "../src/web/App";
+import type { DecisionBlock, DecisionItem } from "../src/shared/types";
 
 const item = (over: Partial<DecisionItem>): DecisionItem => ({
-  kind: "question", number: 1, title: "T", url: "https://github.com/o/r/issues/1", author: "bot", channel: null, quote: "Which port?", discordId: null, labels: [], ...over,
+  kind: "question", number: 1, title: "T", url: "https://github.com/o/r/issues/1", author: "bot", channel: null, quote: "Which port?", discordId: null, labels: [],
+  block: null, waitingSince: null, blocking: 0, ...over,
 });
+const block: DecisionBlock = {
+  question: "Which port should the dev server use?",
+  context: "Port 8080 is taken on the CI box.",
+  options: ["Keep 8080 and move the CI service", "Move the dev server to 3000"],
+  recommended: "Move the dev server to 3000: it is a one-line change.",
+};
 const render = (items: DecisionItem[]) => renderToStaticMarkup(createElement(DecisionList, { project: "derelict", items }));
 
 describe("Decisions panel (web)", () => {
-  it("groups questions and Discord suggestions, each with its ticket link and answer buttons", () => {
-    const html = render([item({ number: 7 }), item({ kind: "suggestion", number: 8, author: "sam_p", channel: "bugs", quote: "Floor gap" })]);
+  it("groups questions and Discord suggestions, each with its ticket link and approve buttons", () => {
+    const html = render([item({ number: 7, block }), item({ kind: "suggestion", number: 8, author: "sam_p", channel: "bugs", quote: "Floor gap" })]);
     expect(html).toContain("Waiting on a human");
     expect(html).toContain("From Discord");
-    expect(html).toContain("✓ Answer");
     expect(html).toContain("✓ Approve");
     expect(html).toContain("in #bugs");
     expect(html).toContain("#7");
     expect(html).toContain("#8");
+  });
+
+  it("shows a question's block: the question, context, recommendation, Yes, one button per option, and Something else", () => {
+    const html = render([item({ number: 7, block })]);
+    expect(html).toContain("Which port should the dev server use?");
+    expect(html).toContain("Port 8080 is taken on the CI box.");
+    expect(html).toContain("Move the dev server to 3000: it is a one-line change.");
+    expect(html).toContain("✓ Yes");
+    expect(html).toContain("Keep 8080 and move the CI service");
+    expect(html).toContain("Move the dev server to 3000</button>");
+    expect(html).toContain("Something else…");
+    expect(html).not.toContain("Approve");
+    expect(html).not.toContain("Decline");
+  });
+
+  it("shows a question with no block yet as being rewritten, with its title and ticket, and nothing to answer", () => {
+    const html = render([item({ number: 7, title: "Pick the port", waitingSince: 0 })]);
+    expect(html).toContain("Being rewritten as a decision.");
+    expect(html).toContain("Pick the port");
+    expect(html).toContain("#7");
+    expect(html).not.toContain("<button");
+  });
+
+  it("shows how long an item has waited and what it blocks", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const html = render([item({ number: 7, block, waitingSince: now - 3 * 86_400, blocking: 2 })]);
+    expect(html).toContain("waiting 3 d");
+    expect(html).toContain("blocks 2");
+    expect(waitingFor(now - 5 * 3_600, now)).toBe("waiting 5 h");
+    expect(waitingFor(now - 60, now)).toBe("waiting under 1 h");
+    expect(waitingFor(null, now)).toBeNull();
+  });
+
+  it("renders the issue's text as text, never as markup", () => {
+    const html = render([item({ number: 7, block: { ...block, question: "<img src=x onerror=alert(1)>?" } })]);
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;?");
+    expect(html).not.toContain("<img");
   });
 
   it("shows four and offers the rest", () => {

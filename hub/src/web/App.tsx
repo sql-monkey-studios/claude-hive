@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DECISION_TEXT_MAX } from "../shared/types";
-import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionItem, Ticket } from "../shared/types";
+import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
@@ -451,12 +451,117 @@ export function DecisionList({ project, items }: { project: string; items: Decis
   );
 }
 
+/** how long a decision has waited, as the panel words it: "waiting 3 d", "waiting 5 h"; null when unknown */
+export function waitingFor(since: number | null, now: number = Date.now() / 1000): string | null {
+  if (since === null) return null;
+  const s = Math.max(0, now - since);
+  if (s >= 86_400) return `waiting ${Math.floor(s / 86_400)} d`;
+  if (s >= 3_600) return `waiting ${Math.floor(s / 3_600)} h`;
+  return "waiting under 1 h";
+}
+
+/** the ticket one click away, how long it has waited, and what it blocks */
+function ItemMeta({ d }: { d: DecisionItem }) {
+  const waiting = waitingFor(d.waitingSince);
+  return (
+    <div className="sugg-meta">
+      <a href={d.url} target="_blank" rel="noreferrer" className="num">
+        #{d.number}
+      </a>{" "}
+      <span className="muted small">{d.title}</span>
+      {waiting && <span className="muted small"> · {waiting}</span>}
+      {d.blocking > 0 && <span className="muted small"> · blocks {d.blocking}</span>}
+    </div>
+  );
+}
+
 function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
+  if (d.kind === "suggestion") return <SuggestionCard project={project} d={d} />;
+  return d.block ? <BlockCard project={project} d={d} block={d.block} /> : <RewritingCard d={d} />;
+}
+
+/** a question with its decision block: Yes accepts the recommendation, each option is one button, Something else is free text */
+function BlockCard({ project, d, block }: { project: string; d: DecisionItem; block: DecisionBlock }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const send = async (key: string, body: { option?: number; text?: string; expect?: string }) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict: "approve", ...body });
+    } catch (e) {
+      if (e instanceof LoginRequired) location.reload();
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  };
+  return (
+    <li className="sugg">
+      <p className="dec-question">{block.question}</p>
+      {block.context && <p className="dec-context">{block.context}</p>}
+      <p className="dec-rec">
+        <span className="dec-label">Recommended: </span>
+        {block.recommended}
+      </p>
+      <ItemMeta d={d} />
+      {writing ? (
+        <form
+          className="sugg-deny"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text.trim()) void send("other", { text: text.trim() });
+          }}
+        >
+          <input autoFocus value={text} maxLength={DECISION_TEXT_MAX} onChange={(e) => setText(e.target.value)} placeholder="Your answer (posted on the ticket)" aria-label={`Answer for #${d.number}`} />
+          <button type="submit" className="btn approve" disabled={busy !== null || !text.trim()}>
+            {busy === "other" ? "Sending…" : "Answer"}
+          </button>
+          <button type="button" className="btn ghost" onClick={() => { setText(""); setWriting(false); }} disabled={busy !== null}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <div className="sugg-actions">
+          <button className="btn approve" onClick={() => void send("yes", { expect: block.recommended })} disabled={busy !== null}>
+            {busy === "yes" ? "Sending…" : "✓ Yes"}
+          </button>
+          {block.options.map((o, i) => (
+            <button key={i} className="btn approve" onClick={() => void send(`option-${i}`, { option: i, expect: o })} disabled={busy !== null}>
+              {busy === `option-${i}` ? "Sending…" : o}
+            </button>
+          ))}
+          <button className="btn ghost" onClick={() => setWriting(true)} disabled={busy !== null}>
+            Something else…
+          </button>
+          <button className="btn ghost" onClick={() => compose(`About ${project} #${d.number} (${d.title}): `)}>
+            Discuss
+          </button>
+        </div>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </li>
+  );
+}
+
+/** a question whose hand-off block is not written yet: its title and the ticket, nothing to answer */
+function RewritingCard({ d }: { d: DecisionItem }) {
+  return (
+    <li className="sugg">
+      <p className="muted">Being rewritten as a decision.</p>
+      <ItemMeta d={d} />
+    </li>
+  );
+}
+
+/** a Discord report waiting for a member's approval (or a decline) */
+function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [writing, setWriting] = useState<"approve" | "deny" | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const question = d.kind === "question";
+  const waiting = waitingFor(d.waitingSince);
   const send = async (verdict: "approve" | "deny") => {
     setBusy(verdict);
     setError(null);
@@ -468,8 +573,6 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
       setBusy(null);
     }
   };
-  // a question needs words before it can be answered; a suggestion is approved in one click
-  const needText = writing === "deny" ? false : question;
   return (
     <li className="sugg">
       <blockquote className="sugg-quote">“{d.quote || d.title}”</blockquote>
@@ -481,13 +584,15 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
           #{d.number}
         </a>{" "}
         <span className="muted small">{d.title}</span>
+        {waiting && <span className="muted small"> · {waiting}</span>}
+        {d.blocking > 0 && <span className="muted small"> · blocks {d.blocking}</span>}
       </div>
       {writing ? (
         <form
           className="sugg-deny"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!needText || text.trim()) void send(writing);
+            void send(writing);
           }}
         >
           <input
@@ -495,11 +600,11 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
             value={text}
             maxLength={DECISION_TEXT_MAX}
             onChange={(e) => setText(e.target.value)}
-            placeholder={writing === "deny" ? "Reason (optional, shared on the ticket)" : question ? "Your answer (posted on the ticket)" : "Note (optional)"}
-            aria-label={`${writing === "deny" ? "Reason for declining" : "Answer for"} #${d.number}`}
+            placeholder={writing === "deny" ? "Reason (optional, shared on the ticket)" : "Note (optional)"}
+            aria-label={`${writing === "deny" ? "Reason for declining" : "Note for"} #${d.number}`}
           />
-          <button type="submit" className={writing === "deny" ? "btn deny" : "btn approve"} disabled={busy !== null || (needText && !text.trim())}>
-            {busy ? "Sending…" : writing === "deny" ? "Decline" : question ? "Answer" : "Approve"}
+          <button type="submit" className={writing === "deny" ? "btn deny" : "btn approve"} disabled={busy !== null}>
+            {busy ? "Sending…" : writing === "deny" ? "Decline" : "Approve"}
           </button>
           <button type="button" className="btn ghost" onClick={() => {
               setText("");
@@ -510,12 +615,8 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
         </form>
       ) : (
         <div className="sugg-actions">
-          <button className="btn approve" onClick={() => {
-              setText("");
-              if (question) setWriting("approve");
-              else void send("approve");
-            }} disabled={busy !== null}>
-            {busy === "approve" ? "Approving…" : question ? "✓ Answer" : "✓ Approve"}
+          <button className="btn approve" onClick={() => void send("approve")} disabled={busy !== null}>
+            {busy === "approve" ? "Approving…" : "✓ Approve"}
           </button>
           <button className="btn deny" onClick={() => {
               setText("");
