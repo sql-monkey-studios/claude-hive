@@ -11,7 +11,7 @@
 //                                                      exit 0 done, 1 failed, 2 paused for your own Fly secrets (set them, re-run)
 //                                                      a new hive: private config repo + the hub on your own Fly account
 //   hive join [<owner/config-repo>] [--account <login>] list the hives this login can see, or join one
-//   hive token [--account <login>] [--forget]          a year-long Claude sign-in for the account, kept on this machine only (#426)
+//   hive token [<login>] [--forget]                    a year-long Claude sign-in for the account, kept on this machine only (#426)
 //   hive version
 //   hive upgrade [<tag>]                               install a release (default: the hives' pin) and switch to it
 //   hive merger <hive> <repo> <login>                  (a daemon child) the merger for one project
@@ -48,10 +48,11 @@ import { readChildren } from "./supervise.js";
 import { loadHive, syncConfig } from "./config/load.js";
 import { servedHives } from "./resolve.js";
 import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline/promises";
 import { install, joinHive, listHives } from "./install.js";
-import { err, type Result } from "./result.js";
+import { err, ok, type Result } from "./result.js";
 import { create } from "./create.js";
-import { hasToken, tokenCommandRun } from "./token.js";
+import { hasToken, saysYes, tokenCommandRun, tokenLogin } from "./token.js";
 import { forgetToken, tokenCommand } from "./io/tokenstore.js";
 import type { MachineAccount } from "./shared/config.js";
 
@@ -132,10 +133,22 @@ function positional(args: string[], valued: string[]): string[] {
   return out;
 }
 
+/** one line from the person at the terminal; input that ends first counts as no */
+async function askLine(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const ended = new Promise<string>((resolve) => rl.once("close", () => resolve("n")));
+  try {
+    return await Promise.race([rl.question(question), ended]);
+  } finally {
+    rl.close();
+  }
+}
+
 /** the long-lived sign-in step of install and join: only with a person at the terminal (it opens a browser) */
 function tokenStep(): ((login: string) => Promise<Result<void>>) | undefined {
   if (!process.stdin.isTTY) return undefined;
   return async (login) => {
+    if (!saysYes(await askLine(`Save a long-lived Claude sign-in for ${login}? [Y/n] `))) return err("you chose not to save one now");
     const m = loadMachine(io, p);
     const a = m.ok ? m.value.accounts.find((x) => x.login === login) : undefined;
     if (!a) return err(m.ok ? `${login} is not an account on this machine` : m.error);
@@ -153,6 +166,12 @@ async function loginFrom(args: string[]): Promise<string | null> {
     return null;
   }
   return r.value.trim();
+}
+
+/** the machine's active gh login: what `hive token` signs in when no login is named */
+async function activeGh(): Promise<Result<string>> {
+  const r = await new GhAs(io).api(null, "user", "--jq", ".login");
+  return r.ok ? ok(r.value.trim()) : err(`no gh login on this machine (${r.error}): run \`gh auth login\` first`);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -241,8 +260,12 @@ async function main(argv: string[]): Promise<number> {
       return r.ok ? 0 : 1;
     }
     case "token": {
-      const login = await loginFrom(rest);
-      if (!login) return 1;
+      const who = await tokenLogin(rest, activeGh);
+      if (!who.ok) {
+        console.log(who.error);
+        return 1;
+      }
+      const login = who.value;
       const m = loadMachine(io, p);
       if (!m.ok) {
         console.log(m.error);
@@ -250,7 +273,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const a: MachineAccount | undefined = m.value.accounts.find((x) => x.login.toLowerCase() === login.toLowerCase());
       if (!a) {
-        console.log(`${login} is not an account on this machine (${m.value.accounts.map((x) => x.login).join(", ") || "none"}): run \`hive join\` or \`hive install\` first, or name one with --account`);
+        console.log(`${login} is not an account on this machine (${m.value.accounts.map((x) => x.login).join(", ") || "none"}): run \`hive join\` or \`hive install\` first`);
         return 1;
       }
       if (rest.includes("--forget")) {
@@ -457,7 +480,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [--account <login>] [--forget] | cutover [--apply] | msg send|inbox | version");
+      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | version");
       return cmd ? 1 : 0;
   }
 }

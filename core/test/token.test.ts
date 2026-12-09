@@ -7,9 +7,9 @@ import { gatherFacts } from "../src/checks/gather.js";
 import { loadMachine } from "../src/config/load.js";
 import { out, type FakeIo } from "../src/io/fake.js";
 import { forgetToken, getToken, KEYCHAIN_SERVICE, putToken, tokenMeta, TOKEN_LIFETIME_MS, TOKEN_RE } from "../src/io/tokenstore.js";
-import { ok } from "../src/result.js";
+import { err, ok } from "../src/result.js";
 import { MESSAGES_URL, refreshUsage, signInEnds, USAGE_URL } from "../src/usage.js";
-import { scrub, SetupOutput, setupToken, sessionTokenEnv, tokenCommandRun } from "../src/token.js";
+import { saysYes, scrub, SetupOutput, setupToken, sessionTokenEnv, tokenCommandRun, tokenLogin } from "../src/token.js";
 import { chatDenied } from "../src/ask.js";
 import { P, claudeCreds, usageBody, world } from "./helpers.js";
 
@@ -93,7 +93,7 @@ describe("token store", () => {
     await putToken(io, P, "alice", TOKEN);
     io.files.set(`${P.secrets}/alice.token`, "garbage\n");
     const g = await getToken(io, P, "alice");
-    expect(g).toMatchObject({ ok: false, error: expect.stringContaining("hive token --account alice") });
+    expect(g).toMatchObject({ ok: false, error: expect.stringContaining("hive token alice") });
     expect(TOKEN_RE.test(TOKEN)).toBe(true);
   });
 });
@@ -183,6 +183,46 @@ describe("hive token", () => {
   });
 });
 
+describe("hive token <login>", () => {
+  // the machine's gh login is someone else: a named login must still be the account, never the gh one
+  const gh = (login: string) => {
+    const asked = { n: 0 };
+    return { asked, activeGh: async () => (asked.n++, ok(login)) };
+  };
+
+  it("the login named is the account, even when the active gh login is someone else", async () => {
+    const g = gh("tkneeland");
+    expect(await tokenLogin(["sam"], g.activeGh)).toEqual(ok("sam"));
+    expect(await tokenLogin(["--forget", "sam"], g.activeGh)).toEqual(ok("sam"));
+    expect(g.asked.n).toBe(0);
+  });
+
+  it("--account names it too; with no login named, the active gh login", async () => {
+    const g = gh("tkneeland");
+    expect(await tokenLogin(["--account", "sam"], g.activeGh)).toEqual(ok("sam"));
+    expect(g.asked.n).toBe(0);
+    expect(await tokenLogin([], g.activeGh)).toEqual(ok("tkneeland"));
+    expect(g.asked.n).toBe(1);
+  });
+
+  it("two different logins are refused, the same one given twice is fine, and --account with no value is refused", async () => {
+    const g = gh("tkneeland");
+    expect(await tokenLogin(["sam", "--account", "bob"], g.activeGh)).toEqual(err("one login at a time, not sam and bob"));
+    expect(await tokenLogin(["sam", "--account", "SAM"], g.activeGh)).toEqual(ok("sam"));
+    expect(await tokenLogin(["--account"], g.activeGh)).toEqual(err("--account needs a login"));
+    expect(g.asked.n).toBe(0);
+  });
+
+  it("a gh login that cannot be read is the error, when no login is named", async () => {
+    expect(await tokenLogin([], async () => err("no gh login on this machine"))).toEqual(err("no gh login on this machine"));
+  });
+
+  it("only Enter, y or yes says yes to saving a sign-in; anything else is no", () => {
+    for (const a of ["", "  ", "y", "Y", "yes", "YES\n"]) expect(saysYes(a)).toBe(true);
+    for (const a of ["n", "no", "x", "maybe"]) expect(saysYes(a)).toBe(false);
+  });
+});
+
 describe("a run's environment", () => {
   it("is CLAUDE_CODE_OAUTH_TOKEN when a token is stored, nothing when none is, and a said problem (no value) when unreadable", async () => {
     const io = world();
@@ -218,7 +258,7 @@ describe("A07 with a long-lived token", () => {
     io.setNow(end - 15 * 86_400_000);
     expect(await a07(io)).toMatchObject({ status: "PASS" });
     io.setNow(end - 14 * 86_400_000);
-    expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 14 days: run `hive token --account alice`") });
+    expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 14 days: run `hive token alice`") });
     io.setNow(end + 1);
     expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("ended 2027-12-04 12:00 UTC") });
   });
@@ -227,7 +267,7 @@ describe("A07 with a long-lived token", () => {
     const io = world();
     io.platform = "linux";
     io.writeFile(P.tokenMeta("alice"), JSON.stringify({ version: 1, issuedAt: 1, endsAt: io.now() + 1e10 }));
-    expect(await a07(io)).toMatchObject({ status: "UNKNOWN", detail: expect.stringContaining("hive token --account alice") });
+    expect(await a07(io)).toMatchObject({ status: "UNKNOWN", detail: expect.stringContaining("hive token alice") });
     const mac = world();
     mac.writeFile(P.tokenMeta("alice"), JSON.stringify({ version: 1, issuedAt: 1, endsAt: mac.now() + 1e10 }));
     mac.on("security find-generic-password", out("", 44));
@@ -244,7 +284,7 @@ describe("A07 with a long-lived token", () => {
     expect(await a07(io)).toMatchObject({ status: "UNKNOWN" });
     io.remove(P.tokenMeta("alice"));
     io.on("security find-generic-password", out(claudeCreds({ signInEnds: io.now() + 86_400_000 })));
-    expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 3 days: run `hive token --account alice` for a year-long one") });
+    expect(await a07(io)).toMatchObject({ status: "FAIL", detail: expect.stringContaining("within 3 days: run `hive token alice` for a year-long one") });
     expect(await signInEnds(io, P, ALICE)).toEqual(ok({ endsAt: io.now() + 86_400_000, longLived: false }));
   });
 });
@@ -310,7 +350,7 @@ describe("usage with a long-lived token", () => {
       expect(r).toMatchObject({ ok: true, value: { snapshot: { fiveHour: { usedPct: 42 } }, error: expect.stringContaining(want) } });
       expect(JSON.stringify(r)).not.toContain(TOKEN);
     };
-    await bad(out("", 401), "hive token --account alice");
+    await bad(out("", 401), "hive token alice");
     await bad(out("{}", 0, "{}"), "no rate-limit headers");
     await bad(out("{}", 0, JSON.stringify({ "anthropic-ratelimit-unified-5h-utilization": "lots" })), "not numbers");
     await bad(out("", 500), "HTTP 500");

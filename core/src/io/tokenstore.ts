@@ -12,7 +12,7 @@ export const TOKEN_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
 /** a GitHub login: it names a keychain account and a file, so nothing else may through */
 export const LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 /** the one command that fixes a sign-in, as every check and message names it */
-export const tokenCommand = (login: string) => `hive token --account ${login}`;
+export const tokenCommand = (login: string) => `hive token ${login}`;
 export const KEYCHAIN_SERVICE = "Claude Hive long-lived token";
 /** setup-token's token lasts a year; it prints no end date, so the end is an estimate from the day it was made */
 export const TOKEN_LIFETIME_MS = 365 * 86_400_000;
@@ -83,8 +83,8 @@ export async function getToken(io: Io, p: Paths, login: string): Promise<Result<
   if (meta.value === null) return ok(null);
   const s = await readSecret(io, p, login);
   if (!s.ok) return s;
-  if (s.value === null) return err(`the long-lived token for ${login} is recorded but missing from the store: run \`hive token --account ${login}\``);
-  if (!TOKEN_RE.test(s.value)) return err(`the stored long-lived token for ${login} is damaged: run \`hive token --account ${login}\``);
+  if (s.value === null) return err(`the long-lived token for ${login} is recorded but missing from the store: run \`${tokenCommand(login)}\``);
+  if (!TOKEN_RE.test(s.value)) return err(`the stored long-lived token for ${login} is damaged: run \`${tokenCommand(login)}\``);
   return ok(s.value);
 }
 
