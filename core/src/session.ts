@@ -21,7 +21,7 @@ import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import type { Launcher, Live } from "./resolve.js";
-import { DEFAULT_MAX_WORKERS, promptUsage, type Pace, type UsageRead } from "./pace.js";
+import { DEFAULT_MAX_WORKERS, promptStop, promptUsage, type Pace, type UsageRead } from "./pace.js";
 import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
@@ -30,6 +30,7 @@ import { scrub, sessionTokenEnv } from "./token.js";
 import { tokenCommand } from "./io/tokenstore.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
 import { passJob, passSetting, reviewIsRisky } from "./models.js";
+import { lastResult, recordRun } from "./runlog.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -87,6 +88,9 @@ export interface PromptInput {
   memory?: string | null;
   /** the `hive msg` command line the agent channel runs (channel.ts, #383); absent: the prompt names no channel command */
   msgCmd?: string;
+  /** build the text a running pass is fingerprinted on: each account's stop, not its headroom, so another account's usage
+   * moving never ends this pass (audit 2026-12-09: 20 of 110 passes were killed mid-work on prompt changes) */
+  forFingerprint?: boolean;
 }
 
 /** an account's worker cap when its accounts/<login>.json sets none (the old hive's default, rule 3); pace owns it */
@@ -94,6 +98,7 @@ export { DEFAULT_MAX_WORKERS };
 
 const usageWords = (i: PromptInput, login: string) => {
   const u = i.usage?.[login];
+  if (i.forFingerprint) return u ? promptStop(u.pace) : "usage not reported yet (unknown)";
   return u ? promptUsage(u.pace, u.usage) : "usage not reported yet (unknown)";
 };
 
@@ -161,6 +166,7 @@ export function buildPrompt(i: PromptInput): string {
     `Accounts:\n${accounts || "- none listed in the config repo"}`,
     `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,
     `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash.`,
+    `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change; the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
     ...(i.msgCmd
       ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
       : []),
@@ -281,7 +287,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
     const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf() });
-    const fp0 = fingerprint(prompt);
+    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
     const startMsg = ["Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
@@ -351,7 +357,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
           else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf() })) !== fp0)
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true })) !== fp0)
             why = "the hive's rules, config or role changed";
         }
         if (why) {
@@ -366,6 +372,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const scrubbed = scrubLog(io, f.log, tok.token);
     if (!scrubbed.ok) o.log(`session ${o.login}: ${scrubbed.error}`);
     const endedAt = io.now();
+    // token accounting: the pass's turns, usage and cost outlive its rotated log
+    const rec = recordRun(io, p, { at: startedAt, kind: "pass", hive: o.hive, login: o.login, job, model: setting.model, effort: setting.effort, seconds: Math.round((endedAt - startedAt) / 1000), ended: why, ...lastResult(io, f.log) });
+    if (rec) o.log(`session ${o.login}: ${rec}`);
     const seconds = Math.round((endedAt - startedAt) / 1000);
     const doneAt = readJson<number>(io, f.done);
     const worked = doneAt.ok && typeof doneAt.value === "number" && doneAt.value >= startedAt;

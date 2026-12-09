@@ -229,7 +229,10 @@ export function anthropicSummarizer(key: string, model = "claude-haiku-5-5", fet
       signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) throw new Error(`model ${res.status}`);
-    const j = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const j = (await res.json()) as { stop_reason?: string; content?: { type: string; text?: string }[] };
+    // haiku-5-5 thinks by default and thinking counts toward max_tokens; it can also decline (refusal). Anything but a
+    // finished reply falls through to the next summarizer instead of caching a cut-off bullet (harness audit 2026-12-09)
+    if (j.stop_reason !== "end_turn") throw new Error(`model stopped: ${j.stop_reason ?? "unknown"}`);
     return bullets((j.content ?? []).map((c) => (c.type === "text" ? c.text ?? "" : "")).join(""));
   };
 }
