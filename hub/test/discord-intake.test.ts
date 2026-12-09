@@ -23,6 +23,8 @@ function fakeApi(channels: DiscordChannel[], messages: Record<string, DiscordMes
       return `90000000${replies.length}`;
     },
     message: async (c, id) => (messages[c] ?? []).find((m) => m.id === id) ?? null,
+    post: async () => "9",
+    createChannel: async (_g, name) => ({ id: "9", name, type: 0 }),
   };
   return api;
 }

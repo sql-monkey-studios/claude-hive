@@ -9,6 +9,7 @@ import { loadConfig, loadEnv, siteHive } from "./config.js";
 import { HubDb } from "./db.js";
 import { GitHub } from "./github.js";
 import { DiscordIntake, IntakeLedger, discordRest } from "./discord.js";
+import { Feedback } from "./feedback.js";
 import { askContext } from "./chat.js";
 import { HubStore, isHiveRepo } from "./store.js";
 import { decisionNote, Relay } from "./relay.js";
@@ -74,6 +75,15 @@ const discord = new DiscordIntake({
   api: env.discordToken ? discordRest(env.discordToken) : null,
   guildId: env.discordGuildId,
   projects: config.projects,
+  ledger: new IntakeLedger(db.raw),
+  github,
+  log: (line) => console.log(`hub: ${line}`),
+});
+// tester feedback (match3#204): the same bot, server and ledger; the projects are the site's tabs, read when a report arrives
+const feedback = new Feedback({
+  api: env.discordToken ? discordRest(env.discordToken) : null,
+  guildId: env.discordGuildId,
+  projects: () => store.projects(),
   ledger: new IntakeLedger(db.raw),
   github,
   log: (line) => console.log(`hub: ${line}`),
@@ -344,7 +354,7 @@ if (hiveProtocol)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
 const app = createApp({
-  config, env, store, voice, followups, transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });
