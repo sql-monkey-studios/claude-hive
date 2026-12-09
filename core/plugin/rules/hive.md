@@ -121,7 +121,7 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
 
 1. **Triage** every `needs-triage` issue and every unlabelled open issue with the `claude-hive:hive-triage` skill:
    make it `ready-for-agent` with a priority, `ready-for-human` with its decision block (section 2, item 9), or close it
-   as a duplicate, fixed or stale. Each pass also rewrites a few open `ready-for-human` tickets that have no block yet
+   as a duplicate, fixed or stale. Each pass also rewrites open `ready-for-human` tickets that have no block yet
    (that skill's backlog step).
 2. **File** tickets only as that skill's filing bar and the project's ticket-maker mode allow.
 3. **Assign** every ready ticket nobody holds, by that skill's headroom rule. Only you assign.
