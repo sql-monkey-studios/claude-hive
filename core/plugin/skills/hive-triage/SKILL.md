@@ -28,7 +28,7 @@ For each open issue labelled `needs-triage` or with no triage label at all
 
 ## Decision blocks (the backlog)
 
-Each pass, after triage, rewrite up to three open `ready-for-human` issues that have no decision block yet. The
+Each pass, after triage, rewrite up to ten open `ready-for-human` issues that have no decision block yet. The
 Decisions panel shows such an issue as "being rewritten". Check each issue's body and comments for the marker
 `<!-- hive-decision -->`; the newest marker decides, and a marker with no **Question:** or no **Recommended:** is not a
 block. Skip an issue whose own `Depends on:` issues are still open: its decision cannot be asked yet. Take the rest
