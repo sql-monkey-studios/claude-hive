@@ -267,6 +267,22 @@ describe("the hub's own FIREs", () => {
     expect(openKeys()).toEqual([]);
   });
 
+  it("tells a project's problem once across machines, and clears a silent machine's checks into its one FIRE", async () => {
+    const P = `project:${HIVE}:o/game`;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("P09", P), fail("M03")]));
+    await protocol.handle("sam", report("m2", [{ login: "sam" }], [fail("P09", P)]));
+    now += FAIL_FIRE_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("P09", P), fail("M03")]));
+    await protocol.handle("sam", report("m2", [{ login: "sam" }], [fail("P09", P)]));
+    await protocol.tick();
+    expect(openKeys().sort()).toEqual(["check:m1:M03:machine", `check:m1:P09:${P}`]);
+    // m1 falls silent: its checks are no longer live, so the silent FIRE stands for them and m2 tells the project's
+    now += STALE_MS + PROTOCOL_TICK_MS;
+    await protocol.handle("sam", report("m2", [{ login: "sam" }], [fail("P09", P)]));
+    await protocol.tick();
+    expect(openKeys().sort()).toEqual([`check:m2:P09:${P}`, "machine-silent:m1"]);
+  });
+
   it("delivers a FIRE to the hive's ntfy topic and records how", async () => {
     decisions.set(HIVE, decide({ tk: { succession: 1, paused: false } }, { ntfyTopic: "acme-fires" }));
     await protocol.handle("tk", report("m1", [{ login: "tk" }]));
