@@ -127,6 +127,27 @@ export async function setupToken(io: Io, p: Paths, a: MachineAccount, o: SetupTo
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
+/**
+ * The login `hive token` works on: the one named (`hive token sam`, or `--account sam`), else the machine's active gh
+ * login. Two different logins named is an error: the hive never guesses which account to sign in.
+ */
+export async function tokenLogin(args: string[], activeGh: () => Promise<Result<string>>): Promise<Result<string>> {
+  const named: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--account") {
+      const v = args[++i];
+      if (v === undefined || v.startsWith("--")) return err("--account needs a login");
+      named.push(v);
+    } else if (!a.startsWith("--")) named.push(a);
+  }
+  if (new Set(named.map((n) => n.toLowerCase())).size > 1) return err(`one login at a time, not ${named.join(" and ")}`);
+  return named.length > 0 ? ok(named[0]!) : activeGh();
+}
+
+/** the answer to "Save a long-lived Claude sign-in for <login>? [Y/n]": Enter, y or yes; anything else is no */
+export const saysYes = (answer: string) => ["", "y", "yes"].includes(answer.trim().toLowerCase());
+
 /** `hive token` for one account: what to print */
 export async function tokenCommandRun(io: Io, p: Paths, a: MachineAccount, say: (l: string) => void): Promise<Result<void>> {
   const r = await setupToken(io, p, a, { say });

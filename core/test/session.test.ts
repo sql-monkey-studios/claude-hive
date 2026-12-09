@@ -627,7 +627,7 @@ describe("session runner: long-lived token", () => {
     await putToken(io, P, "alice", TOKEN);
     const logs: string[] = [];
     await loop(io, 1, () => {}, { log: (l) => logs.push(l) }, (end) => (io.files.set(files.log, "API Error: 401 authentication_error\n"), end(1)));
-    expect(logs.find((l) => l.includes("short pass"))).toContain("hive token --account alice");
+    expect(logs.find((l) => l.includes("short pass"))).toContain("hive token alice");
   });
 
   it("does not read a #401 in the log as a refused token", async () => {

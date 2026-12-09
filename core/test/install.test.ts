@@ -92,12 +92,12 @@ describe("hive install", () => {
     const io2 = fresh();
     const o2 = opts();
     expect(await install(io2, P, new GhAs(io2), o2)).toEqual(ok(undefined));
-    expect(o2.said.find((l) => l.includes("hive token --account alice"))).toContain("once");
+    expect(o2.said.find((l) => l.includes("hive token alice"))).toContain("once");
     const io3 = fresh();
     const o3 = opts({ token: async () => ({ ok: false as const, error: "the browser was closed" }) });
     expect(await install(io3, P, new GhAs(io3), o3)).toEqual(ok(undefined));
     expect(o3.booted).toBe(1);
-    expect(o3.said.find((l) => l.includes("no long-lived sign-in yet"))).toContain("hive token --account alice");
+    expect(o3.said.find((l) => l.includes("no long-lived sign-in yet"))).toContain("hive token alice");
   });
 
   it("run again, it keeps the machineId and adds nothing twice", async () => {
