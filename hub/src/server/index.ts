@@ -248,7 +248,8 @@ relay = new Relay({
   projects: () => store.projects().map((p) => ({ id: p.id, name: p.name })),
   triagemaster: (id) => store.triagemaster(id),
   handles: () => new Set(store.roster().accounts.map((a) => a.handle)),
-  noChannel: (id) => store.noChannel(id),
+  // the new hive's machines read their agent channel (`hive msg`), never the old ntfy channel this relay posts to
+  noChannel: (id) => (site ? "the hive's machines take messages with `hive msg`, not the old relay" : store.noChannel(id)),
   isMember: (login) => isStudioOwner(login, store.members()),
   trigger: (id) => {
     const m = db.chat.get(id);
@@ -265,6 +266,9 @@ store.onDecision((d) => {
   const projectName = store.projects().find((p) => p.id === d.project)?.name ?? d.project;
   const note = decisionNote({ ...d, projectName });
   const msg = voice.post({ author: d.login, text: note.chat, tab: d.project, status: "done", replyTo: null, host: null, redacted: false });
+  // the new hive reads the answer from GitHub (the comment and the relabel) on the TM's next pass: no relay over the old
+  // hive's channel, which its machines do not read
+  if (site) return;
   const sent = relay?.send({ project: d.project, to: "tm", text: note.ask }, msg, d.login);
   if (sent && !sent.startsWith("→")) voice.post({ author: "hive", text: sent, tab: d.project, status: "done", replyTo: msg.id, host: null, redacted: false });
 });
