@@ -19,6 +19,7 @@ import {
   verifySession,
 } from "./auth.js";
 import { Followups } from "./followups.js";
+import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -104,6 +105,8 @@ export interface AppDeps {
    * through `hives.membership` (cached there). The old roster still lets its handles in during the move.
    */
   siteHive?: string | null;
+  /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
+  feedback?: Pick<Feedback, "submit">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -158,6 +161,28 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   };
 
   app.get("/healthz", (c) => c.text("ok"));
+
+  // tester feedback (match3#204): public, so no login; a web build's fetch is cross-origin, hence CORS on the preflight and
+  // the POST (nothing here is cookie-authenticated, so "*" lets no one act as a member)
+  const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" };
+  app.options("/feedback/:project", (c) => c.body(null, 204, cors));
+  app.post(
+    "/feedback/:project",
+    bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => c.json({ error: "the report is too large" }, 413, cors) }),
+    async (c) => {
+      if (!deps.feedback) return c.json({ error: "not found" }, 404, cors);
+      let body: unknown;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "the body must be JSON" }, 400, cors);
+      }
+      // Fly sets fly-client-ip itself; without it (not behind Fly) every sender shares one bucket
+      const client = c.req.header("fly-client-ip") ?? "unknown";
+      const r = await deps.feedback.submit(c.req.param("project"), body, client);
+      return c.json(r.body, r.status as 200, { ...cors, ...("retryAfter" in r && r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
+    },
+  );
 
   app.get("/auth/login", (c) => {
     const state = newState();

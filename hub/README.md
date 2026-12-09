@@ -50,6 +50,19 @@ is the only UI: it shows the hive named by `hive` in `hub.config.json` (default:
   minute) and never stored. The hub's `GITHUB_TOKEN` must be able to read each listed config repo and list its
   collaborators.
 
+## Tester feedback (match3#204)
+
+`POST /feedback/<project id>` takes one report from a game's in-game Feedback button, with no login. The body is JSON:
+`{"game": "<project id>", "type": "Bug|Balance|Confusing UI|Idea|Other", "text": "...", "name": "", "version": "...", "context": "..."}`
+(`text` at most 1000 characters, `name` and `version` at most 40, `context` is trimmed to 700; the body at most 16 KB).
+It uses the same bot token and server as the Discord intake above, so it adds no setting. The hub scrubs the report, posts it
+to the project's `<id>-bugs` channel (creating the channel the first time when the bot has Manage Channels), and files a
+`needs-triage` issue that links the Discord message, so it reaches the site's Decisions panel like any Discord report. A
+person's reply to it in Discord is added to the issue; nothing is sent back to the player. Answers: 200 `{ok, issue}`, 400 a bad
+report, 404 an unknown project (or no feedback), 413 too large, 429 rate limited (5 reports per client in 10 minutes, 60 per
+project per hour; `Retry-After` is set; the client is Fly's `fly-client-ip`), 502/503 Discord or GitHub could not take it.
+The route answers CORS (`Access-Control-Allow-Origin: *`, on the preflight and the POST) so a web build can call it.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

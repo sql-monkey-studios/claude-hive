@@ -45,6 +45,10 @@ export interface DiscordApi {
   reply(channelId: string, messageId: string, text: string, mention?: string): Promise<string>;
   /** one message, or null when it is gone */
   message(channelId: string, messageId: string): Promise<DiscordMessage | null>;
+  /** post `text` to a channel with no pings; the new message's id (feedback.ts) */
+  post(channelId: string, text: string): Promise<string>;
+  /** create a public text channel in the guild (needs the bot's Manage Channels permission) */
+  createChannel(guildId: string, name: string): Promise<DiscordChannel>;
 }
 
 export class DiscordError extends Error {
@@ -89,6 +93,11 @@ export function discordRest(token: string, fetchImpl: typeof fetch = fetch): Dis
       })) as { id: string };
       return sent.id;
     },
+    post: async (channelId, text) => {
+      const sent = (await call(`/channels/${channelId}/messages`, "POST", { content: text, allowed_mentions: { parse: [] } })) as { id: string };
+      return sent.id;
+    },
+    createChannel: async (guildId, name) => (await call(`/guilds/${guildId}/channels`, "POST", { name, type: GUILD_TEXT })) as DiscordChannel,
     message: async (channelId, messageId) => {
       try {
         return (await call(`/channels/${channelId}/messages/${messageId}`)) as DiscordMessage;
