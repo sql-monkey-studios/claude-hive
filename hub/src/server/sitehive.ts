@@ -262,8 +262,16 @@ export function siteReasons(s: SiteSnapshot, nowMs: number): HealthReason[] {
   for (const m of view.machines)
     if (m.stale && !fired.has(`machine-silent:${m.machineId}`))
       out.push({ level: "red", key: `machine-silent:${m.machineId}`, text: `machine ${m.machineId} (${m.signedIn}) is silent since ${etStamp(Math.floor(m.reportedAt / 1000), now)}` });
-  for (const c of view.failing)
+  // as the hub's FIREs: a silent machine is told once, and "no TM" once (above), not per check
+  const silent = new Set(view.machines.filter((m) => m.stale).map((m) => m.machineId));
+  const told = new Set<string>();
+  for (const c of view.failing) {
+    if (silent.has(c.machineId) || (!view.tm && (c.id === "P02" || c.id === "P08"))) continue;
+    const wide = c.scope.startsWith("project:") || c.scope.startsWith("hive:");
+    if (wide && told.has(`${c.id}:${c.scope}`)) continue;
+    told.add(`${c.id}:${c.scope}`);
     if (!fired.has(`check:${c.machineId}:${c.id}:${c.scope}`))
       out.push({ level: "amber", key: `check:${c.machineId}:${c.id}:${c.scope}`, text: `${c.id} ${c.scope} on ${c.machineId} is ${c.status}: ${c.detail}` });
+  }
   return out;
 }

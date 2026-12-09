@@ -394,10 +394,23 @@ export class HiveProtocol {
   /** a check not PASS for 5 minutes is a FIRE; it clears when the check passes */
   private async checkFires(hive: string, checks: CheckRow[]): Promise<void> {
     const at = this.now();
+    const key = lc(hive);
+    // a silent machine's checks are last known, not live: its one silent FIRE speaks for them, and nothing would clear them
+    const silent = new Set(this.d.store.machines(key).filter((m) => !this.fresh(m)).map((m) => m.machineId));
+    // "no TM" is told once by the site (tm-down), not once per machine and project (P02, P08)
+    const noTm = !this.d.store.tm(key);
     for (const c of checks) {
-      if (c.status === "PASS") this.d.store.clearFire(lc(hive), checkKey(c), at);
-      else if (at - c.since >= FAIL_FIRE_MS) await this.raise(hive, checkKey(c), "hub", `${c.id} ${c.scope} on machine ${c.machineId} has been ${c.status} for ${mins(at - c.since)} min: ${c.detail}`);
+      const covered = silent.has(c.machineId) || (noTm && (c.id === "P02" || c.id === "P08"));
+      if (c.status === "PASS" || covered) this.d.store.clearFire(key, checkKey(c), at);
+      else if (at - c.since >= FAIL_FIRE_MS && !this.firedElsewhere(key, c)) await this.raise(hive, checkKey(c), "hub", `${c.id} ${c.scope} on machine ${c.machineId} has been ${c.status} for ${mins(at - c.since)} min: ${c.detail}`);
     }
+  }
+
+  /** a project's or hive's problem is one FIRE, however many machines report it */
+  private firedElsewhere(key: string, c: CheckRow): boolean {
+    if (!c.scope.startsWith("project:") && !c.scope.startsWith("hive:")) return false;
+    const tail = `:${c.id}:${c.scope}`;
+    return this.d.store.openFires(key).some((f) => f.key.startsWith("check:") && f.key.endsWith(tail) && f.key !== checkKey(c));
   }
 
   /** every tick: stale machines, long-failing checks, unreadable config, and a fresh election for every hive */
