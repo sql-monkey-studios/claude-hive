@@ -21,6 +21,12 @@ For each open issue labelled `needs-triage` or with no triage label at all
 - **Otherwise:** label `ready-for-agent` and one priority (`critical` only for a true outage). Every ticket in
   `tkneeland/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
   edits a file another open ticket lists, `needs-plan` when it has several deliverables or an open design question.
+- **A player's Discord report** (the body starts `Discord message:`) **much too vague to act on**, where you cannot
+  tell what broke or where: ask the player one short question in a comment whose first line is exactly
+  `<!-- hive-ask-reporter -->`, then the question on the next lines, written for a player (no jargon, no ticket talk).
+  The hub posts it in Discord as a reply that @mentions them, and their answer comes back as a comment here; leave the
+  issue `needs-triage` until it does. Ask only then: a report you can act on, or guess at well enough, gets no reply,
+  and never ask twice about one report.
 - A ticket filed by someone who is not a member of the hive, and not approved by one, stays `ready-for-human`
   titled `Approve? …`, with its decision block, until a member relabels it: nobody gets code into a project just by
   opening an issue. A login is a member when `gh api repos/<config repo>/collaborators/<login>` succeeds (the config

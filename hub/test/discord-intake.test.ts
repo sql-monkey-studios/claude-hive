@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DiscordIntake, IntakeLedger, compareIds, discordRest, intakeBody, intakeTitle, type DiscordApi, type DiscordChannel, type DiscordMessage } from "../src/server/discord.js";
+import { ASK_EVERY_MS, ASK_MARKER, DiscordIntake, IntakeLedger, compareIds, discordRest, intakeBody, intakeTitle, type DiscordApi, type DiscordChannel, type DiscordMessage } from "../src/server/discord.js";
 import { HubDb } from "../src/server/db.js";
 import { decisionItems } from "../src/server/state.js";
 import type { GhIssue } from "../src/server/github.js";
@@ -10,17 +10,19 @@ const BUGS: DiscordChannel = { id: "2000000000000000001", name: "pickfight-bugs"
 
 /** a fake Discord API: messages per channel id, ascending; replies recorded; no network */
 function fakeApi(channels: DiscordChannel[], messages: Record<string, DiscordMessage[]>) {
-  const replies: { channelId: string; messageId: string; text: string }[] = [];
+  const replies: { channelId: string; messageId: string; text: string; mention?: string }[] = [];
   const api: DiscordApi & { replies: typeof replies; failReplies: boolean } = {
     replies,
     failReplies: false,
     channels: async () => channels,
     latestMessageId: async (c) => messages[c]?.at(-1)?.id ?? null,
     messagesAfter: async (c, after, limit) => (messages[c] ?? []).filter((m) => compareIds(m.id, after) > 0).slice(0, limit),
-    reply: async (channelId, messageId, text) => {
+    reply: async (channelId, messageId, text, mention) => {
       if (api.failReplies) throw new Error("Discord 403 for POST /channels/x/messages");
-      replies.push({ channelId, messageId, text });
+      replies.push({ channelId, messageId, text, ...(mention ? { mention } : {}) });
+      return `90000000${replies.length}`;
     },
+    message: async (c, id) => (messages[c] ?? []).find((m) => m.id === id) ?? null,
   };
   return api;
 }
@@ -28,9 +30,17 @@ function fakeApi(channels: DiscordChannel[], messages: Record<string, DiscordMes
 /** a fake GitHub: createIssue numbers issues from 100; `failNext` makes the next call throw */
 function fakeGitHub() {
   const created: { repo: string; title: string; body: string; labels: string[] }[] = [];
+  const comments: { repo: string; n: number; body: string }[] = [];
+  const onIssue: Record<number, { id: number; body: string }[]> = {};
   const gh = {
     created,
+    comments,
+    onIssue,
     failNext: false,
+    comment: async (repo: string, n: number, body: string) => {
+      comments.push({ repo, n, body });
+    },
+    issueComments: async (_repo: string, n: number) => (onIssue[n] ?? []) as never[],
     createIssue: async (repo: string, title: string, body: string, labels: string[]) => {
       if (gh.failNext) {
         gh.failNext = false;
@@ -50,13 +60,13 @@ const player = (id: string, content: string, username = "dana_p", extra: Partial
   ...extra,
 });
 
-function setup(messages: DiscordMessage[], channels: DiscordChannel[] = [BUGS]) {
+function setup(messages: DiscordMessage[], channels: DiscordChannel[] = [BUGS], clock = { now: 0 }) {
   const raw = new HubDb(":memory:").raw;
   const api = fakeApi(channels, { [BUGS.id]: messages });
   const github = fakeGitHub();
   const logs: string[] = [];
-  const make = () => new DiscordIntake({ api, guildId: GUILD, projects: [PROJECT], ledger: new IntakeLedger(raw), github, log: (l) => logs.push(l) });
-  return { api, github, logs, intake: make(), make };
+  const make = () => new DiscordIntake({ api, guildId: GUILD, projects: [PROJECT], ledger: new IntakeLedger(raw), github, log: (l) => logs.push(l), now: () => clock.now });
+  return { api, github, logs, intake: make(), make, clock };
 }
 
 describe("Discord intake (#377)", () => {
@@ -80,7 +90,7 @@ describe("Discord intake (#377)", () => {
     expect(intake.status("pickfight")).toEqual({ state: "on", channel: "pickfight-bugs", reason: null });
   });
 
-  it("files each new player message as a needs-triage issue that the decisions panel lists, then replies with the link", async () => {
+  it("files each new player message as a needs-triage issue that the decisions panel lists, and says nothing in Discord", async () => {
     const { intake, github, api } = setup([player("100000001", "old")]);
     await intake.tick();
     (api as unknown as { messagesAfter: unknown }).messagesAfter = async (c: string, after: string) =>
@@ -98,7 +108,7 @@ describe("Discord intake (#377)", () => {
     expect(decisionItems([issue])).toEqual([
       expect.objectContaining({ kind: "suggestion", author: "dana_p", channel: "pickfight-bugs", discordId: "100000002", quote: "The door sticks on level 3" }),
     ]);
-    expect(api.replies).toEqual([{ channelId: BUGS.id, messageId: "100000002", text: "Thanks, filed for triage as #100: https://github.com/tkneeland/pickfight/issues/100" }]);
+    expect(api.replies).toEqual([]);
   });
 
   it("skips bot, system and empty messages and still moves past them", async () => {
@@ -129,7 +139,7 @@ describe("Discord intake (#377)", () => {
     await make().tick();
     await make().tick();
     expect(github.created.map((c) => c.body.split("\n")[0])).toEqual(["Discord message: 100000002"]);
-    expect(api.replies).toHaveLength(1);
+    expect(api.replies).toHaveLength(0);
   });
 
   it("retries a message whose filing failed, and keeps the order of the messages after it", async () => {
@@ -146,17 +156,32 @@ describe("Discord intake (#377)", () => {
     expect(intake.status("pickfight")?.reason).toBeNull();
   });
 
-  it("keeps a filed issue when the reply fails, and does not file it again", async () => {
-    const { intake, github, api, logs } = setup([]);
+  it("asks the player only the triagemaster's follow-up question, @mentioning them, once; their reply joins the issue", async () => {
+    const msgs: DiscordMessage[] = [];
+    const { intake, github, api, clock } = setup(msgs);
     await intake.tick();
-    const msgs = [player("100000002", "reply will fail")];
-    (api as unknown as { messagesAfter: unknown }).messagesAfter = async (_c: string, after: string) => msgs.filter((m) => compareIds(m.id, after) > 0);
-    api.failReplies = true;
+    msgs.push(player("100000002", "its broken", "dana_p", { author: { id: "555", username: "dana_p" } }));
+    await intake.tick();
+    expect(github.created).toHaveLength(1);
+    // a comment without the marker is not for the player
+    github.onIssue[100] = [{ id: 1, body: "Triaged: too vague." }];
+    clock.now += ASK_EVERY_MS;
+    await intake.tick();
+    expect(api.replies).toEqual([]);
+    github.onIssue[100]!.push({ id: 2, body: `${ASK_MARKER}\nWhich level, and what did you click before it broke?` });
+    clock.now += ASK_EVERY_MS;
+    await intake.tick();
+    clock.now += ASK_EVERY_MS;
+    await intake.tick();
+    expect(api.replies).toEqual([{ channelId: BUGS.id, messageId: "100000002", text: "<@555> Which level, and what did you click before it broke?", mention: "555" }]);
+    // the player answers the bot's question: a comment on #100, not a new issue
+    msgs.push(player("100000003", "level 2, the @shop button", "dana_p", { type: 19, message_reference: { message_id: "900000001" } }));
     await intake.tick();
     await intake.tick();
     expect(github.created).toHaveLength(1);
-    expect(logs.some((l) => l.includes("reply to message in #pickfight-bugs failed"))).toBe(true);
-    expect(intake.status("pickfight")?.reason).toBeNull();
+    expect(github.comments).toHaveLength(1);
+    expect(github.comments[0]).toMatchObject({ repo: "tkneeland/pickfight", n: 100 });
+    expect(github.comments[0]!.body).toContain("dana_p replied on Discord:\n\n> level 2, the @\u200bshop button");
   });
 
   it("reports a project whose server has no #<id>-bugs channel, without reading anything", async () => {

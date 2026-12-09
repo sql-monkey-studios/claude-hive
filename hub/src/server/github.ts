@@ -23,6 +23,7 @@ export interface GhIssue {
 }
 
 export interface GhComment {
+  id?: number;
   body?: string | null;
   user: { login: string } | null;
   created_at?: string;
