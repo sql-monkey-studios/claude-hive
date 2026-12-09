@@ -220,6 +220,24 @@ describe("session runner", () => {
     for (const min of [31, 45, 59, 60, 61, 130]) expect(fingerprint(promptAt(at + min * 60_000))).toBe(fingerprint(p30));
   });
 
+  it("audit 2026-12-09: another account's headroom moving keeps the pass's fingerprint, a stop changes it", () => {
+    const withAccounts: HiveConfig = { ...hive, accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} }, carol: { succession: 2, paused: false, maxWorkers: 2, limits: {} } } };
+    const now = Date.UTC(2026, 11, 4, 12);
+    const u = (u5: number, u7: number): UsageRead => ({ ok: true, error: null, snapshot: { at: now, fiveHour: { usedPct: u5, resetsAt: now + 150 * 60_000 }, weekly: { usedPct: u7, resetsAt: now + 96 * 3600_000 } } });
+    const e = (r: UsageRead) => ({ usage: r, pace: pace({ now, usage: r, limits: { ...paceLimits(undefined), maxWorkers: 2 }, ready: 1, throttle: ok(null) }) });
+    const fp = (carol: UsageRead) => fingerprint(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob: e(u(20, 33)), carol: e(carol) }, forFingerprint: true }));
+    // the prompt itself still shows the headroom buckets
+    expect(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob: e(u(20, 33)), carol: e(u(20, 33)) } })).toContain("weekly headroom ~60%");
+    expect(fp(u(20, 55))).toBe(fp(u(20, 33)));
+    expect(fp(u(99, 33))).not.toBe(fp(u(20, 33)));
+  });
+
+  it("audit 2026-12-09: the pass is told the runner's cap and to keep work resumable", () => {
+    const pr = buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES });
+    expect(pr).toContain("The runner ends a pass after 2 hours");
+    expect(pr).toContain("push work in progress");
+  });
+
   it("runs no pass without the plugin's rules or its guard, and says why", async () => {
     for (const missing of ["rules/hive.md", "../dist/plugin/guard.js", "hooks/hooks.json"]) {
       const io = world();

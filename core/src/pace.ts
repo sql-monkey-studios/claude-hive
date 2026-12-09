@@ -250,9 +250,15 @@ export function modeLabel(p: Pace): string {
  * The usage part of an account's line in the session prompt: weekly headroom in steps of 10 (so the prompt, whose change
  * ends a pass, moves rarely) and the stop. Stable wording: the triage skill reads it.
  */
+/** an account's stop as the prompt says it: what a running pass must react to (a headroom change alone is not) */
+export function promptStop(p: Pace): string {
+  if (p.stop === "paused") return "paused";
+  return p.stop === "weekly" ? "at its weekly stop" : p.stop === "five-hour" ? "at its 5-hour stop" : p.stop === "throttled" ? "machine throttled" : "no stop";
+}
+
 export function promptUsage(p: Pace, u: UsageRead): string {
   if (p.stop === "paused") return "paused";
-  const at = p.stop === "weekly" ? "at its weekly stop" : p.stop === "five-hour" ? "at its 5-hour stop" : p.stop === "throttled" ? "machine throttled" : "no stop";
+  const at = promptStop(p);
   // a stale snapshot is plain "stale" here: its age moves every minute, and a prompt change ends the pass (#352 review)
   const why = p.why?.startsWith("stale-") ? "stale" : (p.why ?? "unreadable");
   if (p.state === "UNKNOWN" || !u.ok) return `usage unknown (${why}), ${at}`;

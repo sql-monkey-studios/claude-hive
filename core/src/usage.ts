@@ -248,7 +248,7 @@ export async function refreshUsage(io: Io, p: Paths, a: MachineAccount, everyMs 
 }
 
 export const MESSAGES_URL = "https://api.anthropic.com/v1/messages";
-const PROBE_MODEL = "claude-haiku-4-5";
+const PROBE_MODEL = "claude-haiku-5-5";
 
 /** one rate-limit window from the unified headers: utilization is a fraction (0.42 = 42%), reset is epoch seconds */
 function headerWindow(h: Record<string, string>, w: "5h" | "7d"): Result<UsageWindow | null> {

@@ -225,13 +225,19 @@ describe("anthropicSummarizer", () => {
     let sent: { headers: Record<string, string>; body: string } | null = null;
     const ok = (async (_u: unknown, init: { headers: Record<string, string>; body: string }) => {
       sent = init;
-      return new Response(JSON.stringify({ content: [{ type: "text", text: "- Map is playable\n- Chat is faster\n" }] }), { status: 200 });
+      return new Response(JSON.stringify({ stop_reason: "end_turn", content: [{ type: "text", text: "- Map is playable\n- Chat is faster\n" }] }), { status: 200 });
     }) as unknown as typeof fetch;
     const out = await anthropicSummarizer("k", "m", ok)({ projectId: "p", project: "P", range: "week", items: [{ title: "t", body: "b" }], epics: [] });
     expect(out).toEqual(["Map is playable", "Chat is faster"]);
     expect(sent!.headers["x-api-key"]).toBe("k");
     const fail = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
     await expect(anthropicSummarizer("k", "m", fail)({ projectId: "p", project: "P", range: "week", items: [], epics: [] })).rejects.toThrow("401");
+  });
+  it("throws on a reply cut off at max_tokens or declined, so a chopped bullet is never cached", async () => {
+    for (const stop of ["max_tokens", "refusal"]) {
+      const cut = (async () => new Response(JSON.stringify({ stop_reason: stop, content: [{ type: "text", text: "- Map is pla" }] }), { status: 200 })) as unknown as typeof fetch;
+      await expect(anthropicSummarizer("k", "m", cut)({ projectId: "p", project: "P", range: "week", items: [], epics: [] })).rejects.toThrow(stop);
+    }
   });
 });
 
