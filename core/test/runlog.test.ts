@@ -21,9 +21,11 @@ describe("runlog", () => {
   });
 
   it("appends one line per run and keeps only the newest lines", () => {
-    const io = fakeIo();
     const e = (n: number): RunEntry => ({ at: n, kind: "pass", hive: "h", login: "a", job: "devPass", model: "sonnet", effort: "high", seconds: 1, ended: null, subtype: null, turns: null, costUsd: null, usage: null });
-    for (let i = 0; i < RUNLOG_MAX_LINES + 3; i++) expect(recordRun(io, P, e(i))).toBeNull();
+    // seed the file just under the cap: recordRun rewrites the whole file, so 5000 appends would be quadratic and flake on a loaded box
+    const seed = Array.from({ length: RUNLOG_MAX_LINES - 2 }, (_, i) => JSON.stringify(e(i))).join("\n") + "\n";
+    const io = fakeIo({ files: { [join(P.logs, RUNLOG_FILE)]: seed } });
+    for (let i = RUNLOG_MAX_LINES - 2; i < RUNLOG_MAX_LINES + 3; i++) expect(recordRun(io, P, e(i))).toBeNull();
     const lines = (io.readFile(join(P.logs, RUNLOG_FILE)) as { ok: true; value: string }).value.trim().split("\n");
     expect(lines.length).toBe(RUNLOG_MAX_LINES);
     expect(JSON.parse(lines[0]!).at).toBe(3);
