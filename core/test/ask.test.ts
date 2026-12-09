@@ -63,10 +63,14 @@ describe("ask: running claude", () => {
     expect(a[a.indexOf("--permission-mode") + 1]).toBe("default");
     expect(a[a.indexOf("--setting-sources") + 1]).toBe("user");
     const allowed = a[a.indexOf("--allowedTools") + 1]!;
-    expect(allowed).toContain(`Bash(gh issue create -R ${PROJ}:*)`);
+    // ticket upkeep a member asks for, only in the hive's repos; never delete, transfer, or any other repo
+    for (const v of ["create", "close", "reopen", "edit", "comment"]) expect(allowed).toContain(`Bash(gh issue ${v} -R ${PROJ}:*)`);
+    for (const v of ["pr comment", "pr close", "pr edit", "label create", "run rerun"]) expect(allowed).toContain(`Bash(gh ${v} -R ${PROJ}:*)`);
+    expect(allowed).not.toMatch(/gh issue delete|gh pr merge|gh label delete|Bash\(gh issue (close|edit|comment):\*\)/);
     expect(allowed).not.toMatch(/Edit|Write|git push|pr merge|gh api|curl/);
     const denied = a[a.indexOf("--disallowedTools") + 1]!;
-    for (const x of ["Edit", "Write", "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Read(~/.config/gh/**)"]) expect(denied).toContain(x);
+    for (const x of ["Edit", "Write", "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh issue delete:*)", "Bash(gh label delete:*)", "Bash(gh secret:*)", "Read(~/.config/gh/**)"]) expect(denied).toContain(x);
+    expect(denied).not.toMatch(/gh issue (close|edit|comment)/);
     // the context is a file, not part of the prompt; the temp files are gone afterwards
     expect(a.join(" ")).not.toContain("machines");
     expect(io.files.has(`${P.cache}/ask.a-1.context.json`)).toBe(false);
@@ -117,9 +121,9 @@ describe("ask: running claude", () => {
     const a = io.spawned.at(-1)!.args;
     expect(a[a.indexOf("--allowedTools") + 1]).toContain(`Bash(node /x/cli.js msg inbox --hive ${HIVE} --as alice)`);
     const denied = a[a.indexOf("--disallowedTools") + 1]!.split(",");
-    // no deny shadows the one allowed inbox command; sending and `status` (every hive's FIREs) stay denied
-    for (const d of denied) expect(d).not.toMatch(/msg inbox/);
-    expect(denied).toContain("Bash(node /x/cli.js msg send:*)");
+    // no deny shadows the inbox command or sending (a member may ask the chat to tell the agents something); `status` stays denied
+    for (const d of denied) expect(d).not.toMatch(/msg (inbox|send)/);
+    expect(a[a.indexOf("--allowedTools") + 1]).toContain("Bash(node /x/cli.js msg send:*)");
     expect(denied).toContain("Bash(node /x/cli.js status:*)");
   });
 
@@ -322,10 +326,12 @@ describe("the chat's machine commands (#423, review): the exact inbox command on
     }
   });
 
-  it("status and send are denied, and the prompt names neither status nor a send", () => {
+  it("status is denied and send allowed; the prompt names status never, send only when given", () => {
     const denied = chatDenied("~/.claude", cli);
     expect(denied).toContain(`Bash(${prefix} status:*)`);
-    expect(denied).toContain(`Bash(${prefix} msg send:*)`);
+    expect(denied).not.toContain(`Bash(${prefix} msg send:*)`);
+    expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", undefined, `${prefix} msg send <INFO|ASK> --hive ${HIVE} --as alice`)).toContain(`${prefix} msg send <INFO|ASK> --hive ${HIVE} --as alice [--to`);
+    expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json")).not.toContain("msg send");
     const sys = chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", chatInboxCmd(cli, HIVE, "alice"));
     expect(sys).toContain(`running exactly \`${prefix} msg inbox --hive ${HIVE} --as alice\``);
     expect(sys).not.toContain(`${prefix} status`);
