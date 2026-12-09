@@ -110,6 +110,8 @@ export class Feedback {
 
     const now = this.now();
     for (const [k, v] of this.recent) if (now - v.at >= RETRY_WINDOW_MS) this.recent.delete(k);
+    // sweep stale client keys too: a stream of distinct addresses must not grow the map until restart
+    for (const k of [...this.clients.keys()]) this.within(this.clients, k, CLIENT_WINDOW_MS);
     const same = `${project}|${client}|${report.type}|${report.text}`;
     const prior = this.recent.get(same);
     if (prior) return { status: 200, body: { ok: true, issue: prior.issue } };
