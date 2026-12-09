@@ -260,25 +260,19 @@ describe("discordRest (#377)", () => {
 });
 
 describe("in-game reports (match3 #204)", () => {
-  const report: GameReport = { type: "Bug", text: "the shop froze @everyone", name: "Dana", version: "0.275", context: "Round: 3
-Gold: 40" };
+  const report: GameReport = { type: "Bug", text: "the shop froze @everyone", name: "Dana", version: "0.275", context: "Round: 3\nGold: 40" };
 
   it("posts to the project's bug channel and files the needs-triage issue itself", async () => {
     const { api, github, intake } = setup([]);
     expect(await intake.submit("pickfight", report)).toEqual({ ok: true });
-    expect(api.sent).toEqual([{ channelId: BUGS.id, text: "**In-game report: Bug** from Dana (build 0.275)
-the shop froze @everyone" }]);
+    expect(api.sent).toEqual([{ channelId: BUGS.id, text: "**In-game report: Bug** from Dana (build 0.275)\nthe shop froze @everyone" }]);
     expect(github.created).toHaveLength(1);
     const issue = github.created[0];
     expect(issue.labels).toEqual(["needs-triage"]);
     expect(issue.title).toBe("[Discord #pickfight-bugs] Bug: the shop froze @everyone");
     expect(issue.body).toContain("Discord message: 800000001");
     expect(issue.body).toContain("Source: Dana (in-game) in #pickfight-bugs,");
-    expect(issue.body).toContain("Context:
-```
-Round: 3
-Gold: 40
-```");
+    expect(issue.body).toContain("Context:\n```\nRound: 3\nGold: 40\n```");
     expect(issue.body).not.toContain("@everyone");
   });
 
