@@ -19,6 +19,7 @@ import {
   verifySession,
 } from "./auth.js";
 import { Followups } from "./followups.js";
+import { parseGameReport, type GameReport, type SubmitResult } from "./discord.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -78,6 +79,10 @@ export const MAX_CHAT_CHARS = 8000;
  */
 export const ASKS_PER_WINDOW = 20;
 export const ASK_WINDOW_MS = 10 * 60_000;
+/** in-game reports (#204 in match3): per client address, and in total, per window */
+export const REPORT_WINDOW_MS = 10 * 60_000;
+export const REPORTS_PER_CLIENT = 3;
+export const REPORTS_PER_WINDOW = 30;
 export const MAX_QUEUED = 30;
 
 /** change-event id for studio state (same as store.STUDIO) */
@@ -91,6 +96,8 @@ export interface AppDeps {
   /** the `/follow`, `/followups` and `/unfollow` chat commands (followups.ts) */
   followups?: { command(login: string, msg: ChatMessage): Promise<string> };
   loginForCode?: typeof loginForCode;
+  /** in-game reports posted to /report/:project (discord.ts DiscordIntake.submit); missing: that route answers 503 */
+  reports?: { submit(project: string, r: GameReport): Promise<SubmitResult> };
   /** the chat transcript file (chat.ts), served to members at /api/chat/transcript; null or missing: 404 */
   transcript?: string | null;
   /** the What's new panel's data (whatsnew.ts); missing: its routes answer 404 */
@@ -158,6 +165,53 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   };
 
   app.get("/healthz", (c) => c.text("ok"));
+
+  // In-game reports (match3 #204): public, no login. A game posts JSON from the web build, so every answer carries CORS.
+  // Limited per client address and in total, since anyone can call it.
+  const reportCors = (c: Context) => {
+    c.header("Access-Control-Allow-Origin", "*");
+    c.header("Access-Control-Allow-Methods", "POST, OPTIONS");
+    c.header("Access-Control-Allow-Headers", "Content-Type");
+    c.header("Access-Control-Max-Age", "86400");
+  };
+  /** client address -> the epoch ms of its reports in the current window; "*" holds every report */
+  const reported = new Map<string, number[]>();
+  /** why this address may not report now, or null (and the report is counted) */
+  const reportRefused = (addr: string): string | null => {
+    const now = Date.now();
+    const recent = (k: string) => (reported.get(k) ?? []).filter((t) => now - t < REPORT_WINDOW_MS);
+    const mine = recent(addr);
+    const all = recent("*");
+    if (reported.size > 5000) reported.clear();
+    if (mine.length >= REPORTS_PER_CLIENT) return "too many reports from here; try again in a few minutes";
+    if (all.length >= REPORTS_PER_WINDOW) return "too many reports right now; try again in a few minutes";
+    reported.set(addr, [...mine, now]);
+    reported.set("*", [...all, now]);
+    return null;
+  };
+  app.options("/report/:project", (c) => {
+    reportCors(c);
+    return c.body(null, 204);
+  });
+  app.post("/report/:project", bodyLimit({ maxSize: 16 * 1024, onError: (c) => (reportCors(c), c.json({ error: "report too large" }, 413)) }), async (c) => {
+    reportCors(c);
+    if (!deps.reports) return c.json({ error: "reports are off on the hub" }, 503);
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch (e) {
+      if (e instanceof Error && e.name === "BodyLimitError") throw e; // bodyLimit answers it with 413
+      return c.json({ error: "body must be JSON" }, 400);
+    }
+    const project = c.req.param("project");
+    const report = parseGameReport(body, project);
+    if (typeof report === "string") return c.json({ error: report }, 400);
+    const addr = c.req.header("Fly-Client-IP") ?? c.req.header("X-Forwarded-For")?.split(",")[0]?.trim() ?? "unknown";
+    const refused = reportRefused(addr);
+    if (refused) return c.json({ error: refused }, 429);
+    const r = await deps.reports.submit(project, report);
+    return r.ok ? c.json({ ok: true }, 201) : c.json({ error: r.error }, r.status);
+  });
 
   app.get("/auth/login", (c) => {
     const state = newState();

@@ -348,7 +348,7 @@ if (hiveProtocol)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
 const app = createApp({
-  config, env, store, voice, followups, transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, followups, transcript: db.chat.transcriptPath, whatsnew, reports: discord,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });

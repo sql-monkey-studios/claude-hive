@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASK_EVERY_MS, ASK_MARKER, DiscordIntake, IntakeLedger, compareIds, discordRest, intakeBody, intakeTitle, type DiscordApi, type DiscordChannel, type DiscordMessage } from "../src/server/discord.js";
+import { ASK_EVERY_MS, type GameReport, ASK_MARKER, DiscordIntake, IntakeLedger, compareIds, discordRest, intakeBody, intakeTitle, type DiscordApi, type DiscordChannel, type DiscordMessage } from "../src/server/discord.js";
 import { HubDb } from "../src/server/db.js";
 import { decisionItems } from "../src/server/state.js";
 import type { GhIssue } from "../src/server/github.js";
@@ -11,9 +11,16 @@ const BUGS: DiscordChannel = { id: "2000000000000000001", name: "pickfight-bugs"
 /** a fake Discord API: messages per channel id, ascending; replies recorded; no network */
 function fakeApi(channels: DiscordChannel[], messages: Record<string, DiscordMessage[]>) {
   const replies: { channelId: string; messageId: string; text: string; mention?: string }[] = [];
-  const api: DiscordApi & { replies: typeof replies; failReplies: boolean } = {
+  const sent: { channelId: string; text: string }[] = [];
+  const api: DiscordApi & { replies: typeof replies; failReplies: boolean; sent: typeof sent } = {
     replies,
+    sent,
     failReplies: false,
+    send: async (channelId, text) => {
+      if (api.failReplies) throw new Error("Discord 403 for POST /channels/x/messages");
+      sent.push({ channelId, text });
+      return `80000000${sent.length}`;
+    },
     channels: async () => channels,
     latestMessageId: async (c) => messages[c]?.at(-1)?.id ?? null,
     messagesAfter: async (c, after, limit) => (messages[c] ?? []).filter((m) => compareIds(m.id, after) > 0).slice(0, limit),
@@ -249,5 +256,60 @@ describe("discordRest (#377)", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe(`Discord 403 for GET /guilds/${GUILD}/channels`);
     expect((err as Error).message).not.toContain("SECRET-TOKEN");
+  });
+});
+
+describe("in-game reports (match3 #204)", () => {
+  const report: GameReport = { type: "Bug", text: "the shop froze @everyone", name: "Dana", version: "0.275", context: "Round: 3
+Gold: 40" };
+
+  it("posts to the project's bug channel and files the needs-triage issue itself", async () => {
+    const { api, github, intake } = setup([]);
+    expect(await intake.submit("pickfight", report)).toEqual({ ok: true });
+    expect(api.sent).toEqual([{ channelId: BUGS.id, text: "**In-game report: Bug** from Dana (build 0.275)
+the shop froze @everyone" }]);
+    expect(github.created).toHaveLength(1);
+    const issue = github.created[0];
+    expect(issue.labels).toEqual(["needs-triage"]);
+    expect(issue.title).toBe("[Discord #pickfight-bugs] Bug: the shop froze @everyone");
+    expect(issue.body).toContain("Discord message: 800000001");
+    expect(issue.body).toContain("Source: Dana (in-game) in #pickfight-bugs,");
+    expect(issue.body).toContain("Context:
+```
+Round: 3
+Gold: 40
+```");
+    expect(issue.body).not.toContain("@everyone");
+  });
+
+  it("does not file the report again when the channel is read later", async () => {
+    const messages = [player("100000001", "old")];
+    const { github, intake } = setup(messages);
+    await intake.tick(); // the first read sets the cursor
+    await intake.submit("pickfight", report);
+    messages.push({ id: "800000001", content: "**In-game report: Bug** from Dana", author: { username: "hive", bot: true } });
+    await intake.tick();
+    expect(github.created).toHaveLength(1);
+  });
+
+  it("says why it cannot take a report: unknown project, intake off, no channel, Discord failure", async () => {
+    const { intake } = setup([]);
+    expect(await intake.submit("nope", report)).toEqual({ ok: false, status: 404, error: "unknown project nope" });
+    const off = new DiscordIntake({ api: null, guildId: GUILD, projects: [PROJECT], ledger: new IntakeLedger(new HubDb(":memory:").raw), github: fakeGitHub(), log: () => {} });
+    expect(await off.submit("pickfight", report)).toEqual({ ok: false, status: 503, error: "reports are off on the hub" });
+    const noChannel = setup([], []);
+    expect(await noChannel.intake.submit("pickfight", report)).toEqual({ ok: false, status: 503, error: "the server has no text channel #pickfight-bugs" });
+    const failing = setup([]);
+    failing.api.failReplies = true;
+    expect(await failing.intake.submit("pickfight", report)).toEqual({ ok: false, status: 502, error: "could not post the report" });
+    expect(failing.github.created).toHaveLength(0);
+  });
+
+  it("still answers ok when the post went out but the issue could not be filed, so the game does not re-send it", async () => {
+    const { api, github, intake, logs } = setup([]);
+    github.failNext = true;
+    expect(await intake.submit("pickfight", report)).toEqual({ ok: true });
+    expect(api.sent).toHaveLength(1);
+    expect(logs.some((l) => l.includes("posted to #pickfight-bugs but not filed"))).toBe(true);
   });
 });
