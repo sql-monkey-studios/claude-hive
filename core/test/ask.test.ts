@@ -63,10 +63,13 @@ describe("ask: running claude", () => {
     expect(a[a.indexOf("--permission-mode") + 1]).toBe("default");
     expect(a[a.indexOf("--setting-sources") + 1]).toBe("user");
     const allowed = a[a.indexOf("--allowedTools") + 1]!;
-    expect(allowed).toContain(`Bash(gh issue create -R ${PROJ}:*)`);
+    // ticket upkeep a member asks for, only in the hive's repos; never delete, transfer, or any other repo
+    for (const v of ["create", "close", "reopen", "edit", "comment"]) expect(allowed).toContain(`Bash(gh issue ${v} -R ${PROJ}:*)`);
+    expect(allowed).not.toMatch(/gh issue (delete|transfer)|Bash\(gh issue (close|edit|comment):\*\)/);
     expect(allowed).not.toMatch(/Edit|Write|git push|pr merge|gh api|curl/);
     const denied = a[a.indexOf("--disallowedTools") + 1]!;
-    for (const x of ["Edit", "Write", "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Read(~/.config/gh/**)"]) expect(denied).toContain(x);
+    for (const x of ["Edit", "Write", "Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(gh api:*)", "Bash(gh issue delete:*)", "Bash(gh issue transfer:*)", "Read(~/.config/gh/**)"]) expect(denied).toContain(x);
+    expect(denied).not.toMatch(/gh issue (close|edit|comment)/);
     // the context is a file, not part of the prompt; the temp files are gone afterwards
     expect(a.join(" ")).not.toContain("machines");
     expect(io.files.has(`${P.cache}/ask.a-1.context.json`)).toBe(false);
