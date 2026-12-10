@@ -64,7 +64,7 @@ describe("merge gate", () => {
 
   it("a push after the review needs a new review (rule 12)", async () => {
     const v = await judge(pr(), reads({ headCommittedAt: ok("2026-12-04T10:05:00Z") }), ctx);
-    expect(v).toMatchObject({ kind: "skip", why: expect.stringContaining("pushed after the review") });
+    expect(v).toMatchObject({ kind: "stale", sha: "aaaa1111", why: expect.stringContaining("pushed after the review") });
   });
 
   it("never merges on the first green: a late shard still running holds it (pickfight)", async () => {
@@ -155,6 +155,16 @@ describe("merge pass", () => {
     expect((await mergePass(io, P, new GhAs(io), { ...o, prs: ok([c]) })).asked).toEqual([]);
     expect(io.calls.filter((x) => x.startsWith("gh pr comment")).length).toBe(1);
     expect(readMergerState(io, P, HIVE, PROJ).asked["9"]).toBe("aaaa1111");
+  });
+
+  it("a push after the review drops the stale review-passed so the TM re-reviews (pickfight #1374)", async () => {
+    const io = gh();
+    io.on(`gh api repos/${PROJ}/commits/`, out("2026-12-04T10:05:00Z\n")).on("gh pr edit", out(""));
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([pr()]) });
+    expect(r.merged).toEqual([]);
+    expect(r.skipped[0]?.why).toContain("pushed after the review");
+    expect(io.calls).toContain(`gh pr edit 9 -R ${PROJ} --remove-label review-passed`);
+    expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
   });
 
   it("cannot list PRs: an error, nothing merged", async () => {
