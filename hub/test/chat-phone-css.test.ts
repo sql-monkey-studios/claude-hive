@@ -64,7 +64,7 @@ describe("chat composer is never clipped (#445)", () => {
   });
 
   it("the textarea can't outgrow a short dock", () => {
-    expect(rule(".chat-row textarea")).toMatch(/max-height:\s*min\(160px,\s*30vh\)/);
+    expect(rule(".chat-row textarea")).toMatch(/max-height:\s*min\(160px,\s*calc\(var\(--chat-vh,\s*100dvh\)\s*\*\s*\.3\)\)/);
   });
 
   it("the phone overlay tracks the visual viewport, so the keyboard doesn't cover the box", () => {
