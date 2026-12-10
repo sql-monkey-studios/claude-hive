@@ -57,7 +57,7 @@ export const FIRE_WAIT_MS = RAISE_AFTER_MS + 2 * DRILL_TICK_MS;
 /** no drill for this long on the elected machine is itself a FAIL (D07) */
 export const OVERDUE_MS = 2 * WEEK_MS;
 export const ISSUE_RETRY_MS = 10 * 60_000;
-export const ISSUE_REPO = "tkneeland/claude-hive";
+export const ISSUE_REPO = "sql-monkey-studios/claude-hive";
 /** a child started this often lately is not killed: a restart must stay far from the crash-loop limit */
 export const MAX_STARTS_TO_KILL = 2;
 /** checks that must all be passing before a drill starts: the plumbing the drill exercises */

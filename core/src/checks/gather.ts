@@ -27,7 +27,7 @@ import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
 export const isDaemonCommand = (command: string) => /^("[^"]*node(\.exe)?"|\S*node(\.exe)?)\s+("[^"]*cli\.js"|\S*cli\.js)\s+daemon(\s|$)/i.test(command);
 
 export const ATLAS_MANIFEST = ".atlas/manifest.json";
-export const CLAUDE_HIVE_REPO = "tkneeland/claude-hive";
+export const CLAUDE_HIVE_REPO = "sql-monkey-studios/claude-hive";
 
 export function ghLoginsFrom(text: string): string[] {
   const logins = new Set<string>();

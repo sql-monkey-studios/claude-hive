@@ -54,7 +54,7 @@ describe("installing a release", () => {
     expect(await installRelease(io, P, "v2.0.0", NODE)).toEqual({ ok: true, value: P.release("v2.0.0") });
     expect(io.exists(join(P.release("v2.0.0"), ".ready"))).toBe(true);
     expect(io.exists(`${P.release("v2.0.0")}.partial`)).toBe(false);
-    expect(io.calls.filter((c) => c.startsWith("git clone"))[0]).toContain("--branch v2.0.0 https://github.com/tkneeland/claude-hive.git");
+    expect(io.calls.filter((c) => c.startsWith("git clone"))[0]).toContain("--branch v2.0.0 https://github.com/sql-monkey-studios/claude-hive.git");
     // a ready release is reused, not built again
     const before = io.calls.length;
     expect((await installRelease(io, P, "v2.0.0", NODE)).ok).toBe(true);

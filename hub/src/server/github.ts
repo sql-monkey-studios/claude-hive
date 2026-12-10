@@ -249,7 +249,7 @@ export class GitHub {
     const res = await this.call(`/repos/${repo}/issues/${n}/dependencies/blocked_by?per_page=100`);
     if (!res.ok) return [];
     const list = (await res.json()) as (GhIssue & { repository_url?: string })[];
-    return list.filter((i) => !i.repository_url || i.repository_url.toLowerCase().endsWith(`/repos/${repo.toLowerCase()}`)).map((i) => i.number);
+    return list.filter((i) => !i.repository_url || sameRepoName(i.repository_url, repo)).map((i) => i.number);
   }
 
   /** issues labelled epic, open and closed (up to 100) */
@@ -287,4 +287,13 @@ export class GitHub {
     }
     return accounts.sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle));
   }
+}
+
+/**
+ * a GitHub API repository URL names the same repo as `repo` (owner/name), compared by name only: a stored name keeps
+ * working after the repo moves owner (GitHub redirects the old owner, as when the studio moved its repos into an org)
+ */
+export function sameRepoName(repositoryUrl: string, repo: string): boolean {
+  const name = (s: string) => s.replace(/\/+$/, "").split("/").pop()!.toLowerCase();
+  return name(repositoryUrl) === name(repo);
 }
