@@ -21,6 +21,8 @@ export type MergeMethod = "merge" | "squash" | "rebase";
 export type Verdict =
   | { kind: "merge"; sha: string }
   | { kind: "skip"; why: string }
+  /** review-passed predates the head: the merger drops the label so the PR reads as unreviewed and wakes the TM */
+  | { kind: "stale"; sha: string; why: string }
   /** conflicts with the default branch: the author is asked once to rebase */
   | { kind: "conflict"; sha: string };
 
@@ -61,7 +63,7 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
   const head = await reads.headCommittedAt(pr.headSha);
   if (!head.ok) return { kind: "skip", why: `cannot read the head commit date: ${head.error}` };
   if (Date.parse(rp.value.at) < Date.parse(head.value))
-    return { kind: "skip", why: `review-passed does not cover head ${pr.headSha.slice(0, 8)} (pushed after the review)` };
+    return { kind: "stale", sha: pr.headSha, why: `review-passed does not cover head ${pr.headSha.slice(0, 8)} (pushed after the review)` };
 
   const risk = await reads.conflictRisk();
   if (!risk.ok) return { kind: "skip", why: `cannot tell whether it is conflict-risk: ${risk.error}` };
@@ -188,6 +190,13 @@ export async function mergePass(
       const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account });
       if (v.kind === "skip") {
         res.skipped.push({ pr: pr.number, why: v.why });
+        continue;
+      }
+      if (v.kind === "stale") {
+        // the TM wakes only for a PR with no review label (wake.ts): left on, a stale review-passed parks the PR for good
+        res.skipped.push({ pr: pr.number, why: v.why });
+        const d = await gh.run(o.account, ["pr", "edit", String(pr.number), "-R", o.repo, "--remove-label", "review-passed"]);
+        if (!d.ok) res.errors.push(`#${pr.number}: could not drop the stale review-passed: ${d.error}`);
         continue;
       }
       if (v.kind === "conflict") {
