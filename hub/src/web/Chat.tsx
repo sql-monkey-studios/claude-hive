@@ -106,12 +106,32 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
     return () => window.removeEventListener("keydown", esc);
   }, [open]);
 
+  // on phones the overlay follows the visual viewport, so the on-screen keyboard never covers the box (#445)
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const root = document.documentElement.style;
+    if (!open || !vv) return;
+    const sync = () => {
+      root.setProperty("--chat-vh", `${vv.height}px`);
+      root.setProperty("--chat-top", `${vv.offsetTop}px`);
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      root.removeProperty("--chat-vh");
+      root.removeProperty("--chat-top");
+    };
+  }, [open]);
+
   // grow the textarea with its content
   useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${el.scrollHeight}px`; // the CSS max-height caps it and scrolls the rest
   }, [text]);
 
   // an image waiting to be sent with the next message (picked, pasted or dropped), and its local preview
