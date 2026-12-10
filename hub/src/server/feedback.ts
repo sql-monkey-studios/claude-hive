@@ -22,10 +22,13 @@ export const PER_PROJECT = 60;
 export const PROJECT_WINDOW_MS = 60 * 60_000;
 /** an identical report from the same client inside this window is a retry: answered, not posted twice */
 export const RETRY_WINDOW_MS = 10 * 60_000;
+/** after Discord took a report, filing its issue is tried again after each of these delays when GitHub fails */
+export const FILE_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
 /** the largest request body the route reads */
 export const MAX_BODY_BYTES = 16 * 1024;
 
-export type FeedbackResult = { status: 200; body: { ok: true; issue: number } } | { status: number; body: { error: string }; retryAfter?: number };
+/** issue is null when the report is in Discord and its issue is still being filed (GitHub failed; retried) */
+export type FeedbackResult = { status: 200; body: { ok: true; issue: number | null } } | { status: number; body: { error: string }; retryAfter?: number };
 
 const fail = (status: number, error: string, retryAfter?: number): FeedbackResult => ({ status, body: { error }, ...(retryAfter ? { retryAfter } : {}) });
 
@@ -39,6 +42,8 @@ export interface FeedbackOptions {
   ledger: IntakeLedger;
   github: Pick<GitHub, "createIssue">;
   now?: () => number;
+  /** runs `fn` after `ms` (tests run it by hand); default an unref'd setTimeout */
+  later?: (fn: () => void, ms: number) => void;
   log: (line: string) => void;
 }
 
@@ -82,7 +87,7 @@ export function discordText(r: Report): string {
 export class Feedback {
   private clients = new Map<string, number[]>();
   private project = new Map<string, number[]>();
-  private recent = new Map<string, { at: number; issue: number }>();
+  private recent = new Map<string, { at: number; issue: number | null }>();
   private channels = new Map<string, DiscordChannel>();
 
   constructor(private o: FeedbackOptions) {}
@@ -145,18 +150,45 @@ export class Feedback {
       content: [`Type: ${report.type}`, report.version ? `Build: ${report.version}` : "", "", report.text, report.context ? `\nContext:\n${report.context}` : ""].filter((l, i) => l || i === 2).join("\n"),
       author: { username: report.name || "anonymous tester" },
     };
-    try {
-      const issue = await this.o.github.createIssue(p.repo, `[${p.id} ${report.type}] ${report.text.replace(/\s+/g, " ").slice(0, 70)}`, intakeBody(as, ch.name, ch.id, guildId), ["needs-triage"]);
+    const title = `[${p.id} ${report.type}] ${report.text.replace(/\s+/g, " ").slice(0, 70)}`;
+    const issueBody = intakeBody(as, ch.name, ch.id, guildId);
+    const file = async (): Promise<number> => {
+      const issue = await this.o.github.createIssue(p.repo, title, issueBody, ["needs-triage"]);
       this.o.ledger.setIssue(messageId, issue.number);
-      this.recent.set(same, { at: now, issue: issue.number });
+      const r = this.recent.get(same);
+      if (r) r.issue = issue.number;
       this.o.log(`feedback: filed #${issue.number} in ${p.repo} from a ${report.type} report`);
-      return { status: 200, body: { ok: true, issue: issue.number } };
+      return issue.number;
+    };
+    try {
+      const n = await file();
+      this.recent.set(same, { at: now, issue: n });
+      return { status: 200, body: { ok: true, issue: n } };
     } catch (e) {
-      // the report is in Discord (a person can read it there); the player may retry, which posts a second copy
-      this.o.ledger.release(messageId);
-      this.o.log(`feedback: filing the issue in ${p.repo} failed (Discord message ${messageId} stays): ${msg(e)}`);
-      return fail(502, "feedback could not be filed; try again later");
+      // the report is in Discord, so it is received: a 502 here made testers resend, and each resend posted another copy
+      // (2026-12-10, a GitHub 502). The issue is filed in the background; an identical resend is answered, not reposted.
+      this.recent.set(same, { at: now, issue: null });
+      this.o.log(`feedback: filing the issue in ${p.repo} failed (Discord message ${messageId} stays; retrying): ${msg(e)}`);
+      this.retry(file, p.repo, messageId, 0);
+      return { status: 200, body: { ok: true, issue: null } };
     }
+  }
+
+  /** files the issue again after FILE_RETRY_MS[i]; after the last try the message is left in Discord for a person */
+  private retry(file: () => Promise<number>, repo: string, messageId: string, i: number): void {
+    const ms = FILE_RETRY_MS[i];
+    if (ms === undefined) {
+      this.o.ledger.release(messageId);
+      this.o.log(`feedback: gave up filing the issue in ${repo} after ${FILE_RETRY_MS.length} retries; Discord message ${messageId} needs filing by hand`);
+      return;
+    }
+    const later = this.o.later ?? ((fn, t) => void setTimeout(fn, t).unref());
+    later(() => {
+      file().catch((e) => {
+        this.o.log(`feedback: retry ${i + 1} filing the issue in ${repo} failed: ${msg(e)}`);
+        this.retry(file, repo, messageId, i + 1);
+      });
+    }, ms);
   }
 
   /** the project's `<id>-bugs` text channel, created when the guild has none */

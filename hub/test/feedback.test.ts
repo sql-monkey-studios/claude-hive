@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLIENT_WINDOW_MS, Feedback, MAX_BODY_BYTES, MAX_CONTEXT, PER_CLIENT, PER_PROJECT, discordText, parseReport } from "../src/server/feedback.js";
+import { CLIENT_WINDOW_MS, FILE_RETRY_MS, Feedback, MAX_BODY_BYTES, MAX_CONTEXT, PER_CLIENT, PER_PROJECT, discordText, parseReport } from "../src/server/feedback.js";
 import { IntakeLedger, type DiscordApi, type DiscordChannel } from "../src/server/discord.js";
 import { createApp, type StoreView } from "../src/server/app.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
@@ -47,9 +47,16 @@ function setup(channels: DiscordChannel[] = [{ id: "2000000000000000001", name: 
   };
   const ledger = new IntakeLedger(new HubDb(":memory:").raw);
   const logs: string[] = [];
+  const timers: { fn: () => void; ms: number }[] = [];
+  const later = (fn: () => void, ms: number) => void timers.push({ fn, ms });
   const make = (over: { api?: DiscordApi | null; guildId?: string | null } = {}) =>
-    new Feedback({ api: "api" in over ? over.api! : api, guildId: "guildId" in over ? over.guildId! : GUILD, projects: () => PROJECTS, ledger, github, now: () => f.clock, log: (l) => logs.push(l) });
-  return { feedback: make(), make, posts, created, issues, ledger, logs, f, channels };
+    new Feedback({ api: "api" in over ? over.api! : api, guildId: "guildId" in over ? over.guildId! : GUILD, projects: () => PROJECTS, ledger, github, now: () => f.clock, later, log: (l) => logs.push(l) });
+  /** runs the next pending retry and lets its promise settle */
+  const tick = async () => {
+    timers.shift()!.fn();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  return { feedback: make(), make, posts, created, issues, ledger, logs, f, channels, timers, tick };
 }
 
 describe("parseReport", () => {
@@ -161,12 +168,35 @@ describe("Feedback.submit", () => {
     expect((await s.feedback.submit("match3", report({ text: "again" }), "a")).status).toBe(429);
   });
 
-  it("keeps the Discord message but reports a 502 when the issue cannot be filed", async () => {
+  it("a report in Discord is received even when GitHub fails: no 502, a resend is not reposted, the issue is filed on retry", async () => {
     const s = setup();
     s.f.failIssue = true;
-    expect((await s.feedback.submit("match3", report(), "a")).status).toBe(502);
+    expect(await s.feedback.submit("match3", report(), "a")).toEqual({ status: 200, body: { ok: true, issue: null } });
     expect(s.posts).toHaveLength(1);
     expect(s.logs.join("\n")).toContain("stays");
+    // the tester resends: answered, not posted to Discord a second time
+    expect((await s.feedback.submit("match3", report(), "a")).status).toBe(200);
+    expect(s.posts).toHaveLength(1);
+    // GitHub is still down for the first retry, back for the second
+    expect(s.timers[0]!.ms).toBe(FILE_RETRY_MS[0]);
+    await s.tick();
+    expect(s.issues).toHaveLength(0);
+    s.f.failIssue = false;
+    await s.tick();
+    expect(s.issues).toHaveLength(1);
+    expect(s.ledger.reportFor("3000000000000000001")).toMatchObject({ issue: 101 });
+    expect(await s.feedback.submit("match3", report(), "a")).toEqual({ status: 200, body: { ok: true, issue: 101 } });
+    expect(s.timers).toHaveLength(0);
+  });
+
+  it("gives up after the last retry and says the Discord message needs filing by hand", async () => {
+    const s = setup();
+    s.f.failIssue = true;
+    await s.feedback.submit("match3", report(), "a");
+    for (let i = 0; i < FILE_RETRY_MS.length; i++) await s.tick();
+    expect(s.timers).toHaveLength(0);
+    expect(s.issues).toHaveLength(0);
+    expect(s.logs.join("\n")).toContain("needs filing by hand");
   });
 });
 
