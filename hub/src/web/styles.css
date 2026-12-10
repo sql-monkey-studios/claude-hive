@@ -407,9 +407,11 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 @media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: .7; } }
 
 .chat-input { border-top: 1px solid var(--line); padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 100%; min-width: 0; }
+/* head, hint and composer never shrink: only the message list gives way, so a short dock can't clip the box (#445) */
+.chat-head, .chat-hint, .chat-input { flex: none; }
 .chat-error { font-size: 13px; color: var(--bad); }
 .chat-row { display: flex; gap: 8px; align-items: flex-end; width: 100%; min-width: 0; }
-.chat-row textarea { flex: 1 1 0; width: 0; min-width: 0; resize: none; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; max-height: 160px; line-height: 1.4; }
+.chat-row textarea { flex: 1 1 0; width: 0; min-width: 0; resize: none; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; max-height: min(160px, calc(var(--chat-vh, 100dvh) * .3)); line-height: 1.4; }
 .chat-row textarea:focus { outline: 2px solid var(--honey); outline-offset: -1px; }
 .chat-row textarea:disabled { opacity: .6; }
 .chat-send { flex: none; border: 0; background: var(--honey); color: #1d1e22; font-weight: 650; border-radius: 10px; padding: 8px 14px; cursor: pointer; }
@@ -470,7 +472,8 @@ body.dragging { cursor: ns-resize; user-select: none; }
   .health:has(.health-pop) { flex-basis: 100%; }
   .health-pop { position: static; width: auto; margin-top: 8px; box-shadow: none; max-height: 40vh; overflow-y: auto; }
   .grid.studio { grid-template-columns: minmax(0, 1fr); }
-  .chat { position: fixed; z-index: 20; inset: 0; width: auto; height: 100dvh; border-radius: 0; border: 0; }
+  /* --chat-vh / --chat-top follow the visual viewport, so the on-screen keyboard can't cover the box (#445) */
+  .chat { position: fixed; z-index: 20; inset: 0; top: var(--chat-top, 0px); bottom: auto; width: auto; height: var(--chat-vh, 100dvh); border-radius: 0; border: 0; }
   .chat-input { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
 

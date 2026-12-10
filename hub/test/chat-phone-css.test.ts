@@ -55,3 +55,21 @@ describe("chat input width (#269)", () => {
     expect(ta).toMatch(/min-width:\s*0/);
   });
 });
+
+describe("chat composer is never clipped (#445)", () => {
+  const rule = (sel: string) => new RegExp(`(?:^|\\n)${sel.replace(/[.,\s]/g, (c) => "\\" + c)}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+
+  it("the composer, head and hint keep their size so only the message list shrinks", () => {
+    expect(rule(".chat-head, .chat-hint, .chat-input")).toMatch(/flex:\s*none/);
+  });
+
+  it("the textarea can't outgrow a short dock", () => {
+    expect(rule(".chat-row textarea")).toMatch(/max-height:\s*min\(160px,\s*calc\(var\(--chat-vh,\s*100dvh\)\s*\*\s*\.3\)\)/);
+  });
+
+  it("the phone overlay tracks the visual viewport, so the keyboard doesn't cover the box", () => {
+    const body = chatRules("max-width: 860px").join(";");
+    expect(body).toMatch(/height:\s*var\(--chat-vh,\s*100dvh\)/);
+    expect(body).toMatch(/top:\s*var\(--chat-top/);
+  });
+});
