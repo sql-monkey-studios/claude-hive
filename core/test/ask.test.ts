@@ -355,3 +355,44 @@ describe("the chat's machine commands (#423, review): the exact inbox command on
     expect(a[a.indexOf("--disallowedTools") + 1]).toContain(`Bash(${prefix} status:*)`);
   });
 });
+
+describe("the chat's GitHub upkeep rules (#446): the documented command form goes through", () => {
+  // Claude Code's `Bash(<prefix>:*)` rule allows a command that starts with <prefix>
+  const matches = (rules: string[], cmd: string) =>
+    rules.some((r) => {
+      const m = /^Bash\((.*):\*\)$/.exec(r);
+      return m ? cmd === m[1] || cmd.startsWith(`${m[1]} `) : r === `Bash(${cmd})`;
+    });
+  const allowed = chatAllowed([HIVE, PROJ]);
+  const denied = chatDenied("~/.claude");
+
+  it("every upkeep verb passes with -R <repo> right after it, before the number", () => {
+    for (const repo of [HIVE, PROJ]) {
+      expect(matches(allowed, `gh issue comment -R ${repo} 445 --body "done on the site chat"`)).toBe(true);
+      expect(matches(allowed, `gh issue close -R ${repo} 445 --reason completed --comment "x"`)).toBe(true);
+      expect(matches(allowed, `gh issue edit -R ${repo} 445 --add-label high`)).toBe(true);
+      expect(matches(allowed, `gh pr comment -R ${repo} 447 --body x`)).toBe(true);
+      expect(matches(allowed, `gh label create -R ${repo} urgent`)).toBe(true);
+      expect(matches(allowed, `gh run rerun -R ${repo} 123`)).toBe(true);
+    }
+  });
+
+  it("the number-first form, another repo, a merge and a delete stay outside the allow list", () => {
+    // why the prompt shows the exact form: a prefix rule never sees the -R after a number
+    expect(matches(allowed, `gh issue comment 445 -R ${HIVE} --body x`)).toBe(false);
+    expect(matches(allowed, `gh issue comment -R other/repo 445 --body x`)).toBe(false);
+    expect(matches(allowed, `gh pr ${"mer"}ge -R ${PROJ} 447`)).toBe(false);
+    expect(matches(allowed, `gh issue delete -R ${PROJ} 445`)).toBe(false);
+    expect(denied).toContain(`Bash(gh pr ${"mer"}ge:*)`);
+    expect(denied).toContain("Bash(gh issue delete:*)");
+  });
+
+  it("the prompt shows that form and says a refusal is a permission rule, not an approval about the asker", () => {
+    const sys = chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json");
+    expect(sys).toContain(`gh issue comment -R ${PROJ} 445 --body`);
+    expect(sys).toMatch(/before any issue or PR number/i);
+    expect(sys).toMatch(/nobody can answer a prompt/);
+    expect(sys).toContain("a permission rule blocked this command");
+    expect(sys).toMatch(/do not call it an approval/);
+  });
+});
