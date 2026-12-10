@@ -10,7 +10,7 @@ import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 
-export const CLAUDE_HIVE_GIT = "https://github.com/tkneeland/claude-hive.git";
+export const CLAUDE_HIVE_GIT = "https://github.com/sql-monkey-studios/claude-hive.git";
 /** where releases come from: CLAUDE_HIVE_GIT_URL replaces it only in tests (the Windows CI job installs a local tag) */
 export const releaseGit = (): string => process.env.CLAUDE_HIVE_GIT_URL || CLAUDE_HIVE_GIT;
 export const TAG_RE = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;

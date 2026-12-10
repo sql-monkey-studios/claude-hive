@@ -35,7 +35,7 @@ export function world(files: Record<string, string> = {}): FakeIo {
     .on("gh auth status", out("github.com\n  ✓ Logged in to github.com account alice (keyring)\n"))
     .on("gh auth token --user alice", out("tok-alice\n"))
     .on("gh api repos/acme/acme-hive", out("{}"))
-    .on("gh api repos/tkneeland/claude-hive/git/ref/tags/", out("{}"))
+    .on("gh api repos/sql-monkey-studios/claude-hive/git/ref/tags/", out("{}"))
     .on(`gh api repos/${PROJ} --jq .permissions.push`, out("true\n"))
     .on(`gh api repos/${PROJ}/labels`, out("review-passed\nreview-blocked\nconflict-risk\nverifying\nbug\n"))
     .on("gh api graphql", out(JSON.stringify(graphqlRepo())))
