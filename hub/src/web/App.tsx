@@ -562,7 +562,10 @@ export async function sendOptimistic(post: () => Promise<unknown>, hide: () => v
   try {
     await post();
   } catch (e) {
-    if (e instanceof LoginRequired) location.reload();
+    if (e instanceof LoginRequired) {
+      location.reload();
+      return;
+    }
     restore(e instanceof Error ? e.message : String(e));
   }
 }
@@ -570,10 +573,8 @@ export async function sendOptimistic(post: () => Promise<unknown>, hide: () => v
 /** an answered card leaves the list the moment the button is pressed (#480); it stays mounted so a failed send can bring it back with its typed text */
 function useAnsweredMotion(answered: boolean) {
   const item = useItemMotion();
-  const { exit, ...rest } = item;
   return {
-    ...rest,
-    exit,
+    ...item,
     animate: answered ? { opacity: 0, height: 0, paddingTop: 0, paddingBottom: 0, marginTop: 0, marginBottom: 0, borderWidth: 0 } : { opacity: 1, scale: 1, height: "auto" },
     style: answered ? { overflow: "hidden", pointerEvents: "none" as const } : undefined,
     "aria-hidden": answered || undefined,
