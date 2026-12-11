@@ -21,6 +21,8 @@ import { tickThrottle } from "./throttle.js";
 import { refreshUsage, writePeerUsage } from "./usage.js";
 import { accessDue, syncAccess } from "./access.js";
 import { GhAs } from "./io/ghas.js";
+import { rerunMainSetupFailures } from "./mainrerun.js";
+import { trackerFor } from "./tracker.js";
 
 export const TICK_MS = 60_000;
 
@@ -120,6 +122,15 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       const order = [...accounts.filter((a) => a === tm.login), ...accounts.filter((a) => a !== tm.login)];
       const s = await syncAccess(io, p, gh, id, cfg.value, order);
       for (const x of s.projects) if (x.invited.length || x.removed.length || x.withdrawn.length) actions.push(`access ${x.repo}: ${x.detail}`);
+    }
+    // #461: a red main that never got going (a runner or registry blip) is re-run once, by the TM's machine only
+    for (const [id, accounts] of servedHives(machine.value)) {
+      const cfg = configs.get(id);
+      const tm = live.get(id)?.tm;
+      if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accounts.includes(tm.login)) continue;
+      const snap = await trackerFor(io, p, id, cfg.value.projects.map((x) => x.repo), tm.login, undefined, o.log);
+      const projects = Object.values(snap.projects).flatMap((x) => (x.ok ? [x.value] : []));
+      actions.push(...(await rerunMainSetupFailures(io, p, gh, tm.login, projects)));
     }
     const desired = resolve(machine.value, configs, live, o.launchers, p);
     const rec = await reconcileCheckouts(io, desired);

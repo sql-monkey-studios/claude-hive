@@ -5,6 +5,7 @@ import { usageCheck } from "../usage.js";
 import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
+import { rerunnable } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
 
 export const CONFIG_STALE_MS = 5 * 60_000;
@@ -182,12 +183,28 @@ const P05: ProjectCheck = (_f, h, p) => {
   ];
 };
 
-const P06: ProjectCheck = (_f, h, p) => {
+/** a main run that died before any step ran is given this long for the TM's daemon to re-run it once (#461) */
+export const SETUP_RERUN_GRACE_MS = 10 * 60_000;
+
+const P06: ProjectCheck = (f, h, p) => {
   const scope = `project:${h.id}:${p.repo}`;
   if (!p.tracker.ok) return [unknown("P06", scope, p.tracker)];
   const t = p.tracker.value;
   const st = t.mainState;
-  if (st === "FAILURE" || st === "ERROR") return [r("P06", scope, "FAIL", `${t.defaultBranch} is red at ${t.mainSha.slice(0, 7)}`)];
+  if (st === "FAILURE" || st === "ERROR") {
+    const red = `${t.defaultBranch} is red at ${t.mainSha.slice(0, 7)}`;
+    // #461: a run that never got going (Docker Hub 504 in "Initialize containers") is the runner's failure, not the code's;
+    // the TM's daemon re-runs it once, and only a failure after that (or in a real step) is a FIRE
+    const again = rerunnable(t.mainFailures);
+    if (again) {
+      const names = again.map((x) => x.workflow).join(", ");
+      const failedAt = Math.max(...again.map((x) => Date.parse(x.updatedAt) || 0));
+      if (f.now - failedAt < SETUP_RERUN_GRACE_MS) return [r("P06", scope, "PASS", `${red}: ${names} failed before any step ran; the hive re-runs it once`)];
+      return [r("P06", scope, "FAIL", `${red}: ${names} failed before any step ran and was not re-run in ${age(SETUP_RERUN_GRACE_MS)}`)];
+    }
+    const retried = t.mainFailures?.some((x) => x.setupOnly && x.attempt > 1);
+    return [r("P06", scope, "FAIL", retried ? `${red}, and the re-run failed too` : red)];
+  }
   return [r("P06", scope, "PASS", st ? `${t.defaultBranch} ${st.toLowerCase()}` : `${t.defaultBranch} has no checks`)];
 };
 
