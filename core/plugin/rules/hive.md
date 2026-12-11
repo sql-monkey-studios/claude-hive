@@ -89,8 +89,9 @@ owner merges"): in a hive, the merger merges.
   person must make, and carries its decision block (section 2, item 9). `needs-triage` is not yet looked at.
 - **Order of work:** priority first, then the project's place in this prompt's list, then the oldest.
 - **Epics:** a big piece of work is an issue labelled `epic` whose tickets are its sub-issues. A ticket that cannot
-  start before another is done says `Depends on: #N` (several numbers separated by commas). Never write `Related:`
-  for a dependency.
+  start before another is done says `Depends on: #N` (several numbers separated by commas). For an issue in another
+  repo, write it in full: `Depends on: owner/repo#N` (it may be mixed with plain `#N` in one line). A dependency is done
+  when that issue is closed, in its own repo. Never write `Related:` for a dependency.
 - **Touches:** every ticket body lists, under **Touches**, the files it expects to change.
 - **Conflict-risk:** a ticket that edits (not just appends to) a file another open ticket lists under Touches is
   labelled `conflict-risk`. Only the TM files, assigns and orders them, one in flight per project at a time.

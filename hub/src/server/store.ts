@@ -18,7 +18,7 @@ import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
 import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
-import { deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, progressOf, decisionItems, toEpics } from "./state.js";
+import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, issueRef, progressOf, decisionItems, toEpics } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
 import { absentHoursOf, hiveModels } from "../shared/core/config.js";
 import type { ConfigWriter, WriteResult } from "./hives/writes.js";
@@ -48,7 +48,7 @@ interface StudioData {
   issues: IssueRef[];
   docs: { path: string; url: string }[];
   epics: GhIssue[];
-  epicLinks: Map<number, number[]>;
+  epicLinks: Map<number, Dep[]>;
   gates: Gate[];
   source: SourceStatus;
 }
@@ -76,7 +76,7 @@ interface ProjectData {
   issues: GhIssue[];
   merges: Merge[];
   epics: GhIssue[];
-  epicLinks: Map<number, number[]>;
+  epicLinks: Map<number, Dep[]>;
   gates: Gate[];
   /** each open ready-for-human question's newest decision block (readDecisions), with the updated_at it was read at */
   decisionReads: Map<number, { updated: string; members: string; read: DecisionRead }>;
@@ -333,13 +333,13 @@ export class HubStore {
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
       issues: this.studio.issues,
       docs: this.studio.docs,
-      epics: toEpics(this.studio.epics, new Set(), this.studio.epicLinks, this.studio.gates),
+      epics: toEpics(this.studio.epics, new Set(), this.studio.epicLinks, this.studio.gates, this.deps.config.studio?.repo),
       gates: this.studio.gates,
       progress: this.stackRepos().flatMap((repo) => {
         const entry = [...this.data].find(([, d]) => d.cfg.repo.toLowerCase() === repo.toLowerCase());
         if (!entry) return [];
         const [id, d] = entry;
-        return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics, new Set(), d.epicLinks, d.gates))];
+        return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics, new Set(), d.epicLinks, d.gates, d.cfg.repo))];
       }),
       source: this.studio.source,
     };
@@ -385,6 +385,7 @@ export class HubStore {
       merges: d.merges,
       epics: d.epics,
       epicLinks: d.epicLinks,
+      foreignWaiting: this.foreignWaiting(d.cfg.repo),
       gates: d.gates,
       decisionReads: new Map([...d.decisionReads].map(([n, v]) => [n, v.read])),
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
@@ -790,23 +791,45 @@ export class HubStore {
     d.decisionReads = next;
   }
 
-  /** GitHub blocked-by links for epics that have any, and the state of the plain tickets epics depend on */
-  private async readDeps(repo: string, into: { epics: GhIssue[]; epicLinks: Map<number, number[]>; gates: Gate[] }, openNums: number[]): Promise<void> {
+  /** how many open issues in the hive's other projects wait on each issue of `repo` ("Depends on: owner/repo#N") */
+  private foreignWaiting(repo: string): Map<number, number> {
+    const out = new Map<number, number>();
+    for (const d of this.data.values()) {
+      if (sameRepo(d.cfg.repo, repo)) continue;
+      for (const i of d.issues) {
+        if (i.pull_request || i.state === "closed") continue;
+        for (const f of foreignDepsOf(i, d.cfg.repo)) if (sameRepo(f.repo, repo)) out.set(f.number, (out.get(f.number) ?? 0) + 1);
+      }
+    }
+    return out;
+  }
+
+  /** GitHub blocked-by links for epics that have any, and the state of the issues epics depend on (in this repo or another) */
+  private async readDeps(repo: string, into: { epics: GhIssue[]; epicLinks: Map<number, Dep[]>; gates: Gate[] }, openNums: number[]): Promise<void> {
     const gh = this.deps.github;
-    const links = new Map<number, number[]>();
+    const links = new Map<number, Dep[]>();
     for (const e of into.epics.filter((x) => (x.issue_dependencies_summary?.blocked_by ?? 0) > 0)) {
       links.set(e.number, await gh.blockedBy(repo, e.number).catch(() => into.epicLinks.get(e.number) ?? []));
     }
     into.epicLinks = links;
     const open = new Set(openNums);
     const gates: Gate[] = [];
-    for (const n of gateNumbers(into.epics, links).slice(0, 30)) {
-      const known = into.gates.find((g) => g.number === n);
+    for (const n of gateNumbers(into.epics, links, repo).slice(0, 30)) {
+      const known = into.gates.find((g) => !g.repo && g.number === n);
       const i = await gh.issue(repo, n).catch(() => undefined);
       if (i) gates.push({ number: n, title: i.title, url: i.html_url, done: i.state === "closed" });
       else if (i === null) continue;
       else if (known) gates.push(known);
       else gates.push({ number: n, title: `#${n}`, url: `https://github.com/${repo}/issues/${n}`, done: !open.has(n) });
+    }
+    // issues in other repos: a closed issue is done; one that cannot be read keeps its last state, and a new one counts as open
+    for (const f of foreignGates(into.epics, links, repo).slice(0, 30)) {
+      const known = into.gates.find((g) => g.repo && foreignKey({ repo: g.repo, number: g.number }) === foreignKey(f));
+      const i = await gh.issue(f.repo, f.number).catch(() => undefined);
+      const url = `https://github.com/${f.repo}/issues/${f.number}`;
+      if (i) gates.push({ repo: f.repo, number: f.number, title: i.title, url: i.html_url, done: i.state === "closed" });
+      else if (i === null) gates.push({ repo: f.repo, number: f.number, title: `${f.repo}#${f.number} (unreadable)`, url, done: false });
+      else gates.push(known ?? { repo: f.repo, number: f.number, title: `${f.repo}#${f.number}`, url, done: false });
     }
     into.gates = gates;
   }
@@ -825,9 +848,15 @@ export class HubStore {
     if (hit && Date.now() - hit.at < 60_000) return hit.value;
     const gh = this.deps.github;
     const subs = (await gh.subIssues(repo, n)).filter((s) => !s.pull_request);
-    const links = new Map<number, number[]>();
+    const links = new Map<number, Dep[]>();
     for (const s of subs.filter((x) => (x.issue_dependencies_summary?.blocked_by ?? 0) > 0).slice(0, 40)) {
       links.set(s.number, await gh.blockedBy(repo, s.number).catch(() => []));
+    }
+    // the state of issues in other repos the sub-issues wait on (an unreadable one counts as open)
+    const foreignDone = new Map<string, boolean>();
+    for (const f of [...new Map(subs.flatMap((s) => foreignDepsOf(s, repo)).map((f) => [foreignKey(f), f] as const)).values()].slice(0, 20)) {
+      const i = await gh.issue(f.repo, f.number).catch(() => undefined);
+      foreignDone.set(foreignKey(f), i?.state === "closed");
     }
     const flight = id === STUDIO ? [] : (this.state(id)?.tickets ?? []);
     const inFlight = new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number));
@@ -835,7 +864,7 @@ export class HubStore {
       number: n,
       title: epic.title.replace(/^\s*epic\s*[:\-]\s*/i, ""),
       url: epic.html_url,
-      tickets: epicTickets(subs, inFlight, links),
+      tickets: epicTickets(subs, inFlight, links, repo, foreignDone),
     };
     this.detailCache.set(key, { at: Date.now(), value });
     return value;

@@ -9,7 +9,9 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
 
 1. **Check it is yours and free.** `gh issue view <n> -R <owner>/<repo> --json assignees,labels,state,comments`.
    Stop if it is closed, not assigned to you, or carries a `[CLAIM]` comment from another account in the last 24
-   hours. Check its `Depends on:` line: stop if any of those issues is still open.
+   hours. Check its `Depends on:` line: stop if any of those issues is still open. A plain `#N` is in this repo;
+   `owner/repo#N` is in another, so check it with `gh issue view <N> -R <owner>/<repo> --json state` (closed means done).
+   If it cannot be read, treat it as still open.
 2. **Claim it.** `gh issue comment <n> -R <owner>/<repo> --body "[CLAIM] <your login>"`.
 3. **Make a worktree** from the project's checkout, never working in the checkout itself. From the session's folder
    (the hive folder, where `projects/` and `work/` are):

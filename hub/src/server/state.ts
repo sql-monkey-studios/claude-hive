@@ -27,7 +27,9 @@ export interface StateInput {
   merges?: Merge[];
   epics?: GhIssue[];
   /** GitHub blocked-by links per epic */
-  epicLinks?: Map<number, number[]>;
+  epicLinks?: Map<number, Dep[]>;
+  /** open issues and epics in other hive projects that wait on this project's issues, by issue number (store.ts) */
+  foreignWaiting?: Map<number, number>;
   /** plain tickets the epics depend on */
   gates?: Gate[];
   /** each open question's newest decision block, read from its comments (store.ts); missing: none yet */
@@ -223,11 +225,11 @@ const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
  * How many open issues and epics wait on each issue: a dependency named in their title or body, or a GitHub blocked-by
  * link (epics only, from the store's readDeps). Closed issues and pull requests wait on nothing.
  */
-export function waitingOn(issues: GhIssue[], links: Map<number, number[]> = new Map()): Map<number, number> {
-  const out = new Map<number, number>();
+export function waitingOn(issues: GhIssue[], links: Map<number, Dep[]> = new Map(), repo?: string, foreign: Map<number, number> = new Map()): Map<number, number> {
+  const out = new Map(foreign);
   for (const i of issues) {
     if (i.pull_request || i.state === "closed") continue;
-    for (const n of depsOf(i, links.get(i.number))) out.set(n, (out.get(n) ?? 0) + 1);
+    for (const n of depsOf(i, links.get(i.number), repo)) out.set(n, (out.get(n) ?? 0) + 1);
   }
   return out;
 }
@@ -236,8 +238,8 @@ export function waitingOn(issues: GhIssue[], links: Map<number, number[]> = new 
  * What waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report. Most blocking
  * first (waitingOn), then the one waiting longest, then by number.
  */
-export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, number[]>; reads?: Map<number, DecisionRead> } = {}): DecisionItem[] {
-  const waiting = waitingOn(issues, opts.links);
+export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep[]>; reads?: Map<number, DecisionRead>; repo?: string; foreignWaiting?: Map<number, number> } = {}): DecisionItem[] {
+  const waiting = waitingOn(issues, opts.links, opts.repo, opts.foreignWaiting);
   return issues
     .filter((i) => !i.pull_request && (i.state ?? "open") === "open")
     .flatMap((i): DecisionItem[] => {
@@ -267,31 +269,89 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, num
 }
 
 // "Depends on: #35", "Blocked by #12 and #14", "Requires #3, #4", "After #9", "Follow-up to #335", "Builds on #2".
+// Each item may name another repo: "Depends on: sql-monkey-studios/studio#12".
 // "Prerequisite for X" and "Related: #N" are deliberately not dependencies.
-const DEP = /\b(?:depends\s+on|blocked\s+by|requires|after|follow-?up\s+(?:to|of)|builds\s+on)\b[:\s]*((?:#\d+(?:\s*(?:,|and|&|\+)?\s*)?)+)/gi;
+const REF = String.raw`(?:[\w.-]+\/[\w.-]+)?#\d+`;
+const DEP = new RegExp(String.raw`\b(?:depends\s+on|blocked\s+by|requires|after|follow-?up\s+(?:to|of)|builds\s+on)\b[:\s]*((?:${REF}(?:\s*(?:,|and|&|\+)?\s*)?)+)`, "gi");
 
-/** issue numbers a ticket says it waits on, from its title and body */
-export function parseDeps(text: string, self?: number): number[] {
-  const out = new Set<number>();
-  for (const m of text.matchAll(DEP)) for (const n of m[1].matchAll(/#(\d+)/g)) out.add(Number(n[1]));
-  if (self !== undefined) out.delete(self);
-  return [...out].sort((a, b) => a - b);
+/** a dependency on an issue in another repo */
+export interface ForeignDep {
+  /** owner/name, lower case */
+  repo: string;
+  number: number;
 }
 
-const depsOf = (i: GhIssue, links?: number[]) =>
-  [...new Set([...parseDeps(`${i.title}\n${i.body ?? ""}`, i.number), ...(links ?? [])])].filter((n) => n !== i.number).sort((a, b) => a - b);
+/** an issue a ticket waits on: a number in its own repo, or an issue in another repo */
+export type Dep = number | ForeignDep;
 
-export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set(), links: Map<number, number[]> = new Map(), gates: Gate[] = []): Epic[] {
+/** the key a foreign dependency goes by ("owner/name#N", lower case) */
+export const foreignKey = (d: ForeignDep) => `${d.repo.toLowerCase()}#${d.number}`;
+
+/** the two "owner/name" strings name the same repo (case does not matter) */
+export function sameRepo(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * every issue a ticket says it waits on, from its title and body: plain numbers for its own repo, ForeignDep for another.
+ * With `repo` given, "owner/repo#N" naming that same repo counts as a plain number.
+ */
+export function parseDepRefs(text: string, self?: number, repo?: string): Dep[] {
+  const out = new Map<string, Dep>();
+  for (const m of text.matchAll(DEP)) {
+    for (const r of m[1].matchAll(/([\w.-]+\/[\w.-]+)?#(\d+)/g)) {
+      const number = Number(r[2]);
+      const qualified = r[1] && !(repo && sameRepo(r[1], repo));
+      if (qualified) {
+        const d = { repo: r[1].toLowerCase(), number };
+        out.set(foreignKey(d), d);
+      } else if (number !== self) out.set(String(number), number);
+    }
+  }
+  const nums = [...out.values()].filter((d): d is number => typeof d === "number").sort((a, b) => a - b);
+  const foreign = [...out.values()].filter((d): d is ForeignDep => typeof d !== "number").sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number);
+  return [...nums, ...foreign];
+}
+
+/** issue numbers (in the ticket's own repo) a ticket says it waits on, from its title and body */
+export function parseDeps(text: string, self?: number, repo?: string): number[] {
+  return parseDepRefs(text, self, repo).filter((d): d is number => typeof d === "number");
+}
+
+/** the issues in other repos a ticket says it waits on */
+export function parseForeignDeps(text: string, repo?: string): ForeignDep[] {
+  return parseDepRefs(text, undefined, repo).filter((d): d is ForeignDep => typeof d !== "number");
+}
+
+/** what an issue waits on: parsed from its title and body, plus GitHub blocked-by links */
+function splitDeps(i: GhIssue, links?: Dep[], repo?: string): { same: number[]; foreign: ForeignDep[] } {
+  const all = [...parseDepRefs(`${i.title}\n${i.body ?? ""}`, i.number, repo), ...(links ?? [])];
+  const same = new Set<number>();
+  const foreign = new Map<string, ForeignDep>();
+  for (const d of all) {
+    if (typeof d === "number") {
+      if (d !== i.number) same.add(d);
+    } else if (repo && sameRepo(d.repo, repo)) {
+      if (d.number !== i.number) same.add(d.number);
+    } else foreign.set(foreignKey(d), { repo: d.repo.toLowerCase(), number: d.number });
+  }
+  return { same: [...same].sort((a, b) => a - b), foreign: [...foreign.values()].sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number) };
+}
+
+const depsOf = (i: GhIssue, links?: Dep[], repo?: string) => splitDeps(i, links, repo).same;
+
+export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set(), links: Map<number, Dep[]> = new Map(), gates: Gate[] = [], repo?: string): Epic[] {
   const closed = new Set(issues.filter((i) => i.state === "closed").map((i) => i.number));
   const epicNums = new Set(issues.map((i) => i.number));
-  const gateDone = new Map(gates.map((g) => [g.number, g.done]));
+  const gateDone = new Map(gates.filter((g) => !g.repo).map((g) => [g.number, g.done]));
+  const foreignDone = new Map(gates.filter((g) => g.repo).map((g) => [foreignKey({ repo: g.repo!, number: g.number }), g.done]));
   const done = (n: number) => (epicNums.has(n) ? closed.has(n) : gateDone.get(n) ?? false);
   return issues
     .map((i) => {
       const isClosed = i.state === "closed";
       const total = i.sub_issues_summary?.total ?? 0;
       const completed = i.sub_issues_summary?.completed ?? 0;
-      const deps = depsOf(i, links.get(i.number));
+      const { same: deps, foreign } = splitDeps(i, links.get(i.number), repo);
       return {
         number: i.number,
         title: i.title.replace(/^\s*epic\s*[:\-]\s*/i, ""),
@@ -302,25 +362,36 @@ export function toEpics(issues: GhIssue[], inFlight: Set<number> = new Set(), li
         percent: isClosed ? 100 : total > 0 ? Math.round((completed / total) * 100) : 0,
         active: !isClosed && inFlight.has(i.number),
         deps,
-        locked: !isClosed && deps.some((n) => !done(n)),
+        foreign: foreign.map(foreignKey),
+        locked: !isClosed && (deps.some((n) => !done(n)) || foreign.some((f) => !(foreignDone.get(foreignKey(f)) ?? false))),
       };
     })
     .sort((a, b) => a.number - b.number);
 }
 
 /** the plain tickets (not epics) the epics depend on */
-export function gateNumbers(epics: GhIssue[], links: Map<number, number[]> = new Map()): number[] {
+export function gateNumbers(epics: GhIssue[], links: Map<number, Dep[]> = new Map(), repo?: string): number[] {
   const epicNums = new Set(epics.map((e) => e.number));
-  return [...new Set(epics.flatMap((e) => depsOf(e, links.get(e.number))))].filter((n) => !epicNums.has(n)).sort((a, b) => a - b);
+  return [...new Set(epics.flatMap((e) => depsOf(e, links.get(e.number), repo)))].filter((n) => !epicNums.has(n)).sort((a, b) => a - b);
 }
 
+/** the issues in other repos the epics depend on */
+export function foreignGates(epics: GhIssue[], links: Map<number, Dep[]> = new Map(), repo?: string): ForeignDep[] {
+  const out = new Map<string, ForeignDep>();
+  for (const e of epics) for (const f of splitDeps(e, links.get(e.number), repo).foreign) out.set(foreignKey(f), f);
+  return [...out.values()].sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number);
+}
+
+/** the foreign dependencies of any issue (the cross-repo waiting counts of the store) */
+export const foreignDepsOf = (i: GhIssue, repo?: string): ForeignDep[] => splitDeps(i, undefined, repo).foreign;
+
 /** an epic's sub-issues as a tree: who waits on whom, and what can start now */
-export function epicTickets(subs: GhIssue[], inFlight: Set<number>, links: Map<number, number[]> = new Map()): EpicTicket[] {
+export function epicTickets(subs: GhIssue[], inFlight: Set<number>, links: Map<number, Dep[]> = new Map(), repo?: string, foreignDone: Map<string, boolean> = new Map()): EpicTicket[] {
   const nums = new Set(subs.map((s) => s.number));
   const open = new Set(subs.filter((s) => s.state !== "closed").map((s) => s.number));
   return subs
     .map((s) => {
-      const all = depsOf(s, links.get(s.number));
+      const { same: all, foreign } = splitDeps(s, links.get(s.number), repo);
       const deps = all.filter((n) => nums.has(n));
       const closed = s.state === "closed";
       const prio = priorityOf(s.labels.map((l) => l.name));
@@ -328,9 +399,11 @@ export function epicTickets(subs: GhIssue[], inFlight: Set<number>, links: Map<n
         number: s.number,
         title: s.title,
         url: s.html_url,
-        state: closed ? "done" : inFlight.has(s.number) ? "active" : deps.some((n) => open.has(n)) ? "locked" : "ready",
+        // an issue in another repo that is not known to be closed keeps the ticket waiting
+        state: closed ? "done" : inFlight.has(s.number) ? "active" : deps.some((n) => open.has(n)) || foreign.some((f) => !foreignDone.get(foreignKey(f))) ? "locked" : "ready",
         deps,
         external: all.filter((n) => !nums.has(n)),
+        foreign: foreign.map(foreignKey),
         assignee: s.assignees[0]?.login ?? null,
         priority: prio ?? null,
       } satisfies EpicTicket;
@@ -389,9 +462,9 @@ export function deriveState(s: StateInput): ProjectState {
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads }),
+    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads, repo: s.repo, foreignWaiting: s.foreignWaiting }),
     intake: s.intake ?? null,
-    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
+    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates, s.repo),
     sources: s.sources,
   };
 }
@@ -416,9 +489,9 @@ function deriveSiteState(s: StateInput, site: NonNullable<StateInput["site"]>): 
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads }),
+    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads, repo: s.repo, foreignWaiting: s.foreignWaiting }),
     intake: s.intake ?? null,
-    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates),
+    epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates, s.repo),
     sources: s.sources,
   };
 }
