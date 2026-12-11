@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, scrubLog, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out, slash } from "../src/io/fake.js";
@@ -312,16 +312,96 @@ describe("wake gate in the runner (#373)", () => {
   });
 });
 
+describe("session runner: hand-over of a paused account (#458)", () => {
+  const pausedHive: HiveConfig = { ...hive, accounts: { alice: { succession: 1, paused: true, maxWorkers: null, limits: {} } } };
+  const over = { current: () => ({ hive: pausedHive, live, why: null }) };
+
+  it("a paused account with an assigned ticket runs one hand-over pass: its own prompt and start message, no work pass", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0), over);
+    const s = io.spawned[0]!;
+    expect(s.args[1]).toContain("Start your hand-over pass now.");
+    expect(s.args[1]).toContain(`- ticket ${PROJ}#7`);
+    const prompt = io.files.get(files.prompt)!;
+    expect(prompt).toContain("Your role this pass: hand-over");
+    expect(prompt).toContain("--remove-assignee alice");
+    expect(prompt).toContain("- alice: paused");
+  });
+
+  it("a pass that worked but left the ticket assigned counts as one try; after HANDOVER_TRIES the account idles and the triagemaster takes the rest", async () => {
+    const io = world();
+    await loop(io, HANDOVER_TRIES, (_n, t, end) => {
+      if (t >= 5 * 60_000) {
+        markDone(io, P, HIVE, "alice");
+        end(0);
+      }
+    }, over);
+    expect(io.spawned).toHaveLength(HANDOVER_TRIES);
+    expect(readSession(io, files).handoverTries).toBe(HANDOVER_TRIES);
+    // a third pass does not start
+    let ticks = 0;
+    io.onSleep = () => {
+      if (++ticks > 2) throw new Error("stop");
+    };
+    await expect(runSessionLoop(io, P, { hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: "/rel/core/plugin", cliCmd: ["hive"], gh: new GhAs(io), log: () => {}, ...over })).rejects.toThrow("stop");
+    expect(io.spawned).toHaveLength(HANDOVER_TRIES);
+    expect(readSession(io, files).idleWhy).toContain("the hand-over pass is over, 1 item(s) left for the triagemaster");
+  });
+
+  it("a worked pass that left no ticket assigned ends the hand-over; the account then idles with nothing to hand over", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => {
+      if (t >= 5 * 60_000) {
+        // the account removed itself from the ticket
+        io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ issues: [{ number: 7, labels: ["ready-for-agent"], assignees: [] }] }))));
+        markDone(io, P, HIVE, "alice");
+        end(0);
+      }
+    }, over);
+    expect(readSession(io, files).handoverTries).toBe(HANDOVER_TRIES);
+    let ticks = 0;
+    io.onSleep = () => {
+      if (++ticks > 2) throw new Error("stop");
+    };
+    await expect(runSessionLoop(io, P, { hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: "/rel/core/plugin", cliCmd: ["hive"], gh: new GhAs(io), log: () => {}, ...over })).rejects.toThrow("stop");
+    expect(io.spawned).toHaveLength(1);
+    expect(readSession(io, files).idleWhy).toBe("paused: nothing to hand over");
+  });
+
+  it("a paused account that holds nothing runs no pass at all", async () => {
+    const io = world();
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo())));
+    let ticks = 0;
+    io.onSleep = () => {
+      if (++ticks > 2) throw new Error("stop");
+    };
+    installPlugin(io);
+    await expect(runSessionLoop(io, P, { hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: "/rel/core/plugin", cliCmd: ["hive"], gh: new GhAs(io), log: () => {}, ...over })).rejects.toThrow("stop");
+    expect(io.spawned).toEqual([]);
+    expect(readSession(io, files).idleWhy).toBe("paused: nothing to hand over");
+  });
+
+  it("an unpaused account is unaffected: it gets its normal pass", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    expect(io.spawned[0]!.args[1]).toBe("Start your pass now.");
+  });
+});
+
 describe("session launcher and A04", () => {
   const machine = { version: 1 as const, machineId: "m-1", accounts: [{ login: "alice", claudeConfigDir: "~", hives: [HIVE] }] };
   const launch = sessionLauncher("/node", "/cli.js");
 
-  it("one runner per unpaused account the hub has assigned to this machine, none without live state", () => {
+  it("one runner per account the hub has assigned to this machine, none without live state", () => {
     const here: Live = { ...live, assignments: [{ login: "Alice", machineId: "m-1" }] };
     expect(launch({ machine, hive, live: null, paths: P, accounts: ["alice"] })).toEqual([]);
     expect(launch({ machine, hive, live: here, paths: P, accounts: ["alice"] }).map((c) => c.args)).toEqual([["/cli.js", "session", HIVE, "alice"]]);
+  });
+
+  it("#458: a paused account keeps its runner, which only hands its tickets over", () => {
+    const here: Live = { ...live, assignments: [{ login: "alice", machineId: "m-1" }] };
     const paused = { ...hive, accounts: { alice: { succession: 1, paused: true, maxWorkers: null, limits: {} } } };
-    expect(launch({ machine, hive: paused, live: here, paths: P, accounts: ["alice"] })).toEqual([]);
+    expect(launch({ machine, hive: paused, live: here, paths: P, accounts: ["alice"] }).map((c) => c.args)).toEqual([["/cli.js", "session", HIVE, "alice"]]);
   });
 
   it("no runner for an account the hub has not assigned here: not yet claimed, or live on another machine", () => {

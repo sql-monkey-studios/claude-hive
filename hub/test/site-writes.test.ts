@@ -124,6 +124,14 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
     await expect(store.setHiveSettings("tk", {})).rejects.toMatchObject({ status: 400 });
   });
 
+  it("#458: the absence hours default to 16, write hive.json and show on the page", async () => {
+    expect(store.studioState().hive).toMatchObject({ absentHours: 16 });
+    await store.setHiveSettings("tk", { absentHours: 6 });
+    expect(store.studioState().hive).toMatchObject({ absentHours: 6 });
+    await expect(store.setHiveSettings("tk", { absentHours: 0 })).rejects.toMatchObject({ status: 400 });
+    expect(store.studioState().hive).toMatchObject({ absentHours: 6 });
+  });
+
   it("a write the config repo refuses comes back with its status and changes nothing", async () => {
     refuse = { ok: false, status: 502, error: "GitHub said no" };
     const e = await store.setActive("tk", "sam", false).catch((x: unknown) => x);

@@ -8,7 +8,8 @@
 //    a crash loop: check A04 FAILs and the runner backs off instead of spinning;
 //  - inherited CLAUDE* variables are dropped, so a runner started from inside a Claude session never inherits its config;
 //  - the account's own gh login is the session's GitHub identity (no secret passing);
-//  - a paused account runs no passes, and nothing runs without the hub's live state (machines never decide on their own);
+//  - a paused account runs no work passes, but one hand-over pass (#458) that unassigns its own tickets, with a comment on
+//    each saying where it got to; nothing runs without the hub's live state (machines never decide on their own);
 //  - an account at its 5-hour or weekly stop starts no pass (claude -p exits at once when out of usage); a short pass
 //    while the latest usage is at a stop is a limit, not a crash, and clears the crash state (#374);
 //  - a session runs no pass without work (#373): every CHECK_MS it asks wake.ts whether the account has any, and starts a
@@ -31,6 +32,8 @@ import { tokenCommand } from "./io/tokenstore.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
 import { passJob, passSetting, reviewIsRisky } from "./models.js";
 import { lastResult, recordRun } from "./runlog.js";
+import { absenceOf, absenceWords, absences, type Absence } from "./absence.js";
+import type { Issue, TrackerSnapshot } from "./tracker.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -56,6 +59,33 @@ export interface SessionState {
   inboxSeen?: number | null;
   /** why the running pass started (wake.ts), for the machine's activity (#423); null between passes, absent in older state files */
   passWhy?: string | null;
+  /** hand-over passes run since the account was paused with tickets still assigned (#458); reset when it holds none or is unpaused */
+  handoverTries?: number;
+}
+
+/** hand-over passes tried before the account is left to the triagemaster's sweep (#458) */
+export const HANDOVER_TRIES = 2;
+
+/** what a paused account still holds: its open assigned tickets and its open PRs, across the hive's projects (#458) */
+export function heldItems(t: TrackerSnapshot | null, login: string): { repo: string; number: number; kind: "ticket" | "PR" }[] {
+  if (!t) return [];
+  const me = login.toLowerCase();
+  const out: { repo: string; number: number; kind: "ticket" | "PR" }[] = [];
+  for (const [repo, s] of Object.entries(t.projects)) {
+    if (!s.ok) continue;
+    for (const is of s.value.issues as Issue[]) if (is.assignees.some((a) => a.toLowerCase() === me)) out.push({ repo, number: is.number, kind: "ticket" });
+    for (const pr of s.value.prs) if (pr.author.toLowerCase() === me) out.push({ repo, number: pr.number, kind: "PR" });
+  }
+  return out;
+}
+
+/** the start message of a hand-over pass: the items found by the tracker, so the prompt stays the same while the list shrinks */
+export function handoverStart(login: string, items: ReturnType<typeof heldItems>): string {
+  return [
+    "Start your hand-over pass now.",
+    `Your account was turned off on the site. Still held by ${login}:`,
+    ...items.map((x) => `- ${x.kind} ${x.repo}#${x.number}`),
+  ].join("\n");
 }
 
 export interface SessionFiles {
@@ -91,6 +121,10 @@ export interface PromptInput {
   /** build the text a running pass is fingerprinted on: each account's stop, not its headroom, so another account's usage
    * moving never ends this pass (audit 2026-12-09: 20 of 110 passes were killed mid-work on prompt changes) */
   forFingerprint?: boolean;
+  /** the clock, for the accounts that are absent (#458); without it no account is marked absent */
+  now?: number;
+  /** this pass is the account's hand-over (#458): it was turned off on the site and must give its work back */
+  handover?: boolean;
 }
 
 /** an account's worker cap when its accounts/<login>.json sets none (the old hive's default, rule 3); pace owns it */
@@ -138,7 +172,7 @@ export function teamMemorySection(hive: string, text: string): string {
 
 /** the appended system prompt for one pass: the hive rules from the plugin, then this pass's context (spec section 9) */
 export function buildPrompt(i: PromptInput): string {
-  const role = i.live?.tm?.login === i.login ? "triagemaster" : "developer";
+  const role = i.handover ? "hand-over" : i.live?.tm?.login === i.login ? "triagemaster" : "developer";
   const me = i.hive.accounts[i.login];
   const projects = i.hive.projects
     .map((p, n) => {
@@ -149,7 +183,11 @@ export function buildPrompt(i: PromptInput): string {
     .join("\n");
   const accounts = Object.entries(i.hive.accounts)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([login, a]) => `- ${login}${a.paused ? ": paused (assign nothing)" : `: max workers ${a.maxWorkers ?? DEFAULT_MAX_WORKERS}`}; ${usageWords(i, login)}`)
+    .map(([login, a]) => {
+      const gone: Absence | null = i.now === undefined ? null : absenceOf(i.hive, i.live, login, i.now);
+      const state = gone ? `: ${absenceWords(gone, i.hive, !!i.forFingerprint)}` : a.paused ? ": paused (assign nothing)" : `: max workers ${a.maxWorkers ?? DEFAULT_MAX_WORKERS}`;
+      return `- ${login}${state}; ${usageWords(i, login)}`;
+    })
     .join("\n");
   const memory = i.memory && i.memory.trim() ? teamMemorySection(i.hive.id, i.memory) : null;
   return [
@@ -159,6 +197,11 @@ export function buildPrompt(i: PromptInput): string {
     "# This pass",
     `You are the Claude Hive session for account ${i.login} in the hive "${i.hive.settings.name}" (config repo ${i.hive.id}). Your role this pass: ${role}.`,
     `You run headless and unattended: never use AskUserQuestion.`,
+    ...(i.handover
+      ? [
+          `This pass is your HAND-OVER (rules, section 4, item 7): the hive's owner turned your account off on the site. Start no ticket, no worker and no review. The start message lists what you still hold. For each ticket and PR: push every work-in-progress branch (never to a default branch); comment on it with where it got to (the branch, the PR if any, the last push) and what is next, so whoever takes it continues from the existing branch or PR; for a ticket, remove yourself as assignee (\`gh issue edit <n> -R <repo> --remove-assignee ${i.login}\`) and send \`${i.msgCmd ?? "hive msg"} send RELEASE "#<n>"\`; leave your own open PRs open. Check each unassign took. Then run the done command.`,
+        ]
+      : []),
     `Your environment may hold a Claude sign-in token (CLAUDE_CODE_OAUTH_TOKEN). Never print, echo, log, commit, paste or send it anywhere (no \`env\`, \`printenv\`, \`set\`, no reading /proc/*/environ), and never put an environment dump in a PR, issue, comment, report or message.`,
     // pace's max workers for this account now (#333): 0 at a stop, 1 while AHEAD or UNKNOWN
     `Your max workers: ${i.usage?.[i.login]?.pace.maxWorkers ?? me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`,
@@ -260,16 +303,27 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
     const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
     const role = cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase() ? "triagemaster" : "developer";
-    const wake = workFor({
-      login: o.login,
-      role,
-      hive: cur.hive,
-      tracker,
-      pace: usage[o.login]?.pace ?? null,
-      last: st.last ? { endedAt: st.last.endedAt, clean: st.last.code === 0 && st.last.why === null, keys: st.wakeKeys ?? null } : null,
-      messages: mail.wake,
-      now: io.now(),
-    });
+    // a paused account (#458) runs no work: one hand-over pass gives its tickets back, then it idles
+    const handover = !!cur.hive.accounts[o.login]?.paused;
+    const held = handover ? heldItems(tracker, o.login) : [];
+    if (!handover && st.handoverTries) st.handoverTries = 0;
+    const wake = handover
+      ? held.length === 0
+        ? { work: false, why: "paused: nothing to hand over", keys: [] as string[] }
+        : (st.handoverTries ?? 0) >= HANDOVER_TRIES
+          ? { work: false, why: `paused: the hand-over pass is over, ${held.length} item(s) left for the triagemaster`, keys: [] as string[] }
+          : { work: true, why: `hand-over: ${held.length} ticket(s) and PR(s) to give back`, keys: [] as string[] }
+      : workFor({
+          login: o.login,
+          role,
+          hive: cur.hive,
+          tracker,
+          pace: usage[o.login]?.pace ?? null,
+          last: st.last ? { endedAt: st.last.endedAt, clean: st.last.code === 0 && st.last.why === null, keys: st.wakeKeys ?? null } : null,
+          messages: mail.wake,
+          now: io.now(),
+          absence: absences(cur.hive, cur.live, io.now()),
+        });
     if (!wake.work) {
       const changed = st.idleWhy !== wake.why;
       st.idleWhy = wake.why;
@@ -286,11 +340,11 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const msgCmd = cmdLine([...o.cliCmd, "msg"]);
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf() });
-    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true }));
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover });
+    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
-    const startMsg = ["Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
+    const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
       .filter(Boolean)
       .join("\n\n");
     const wrote = io.writeFile(f.prompt, prompt);
@@ -357,7 +411,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
           else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true })) !== fp0)
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true, now: io.now(), handover: !!now.hive.accounts[o.login]?.paused })) !== fp0)
             why = "the hive's rules, config or role changed";
         }
         if (why) {
@@ -395,6 +449,11 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       s.short = 0;
       s.backoffMs = 0;
     }
+    // a hand-over pass that worked and left no ticket assigned is the whole hand-over; any other counts as one try (#458)
+    if (handover) {
+      const left = heldItems(await trackerFor(io, p, o.hive, cur.hive.projects.map((x) => x.repo), o.login, undefined, o.log), o.login).filter((x) => x.kind === "ticket").length;
+      s.handoverTries = worked && left === 0 ? HANDOVER_TRIES : (s.handoverTries ?? 0) + 1;
+    }
     s.crashLoop = s.short >= SHORT_PASS_MAX;
     s.passStartedAt = null;
     s.passWhy = null;
@@ -430,7 +489,7 @@ export function markDone(io: Io, p: Paths, hive: string, login: string) {
   return writeJson(io, sessionFiles(p, hive, login).done, io.now());
 }
 
-/** one session runner per account serving the hive, unless paused; none without the hub's live state */
+/** one session runner per account serving the hive (a paused one only hands its tickets over, #458); none without the hub's live state */
 export function sessionLauncher(node: string, cli: string): Launcher {
   return (ctx) => {
     if (!ctx.live) return [];
@@ -438,7 +497,6 @@ export function sessionLauncher(node: string, cli: string): Launcher {
     const here = new Set((ctx.live.assignments ?? []).filter((x) => x.machineId === ctx.machine.machineId).map((x) => x.login.toLowerCase()));
     return ctx.accounts
       .filter((a) => here.has(a.toLowerCase()))
-      .filter((a) => !ctx.hive.accounts[a]?.paused)
       .map((a) => ({ id: sessionId(ctx.hive.id, a), kind: "session", hive: ctx.hive.id, account: a, cmd: node, args: [cli, "session", ctx.hive.id, a] }));
   };
 }

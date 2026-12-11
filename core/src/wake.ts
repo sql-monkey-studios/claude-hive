@@ -17,6 +17,7 @@ import type { HiveConfig } from "./shared/config.js";
 import { READY_LABEL, verifying, type Pace } from "./pace.js";
 import { checksDoneAndGreen, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
+import { takeable, type Absence } from "./absence.js";
 
 /** a ready ticket or a blocked PR untouched this long is a stall the TM chases */
 export const STALL_MS = 2 * 3600_000;
@@ -62,6 +63,8 @@ export interface WakeInput {
   last: { endedAt: number; clean: boolean; keys: string[] | null } | null;
   /** agent-channel messages addressed to this account that arrived since the last pass started (channel.ts, #383) */
   messages?: number;
+  /** the absent accounts of the hive, by login (absence.ts, #458): the triagemaster takes their tickets */
+  absence?: Record<string, Absence>;
   now: number;
 }
 
@@ -73,6 +76,8 @@ export interface Wake {
   /** true when the only work is agent-channel messages (#428: that pass runs on the wake model) */
   messagesOnly?: boolean;
 }
+
+const isEpicLabel = (is: { labels: string[] }) => is.labels.includes("epic");
 
 export function workFor(i: WakeInput): Wake {
   const yes = (why: string, keys: string[] = [], messagesOnly = false): Wake => ({ work: true, why, keys, ...(messagesOnly ? { messagesOnly } : {}) });
@@ -126,6 +131,17 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `ticket:${p.repo}#${is.number}`, why: `assigned ticket ${p.repo}#${is.number}` });
     }
     if (!tm) continue;
+    for (const is of issues) {
+      // never an epic or a human decision on an account (#458); and an absent account's ticket is the triagemaster's to take
+      if (is.assignees.length > 0 && (isEpicLabel(is) || is.labels.includes("ready-for-human"))) {
+        keys.push({ key: `unassign:${p.repo}#${is.number}`, why: `${p.repo}#${is.number} is ${isEpicLabel(is) ? "an epic" : "a human decision"} held by ${is.assignees.join(", ")}: unassign it` });
+        continue;
+      }
+      for (const who of is.assignees) {
+        const gone = i.absence?.[who];
+        if (gone && takeable(gone, is.updatedAt, i.now)) keys.push({ key: `absent:${p.repo}#${is.number}:${who.toLowerCase()}`, why: `${p.repo}#${is.number} is held by ${who}, who is absent: take it back` });
+      }
+    }
     for (const is of issues) {
       if (is.labels.includes("needs-triage") || is.labels.length === 0) {
         keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });

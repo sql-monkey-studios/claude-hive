@@ -4,7 +4,7 @@ import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, Lim
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
-import { DEFAULT_MODELS, EFFORTS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
+import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, EFFORTS, MAX_ABSENT_HOURS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -711,20 +711,24 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
 }
 
 /** the hive's release pin and auto-upgrade (#379): machines move to the pinned release on their own */
-function HiveRelease({ hive, editable, busy, disabled, onSave }: {
+export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   hive: NonNullable<StudioState["hive"]>;
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (u: { release?: string; autoUpgrade?: boolean }) => void;
+  onSave: (u: { release?: string; autoUpgrade?: boolean; absentHours?: number }) => void;
 }) {
   const [release, setRelease] = useState(hive.release);
   useEffect(() => setRelease(hive.release), [hive.release]);
   const ok = RELEASE_RE.test(release.trim());
+  const [absent, setAbsent] = useState(String(hive.absentHours));
+  useEffect(() => setAbsent(String(hive.absentHours)), [hive.absentHours]);
+  const absentN = Number(absent.trim());
+  const absentOk = /^\d+$/.test(absent.trim()) && absentN >= 1 && absentN <= MAX_ABSENT_HOURS;
   if (!editable)
     return (
       <p className="small">
-        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"}
+        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"} · absent after <b>{hive.absentHours}</b> h
       </p>
     );
   return (
@@ -756,6 +760,24 @@ function HiveRelease({ hive, editable, busy, disabled, onSave }: {
         </div>
         <span className="muted small setting-hint">On: machines follow the release above. Off: they stay where they are.</span>
       </div>
+      <form
+        className="setting"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (absentOk && absentN !== hive.absentHours) onSave({ absentHours: absentN });
+        }}
+      >
+        <label>
+          <span className="setting-label">Absent after (hours)</span>
+          <input type="number" min={1} max={MAX_ABSENT_HOURS} step={1} value={absent} onChange={(e) => setAbsent(e.target.value)} aria-label="Hours without a machine report before an account is absent" />
+          <button className="btn" type="submit" disabled={disabled || !absentOk || absentN === hive.absentHours}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </label>
+        <span className="muted small setting-hint">
+          An account with no machine report for this long, for any reason, counts as absent: the triagemaster takes back every ticket it holds and hands them to the others, who continue from its branch or PR. Default {DEFAULT_ABSENT_HOURS} h. A paused account hands its own tickets over first.
+        </span>
+      </form>
     </div>
   );
 }
