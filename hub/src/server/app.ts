@@ -48,6 +48,7 @@ export interface StoreView {
   changeProject(login: string, action: "add" | "remove" | "pause", repo: unknown, paused?: unknown): Promise<void>;
   /** an account's ticket limits; 403 unless the login is a studio member */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
+  setPlan(login: string, handle: string, plan: unknown): Promise<void>;
   /** studio-wide settings; 403 unless a studio member, 400 for an unknown key or out-of-range value */
   setTicketMaker(login: string, repo: string, mode: unknown): Promise<void>;
   setOrder(login: string, handles: string[]): Promise<void>;
@@ -335,6 +336,17 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       const update: LimitsUpdate = { fiveHour: body.fiveHour as number | null, weekly: body.weekly as number | null };
       if (body.maxWorkers !== undefined) update.maxWorkers = body.maxWorkers as number | null;
       await store.setLimits(c.get("login"), c.req.param("handle"), update);
+      return c.json(store.studioState());
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+
+  /** an account's Claude plan (#470): {plan: pro|max5|max20}; any studio member */
+  app.put("/api/studio/accounts/:handle/plan", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { plan?: unknown } | null;
+    try {
+      await store.setPlan(c.get("login"), c.req.param("handle"), body?.plan);
       return c.json(store.studioState());
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));

@@ -15,7 +15,7 @@ describe("Hive settings: absent after N hours (#458)", () => {
     expect(html).toContain('value="16"');
     expect(html).toContain('max="168"');
     expect(html).toContain("Default 16 h");
-    expect(html).toContain("takes back every ticket it holds");
+    expect(html).toContain("hands its tickets to the others");
   });
 
   it("everyone else sees the hours, with no field", () => {

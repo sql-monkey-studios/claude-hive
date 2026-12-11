@@ -13,6 +13,7 @@ import type { Account } from "./github.js";
 import type { HealthReason } from "../shared/health.js";
 import { etStamp } from "../shared/pace.js";
 import type { AccountLimits, AccountState, ChannelMessage, SourceStatus, TicketMakerMode, Usage } from "../shared/types.js";
+import { RESERVED_TAB_IDS } from "../shared/types.js";
 import type { UsageSnapshot } from "../shared/core/protocol.js";
 import { accountNow, type MachineActivityRow } from "./hives/machine-activity.js";
 
@@ -157,11 +158,11 @@ export type SiteProject = ProjectConfig & { paused: boolean; ticketMaker: Ticket
  */
 export function siteProjects(config: HubConfig, d: HiveDecisions | null): SiteProject[] {
   if (!d) return config.projects.map((p) => ({ ...p, paused: false, ticketMaker: null }));
-  const studio = config.studio ? lc(config.studio.repo) : null;
-  const used = new Set(config.projects.map((p) => p.id));
+  // a project id never equals a tab key the hub keeps for itself (#469): a repo named studio gets studio-2, its own tab and chat
+  const used = new Set<string>([...RESERVED_TAB_IDS, ...config.projects.map((p) => p.id)]);
   const out: SiteProject[] = [];
   for (const e of d.projects) {
-    if (lc(e.repo) === studio || out.some((p) => lc(p.repo) === lc(e.repo))) continue;
+    if (out.some((p) => lc(p.repo) === lc(e.repo))) continue;
     const known = config.projects.find((p) => lc(p.repo) === lc(e.repo));
     if (known) {
       out.push({ ...known, repo: e.repo, paused: e.paused, ticketMaker: e.ticketMaker });
@@ -177,13 +178,13 @@ export function siteProjects(config: HubConfig, d: HiveDecisions | null): SitePr
   return out;
 }
 
-/** a usage report from core (#333) as the account card's usage; reset times are not reported yet, so they stay blank */
+/** a usage report from core (#333) as the account card's usage, with the reset times when the machine reports them */
 export function toUsage(u: UsageSnapshot): Usage {
   return {
     fiveHour: u.fiveHour,
-    fiveHourReset: null,
+    fiveHourReset: u.fiveHourResetsAt ? new Date(u.fiveHourResetsAt).toISOString() : null,
     weekly: u.weekly,
-    weeklyReset: null,
+    weeklyReset: u.weeklyResetsAt ? new Date(u.weeklyResetsAt).toISOString() : null,
     agents: null,
     at: Math.floor(u.at / 1000),
     mode: null,

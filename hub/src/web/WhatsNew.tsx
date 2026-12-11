@@ -1,5 +1,5 @@
 // The What's new panel (issue #178): a range picker, a plain-language headline summary, and the merged PRs with the
-// monumental ones pinned first. On a project tab it shows that project; on the studio tab, every project grouped.
+// monumental ones pinned first. On a project tab it shows that project; on Overview, every project grouped.
 import { useEffect, useState } from "react";
 import { DEFAULT_RANGE, RANGES, isRange, type NewsItem, type RangeKey, type WhatsNewResult } from "../shared/whatsnew";
 import { ago, getJson, useNow } from "./api";
@@ -159,7 +159,7 @@ export function WhatsNew({ project, now, mergedCount }: { project: string; now: 
   );
 }
 
-/** the studio tab's panel: every project, grouped */
+/** the Overview tab's panel: every project, grouped */
 export function StudioWhatsNew() {
   const now = useNow();
   const [range, pick] = useRange();

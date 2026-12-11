@@ -21,6 +21,8 @@ import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, issueRef, progressOf, decisionItems, toEpics } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
 import { absentHoursOf, hiveModels } from "../shared/core/config.js";
+import { stopLimits } from "../shared/core/stops.js";
+import { PLANS, PLAN_LABEL, type Plan } from "../shared/budget.js";
 import type { ConfigWriter, WriteResult } from "./hives/writes.js";
 
 const ISSUES_EVERY_MS = 60_000;
@@ -175,7 +177,11 @@ export class HubStore {
   }
 
   projects(): ProjectSummary[] {
-    return this.list.map(({ id, name, repo, paused }) => ({ id, name, repo, ...(paused === undefined ? {} : { paused }) }));
+    return this.list.map(({ id, name, repo, paused }) => {
+      // the tab's count (#468): its open decisions, red when it also has an open fire
+      const st = this.state(id);
+      return { id, name, repo, ...(paused === undefined ? {} : { paused }), decisions: st?.decisions.length ?? 0, fire: (st?.fires.length ?? 0) > 0 };
+    });
   }
 
   /** the tabs' configs, in order */
@@ -299,7 +305,20 @@ export class HubStore {
       rosterFrom: from,
       // the site's hive: its accounts in succession order, in = not paused, with its stops
       accounts: site
-        ? siteAccounts(site, accounts, this.activityRows(site.hive)).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused, limits: siteLimits(site, a.handle), now: a.now ?? null }))
+        ? siteAccounts(site, accounts, this.activityRows(site.hive)).map((a) => {
+            const own = site.decisions?.accounts[a.handle.toLowerCase()] ?? DEFAULT_ACCOUNT;
+            return {
+              handle: a.handle,
+              displayName: a.displayName,
+              active: !a.paused,
+              limits: siteLimits(site, a.handle),
+              now: a.now ?? null,
+              // the whole account (#467): its usage, pace and machines, shown once here instead of on every project tab
+              card: a,
+              plan: own.plan,
+              resetSpendHours: stopLimits(own.limits).resetSpendHours,
+            };
+          })
         : accounts.map((a) => ({
             handle: a.handle,
             displayName: a.displayName,
@@ -1070,6 +1089,15 @@ export class HubStore {
     await this.siteWrite((w, hive) => w.updateAccount(hive, login, handle, change));
     const v = (n: number | null | undefined) => (n === null || n === undefined ? "default" : String(n));
     this.announce(login, `set ${handle}'s usage stops: 5h=${v(update.fiveHour)} weekly=${v(update.weekly)}${update.maxWorkers !== undefined ? ` max_workers=${v(update.maxWorkers)}` : ""}`);
+  }
+
+  /** set an account's Claude plan (#470), which weights its share of the hive's weekly budget: any member, on any account */
+  async setPlan(login: string, handle: string, plan: unknown): Promise<void> {
+    this.requireMember(login, `set ${handle}'s plan`);
+    if (!this.site() || !this.deps.siteWriter?.()) throw noHive();
+    if (!(PLANS as readonly unknown[]).includes(plan)) throw new StudioError(400, `plan must be one of ${PLANS.join(", ")}`);
+    await this.siteWrite((w, hive) => w.updateAccount(hive, login, handle, { plan }));
+    this.announce(login, `set ${handle}'s plan to ${PLAN_LABEL[plan as Plan]}`);
   }
 
   /** a game's ticket-maker mode: its line in hive/ticket-maker.conf, else full */

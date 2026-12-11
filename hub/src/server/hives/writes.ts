@@ -3,7 +3,7 @@
 // reads the file and its blob sha, applies one change, validates the result by the core's rules and commits over that
 // sha, retrying once from a fresh read if someone committed in between. A bad request is a 400 and changes nothing. A
 // write GitHub refuses or cannot take is a 502 or 409 and a FIRE, which clears on the next good write of that file.
-import { EFFORTS, MAX_ABSENT_HOURS, MODEL_JOBS, MODEL_RE, fileSetting, type Effort, type ModelJob } from "../../shared/core/config.js";
+import { EFFORTS, MAX_ABSENT_HOURS, MODEL_JOBS, MODEL_RE, PLANS, fileSetting, type Effort, type ModelJob } from "../../shared/core/config.js";
 import type { Parsed } from "../../shared/core/protocol.js";
 import { PROJECT_RE, RELEASE_RE, json, parseAccount, parseHive, parseProjects } from "./decisions.js";
 import type { HiveGitHub } from "./github.js";
@@ -117,13 +117,14 @@ export function updateProject(cur: unknown, repo: string, update: unknown): Writ
 const numOrNull = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
 
 export function updateAccount(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {succession?, paused?, maxWorkers?, limits?}");
+  if (!isObj(update)) return bad("the change must be {succession?, paused?, maxWorkers?, limits?, plan?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["succession", "paused", "maxWorkers", "limits"].includes(k)) return bad(`unknown account setting ${k}`);
+  for (const k of keys) if (!["succession", "paused", "maxWorkers", "limits", "plan"].includes(k)) return bad(`unknown account setting ${k}`);
   if (update.succession !== undefined && !numOrNull(update.succession)) return bad("succession must be a number ≥ 0 or null");
   if (update.maxWorkers !== undefined && !numOrNull(update.maxWorkers)) return bad("maxWorkers must be a number ≥ 0 or null");
   if (update.paused !== undefined && typeof update.paused !== "boolean") return bad("paused must be true or false");
+  if (update.plan !== undefined && !(PLANS as readonly unknown[]).includes(update.plan)) return bad(`plan must be one of ${PLANS.join(", ")}`);
   if (update.limits !== undefined && (!isObj(update.limits) || !Object.values(update.limits).every((v) => typeof v === "number" && Number.isFinite(v))))
     return bad("limits must be an object of numbers");
   if (cur !== undefined && !isObj(cur)) return stale("the account file is not a JSON object; fix it in git first");

@@ -27,7 +27,7 @@ export interface HiveDecisions extends HiveSettings {
   accounts: Record<string, AccountDecision>;
 }
 
-export const DEFAULT_ACCOUNT: AccountDecision = { succession: null, paused: false, maxWorkers: null, limits: {} };
+export const DEFAULT_ACCOUNT: AccountDecision = { succession: null, paused: false, maxWorkers: null, limits: {}, plan: "pro" };
 export const DECISIONS_TTL_MS = 60_000;
 export { RELEASE_RE } from "../../shared/types.js";
 export const PROJECT_RE = REPO_RE;

@@ -27,16 +27,29 @@ const config: HubConfig = {
 const entry = (repo: string, paused = false): ProjectDecision => ({ repo, paused, ticketMaker: "suggestions", mergeMethod: "squash", rules: {} });
 
 describe("siteProjects", () => {
-  it("follows projects.json's order, keeps known ids and names, names new repos after themselves, never tabs the studio repo", () => {
+  it("follows projects.json's order, keeps known ids and names, names new repos after themselves, never on a reserved tab id (#469)", () => {
     const d = {
       name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null, accounts: {},
       projects: [entry("acme/Space-Game"), entry("acme/studio"), entry("ACME/pickfight", true), entry("other/hive"), entry("acme/claude-hive")],
     } satisfies HiveDecisions;
     expect(siteProjects(config, d).map((p) => [p.id, p.name, p.repo, p.paused])).toEqual([
       ["space-game", "Space-Game", "acme/Space-Game", false],
+      ["studio-2", "studio", "acme/studio", false],
       ["pickfight", "Pickfight", "ACME/pickfight", true],
       ["hive-2", "hive", "other/hive", false],
       ["hive", "The hive", "acme/claude-hive", false],
+    ]);
+  });
+
+  it("never gives a project the Overview or Settings tab's id (#469)", () => {
+    const d = {
+      name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null, accounts: {},
+      projects: [entry("acme/overview"), entry("acme/settings"), entry("other/Settings")],
+    } satisfies HiveDecisions;
+    expect(siteProjects(config, d).map((p) => [p.id, p.repo])).toEqual([
+      ["overview-2", "acme/overview"],
+      ["settings-2", "acme/settings"],
+      ["settings-3", "other/Settings"],
     ]);
   });
 
@@ -114,7 +127,7 @@ describe("the site on the new hive", () => {
   afterEach(() => store.stop());
 
   it("shows the hive's projects.json as the tabs, adding and dropping projects without a restart", async () => {
-    expect(store.projects()).toEqual([{ id: "pickfight", name: "Pickfight", repo: "acme/pickfight", paused: false }]);
+    expect(store.projects()).toEqual([{ id: "pickfight", name: "Pickfight", repo: "acme/pickfight", paused: false, decisions: 0, fire: false }]);
     expect(store.state("hive")).toBeNull();
     decisions = { ...decisions, projects: [entry("acme/pickfight", true), entry("acme/space-game")] };
     reads = [];
@@ -171,6 +184,22 @@ describe("the site on the new hive", () => {
       [7, "working", "sam"],
       [8, "queued", null],
     ]);
+    delete issues["acme/pickfight"];
+  });
+
+  it("gives each project tab its open decision count, and marks it when the project has an open fire (#468)", async () => {
+    issues["acme/pickfight"] = [
+      { number: 9, title: "Which art style?", html_url: "u9", body: null, labels: [{ name: "ready-for-human" }], assignees: [], user: null },
+      { number: 10, title: "Which arena?", html_url: "u10", body: null, labels: [{ name: "ready-for-human" }], assignees: [], user: null },
+    ];
+    await store.refreshAll();
+    expect(store.projects()).toEqual([expect.objectContaining({ id: "pickfight", decisions: 2, fire: false })]);
+    // a check failing for five minutes raises a FIRE on the project
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
+    now += FAIL_FIRE_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
+    await read();
+    expect(store.projects()).toEqual([expect.objectContaining({ id: "pickfight", decisions: 2, fire: true })]);
     delete issues["acme/pickfight"];
   });
 

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
+import { Num, Reveal, useItemMotion, useT } from "./motion";
+import { PLANS, PLAN_LABEL, hiveBudget, type Plan } from "../shared/budget";
 import { DECISION_TEXT_MAX } from "../shared/types";
 import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
@@ -12,14 +15,19 @@ import { Chat } from "./Chat";
 import { Hex } from "./Hex";
 import { Cell, EpicTree } from "./Tree";
 
+/** the Overview tab's key: "studio" keeps the hive-wide chat history and health scope it always had (#469) */
 const STUDIO_TAB = "studio";
+const SETTINGS_TAB = "settings";
+const tabOfHash = (h: string) => (h === "overview" || h === "studio" ? STUDIO_TAB : h);
+const hashOfTab = (t: string) => (t === STUDIO_TAB ? "overview" : t);
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [needLogin, setNeedLogin] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [active, setActive] = useState<string | null>(() => decodeURIComponent(location.hash.slice(1)) || null);
+  const [active, setActive] = useState<string>(() => tabOfHash(decodeURIComponent(location.hash.slice(1))) || STUDIO_TAB);
+  const known = (a: string, p: ProjectSummary[]) => a === STUDIO_TAB || a === SETTINGS_TAB || p.some((x) => x.id === a);
 
   useEffect(() => {
     Promise.all([getJson<Me>("/api/me"), getJson<ProjectSummary[]>("/api/projects")])
@@ -27,19 +35,19 @@ export function App() {
         setMe(m);
         setProjects(p);
         document.title = `${m.hiveName} · ${m.studioName}`;
-        setActive((a) => (a && (a === STUDIO_TAB || p.some((x) => x.id === a)) ? a : (p[0]?.id ?? null)));
+        setActive((a) => (known(a, p) ? a : STUDIO_TAB));
       })
       .catch((e) => (e instanceof LoginRequired ? setNeedLogin(true) : setError(String(e))));
   }, []);
 
-  // the tabs follow the hive's projects.json: a project added there appears, one removed disappears, without a reload
+  // the tabs follow the hive's projects.json, and their decision counts follow each project (#468)
   useEffect(() => {
     if (!me) return;
     const t = setInterval(() => {
       getJson<ProjectSummary[]>("/api/projects")
         .then((p) => {
           setProjects(p);
-          setActive((a) => (a && (a === STUDIO_TAB || p.some((x) => x.id === a)) ? a : (p[0]?.id ?? STUDIO_TAB)));
+          setActive((a) => (known(a, p) ? a : STUDIO_TAB));
         })
         .catch(() => {});
     }, 60_000);
@@ -57,62 +65,110 @@ export function App() {
   }, [me]);
 
   useEffect(() => {
-    if (active) history.replaceState(null, "", `#${encodeURIComponent(active)}`);
+    history.replaceState(null, "", `#${encodeURIComponent(hashOfTab(active))}`);
   }, [active]);
 
-  // the studio map's game hexes link to their tabs
+  // the overview's project hexes link to their tabs; old #studio links land on Overview
   useEffect(() => {
     const go = () => {
       const h = decodeURIComponent(location.hash.slice(1));
-      if (h) setActive(h);
+      if (h) setActive(tabOfHash(h));
     };
     window.addEventListener("hashchange", go);
     return () => window.removeEventListener("hashchange", go);
-  }, [active]);
+  }, []);
 
+  const t = useT();
   if (needLogin) return <Login />;
   if (error) return <div className="center muted">Couldn't reach the hub: {error}</div>;
   if (!me) return <div className="center muted">Waking the hive…</div>;
 
+  const settings = active === SETTINGS_TAB;
+  const tab = (key: string, label: ReactNode, extra?: { title?: string; className?: string }) => (
+    <button key={key} className={`tab${key === active ? " on" : ""}${extra?.className ? ` ${extra.className}` : ""}`} onClick={() => setActive(key)} title={extra?.title}>
+      {key === active && <motion.span layoutId="tab-on" className="tab-on" transition={t} />}
+      <span className="tab-label">{label}</span>
+    </button>
+  );
+
   return (
-    <div className="app">
-      <header className="top" ref={top}>
-        <div className="brand">
-          <Hex />
-          <div>
-            <div className="brand-name">{me.hiveName}</div>
-            <div className="brand-sub">{me.studioName}</div>
+    <MotionConfig reducedMotion="user">
+      <div className={settings ? "app no-chat" : "app"}>
+        <header className="top" ref={top}>
+          <div className="brand">
+            <Hex />
+            <div>
+              <div className="brand-name">{me.hiveName}</div>
+              <div className="brand-sub">{me.studioName}</div>
+            </div>
           </div>
+          <nav className="tabs" aria-label="Tabs">
+            {tab(STUDIO_TAB, "Overview")}
+            {projects.map((p) =>
+              tab(
+                p.id,
+                <>
+                  {p.name}
+                  {p.paused && <span className="tab-paused">paused</span>}
+                  {!!p.decisions && (
+                    <span className={p.fire ? "tab-count fire" : "tab-count"} aria-label={`${p.decisions} open decision${p.decisions === 1 ? "" : "s"}${p.fire ? ", and an open fire" : ""}`}>
+                      <Num value={p.decisions} />
+                    </span>
+                  )}
+                </>,
+                { title: p.paused ? `${p.name} is paused: the hive starts no new work there` : undefined },
+              ),
+            )}
+            {tab(SETTINGS_TAB, "Settings", { className: "tab-settings" })}
+          </nav>
+          <HealthLight scope={settings ? STUDIO_TAB : active} />
+          <RefreshButton />
+          <AvatarMenu login={me.login} />
+        </header>
+        <div className="body">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={active} className="content" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={t}>
+              {active === STUDIO_TAB ? <Overview /> : settings ? <Settings login={me.login} /> : <Project id={active} />}
+            </motion.div>
+          </AnimatePresence>
+          {!settings && <Chat me={me} tab={active} projects={projects} />}
         </div>
-        <nav className="tabs" aria-label="Projects">
-          {projects.map((p) => (
-            <button key={p.id} className={p.id === active ? "tab on" : "tab"} onClick={() => setActive(p.id)} title={p.paused ? `${p.name} is paused: the hive starts no new work there` : undefined}>
-              {p.name}
-              {p.paused && <span className="tab-paused">paused</span>}
-            </button>
-          ))}
-          <button className={active === STUDIO_TAB ? "tab on" : "tab"} onClick={() => setActive(STUDIO_TAB)}>
-            Studio
-          </button>
-        </nav>
-        {active && <HealthLight scope={active} />}
-        <RefreshButton />
-        <div className="who">
-          <img src={`https://github.com/${me.login}.png?size=64`} alt="" />
-          <span>{me.login}</span>
-          <button
-            className="link"
-            onClick={() => fetch("/auth/logout", { method: "POST" }).then(() => location.reload())}
-            title="Log out"
-          >
-            Log out
-          </button>
-        </div>
-      </header>
-      <div className="body">
-        <div className="content">{active === STUDIO_TAB ? <Studio login={me.login} /> : active && <Project id={active} />}</div>
-        <Chat me={me} tab={active} projects={projects} />
       </div>
+    </MotionConfig>
+  );
+}
+
+/** the signed-in member, with Log out one click away (#466) */
+function AvatarMenu({ login }: { login: string }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const t = useT(0.16);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  return (
+    <div className="who" ref={box}>
+      <button className="who-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} aria-label={`Signed in as ${login}`}>
+        <img src={`https://github.com/${login}.png?size=64`} alt="" />
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div className="who-menu" role="menu" initial={{ opacity: 0, y: -6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.97 }} transition={t}>
+            <div className="who-name">{login}</div>
+            <button role="menuitem" className="who-item" autoFocus onClick={() => fetch("/auth/logout", { method: "POST" }).then(() => location.reload())}>
+              Log out
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -133,50 +189,40 @@ function Login() {
 function Project({ id }: { id: string }) {
   const { state, connected } = useProjectState(id);
   const now = useNow();
+  const item = useItemMotion();
+  const [activity, setActivity] = useState(false);
   if (!state) return <div className="center muted">Loading…</div>;
   // on the new hive (its config repo is a source) the fires are its open ones and the log is what the hive did
   const onHive = !!state.sources.hive;
   return (
     <main className="grid">
       <div className="alerts">
-      <Sources state={state} connected={connected} now={now} />
-      {state.fires.length > 0 && (
-        <section className="fires" role="alert">
-          <h2>
-            🔥 {state.fires.length === 1 ? "1 fire" : `${state.fires.length} fires`} <span className="small">{onHive ? "open" : "in the last 24h"}</span>
-          </h2>
-          <ul className="list">
-            {[...state.fires].reverse().map((f) => (
-              <li key={f.id} className="fire">
-                <span className="time">{clock(f.time)}</span> <b>{f.from}</b> {f.text}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+        <Sources state={state} connected={connected} now={now} />
+        <AnimatePresence initial={false}>
+          {state.fires.length > 0 && (
+            <motion.section key="fires" className="fires" role="alert" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, height: 0 }} transition={item.transition}>
+              <h2>
+                🔥 <Num value={state.fires.length} /> {state.fires.length === 1 ? "fire" : "fires"} <span className="small">{onHive ? "open" : "in the last 24h"}</span>
+              </h2>
+              <ul className="list">
+                <AnimatePresence initial={false}>
+                  {[...state.fires].reverse().map((f) => (
+                    <motion.li key={f.id} className="fire" {...item} initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }}>
+                      <span className="time">{clock(f.time)}</span> <b>{f.from}</b> {f.text}
+                    </motion.li>
+                  ))}
+                </AnimatePresence>
+              </ul>
+            </motion.section>
+          )}
+        </AnimatePresence>
       </div>
-      <section className="panel accounts">
-        <h2>Accounts</h2>
-        <div className="cards">
-          {state.accounts.length === 0 && <p className="muted">{onHive ? "No accounts in the hive yet." : `No account confs found in ${state.repo}.`}</p>}
-          {state.accounts.map((a) => (
-            <AccountCard key={a.handle} a={a} now={now} />
-          ))}
-        </div>
-      </section>
       <section className="panel decisions">
         <h2>
-          Decisions <span className="count">{state.decisions.length}</span>
+          Decisions <span className="count"><Num value={state.decisions.length} /></span>
         </h2>
-        {state.decisions.length === 0 && <p className="calm">Nothing to decide. Tickets waiting on a human and new Discord suggestions land here.</p>}
-        {state.decisions.length > 0 && <DecisionList project={state.id} items={state.decisions} />}
-        {state.intake && (
-          <p className="muted">
-            {state.intake.state === "on"
-              ? `Discord intake reads #${state.intake.channel}${state.intake.reason ? `; ${state.intake.reason}` : ""}`
-              : `Discord intake is off for this project: ${state.intake.reason}`}
-          </p>
-        )}
+        {state.decisions.length === 0 ? <p className="calm">Nothing to decide.</p> : <DecisionList project={state.id} items={state.decisions} />}
+        {state.intake && state.intake.state !== "on" && <p className="muted small">Discord intake off: {state.intake.reason}</p>}
       </section>
       <section className="panel map">
         <h2>Roadmap</h2>
@@ -184,26 +230,18 @@ function Project({ id }: { id: string }) {
       </section>
       <section className="panel tickets">
         <h2>
-          Tickets <span className="count">{state.tickets.length}</span>
+          Tickets <span className="count"><Num value={state.tickets.length} /></span>
         </h2>
         <Tickets project={state.id} tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
       </section>
-      <details className="panel stream">
-        <summary>
-          <h2>
-            {onHive ? (
-              <>
-                Activity <span className="muted small">what the hive did: merges, FIREs, checks, triagemaster changes, last 7 days</span>
-              </>
-            ) : (
-              <>
-                Hive log <span className="muted small">what the sessions said to each other, last 24h</span>
-              </>
-            )}
-          </h2>
-        </summary>
-        <Stream messages={state.stream} empty={onHive ? "Quiet. Nothing merged, raised or changed in the last 7 days." : undefined} />
-      </details>
+      <section className="panel stream">
+        <button className="section-toggle" aria-expanded={activity} onClick={() => setActivity((o) => !o)}>
+          <h2>{onHive ? "Activity" : "Hive log"}</h2>
+        </button>
+        <Reveal open={activity}>
+          <Stream messages={state.stream} empty={onHive ? "Quiet for 7 days." : undefined} />
+        </Reveal>
+      </section>
     </main>
   );
 }
@@ -243,47 +281,78 @@ function Bar({ label, pct, reset }: { label: string; pct: number | null; reset: 
   );
 }
 
-function AccountCard({ a, now }: { a: AccountState; now: number }) {
-  const u = a.usage;
+type StudioAccount = StudioState["accounts"][number];
+
+/**
+ * One account, once (#467): name, role and switch on top; what it is doing and its usage in the middle; its stops read-only
+ * until Edit. Pills only for states (#464): Triagemaster, Paused / Switched out, pace. Everything else reads as text.
+ */
+function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, onUp, onDown, onSave, drag }: {
+  a: StudioAccount;
+  rank: number;
+  now: number;
+  /** null: not triagemaster; "": triagemaster of every game; else the games it holds the role in */
+  tmGames: string | null;
+  locked: boolean;
+  busy: { toggle: boolean; limits: boolean };
+  canEdit: boolean;
+  onToggle: (on: boolean) => void;
+  onUp?: () => void;
+  onDown?: () => void;
+  onSave: (l: LimitsUpdate | null, p: Plan | null) => void;
+  drag: { draggable: boolean; onDragStart: React.DragEventHandler; onDragOver: React.DragEventHandler; onDrop: React.DragEventHandler };
+}) {
+  const c = a.card;
+  const u = c?.usage ?? null;
   const stale = u?.at ? now - u.at >= BEACON_STALE_SEC : false;
-  const pc = paceChip(u, a.lastSeen, now);
+  const pc = c ? paceChip(u, c.lastSeen, now) : null;
   return (
-    <article className={a.online && a.active !== false ? "card" : "card off"}>
-      <div className="card-head">
-        <span className={a.online ? "dot on" : "dot"} title={a.online ? "online" : "offline"} />
-        <div className="card-name">
+    <li className={a.active ? "acct" : "acct out"} {...drag}>
+      <div className="acct-head">
+        <span className="rank">{rank}</span>
+        <img src={`https://github.com/${a.handle}.png?size=48`} alt="" />
+        <span className={c?.online ? "dot on" : "dot"} title={c?.online ? "online" : "offline"} />
+        <span className="acct-name">
           <b>{a.displayName}</b>
           {a.displayName !== a.handle && <span className="muted"> @{a.handle}</span>}
-        </div>
-        {a.role === "triagemaster" && <span className="chip honey">Triagemaster</span>}
-        {a.paused ? <span className="chip warn">Paused</span> : a.active === false && <span className="chip warn">Switched out</span>}
-      </div>
-      <div className="chips">
+        </span>
+        {tmGames !== null && <span className="chip honey">Triagemaster{tmGames ? ` · ${tmGames}` : ""}</span>}
+        {!a.active && <span className="chip warn">{c?.paused ? "Paused" : "Switched out"}</span>}
         {pc && <span className={pc.cls}>{pc.label}</span>}
-        {a.maxWorkers != null && <span className="chip">up to {a.maxWorkers} worker{a.maxWorkers === 1 ? "" : "s"}</span>}
-        {a.machines && a.machines.length > 0 && <span className="muted small">on {a.machines.join(", ")}</span>}
-        {u?.ticketMaker && u.ticketMaker !== "full" && <span className="chip">ticket-maker {u.ticketMaker === "off" ? "off" : "suggestions only"}</span>}
-        {u?.agents != null && (
-          <span className="chip">
-            {u.agents} worker{u.agents === 1 ? "" : "s"}
+        <span className="acct-controls">
+          <span className="arrows">
+            <button className="icon" disabled={locked || !onUp} onClick={onUp} aria-label={`Move ${a.displayName} up`}>
+              ↑
+            </button>
+            <button className="icon" disabled={locked || !onDown} onClick={onDown} aria-label={`Move ${a.displayName} down`}>
+              ↓
+            </button>
           </span>
-        )}
+          <label className={busy.toggle ? "switch busy" : "switch"}>
+            <input type="checkbox" role="switch" checked={a.active} disabled={locked} onChange={(e) => onToggle(e.target.checked)} aria-label={`${a.displayName} in the hive`} />
+            <span className="slider" />
+            <span className="switch-label">{a.active ? "In" : "Out"}</span>
+          </label>
+        </span>
       </div>
       <NowLine activity={a.now} clock={now} />
       {u ? (
-        <>
+        <div className="acct-bars">
           <Bar label="5-hour" pct={u.fiveHour} reset={resetLabel(u.fiveHourReset)} />
           <Bar label="Weekly" pct={u.weekly} reset={resetLabel(u.weeklyReset, true)} />
-        </>
+        </div>
       ) : (
-        <p className="muted small">{a.machines ? "No usage report yet." : "No usage beacon yet."}</p>
+        c && <p className="muted small">No usage report yet.</p>
       )}
-      <div className="muted small">
-        {a.lastSeen ? `Seen ${ago(now - a.lastSeen)}` : "Never heard from"}
-        {u?.lastWindow && ` · last 5h window ${u.lastWindow.used}%${u.lastWindow.idleMinutes ? `, ${u.lastWindow.idleMinutes}m idle with work ready` : ""}`}
-        {stale && u?.at && ` · usage ${ago(now - u.at)}`}
-      </div>
-    </article>
+      <Limits handle={a.handle} limits={a.limits} plan={a.plan ?? "pro"} running={u?.agents ?? null} editable={canEdit} busy={busy.limits} disabled={locked} onSave={onSave} />
+      {c && (
+        <div className="muted small">
+          {c.lastSeen ? `Seen ${ago(now - c.lastSeen)}` : "Never heard from"}
+          {c.machines && c.machines.length > 0 && ` · on ${c.machines.join(", ")}`}
+          {stale && u?.at && ` · usage ${ago(now - u.at)}`}
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -299,7 +368,7 @@ function NowLine({ activity, clock }: { activity: AccountNow | null | undefined;
     <div className="now-line">
       <span className="now-text">
         <span className="muted">now:</span> {reason}
-        {activity.ref && <span className="chip">{activity.ref}</span>}
+        {activity.ref && <b> {activity.ref}</b>}
         {activity.branch && <span className="muted small"> on {activity.branch}</span>}
         {activity.latest && <span className="muted small"> · {activity.latest}</span>}
       </span>
@@ -311,13 +380,11 @@ function NowLine({ activity, clock }: { activity: AccountNow | null | undefined;
           {open ? "hide steps" : `steps (${activity.steps.length})`}
         </button>
       )}
-      {open && (
-        <ol className="now-steps">
-          {activity.steps.map((s, i) => (
-            <li key={i}>{s}</li>
-          ))}
-        </ol>
-      )}
+      <Reveal open={open} as="ol" className="now-steps">
+        {activity.steps.map((s, i) => (
+          <li key={i}>{s}</li>
+        ))}
+      </Reveal>
     </div>
   );
 }
@@ -330,64 +397,68 @@ const stateClass: Record<Ticket["state"], string> = {
   "review blocked": "chip bad",
 };
 
-const LANES: { key: string; title: string; hint: string; states: Ticket["state"][] }[] = [
-  { key: "todo", title: "Not started", hint: "ready, nobody on it yet", states: ["queued"] },
-  { key: "dev", title: "In dev", hint: "an agent is building it", states: ["working"] },
-  { key: "accept", title: "Acceptance", hint: "waiting on the PR", states: ["review blocked", "in review", "review passed"] },
+const LANES: { key: string; title: string; states: Ticket["state"][] }[] = [
+  { key: "todo", title: "Not started", states: ["queued"] },
+  { key: "dev", title: "In dev", states: ["working"] },
+  { key: "accept", title: "Acceptance", states: ["review blocked", "in review", "review passed"] },
 ];
 
 function Tickets({ project, tickets, prs, merges, now }: { project: string; tickets: Ticket[]; prs: ProjectState["prs"]; merges: ProjectState["merges"]; now: number }) {
   // open PRs no in-flight ticket points at (plans, tooling, hand-made PRs) still wait for acceptance
   const linked = new Set(tickets.flatMap((t) => (t.pr ? [t.pr.number] : [])));
   const loose = prs.filter((p) => !linked.has(p.number));
+  const item = useItemMotion();
   return (
     <div className="lanes">
-      {LANES.map((lane) => {
-        const items = tickets
-          .filter((t) => lane.states.includes(t.state))
-          .sort((a, b) => lane.states.indexOf(a.state) - lane.states.indexOf(b.state));
-        return (
-          <div key={lane.key} className={`lane lane-${lane.key}`}>
-            <h3 className="lane-head">
-              {lane.title} <span className="count">{items.length + (lane.key === "accept" ? loose.length : 0)}</span>
-              <span className="lane-hint">{lane.hint}</span>
-            </h3>
-            {items.length === 0 && (lane.key !== "accept" || loose.length === 0) ? (
-              <p className="calm small">Empty.</p>
-            ) : (
+      <LayoutGroup id={`lanes-${project}`}>
+        {LANES.map((lane) => {
+          const items = tickets
+            .filter((t) => lane.states.includes(t.state))
+            .sort((a, b) => lane.states.indexOf(a.state) - lane.states.indexOf(b.state));
+          const count = items.length + (lane.key === "accept" ? loose.length : 0);
+          return (
+            <div key={lane.key} className={`lane lane-${lane.key}`}>
+              <h3 className="lane-head">
+                {lane.title} <span className="count"><Num value={count} /></span>
+              </h3>
+              {count === 0 && <p className="calm small">Empty.</p>}
               <ul className="list tickets-list">
-                {items.map((t) => (
-                  <TicketRow key={t.number} t={t} showState={lane.key === "accept"} />
-                ))}
-                {lane.key === "accept" &&
-                  loose.map((p) => (
-                    <li key={`pr${p.number}`} className="ticket">
-                      <div className="ticket-main">
-                        <a href={p.url} target="_blank" rel="noreferrer" className="num">
-                          PR #{p.number}
-                        </a>{" "}
-                        <span className="title">{p.title}</span>
-                      </div>
-                      <div className="chips">
-                        <span className={prClass[p.state]}>{p.state === "review passed" ? "ready to merge" : p.state}</span>
-                        {p.draft && <span className="chip">draft</span>}
-                        {p.author && <span className="muted small">{p.author}</span>}
-                      </div>
-                    </li>
+                <AnimatePresence initial={false}>
+                  {items.map((t) => (
+                    // one layoutId per ticket: when its state changes it glides from its old lane to its new one
+                    <TicketRow key={t.number} t={t} showState={lane.key === "accept"} />
                   ))}
+                  {lane.key === "accept" &&
+                    loose.map((p) => (
+                      <motion.li key={`pr${p.number}`} className="ticket" layoutId={`pr-${project}-${p.number}`} {...item}>
+                        <div className="ticket-main">
+                          <a href={p.url} target="_blank" rel="noreferrer" className="num">
+                            PR #{p.number}
+                          </a>{" "}
+                          <span className="title">{p.title}</span>
+                        </div>
+                        <div className="chips">
+                          <span className={prClass[p.state]}>{p.state === "review passed" ? "ready to merge" : p.state}</span>
+                          {p.draft && <span className="chip">draft</span>}
+                          {p.author && <span className="muted small">{p.author}</span>}
+                        </div>
+                      </motion.li>
+                    ))}
+                </AnimatePresence>
               </ul>
-            )}
-          </div>
-        );
-      })}
+            </div>
+          );
+        })}
+      </LayoutGroup>
       <WhatsNew project={project} now={now} mergedCount={merges.length} />
     </div>
   );
 }
 
 function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
+  const item = useItemMotion();
   return (
-    <li className="ticket">
+    <motion.li className="ticket" layoutId={`ticket-${t.number}`} {...item} layout>
       <div className="ticket-main">
         <a href={t.url} target="_blank" rel="noreferrer" className="num">
           #{t.number}
@@ -405,7 +476,7 @@ function TicketRow({ t, showState }: { t: Ticket; showState: boolean }) {
           </a>
         )}
       </div>
-    </li>
+    </motion.li>
   );
 }
 
@@ -427,9 +498,11 @@ export function DecisionList({ project, items }: { project: string; items: Decis
         <>
           <h3 className="sub">Waiting on a human</h3>
           <ul className="list sugg-list">
-            {shown(questions).map((d) => (
-              <DecisionCard key={d.number} project={project} d={d} />
-            ))}
+            <AnimatePresence initial={false}>
+              {shown(questions).map((d) => (
+                <DecisionCard key={d.number} project={project} d={d} />
+              ))}
+            </AnimatePresence>
           </ul>
         </>
       )}
@@ -437,9 +510,11 @@ export function DecisionList({ project, items }: { project: string; items: Decis
         <>
           <h3 className="sub">From Discord</h3>
           <ul className="list sugg-list">
-            {shown(suggestions).map((d) => (
-              <DecisionCard key={d.number} project={project} d={d} />
-            ))}
+            <AnimatePresence initial={false}>
+              {shown(suggestions).map((d) => (
+                <DecisionCard key={d.number} project={project} d={d} />
+              ))}
+            </AnimatePresence>
           </ul>
         </>
       )}
@@ -483,6 +558,7 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
 
 /** a question with its decision block: Yes accepts the recommendation, each option is one button, Something else is free text */
 function BlockCard({ project, d, block }: { project: string; d: DecisionItem; block: DecisionBlock }) {
+  const item = useItemMotion();
   const [busy, setBusy] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
   const [text, setText] = useState("");
@@ -499,7 +575,7 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
     }
   };
   return (
-    <li className="sugg">
+    <motion.li className="sugg" {...item}>
       <p className="dec-question">{block.question}</p>
       {block.context && <p className="dec-context">{block.context}</p>}
       <p className="dec-rec">
@@ -542,22 +618,24 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
         </div>
       )}
       {error && <p className="error small">{error}</p>}
-    </li>
+    </motion.li>
   );
 }
 
 /** a question whose hand-off block is not written yet: its title and the ticket, nothing to answer */
 function RewritingCard({ d }: { d: DecisionItem }) {
+  const item = useItemMotion();
   return (
-    <li className="sugg">
+    <motion.li className="sugg" {...item}>
       <p className="muted">Being rewritten as a decision.</p>
       <ItemMeta d={d} />
-    </li>
+    </motion.li>
   );
 }
 
 /** a Discord report waiting for a member's approval (or a decline) */
 function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
+  const item = useItemMotion();
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [writing, setWriting] = useState<"approve" | "deny" | null>(null);
   const [text, setText] = useState("");
@@ -575,7 +653,7 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
     }
   };
   return (
-    <li className="sugg">
+    <motion.li className="sugg" {...item}>
       <blockquote className="sugg-quote">“{d.quote || d.title}”</blockquote>
       <div className="sugg-meta">
         <span className="sugg-who">{d.author ?? "someone"}</span>
@@ -631,12 +709,12 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
         </div>
       )}
       {error && <p className="error small">{error}</p>}
-    </li>
+    </motion.li>
   );
 }
 
 function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: string }) {
-  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet. Nothing on the channel in the last 24h but heartbeats."}</p>;
+  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet."}</p>;
   return (
     <ol className="list stream-list">
       {[...messages].reverse().map((m) => (
@@ -650,63 +728,104 @@ function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: strin
   );
 }
 
-/** an account's ticket limits: inputs and Save on every row for any studio member, read-only for anyone else */
-function Limits({ handle, limits, editable, busy, disabled, onSave }: {
+/** an account's stops, workers and plan: read-only, with Edit for any member (#467) */
+function Limits({ handle, limits, plan, running, editable, busy, disabled, onSave }: {
   handle: string;
   limits: AccountLimits;
+  plan: Plan;
+  running: number | null;
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (l: LimitsUpdate) => void;
+  /** one save: the stops when they changed, the plan when it changed (sent one after the other, never at once) */
+  onSave: (l: LimitsUpdate | null, p: Plan | null) => void;
 }) {
   const str = (n: number | null) => (n === null ? "" : String(n));
+  const [editing, setEditing] = useState(false);
   const [five, setFive] = useState(str(limits.fiveHour));
   const [week, setWeek] = useState(str(limits.weekly));
   const [workers, setWorkers] = useState(str(limits.maxWorkers ?? null));
-  useEffect(() => {
+  const [pl, setPl] = useState<Plan>(plan);
+  const reset = () => {
     setFive(str(limits.fiveHour));
     setWeek(str(limits.weekly));
     setWorkers(str(limits.maxWorkers ?? null));
-  }, [limits.fiveHour, limits.weekly, limits.maxWorkers]);
-  if (!editable)
-    return (
-      <span className="limits muted small">
-        Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}% · up to {limits.maxWorkers ?? "?"} workers
-      </span>
-    );
+    setPl(plan);
+  };
+  useEffect(reset, [limits.fiveHour, limits.weekly, limits.maxWorkers, plan]);
   const parse = (s: string) => (s.trim() === "" ? null : Number(s));
   const valid = (n: number | null) => n !== null && Number.isInteger(n) && n >= 1 && n <= 100;
   const next = { fiveHour: parse(five), weekly: parse(week), maxWorkers: parse(workers) };
   const okWorkers = next.maxWorkers !== null && Number.isInteger(next.maxWorkers) && next.maxWorkers >= 1 && next.maxWorkers <= 6;
   const ok = valid(next.fiveHour) && valid(next.weekly) && okWorkers;
-  const changed = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly || next.maxWorkers !== (limits.maxWorkers ?? null);
+  const changedLimits = next.fiveHour !== limits.fiveHour || next.weekly !== limits.weekly || next.maxWorkers !== (limits.maxWorkers ?? null);
+  const changed = changedLimits || pl !== plan;
+  const summary = (
+    <span className="limits-line muted small">
+      Stops at 5h {limits.fiveHour ?? "?"}% · weekly {limits.weekly ?? "?"}% · up to {limits.maxWorkers ?? "?"} workers
+      {running !== null && ` · ${running} running`} · {PLAN_LABEL[plan]}
+    </span>
+  );
   return (
-    <form
-      className="limits"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (ok && changed) onSave(next);
-      }}
-    >
-      <label>
-        5h %
-        <input type="number" min={1} max={100} step={1} value={five} required onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour ticket limit, percent used`} />
-      </label>
-      <label>
-        Weekly %
-        <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly ticket limit, percent used`} />
-      </label>
-      <label>
-        Max workers
-        <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
-      </label>
-      <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
-        {busy ? "Saving…" : "Save"}
-      </button>
-      <span className="muted small limits-hint">
-        Max workers: the most this machine runs at once (fewer when the 5-hour window is going too fast). Stops: at this % used the account starts no new work and the triagemaster role passes on; 100% always stops. In the last 24 hours before the account's weekly reset the weekly stop is ignored, so leftover credits get used (the hive config's resetSpendHours).
-      </span>
-    </form>
+    <div className="limits">
+      {!editing && (
+        <div className="limits-row">
+          {summary}
+          {editable && (
+            <button className="link" onClick={() => setEditing(true)} aria-label={`Edit ${handle}'s stops`}>
+              Edit
+            </button>
+          )}
+        </div>
+      )}
+      <Reveal open={editing && editable}>
+        <form
+          className="limits-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!ok || !changed) return;
+            onSave(changedLimits ? next : null, pl !== plan ? pl : null);
+            setEditing(false);
+          }}
+        >
+          <label>
+            5h %
+            <input type="number" min={1} max={100} step={1} value={five} required onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour stop, percent used`} />
+          </label>
+          <label title={`Ignored in the last hours before the weekly reset, so leftover usage gets spent`}>
+            Weekly %
+            <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly stop, percent used`} />
+          </label>
+          <label title="The most workers this machine runs at once; fewer when the 5-hour window is going too fast">
+            Max workers
+            <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
+          </label>
+          <label title="Weights this account's share of the hive's weekly budget">
+            Plan
+            <select value={pl} onChange={(e) => setPl(e.target.value as Plan)} aria-label={`${handle} Claude plan`}>
+              {PLANS.map((p) => (
+                <option key={p} value={p}>
+                  {PLAN_LABEL[p]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={() => {
+              reset();
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </button>
+        </form>
+      </Reveal>
+    </div>
   );
 }
 
@@ -741,24 +860,22 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
         }}
       >
         <label>
-          <span className="setting-label">Release</span>
+          <span className="setting-label" title="The claude-hive release every machine runs, e.g. v2.0.0. Machines move to it within a few minutes.">Release</span>
           <input type="text" value={release} onChange={(e) => setRelease(e.target.value)} aria-label="Hive release tag" spellCheck={false} />
           <button className="btn" type="submit" disabled={disabled || !ok || release.trim() === hive.release}>
             {busy ? "Saving…" : "Save"}
           </button>
         </label>
-        <span className="muted small setting-hint">The claude-hive release every machine runs, e.g. v2.0.0. Machines move to it within a few minutes.</span>
       </form>
       <div className="setting">
         <div className="setting-row">
-          <span className="setting-label">Auto-upgrade</span>
+          <span className="setting-label" title="On: machines follow the release above. Off: they stay where they are.">Auto-upgrade</span>
           <label className="switch">
             <input type="checkbox" role="switch" checked={hive.autoUpgrade} disabled={disabled} onChange={(e) => onSave({ autoUpgrade: e.target.checked })} aria-label="Auto-upgrade" />
             <span className="slider" />
             <span className="switch-label">{hive.autoUpgrade ? "On" : "Off"}</span>
           </label>
         </div>
-        <span className="muted small setting-hint">On: machines follow the release above. Off: they stay where they are.</span>
       </div>
       <form
         className="setting"
@@ -768,15 +885,14 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
         }}
       >
         <label>
-          <span className="setting-label">Absent after (hours)</span>
+          <span className="setting-label" title={`No machine report for this long counts as absent: the triagemaster hands its tickets to the others, who continue from its branch or PR. A paused account hands its own tickets over first. Default ${DEFAULT_ABSENT_HOURS} h.`}>
+            Absent after (hours)
+          </span>
           <input type="number" min={1} max={MAX_ABSENT_HOURS} step={1} value={absent} onChange={(e) => setAbsent(e.target.value)} aria-label="Hours without a machine report before an account is absent" />
           <button className="btn" type="submit" disabled={disabled || !absentOk || absentN === hive.absentHours}>
             {busy ? "Saving…" : "Save"}
           </button>
         </label>
-        <span className="muted small setting-hint">
-          An account with no machine report for this long, for any reason, counts as absent: the triagemaster takes back every ticket it holds and hands them to the others, who continue from its branch or PR. Default {DEFAULT_ABSENT_HOURS} h. A paused account hands its own tickets over first.
-        </span>
       </form>
     </div>
   );
@@ -810,7 +926,9 @@ export function HiveModels({ models, editable, disabled, onSave }: {
         return (
           <div className="setting" key={job}>
             <label>
-              <span className="setting-label">{label}</span>
+              <span className="setting-label" title={hint}>
+                {label}
+              </span>
               <select value={model} disabled={!editable || disabled} onChange={(e) => onSave(job, { model: e.target.value })} aria-label={`${label} model`}>
                 {choices.map((m) => (
                   <option key={m} value={m}>
@@ -829,7 +947,6 @@ export function HiveModels({ models, editable, disabled, onSave }: {
                 default {dflt.model}, {dflt.effort}
               </span>
             </label>
-            <span className="muted small setting-hint">{hint}</span>
           </div>
         );
       })}
@@ -858,16 +975,13 @@ function AddProject({ disabled, busy, onAdd }: { disabled: boolean; busy: boolea
 }
 
 const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
-  { mode: "full", label: "Full", hint: "Files its own ideas and bug hunts, plus everything people report." },
-  {
-    mode: "suggestions",
-    label: "Suggestions only",
-    hint: "Files only what people report; public reports need an approval. Reviewer-found bugs go to Decisions and are filed once approved.",
-  },
-  { mode: "off", label: "Off", hint: "Files nothing; the hive works the tickets already there." },
+  { mode: "full", label: "Full", hint: "Also files its own ideas and bug hunts." },
+  { mode: "suggestions", label: "Suggestions only", hint: "Files what people report, once approved." },
+  { mode: "off", label: "Off", hint: "Files nothing." },
 ];
 
-function Studio({ login }: { login: string }) {
+/** the hive's config (#469): accounts, hive settings, models, ticket-maker, project priority and what changed */
+function Settings({ login }: { login: string }) {
   const { state, connected, setState } = useStudioState();
   const now = useNow();
   const [busy, setBusy] = useState<string | null>(null);
@@ -905,90 +1019,66 @@ function Studio({ login }: { login: string }) {
     void run("order", () => putJson<StudioState>("/api/studio/order", { handles }));
   };
   const locked = (!state.repo && !state.hive) || busy !== null;
+  const editLimits = (!!state.repo || !!state.hive) && canEdit;
   const hiveProject = (repo: string) => state.hive?.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase()) ?? null;
   // the hub works out the holder per game; name the games when they differ
-  const tmGames = (handle: string) => (state.triagemasters ?? []).filter((t) => t.handle === handle).map((t) => t.name);
   const tmSplit = new Set((state.triagemasters ?? []).map((t) => t.handle)).size > 1;
-  const problems = [!connected && "Reconnecting to the hub…", error, !state.source.ok && `Studio repo: ${state.source.error}`].filter(Boolean);
+  const tmGames = (handle: string): string | null => {
+    const games = (state.triagemasters ?? []).filter((t) => t.handle === handle).map((t) => t.name);
+    return games.length === 0 ? null : tmSplit ? games.join(", ") : "";
+  };
+  const problems = [!connected && "Reconnecting to the hub…", error, !state.hive && !state.source.ok && `Studio repo: ${state.source.error}`].filter(Boolean);
+  const readOnly = !canEdit && <p className="muted small">Only hive members can change these.</p>;
 
   return (
-    <main className="grid studio">
+    <main className="grid settings-page">
       {problems.length > 0 && (
         <div className="banner" role="status">
           {problems.join(" · ")}
         </div>
       )}
-      <section className="panel map">
-        <h2>Studio roadmap</h2>
-        <StudioMap state={state} />
-      </section>
-      <section className="panel">
-        <h2>Hive members</h2>
-        <p className="muted small">
-          In: the account's Claude works on its own. Out: it finishes or hands back what it holds, starts nothing new, and gets no work.
-          The order is the triagemaster queue: the highest account that is in holds the role. Drag or use the arrows.
-          {state.rosterFrom === "projects" && " Roster read from the game repos until the studio repo has accounts."}
-        </p>
-        <ol className="list members">
+      <section className="panel wide">
+        <h2>Accounts</h2>
+        <ol className="list accts">
           {state.accounts.map((a, i) => (
-            <li
+            <AccountCard
               key={a.handle}
-              className={a.active ? "member" : "member out"}
-              draggable={!locked}
-              onDragStart={(e) => e.dataTransfer.setData("text/plain", String(i))}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                reorder(Number(e.dataTransfer.getData("text/plain")), i);
+              a={a}
+              rank={i + 1}
+              now={now}
+              tmGames={tmGames(a.handle)}
+              locked={locked}
+              busy={{ toggle: busy === `a:${a.handle}`, limits: busy === `l:${a.handle}` }}
+              canEdit={editLimits}
+              onToggle={(on) => void toggle(a.handle, on)}
+              onUp={i > 0 ? () => reorder(i, i - 1) : undefined}
+              onDown={i < state.accounts.length - 1 ? () => reorder(i, i + 1) : undefined}
+              onSave={(limits, plan) =>
+                void run(`l:${a.handle}`, async () => {
+                  const at = `/api/studio/accounts/${encodeURIComponent(a.handle)}`;
+                  let s = state;
+                  if (limits) s = await putJson<StudioState>(`${at}/limits`, limits);
+                  if (plan) s = await putJson<StudioState>(`${at}/plan`, { plan });
+                  return s;
+                })
+              }
+              drag={{
+                draggable: !locked,
+                onDragStart: (e) => e.dataTransfer.setData("text/plain", String(i)),
+                onDragOver: (e) => e.preventDefault(),
+                onDrop: (e) => {
+                  e.preventDefault();
+                  reorder(Number(e.dataTransfer.getData("text/plain")), i);
+                },
               }}
-            >
-              <span className="rank">{i + 1}</span>
-              <img src={`https://github.com/${a.handle}.png?size=48`} alt="" />
-              <span className="member-name">
-                <b>{a.displayName}</b>
-                {a.displayName !== a.handle && <span className="muted"> @{a.handle}</span>}
-                {tmGames(a.handle).length > 0 && (
-                  <span className="chip honey tm-chip">Triagemaster{tmSplit ? ` · ${tmGames(a.handle).join(", ")}` : ""}</span>
-                )}
-              </span>
-              <span className="arrows">
-                <button className="icon" disabled={locked || i === 0} onClick={() => reorder(i, i - 1)} aria-label={`Move ${a.displayName} up`}>
-                  ↑
-                </button>
-                <button className="icon" disabled={locked || i === state.accounts.length - 1} onClick={() => reorder(i, i + 1)} aria-label={`Move ${a.displayName} down`}>
-                  ↓
-                </button>
-              </span>
-              <label className={busy === `a:${a.handle}` ? "switch busy" : "switch"}>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={a.active}
-                  disabled={locked}
-                  onChange={(e) => void toggle(a.handle, e.target.checked)}
-                  aria-label={`${a.displayName} in the hive`}
-                />
-                <span className="slider" />
-                <span className="switch-label">{a.active ? "In" : "Out"}</span>
-              </label>
-              <Limits
-                handle={a.handle}
-                limits={a.limits ?? NO_LIMITS}
-                editable={(!!state.repo || !!state.hive) && canEdit}
-                busy={busy === `l:${a.handle}`}
-                disabled={locked}
-                onSave={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
-              />
-              <NowLine activity={a.now} clock={now} />
-            </li>
+            />
           ))}
         </ol>
+        {state.rosterFrom === "projects" && <p className="muted small">Roster read from the game repos.</p>}
       </section>
       <section className="panel">
         <h2>Hive settings</h2>
-        <p className="muted small">
-          For the whole hive. Each person's 5-hour and weekly stops are on their row above.{!canEdit && " Only hive members can change these."}
-        </p>
+        {readOnly}
         {state.hive ? (
           <HiveRelease
             hive={state.hive}
@@ -998,16 +1088,13 @@ function Studio({ login }: { login: string }) {
             onSave={(update) => void run("hive", () => putJson<StudioState>("/api/studio/hive", update))}
           />
         ) : (
-          <p className="muted small">The site shows no hive yet: its settings appear once its config repo is read.</p>
+          <p className="muted small">Waiting for the config repo.</p>
         )}
       </section>
       {state.hive && (
         <section className="panel">
           <h2>Models</h2>
-          <p className="muted small">
-            The model each job runs on: every pass or answer of that job uses the model chosen here, from its next start. The default shows beside each choice.
-            {!canEdit && " Only hive members can change these."}
-          </p>
+          {readOnly}
           <HiveModels
             models={state.hive.models}
             editable={canEdit}
@@ -1018,9 +1105,7 @@ function Studio({ login }: { login: string }) {
       )}
       <section className="panel">
         <h2>Ticket-maker</h2>
-        <p className="muted small">
-          What each game's hive may turn into tickets.{!canEdit && " Only studio members can change these."}
-        </p>
+        {readOnly}
         <ul className="list tmaker">
           {(state.ticketMaker ?? []).map((g) => (
             <li key={g.repo} className="tmaker-row">
@@ -1047,10 +1132,6 @@ function Studio({ login }: { login: string }) {
       </section>
       <section className="panel">
         <h2>Project priority</h2>
-        <p className="muted small">
-          Workers take tickets from the top project first, then by critical, high, medium, low. Drag or use the arrows.
-          {state.hive && " Paused: triage only, no new work; reviewed PRs still merge."}
-        </p>
         <ol className="list stack">
           {state.stack.map((p, i) => (
             <li
@@ -1073,7 +1154,7 @@ function Studio({ login }: { login: string }) {
               </span>
               {hiveProject(p.repo) && canEdit && (
                 <span className="stack-actions">
-                  <label className={busy === `p:${p.repo}` ? "switch busy" : "switch"}>
+                  <label className={busy === `p:${p.repo}` ? "switch busy" : "switch"} title="Paused: triage only, no new work; reviewed PRs still merge">
                     <input
                       type="checkbox"
                       role="switch"
@@ -1099,12 +1180,7 @@ function Studio({ login }: { login: string }) {
                 <button className="icon" disabled={locked || i === 0} onClick={() => move(i, i - 1)} aria-label={`Move ${p.name} up`}>
                   ↑
                 </button>
-                <button
-                  className="icon"
-                  disabled={locked || i === state.stack.length - 1}
-                  onClick={() => move(i, i + 1)}
-                  aria-label={`Move ${p.name} down`}
-                >
+                <button className="icon" disabled={locked || i === state.stack.length - 1} onClick={() => move(i, i + 1)} aria-label={`Move ${p.name} down`}>
                   ↓
                 </button>
               </span>
@@ -1113,11 +1189,9 @@ function Studio({ login }: { login: string }) {
         </ol>
         {state.hive && canEdit && <AddProject disabled={busy !== null} busy={busy === "add-project"} onAdd={(repo) => run("add-project", () => sendJson<StudioState>("POST", "/api/studio/projects", { repo }))} />}
       </section>
-      <StudioBusiness state={state} />
-      <StudioWhatsNew />
-      <section className="panel">
+      <section className="panel wide">
         <h2>
-          Activity <span className="muted small">last 7 days</span>
+          Changes <span className="muted small">last 7 days</span>
         </h2>
         {state.activity.length === 0 ? (
           <p className="calm">No changes yet.</p>
@@ -1135,54 +1209,83 @@ function Studio({ login }: { login: string }) {
   );
 }
 
+/** the whole hive at once (#469): its weekly budget, every project's progress and what merged everywhere */
+function Overview() {
+  const { state, connected } = useStudioState();
+  const now = useNow();
+  if (!state) return <div className="center muted">Loading…</div>;
+  return (
+    <main className="grid overview">
+      {!connected && (
+        <div className="banner" role="status">
+          Reconnecting to the hub…
+        </div>
+      )}
+      <section className="panel wide">
+        <HiveBudget state={state} now={now} />
+      </section>
+      <section className="panel wide map">
+        <h2>Projects</h2>
+        <StudioMap state={state} />
+      </section>
+      <StudioWhatsNew />
+    </main>
+  );
+}
+
+/** the hive's weekly budget (#470): one bar, a segment per switched-in account, sized by plan and stop */
+function HiveBudget({ state, now }: { state: StudioState; now: number }) {
+  const t = useT(0.3);
+  const b = hiveBudget(
+    state.accounts.map((a) => ({
+      handle: a.handle,
+      displayName: a.displayName,
+      active: a.active,
+      plan: a.plan ?? "pro",
+      weekly: a.card?.usage?.weekly ?? null,
+      weeklyStop: a.limits.weekly ?? 100,
+      resetSpendHours: a.resetSpendHours ?? 24,
+      weeklyResetAt: a.card?.usage?.weeklyReset ? Math.floor(Date.parse(a.card.usage.weeklyReset) / 1000) : null,
+    })),
+    now,
+  );
+  return (
+    <div className="budget">
+      <h2>
+        Hive this week{" "}
+        <span className="budget-left">{b.leftPct === null ? "no usage reports yet" : <><Num value={b.leftPct} suffix="%" /> left</>}</span>
+      </h2>
+      {b.segments.length === 0 ? (
+        <p className="calm">No accounts switched in.</p>
+      ) : (
+        <div className="budget-bar" role="img" aria-label={`The hive's weekly budget: ${b.leftPct ?? "unknown"}% left`}>
+          {b.segments.map((s) => (
+            <div
+              key={s.handle}
+              className="budget-seg"
+              style={{ flexGrow: s.share }}
+              title={`${s.displayName} (${PLAN_LABEL[s.plan]}): ${s.weekly === null ? "no report" : `${s.weekly}% used`} of a ${s.stop}% stop${s.weeklyResetAt ? `, resets ${resetLabel(new Date(s.weeklyResetAt * 1000).toISOString(), true)}` : ""}`}
+            >
+              <motion.div className={`budget-used${s.used === null ? " unknown" : s.used >= 0.9 ? " hot" : s.used >= 0.7 ? " warm" : ""}`} initial={{ width: 0 }} animate={{ width: `${(s.used ?? 0) * 100}%` }} transition={t} />
+              <span className="budget-name">{s.displayName}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const prClass: Record<ProjectState["prs"][number]["state"], string> = {
   "review blocked": "chip bad",
   "review passed": "chip good",
   "awaiting review": "chip",
 };
 
-function StudioBusiness({ state }: { state: StudioState }) {
-  return (
-    <section className="panel business">
-      <h2>
-        Studio business <span className="count">{state.issues.length}</span>
-      </h2>
-      {state.issues.length === 0 ? (
-        <p className="calm">No open business tasks{state.repo ? ` in ${state.repo}` : ""}.</p>
-      ) : (
-        <ul className="list">
-          {state.issues.map((i) => (
-            <li key={i.number}>
-              <a href={i.url} target="_blank" rel="noreferrer" className="num">
-                #{i.number}
-              </a>{" "}
-              {i.title} {i.labels.length > 0 && <span className="muted small">{i.labels.join(", ")}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {state.docs.length > 0 && (
-        <>
-          <h3 className="sub">Docs</h3>
-          <ul className="list">
-            {state.docs.map((d) => (
-              <li key={d.path}>
-                <a href={d.url} target="_blank" rel="noreferrer">
-                  {d.path}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </section>
-  );
-}
-
-/** The one health light (issue #180): a dot, plus one plain line when it is not green; tap for the reasons. The tab's scope: a project, or the whole hive on Studio. */
 function HealthLight({ scope }: { scope: string }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [open, setOpen] = useState(false);
+  const t = useT(0.16);
   useEffect(() => {
     let live = true;
     setHealth(null);
@@ -1203,8 +1306,9 @@ function HealthLight({ scope }: { scope: string }) {
         <span className="health-dot" />
         {health.line && <span className="health-line">{health.line}</span>}
       </button>
+      <AnimatePresence>
       {open && (
-        <div className="health-pop" role="status">
+        <motion.div className="health-pop" role="status" initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.98 }} transition={t}>
           <b>{word}</b>
           {health.reasons.length === 0 ? (
             <p className="muted small">Nothing to report.</p>
@@ -1218,8 +1322,9 @@ function HealthLight({ scope }: { scope: string }) {
               ))}
             </ul>
           )}
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1251,37 +1356,21 @@ function RefreshButton() {
 
 /** a hex cell that fills with honey from the bottom as its work closes */
 function StudioMap({ state }: { state: StudioState }) {
-  const games = state.progress;
-  if (games.length === 0 && state.epics.length === 0) return <p className="calm">No projects yet.</p>;
+  const projects = state.progress;
+  if (projects.length === 0) return <p className="calm">No projects yet.</p>;
   return (
-    <>
-      <h3 className="sub">Games</h3>
-      <div className="comb comb-games">
-        {games.map((g) => (
-          <Cell
-            key={g.id}
-            big
-            percent={g.percent}
-            label={g.name}
-            sub={g.epics ? `${g.done}/${g.epics} epics · ${g.underway} underway` : "no epics yet"}
-            href={`#${encodeURIComponent(g.id)}`}
-            state={g.percent === 100 ? "done" : g.underway > 0 ? "underway" : "planned"}
-          />
-        ))}
-      </div>
-      <h3 className="sub">The studio</h3>
-      <EpicTree
-        epics={state.epics}
-        gates={state.gates ?? []}
-        repo={state.repo ?? "the studio repo"}
-        scope="studio"
-        empty={
-          <>
-            No studio goals yet. The studio’s own roadmap (first revenue, better Claude plans, a launch) lives here: open an issue in {state.repo ?? "the studio repo"}{" "}
-            per goal, label it <code>epic</code>, give it sub-issues for the steps, and add <code>Depends on: #N</code> where one goal unlocks another.
-          </>
-        }
-      />
-    </>
+    <div className="comb comb-games">
+      {projects.map((g) => (
+        <Cell
+          key={g.id}
+          big
+          percent={g.percent}
+          label={g.name}
+          sub={g.epics ? `${g.done}/${g.epics} epics · ${g.underway} underway` : "no epics yet"}
+          href={`#${encodeURIComponent(g.id)}`}
+          state={g.percent === 100 ? "done" : g.underway > 0 ? "underway" : "planned"}
+        />
+      ))}
+    </div>
   );
 }

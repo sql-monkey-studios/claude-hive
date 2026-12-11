@@ -299,7 +299,7 @@ function EpicDialog({ scope, n, onClose }: { scope: string; n: number; onClose: 
         ) : !detail ? (
           <p className="muted">Loading the tickets…</p>
         ) : t.length === 0 ? (
-          <p className="calm">No sub-issues yet. Break this epic into tickets (GitHub sub-issues) and they show up here as a tree.</p>
+          <p className="calm">No sub-issues yet.</p>
         ) : (
           <>
             <MapSummary
@@ -335,7 +335,7 @@ function EpicDialog({ scope, n, onClose }: { scope: string; n: number; onClose: 
               }))}
             />
             {!t.some((x) => x.deps.length) && (
-              <p className="muted small tree-hint">These tickets don’t say what they wait on, so they sit on one row. A <code>Depends on: #N</code> line puts one below another.</p>
+              <p className="muted small tree-hint">No <code>Depends on: #N</code> lines, so they share one row.</p>
             )}
           </>
         )}

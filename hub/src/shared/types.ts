@@ -1,5 +1,5 @@
 // Shapes shared by the hub server and the web app.
-import type { JobModel, ModelJob } from "./core/config.js";
+import type { JobModel, ModelJob, Plan } from "./core/config.js";
 
 export interface ChannelMessage {
   /** ntfy message id */
@@ -162,7 +162,14 @@ export interface ProjectSummary {
   repo: string;
   /** paused in the hive's projects.json: the hive starts no new work there */
   paused?: boolean;
+  /** its open decisions, questions plus suggestions (#468); absent from an older hub */
+  decisions?: number;
+  /** it has an open fire (#468) */
+  fire?: boolean;
 }
+
+/** tab keys the hub keeps for itself (#469): a project id never equals one. "studio" is the Overview tab's key */
+export const RESERVED_TAB_IDS = ["studio", "overview", "settings", "_studio"] as const;
 
 export interface Me {
   login: string;
@@ -244,7 +251,19 @@ export interface StudioState {
   members?: string[];
   /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
   rosterFrom: "studio" | "projects";
-  accounts: { handle: string; displayName: string; active: boolean; limits: AccountLimits; now?: AccountNow | null }[];
+  accounts: {
+    handle: string;
+    displayName: string;
+    active: boolean;
+    limits: AccountLimits;
+    now?: AccountNow | null;
+    /** the whole account as a project tab used to show it (#467): usage, pace, machines; absent from an older hub */
+    card?: AccountState;
+    /** its Claude plan (#470), weighting its share of the hive's weekly budget; absent from an older hub */
+    plan?: Plan;
+    /** hours before the weekly reset in which its weekly stop is ignored; absent from an older hub */
+    resetSpendHours?: number;
+  }[];
   /** studio-wide hive settings (defaults filled in); the old hive's, unused while `hive` is set */
   settings: StudioSettings;
   /**
