@@ -79,6 +79,47 @@ describe("tracker", () => {
     expect(readTracker(io, P, HIVE)?.fetchedAt).toBe(io.now());
   });
 
+  it("#452: a failed read is retried once, and a one-off failure leaves no failed project", async () => {
+    const io = world();
+    let call = 0;
+    io.on("gh api graphql", () => (call++ === 0 ? out("", 1, "HTTP 502") : out(JSON.stringify(graphqlRepo()))));
+    const lines: string[] = [];
+    const snap = await trackerFor(io, P, HIVE, [PROJ], "alice", undefined, (l) => lines.push(l));
+    expect(snap.projects[PROJ]?.ok).toBe(true);
+    expect(snap.failedSince).toBeUndefined();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("retry worked");
+  });
+
+  it("#452: a read that keeps failing is logged once per change of error, with its start time kept, and a good read is logged", async () => {
+    const io = world();
+    let fail: string | null = "HTTP 502";
+    io.on("gh api graphql", () => (fail ? out("", 1, fail) : out(JSON.stringify(graphqlRepo()))));
+    const lines: string[] = [];
+    const read = () => trackerFor(io, P, HIVE, [PROJ], "alice", 0, (l) => lines.push(l));
+    const a = await read();
+    const t0 = a.failedSince?.[PROJ];
+    expect(t0).toBeGreaterThan(0);
+    expect(a.projects[PROJ]).toMatchObject({ ok: false });
+        expect(lines).toEqual([expect.stringContaining(`tracker ${PROJ}: unreadable:`)]);
+    expect(lines[0]).toContain("HTTP 502");
+    io.setNow(io.now() + 60_000);
+    const b = await read();
+    expect(lines).toHaveLength(1); // same error: not logged again
+    expect(b.failedSince?.[PROJ]).toBe(t0); // the failure began at the first read
+    fail = "HTTP 504";
+    io.setNow(io.now() + 60_000);
+    await read();
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("HTTP 504");
+    fail = null;
+    io.setNow(io.now() + 60_000);
+    const c = await read();
+    expect(c.projects[PROJ]?.ok).toBe(true);
+    expect(c.failedSince).toBeUndefined();
+    expect(lines[2]).toContain("readable again");
+  });
+
   it("never calls a PR green while any check is still running", () => {
     const pr = { checks: [{ name: "a", status: "COMPLETED", conclusion: "SUCCESS" }, { name: "shard-3", status: "QUEUED", conclusion: null }] } as Pr;
     expect(checksDoneAndGreen(pr)).toMatchObject({ done: false, green: true, pending: ["shard-3"] });

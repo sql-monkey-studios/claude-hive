@@ -25,6 +25,8 @@ import { GhAs } from "./io/ghas.js";
 export const TICK_MS = 60_000;
 
 export interface TickOptions {
+  /** the daemon's log line writer: a tracker read that fails is said there (#452) */
+  log?: (line: string) => void;
   release: string;
   bootTarget: BootTarget;
   launchers: Launcher[];
@@ -145,7 +147,7 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     restart = u.restart;
   }
 
-  const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined);
+  const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined, o.log);
   if (!machine.ok) extra.push({ id: "D04", scope: "machine", status: "FAIL", detail: machine.error });
   const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)], undelivered: [], restart };
   let hubReachable = false;

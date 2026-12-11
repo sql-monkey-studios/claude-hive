@@ -254,7 +254,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       continue;
     }
     // keep the snapshot fresh ourselves: an idle session must not depend on anything else refreshing it (stale = fail open = a pass)
-    const tracker = await trackerFor(io, p, o.hive, cur.hive.projects.map((x) => x.repo), o.login);
+    const tracker = await trackerFor(io, p, o.hive, cur.hive.projects.map((x) => x.repo), o.login, undefined, o.log);
     const usage = promptUsages(io, p, cur.hive, o.login);
     // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;

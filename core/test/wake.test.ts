@@ -3,7 +3,7 @@ import type { HiveConfig } from "../src/shared/config.js";
 import type { Pace } from "../src/pace.js";
 import { err, ok } from "../src/result.js";
 import type { Issue, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
-import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
+import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, UNREADABLE_GRACE_MS, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
 const REPO = "acme/game";
@@ -55,6 +55,25 @@ describe("wake gate (#373)", () => {
     expect(wake({ tracker: snap({}, NOW - 11 * 60_000) })).toMatchObject({ work: true, why: "the tracker snapshot is stale" });
     expect(wake({ tracker: { hive: hive.id, fetchedAt: NOW, projects: {} } }).work).toBe(true);
     expect(wake({ tracker: { hive: hive.id, fetchedAt: NOW, projects: { [REPO]: err("rate limited") } } }).why).toContain("unreadable");
+  });
+
+  it("#452: a project read that failed just now starts no pass; one that keeps failing starts one, then waits RETRY_MS", () => {
+    const failed = (since: number): TrackerSnapshot => ({ hive: hive.id, fetchedAt: NOW, projects: { [REPO]: err("HTTP 502") }, failedSince: { [REPO]: since } });
+    const first = wake({ tracker: failed(NOW - 10_000) });
+    expect(first.work).toBe(false);
+    expect(first.why).toContain("unreadable");
+    // still inside the grace, whatever the last pass was
+    expect(wake({ tracker: failed(NOW - UNREADABLE_GRACE_MS + 1000), last: null }).work).toBe(false);
+    // lasting: a pass, with a standing key
+    const lasting = wake({ tracker: failed(NOW - UNREADABLE_GRACE_MS) });
+    expect(lasting).toMatchObject({ work: true, keys: [`unreadable:${REPO}`] });
+    expect(lasting.why).toContain("unreadable");
+    // the pass that saw it left the same key: no second pass until RETRY_MS has gone by
+    const again = wake({ tracker: failed(NOW - 20 * 60_000), last: lastPass([`unreadable:${REPO}`]) });
+    expect(again.work).toBe(false);
+    expect(wake({ tracker: failed(NOW - 20 * 60_000), last: lastPass([`unreadable:${REPO}`], { endedAt: NOW - RETRY_MS }) }).work).toBe(true);
+    // a snapshot written before failedSince existed still fails open at once
+    expect(wake({ tracker: { hive: hive.id, fetchedAt: NOW, projects: { [REPO]: err("old") } } }).work).toBe(true);
   });
 
   it("no pass at a usage stop, even with work", () => {
