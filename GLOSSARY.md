@@ -46,3 +46,13 @@ _Avoid_: box, host
 The running web app a hive uses for chat, controls and the health light. One hub deployment can serve several
 hives, and the person who deploys it runs it.
 _Avoid_: site, dashboard, the website
+
+**Studio**:
+The company a hive's people run together. Its company-wide work (legal entity, store partner accounts) is a project like any game, never part of the config repo or a game's repo.
+_Avoid_: studio (when you mean the hive or its config repo), company tab
+
+### Work
+
+**Decision**:
+Something in a project that only a member can settle: an open question the hive raised for a human, or a reported suggestion waiting for approval. Problems the hive handles itself are not decisions.
+_Avoid_: needs a human, needs you, approval queue
