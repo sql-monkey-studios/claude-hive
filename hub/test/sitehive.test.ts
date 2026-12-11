@@ -27,13 +27,14 @@ const config: HubConfig = {
 const entry = (repo: string, paused = false): ProjectDecision => ({ repo, paused, ticketMaker: "suggestions", mergeMethod: "squash", rules: {} });
 
 describe("siteProjects", () => {
-  it("follows projects.json's order, keeps known ids and names, names new repos after themselves, never tabs the studio repo", () => {
+  it("follows projects.json's order, keeps known ids and names, names new repos after themselves, never on a reserved tab id (#469)", () => {
     const d = {
       name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null, accounts: {},
       projects: [entry("acme/Space-Game"), entry("acme/studio"), entry("ACME/pickfight", true), entry("other/hive"), entry("acme/claude-hive")],
     } satisfies HiveDecisions;
     expect(siteProjects(config, d).map((p) => [p.id, p.name, p.repo, p.paused])).toEqual([
       ["space-game", "Space-Game", "acme/Space-Game", false],
+      ["studio-2", "studio", "acme/studio", false],
       ["pickfight", "Pickfight", "ACME/pickfight", true],
       ["hive-2", "hive", "other/hive", false],
       ["hive", "The hive", "acme/claude-hive", false],
@@ -114,7 +115,7 @@ describe("the site on the new hive", () => {
   afterEach(() => store.stop());
 
   it("shows the hive's projects.json as the tabs, adding and dropping projects without a restart", async () => {
-    expect(store.projects()).toEqual([{ id: "pickfight", name: "Pickfight", repo: "acme/pickfight", paused: false }]);
+    expect(store.projects()).toEqual([{ id: "pickfight", name: "Pickfight", repo: "acme/pickfight", paused: false, decisions: 0, fire: false }]);
     expect(store.state("hive")).toBeNull();
     decisions = { ...decisions, projects: [entry("acme/pickfight", true), entry("acme/space-game")] };
     reads = [];

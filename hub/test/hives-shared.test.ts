@@ -81,7 +81,7 @@ describe("reading a hive's decisions from its config repo", () => {
           { repo: "acme/game", paused: true, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
           { repo: "acme/web", paused: false, ticketMaker: "suggestions", mergeMethod: "merge", rules: {} },
         ],
-        accounts: { ann: { succession: 1, paused: false, maxWorkers: null, limits: {} } },
+        accounts: { ann: { succession: 1, paused: false, maxWorkers: null, limits: {}, plan: "pro" } },
       },
     });
   });

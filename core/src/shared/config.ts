@@ -117,11 +117,18 @@ export interface ProjectEntry {
   rules: Record<string, string>;
 }
 
+/** an account's Claude plan (#470): weights its share of the hive's weekly budget; absent from the file = pro */
+export const PLANS = ["pro", "max5", "max20"] as const;
+export type Plan = (typeof PLANS)[number];
+/** how much weekly usage a plan holds, relative to Pro */
+export const PLAN_WEIGHT: Record<Plan, number> = { pro: 1, max5: 5, max20: 20 };
+
 export interface AccountSettings {
   succession: number | null;
   paused: boolean;
   maxWorkers: number | null;
   limits: Record<string, number>;
+  plan: Plan;
 }
 
 export interface HiveConfig {
@@ -307,5 +314,10 @@ export function parseAccount(login: string, raw: unknown): Parsed<AccountSetting
         else limits[k] = v;
       }
   }
-  return c.done({ succession, paused, maxWorkers, limits });
+  let plan: Plan = "pro";
+  if (raw.plan !== undefined) {
+    if (typeof raw.plan === "string" && (PLANS as readonly string[]).includes(raw.plan)) plan = raw.plan as Plan;
+    else c.bad("plan", `one of ${PLANS.join(", ")}`, raw.plan);
+  }
+  return c.done({ succession, paused, maxWorkers, limits, plan });
 }

@@ -22,7 +22,7 @@ function loadDock(): { h: number; collapsed: boolean } {
 
 const clampDock = (h: number) => Math.round(Math.max(DOCK_MIN, Math.min(h, window.innerHeight * 0.85)));
 
-/** the hive chat, docked along the bottom: each tab (every game, and the studio) is its own conversation */
+/** the hive chat, docked along the bottom: each project tab, and Overview for the whole hive, is its own conversation */
 export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projects: ProjectSummary[] }) {
   const { state, connected, dispatch } = useChat();
   const [open, setOpen] = useState(false);
@@ -62,7 +62,7 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
     el.addEventListener("pointercancel", up);
   };
 
-  const tabName = (t: string) => (t === STUDIO_TAB ? "Studio" : (projects.find((p) => p.id === t)?.name ?? t));
+  const tabName = (t: string) => (t === STUDIO_TAB ? "Overview" : (projects.find((p) => p.id === t)?.name ?? t));
   const here = tab ?? STUDIO_TAB;
   const messages = (state?.messages ?? []).filter((m) => m.tab === here);
   const queuedHere = messages.filter((m) => m.status === "queued").length;
@@ -240,9 +240,7 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
           {!state && <li className="chat-empty muted">Connecting…</li>}
           {state && messages.length === 0 && (
             <li className="chat-empty muted">
-              {here === STUDIO_TAB
-                ? "No messages yet. Ask about the studio: the company, its roster and its settings."
-                : `No messages yet. Ask about ${tabName(here)}: its tickets, PRs and accounts.`}
+              No messages yet.
             </li>
           )}
           {messages.map((m) => (
@@ -302,7 +300,7 @@ export function Chat({ me, tab, projects }: { me: Me; tab: string | null; projec
               rows={1}
               value={text}
               disabled={sending}
-              placeholder={`Ask ${me.hiveName} about ${here === STUDIO_TAB ? "the studio" : tabName(here)}…`}
+              placeholder={`Ask ${me.hiveName} about ${here === STUDIO_TAB ? "the whole hive" : tabName(here)}…`}
               aria-label={`Message ${me.hiveName} on the ${tabName(here)} tab`}
               onChange={(e) => setText(e.target.value)}
               onPaste={(e) => {
