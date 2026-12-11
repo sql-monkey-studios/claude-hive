@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
 import type { GhIssue, GhMergedPull } from "../src/server/github.js";
-import { LONG_TTL_MS, SHORT_TTL_MS, SUMMARY_RETRY_MS, WhatsNew, classify, anthropicSummarizer, cleanTitle, fallbackSummary, voiceSummarizer, type Summarizer } from "../src/server/whatsnew.js";
+import { LONG_TTL_MS, SHORT_TTL_MS, SUMMARY_RETRY_MS, WhatsNew, classify, anthropicSummarizer, cleanTitle, fallbackSummary, summaryPrompt, voiceSummarizer, type Summarizer } from "../src/server/whatsnew.js";
 import { RANGES, closedNumbers, inRange, sortNews, type RangeKey } from "../src/shared/whatsnew.js";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
@@ -188,14 +188,67 @@ describe("WhatsNew service", () => {
     });
     expect((await wn.project("pf", "week"))!.items).toHaveLength(1);
   });
-  it("groups the studio tab by project and isolates one project's failure", async () => {
-    const wn = new WhatsNew({
-      github: { mergedPulls: async (repo) => { if (repo === "o/bad") throw new Error("down"); return [pull(1, 1)]; }, closedIssues: async () => [] },
-      projects: () => [{ id: "a", name: "A", repo: "o/a" }, { id: "b", name: "B", repo: "o/bad" }],
-      now: () => NOW,
+  describe("studio recap", () => {
+    function studioSetup(opts: { summarize?: Summarizer | null; bad?: boolean } = {}) {
+      const asked: Parameters<Summarizer>[0][] = [];
+      let extra = false;
+      let t = NOW;
+      const wn = new WhatsNew({
+        github: {
+          mergedPulls: async (repo) => {
+            if (repo === "o/bad") throw new Error("down");
+            if (repo === "o/a") return [pull(1, 1, { title: "feat: Alpha thing (#1)" }), ...(extra ? [pull(9, 0.1)] : [])];
+            return [pull(2, 1, { title: "Beta thing" }), pull(3, 2, { body: "Closes #10" })];
+          },
+          closedIssues: async (repo) => (repo === "o/b" ? [issue(10, ["epic"])] : []),
+        },
+        projects: () => [{ id: "a", name: "A", repo: "o/a" }, { id: "b", name: "B", repo: "o/b" }, ...(opts.bad ? [{ id: "x", name: "X", repo: "o/bad" }] : [])],
+        summarize: opts.summarize === undefined ? async (i) => (asked.push(i), ["One recap"]) : opts.summarize,
+        now: () => t,
+      });
+      return { wn, asked, addMerge: () => ((extra = true), (t += SHORT_TTL_MS + 1000)) };
+    }
+    it("returns one combined recap and no per-merge lists, asking the model once with project names", async () => {
+      const { wn, asked } = studioSetup();
+      const s = await wn.studio("week");
+      expect(s.summary).toEqual(["One recap"]);
+      expect(s.merged).toBe(3);
+      expect(s.projects).toEqual([{ id: "a", name: "A", merged: 1, error: null }, { id: "b", name: "B", merged: 2, error: null }]);
+      expect(JSON.stringify(s)).not.toContain("Alpha thing");
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.studio).toBe(true);
+      expect(asked[0]!.items.map((i) => i.title).sort()).toEqual(["[A] feat: Alpha thing (#1)", "[B] Beta thing", "[B] PR 3"].sort());
+      expect(asked[0]!.epics).toEqual(["[B] Thing 10"]);
+      expect(summaryPrompt(asked[0]!)).toContain("every project");
     });
-    const s = await wn.studio("week");
-    expect(s.projects.map((p) => [p.id, p.result?.items.length ?? null, p.error])).toEqual([["a", 1, null], ["b", null, "down"]]);
+    it("re-asks the model only when the combined merge set changes, and a project's own summary is a separate cache entry", async () => {
+      const { wn, asked, addMerge } = studioSetup();
+      await wn.studio("week");
+      await wn.studio("week");
+      expect(asked).toHaveLength(1);
+      await wn.studio("month");
+      expect(asked).toHaveLength(2);
+      await wn.project("a", "week"); // does not touch the studio entry
+      expect(asked).toHaveLength(3);
+      await wn.studio("week");
+      expect(asked).toHaveLength(3);
+      addMerge(); // a new merge in A, after the 5-minute read cache expired
+      expect((await wn.studio("week")).merged).toBe(4);
+      expect(asked).toHaveLength(4);
+    });
+    it("falls back to one short line per project with its top change when no model answers", async () => {
+      const s = await studioSetup({ summarize: null }).wn.studio("week");
+      expect(s.summary).toEqual(["A: Alpha thing", "B: Thing 10 (and 2 more)"]);
+    });
+    it("isolates one project's failure: it is listed with its error and left out of the recap", async () => {
+      const s = await studioSetup({ bad: true }).wn.studio("week");
+      expect(s.projects.map((p) => [p.id, p.merged, p.error])).toEqual([["a", 1, null], ["b", 2, null], ["x", 0, "down"]]);
+      expect(s.summary).toEqual(["One recap"]);
+    });
+    it("has no recap when nothing merged anywhere", async () => {
+      const wn = new WhatsNew({ github: { mergedPulls: async () => [], closedIssues: async () => [] }, projects: () => [{ id: "a", name: "A", repo: "o/a" }], summarize: async () => ["x"], now: () => NOW });
+      expect(await wn.studio("week")).toEqual({ range: "week", summary: null, merged: 0, projects: [{ id: "a", name: "A", merged: 0, error: null }] });
+    });
   });
 });
 
@@ -252,8 +305,9 @@ describe("routes", () => {
     expect(((await r.json()) as { items: unknown[] }).items).toHaveLength(2);
     expect((await app.request("/api/projects/pf/whatsnew?range=decade")).status).toBe(400);
     expect((await app.request("/api/projects/zz/whatsnew")).status).toBe(404);
-    const s = (await (await app.request("/api/studio/whatsnew?range=day")).json()) as { projects: { id: string }[] };
+    const s = (await (await app.request("/api/studio/whatsnew?range=day")).json()) as { projects: { id: string }[]; summary: string[] | null };
     expect(s.projects.map((p) => p.id)).toEqual(["pf"]);
+    expect(s.summary).toEqual(["Big thing landed"]);
   });
   it("is 404 when the hub has no What's new service", async () => {
     const bare = createApp({ config: { hiveName: "h", studioName: "s", projects: [] }, env, store, voice: {} as never });
