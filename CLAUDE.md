@@ -6,7 +6,7 @@ Multi-account Claude Code hive tooling: the `template/` installed into game repo
 
 ### Issue tracker
 
-Issues live in GitHub Issues for tkneeland/claude-hive, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues live in GitHub Issues for sql-monkey-studios/claude-hive, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
