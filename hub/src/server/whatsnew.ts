@@ -24,7 +24,15 @@ export const LONG_TTL_MS = 24 * 3600_000;
 /** after a failed summary call, wait this long before asking the model again for the same merge set */
 export const SUMMARY_RETRY_MS = 10 * 60_000;
 
-export type Summarizer = (input: { projectId: string; project: string; range: string; items: { title: string; body: string }[]; epics: string[] }) => Promise<string[]>;
+export type Summarizer = (input: {
+  projectId: string;
+  project: string;
+  range: string;
+  items: { title: string; body: string }[];
+  epics: string[];
+  /** true: one recap across every project (titles are prefixed "[Project] ") instead of one project's catch-up */
+  studio?: boolean;
+}) => Promise<string[]>;
 
 export interface NewsSource {
   mergedPulls(repo: string, days: number): Promise<GhMergedPull[]>;
@@ -106,41 +114,76 @@ export class WhatsNew {
     }
   }
 
+  /** one project's merges (newest rules: monumental first) and closed epics inside the range, bodies kept for the summary */
+  private async window(repo: string, range: RangeKey): Promise<{ items: (NewsItem & { body: string })[]; epics: NewsEpic[] }> {
+    const raw = await this.read(repo, range);
+    const nowS = Math.floor(this.now() / 1000);
+    const items = sortNews(inRange(raw.items, range, nowS));
+    const epics = inRange(raw.epics.map((e) => ({ ...e, mergedAt: e.closedAt })), range, nowS).map(({ mergedAt: _m, ...e }) => e);
+    return { items, epics };
+  }
+
   /** null for an unknown project */
   async project(id: string, range: RangeKey): Promise<WhatsNewResult | null> {
     const p = this.deps.projects().find((x) => x.id === id);
     if (!p) return null;
-    const raw = await this.read(p.repo, range);
-    const nowS = Math.floor(this.now() / 1000);
-    const items = sortNews(inRange(raw.items, range, nowS));
-    const epics = inRange(raw.epics.map((e) => ({ ...e, mergedAt: e.closedAt })), range, nowS).map(({ mergedAt: _m, ...e }) => e);
+    const { items, epics } = await this.window(p.repo, range);
     return {
       range,
       items: items.map(({ body: _b, ...i }) => i),
       epics,
-      summary: await this.summary(p, range, items, epics),
+      summary: await this.summary({
+        key: `${p.id}|${range}`,
+        id: p.id,
+        name: p.name,
+        range,
+        sig: [...items.map((i) => i.number), "|", ...epics.map((e) => e.number)].sort().join(","),
+        items: items.map((i) => ({ title: i.title, body: i.body })),
+        epics: epics.map((e) => e.title),
+        fallback: () => fallbackSummary(items, epics),
+        max: FEW,
+      }),
     };
   }
 
-  private async summary(p: { id: string; name: string }, range: RangeKey, items: (NewsItem & { body: string })[], epics: NewsEpic[]): Promise<string[] | null> {
-    if (items.length === 0 && epics.length === 0) return null;
+  /**
+   * Run the summarizer chain for one cache entry. A model answer stands until `sig` (the merge set) changes; a fallback
+   * (nothing could answer) is tried again after SUMMARY_RETRY_MS when something could have, and is final when nothing is configured.
+   */
+  private async summary(a: {
+    key: string;
+    id: string;
+    name: string;
+    range: RangeKey;
+    sig: string;
+    items: { title: string; body: string }[];
+    epics: string[];
+    fallback: () => string[];
+    max: number;
+    studio?: boolean;
+  }): Promise<string[] | null> {
+    if (a.items.length === 0 && a.epics.length === 0) return null;
     const chain = [this.deps.summarize, this.deps.voice].filter((f): f is Summarizer => !!f);
-    const key = `${p.id}|${range}`;
-    const sig = [...items.map((i) => i.number), "|", ...epics.map((e) => e.number)].sort().join(",");
+    const { key, sig } = a;
     const hit = this.summaries.get(key);
-    // a model answer stands until the merge set changes; a fallback (nothing could answer) is tried again after SUMMARY_RETRY_MS
-    // when something could have, and is final when nothing is configured
     if (hit && hit.sig === sig && (!hit.fallback || chain.length === 0 || this.now() - hit.at < SUMMARY_RETRY_MS)) return hit.summary;
     const running = this.summarizing.get(key);
     if (running && running.sig === sig) return running.p;
     const p2 = (async () => {
       let summary: string[] | null = null;
-      const input = { projectId: p.id, project: p.name, range, items: items.slice(0, 60).map((i) => ({ title: i.title, body: i.body.slice(0, 600) })), epics: epics.map((e) => e.title) };
+      const input = {
+        projectId: a.id,
+        project: a.name,
+        range: a.range,
+        items: a.items.slice(0, 60).map((i) => ({ title: i.title, body: i.body.slice(0, 600) })),
+        epics: a.epics,
+        ...(a.studio ? { studio: true } : {}),
+      };
       for (const fn of chain) {
         try {
           const out = (await fn(input)).filter(Boolean);
           if (out.length) {
-            summary = out.slice(0, 5);
+            summary = out.slice(0, a.max);
             break;
           }
         } catch {
@@ -148,7 +191,7 @@ export class WhatsNew {
         }
       }
       const fallback = summary === null;
-      summary ??= fallbackSummary(items, epics);
+      summary ??= a.fallback();
       this.summaries.set(key, { sig, at: this.now(), summary, fallback });
       return summary;
     })().finally(() => {
@@ -158,22 +201,61 @@ export class WhatsNew {
     return p2;
   }
 
-  /** every project's panel for the studio tab; one project's GitHub failure leaves that project with an error, not the whole tab */
-  async studio(range: RangeKey): Promise<{ range: RangeKey; projects: { id: string; name: string; result: WhatsNewResult | null; error: string | null }[] }> {
-    const projects = await Promise.all(
+  /**
+   * the studio tab (Overview): one recap of every project's merges and closed epics together, no per-merge list. One project's
+   * GitHub failure leaves that project in `projects` with an error and out of the recap, not the whole tab.
+   */
+  async studio(range: RangeKey): Promise<StudioNews> {
+    const per = await Promise.all(
       this.deps.projects().map(async (p) => {
         try {
-          return { id: p.id, name: p.name, result: await this.project(p.id, range), error: null };
+          return { p, ...(await this.window(p.repo, range)), error: null as string | null };
         } catch (e) {
-          return { id: p.id, name: p.name, result: null, error: e instanceof Error ? e.message : String(e) };
+          return { p, items: [] as (NewsItem & { body: string })[], epics: [] as NewsEpic[], error: e instanceof Error ? e.message : String(e) };
         }
       }),
     );
-    return { range, projects };
+    const sig = per
+      .flatMap((x) => [...x.items.map((i) => `${x.p.id}#${i.number}`), ...x.epics.map((e) => `${x.p.id}#e${e.number}`)])
+      .sort()
+      .join(",");
+    const tag = (name: string, t: string) => `[${name}] ${t}`;
+    // a project's biggest items go to the model first: the input is cut at 60, so one busy project cannot crowd out the rest
+    const interleaved: { title: string; body: string }[] = [];
+    for (let i = 0; per.some((x) => i < x.items.length); i++)
+      for (const x of per) if (i < x.items.length) interleaved.push({ title: tag(x.p.name, x.items[i]!.title), body: x.items[i]!.body });
+    const summary = await this.summary({
+      key: `studio|${range}`,
+      id: "studio",
+      name: "the whole studio (every project)",
+      range,
+      sig,
+      items: interleaved,
+      epics: per.flatMap((x) => x.epics.map((e) => tag(x.p.name, e.title))),
+      fallback: () => studioFallback(per.map((x) => ({ name: x.p.name, items: x.items, epics: x.epics }))),
+      max: STUDIO_BULLETS,
+      studio: true,
+    });
+    return {
+      range,
+      summary,
+      merged: per.reduce((n, x) => n + x.items.length, 0),
+      projects: per.map((x) => ({ id: x.p.id, name: x.p.name, merged: x.items.length, error: x.error })),
+    };
   }
 }
 
+export interface StudioNews {
+  range: RangeKey;
+  /** the combined recap, or null when nothing merged anywhere (or every project failed to load) */
+  summary: string[] | null;
+  /** merges across all projects, for the count in the heading */
+  merged: number;
+  projects: { id: string; name: string; merged: number; error: string | null }[];
+}
+
 const FEW = 5;
+const STUDIO_BULLETS = 6;
 
 /** a PR title as a headline: conventional-commit prefix ("feat(hub):") and a trailing "(#123)" removed, first letter capital */
 export function cleanTitle(t: string): string {
@@ -197,12 +279,29 @@ export function fallbackSummary(items: { title: string; mergedAt: number; monume
   return out;
 }
 
-export function summaryPrompt({ project, range, items, epics }: Parameters<Summarizer>[0]): string {
+/** no model to ask: one line per project that had news, "Name: its biggest change" (a closed epic, else the top merge) */
+export function studioFallback(projects: { name: string; items: { title: string; mergedAt: number; monumental: string | null }[]; epics: { title: string }[] }[]): string[] {
+  const out: string[] = [];
+  for (const p of projects) {
+    const top = p.epics[0]?.title ?? sortNews(p.items)[0]?.title;
+    if (top) out.push(`${p.name}: ${cleanTitle(top)}${p.items.length + p.epics.length > 1 ? ` (and ${p.items.length + p.epics.length - 1} more)` : ""}`);
+  }
+  return out;
+}
+
+export function summaryPrompt({ project, range, items, epics, studio }: Parameters<Summarizer>[0]): string {
+  const head = studio
+    ? `You write one "what's new" recap for ${project}, covering ${range}. Below are the merged pull requests of every project (each title starts with its project in [brackets])` +
+      (epics.length ? ` and the epics that were closed` : ``) +
+      `.\n\nWrite 3 to 6 short bullets, one per line, each starting with "- ". Say what a player or teammate would notice across the studio, in plain language, for someone who missed the work, ` +
+      `and name the project where it matters (for example "Pickfight: bots now route between levels"). Group related changes, lead with the biggest. `
+    : `You write a "what's new" catch-up for ${project}, covering ${range}. Below are the merged pull requests (title, then description)` +
+      (epics.length ? ` and the epics that were closed` : ``) +
+      `.\n\nWrite 2 to 5 short bullets, one per line, each starting with "- ". Say what a player or teammate would notice, in plain language, for someone who missed the work ` +
+      `(for example "Overworld map is playable"). Lead with the biggest changes. `;
   return (
-    `You write a "what's new" catch-up for ${project}, covering ${range}. Below are the merged pull requests (title, then description)` +
-    (epics.length ? ` and the epics that were closed` : ``) +
-    `.\n\nWrite 2 to 5 short bullets, one per line, each starting with "- ". Say what a player or teammate would notice, in plain language, for someone who missed the work ` +
-    `(for example "Overworld map is playable"). Lead with the biggest changes. No PR numbers, no jargon, no preamble. Answer with the bullets only; do not use any tools.\n\n` +
+    head +
+    `No PR numbers, no jargon, no preamble. Answer with the bullets only; do not use any tools.\n\n` +
     (epics.length ? `Closed epics:\n${epics.map((e) => `- ${e}`).join("\n")}\n\n` : "") +
     `Merged:\n${items.map((i) => `* ${i.title}\n  ${i.body.replace(/\s+/g, " ")}`).join("\n")}`
   );

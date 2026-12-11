@@ -506,8 +506,6 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .news-summary li { padding: 2px 0; }
 .news-big .title { font-weight: 750; }
 .news-big { border-left: 3px solid var(--honey); padding-left: 10px; }
-.news-project { margin-top: 14px; }
-.news-project-name { margin: 0 0 6px; font-size: 14px; font-weight: 750; }
 .news-studio { padding: 0; border: 0; background: none; }
 @media (max-width: 600px) {
   .news-ranges { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }

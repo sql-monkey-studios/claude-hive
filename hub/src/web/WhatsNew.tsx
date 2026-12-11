@@ -1,8 +1,9 @@
 // The What's new panel (issue #178): a range picker, a plain-language headline summary, and the merged PRs with the
-// monumental ones pinned first. On a project tab it shows that project; on Overview, every project grouped.
+// monumental ones pinned first. On a project tab it shows that project; on Overview, one combined recap of every project
+// (no merge list: that lives on each project's own tab).
 import { useEffect, useState } from "react";
 import { DEFAULT_RANGE, RANGES, isRange, type NewsItem, type RangeKey, type WhatsNewResult } from "../shared/whatsnew";
-import { ago, getJson, useNow } from "./api";
+import { ago, getJson } from "./api";
 
 const KEY = "hive.whatsnew.range";
 const SHOWN = 8;
@@ -19,7 +20,9 @@ function savedRange(): RangeKey {
 
 interface StudioNews {
   range: RangeKey;
-  projects: { id: string; name: string; result: WhatsNewResult | null; error: string | null }[];
+  summary: string[] | null;
+  merged: number;
+  projects: { id: string; name: string; merged: number; error: string | null }[];
 }
 
 function useNews<T>(path: string, refreshKey: unknown): { data: T | null; error: string | null; loading: boolean } {
@@ -159,22 +162,32 @@ export function WhatsNew({ project, now, mergedCount }: { project: string; now: 
   );
 }
 
-/** the Overview tab's panel: every project, grouped */
+/** the Overview tab's panel: one recap across every project, no merge list */
 export function StudioWhatsNew() {
-  const now = useNow();
   const [range, pick] = useRange();
   const { data, error, loading } = useNews<StudioNews>(`/api/studio/whatsnew?range=${range}`, 0);
+  const failed = data ? data.projects.filter((p) => p.error) : [];
   return (
     <section className="panel news-studio">
       <div className="lane lane-done lane-news">
-        <Head range={range} onPick={pick} count={data ? data.projects.reduce((n, p) => n + (p.result?.items.length ?? 0), 0) : null} />
+        <Head range={range} onPick={pick} count={data ? data.merged : null} />
         {data ? (
-          data.projects.map((p) => (
-            <div key={p.id} className="news-project">
-              <h4 className="news-project-name">{p.name}</h4>
-              {p.result ? <Result r={p.result} now={now} quiet={`Nothing merged in the ${label(range)}.`} /> : <p className="calm small">Couldn't load ({p.error}).</p>}
-            </div>
-          ))
+          <>
+            {data.summary ? (
+              <ul className="news-summary">
+                {data.summary.map((b, i) => (
+                  <li key={i}>{b}</li>
+                ))}
+              </ul>
+            ) : failed.length < data.projects.length ? (
+              <p className="calm small">Nothing merged in the {label(range)}.</p>
+            ) : null}
+            {failed.map((p) => (
+              <p key={p.id} className="calm small">
+                Couldn't load {p.name} ({p.error}).
+              </p>
+            ))}
+          </>
         ) : error ? (
           <p className="calm small">Couldn't load what's new ({error}).</p>
         ) : loading ? (
