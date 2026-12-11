@@ -79,7 +79,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     dirs,
     calls: [],
     inputs: [],
-    secrets: new Set(),
+    secrets: new SlashSet(),
     captureChunk: 7,
     procs: new Map(),
     spawned: [],

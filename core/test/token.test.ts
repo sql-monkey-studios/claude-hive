@@ -65,7 +65,7 @@ describe("token store", () => {
     const io = world();
     io.platform = "linux";
     expect(await putToken(io, P, "Alice", TOKEN)).toMatchObject({ ok: true });
-    expect([...io.secrets].map(slash)).toEqual([slash(`${P.secrets}/alice.token`)]);
+    expect([...io.secrets]).toEqual([slash(`${P.secrets}/alice.token`)]);
     expect(leaks(io, [`${P.secrets}/alice.token`])).toEqual([]);
     expect(await getToken(io, P, "alice")).toEqual(ok(TOKEN));
     await forgetToken(io, P, "alice");
