@@ -285,7 +285,7 @@ type StudioAccount = StudioState["accounts"][number];
 
 /**
  * One account, once (#467): name, role and switch on top; what it is doing and its usage in the middle; its stops read-only
- * until Edit. Pills only for states (#464): Triagemaster, Paused / Switched out, pace. Everything else reads as text.
+ * in an always-open form for members (#478). Pills only for states (#464): Triagemaster, Paused / Switched out, pace. Everything else reads as text.
  */
 function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, onUp, onDown, onSave, drag }: {
   a: StudioAccount;
@@ -728,8 +728,8 @@ function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: strin
   );
 }
 
-/** an account's stops, workers and plan: read-only, with Edit for any member (#467) */
-function Limits({ handle, limits, plan, running, editable, busy, disabled, onSave }: {
+/** an account's stops, workers and plan: the form is always shown to members who can edit (#478), a summary line for everyone else */
+export function Limits({ handle, limits, plan, running, editable, busy, disabled, onSave }: {
   handle: string;
   limits: AccountLimits;
   plan: Plan;
@@ -741,7 +741,6 @@ function Limits({ handle, limits, plan, running, editable, busy, disabled, onSav
   onSave: (l: LimitsUpdate | null, p: Plan | null) => void;
 }) {
   const str = (n: number | null) => (n === null ? "" : String(n));
-  const [editing, setEditing] = useState(false);
   const [five, setFive] = useState(str(limits.fiveHour));
   const [week, setWeek] = useState(str(limits.weekly));
   const [workers, setWorkers] = useState(str(limits.maxWorkers ?? null));
@@ -766,65 +765,49 @@ function Limits({ handle, limits, plan, running, editable, busy, disabled, onSav
       {running !== null && ` · ${running} running`} · {PLAN_LABEL[plan]}
     </span>
   );
+  if (!editable) {
+    return (
+      <div className="limits">
+        <div className="limits-row">{summary}</div>
+      </div>
+    );
+  }
   return (
     <div className="limits">
-      {!editing && (
-        <div className="limits-row">
-          {summary}
-          {editable && (
-            <button className="link" onClick={() => setEditing(true)} aria-label={`Edit ${handle}'s stops`}>
-              Edit
-            </button>
-          )}
-        </div>
-      )}
-      <Reveal open={editing && editable}>
-        <form
-          className="limits-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!ok || !changed) return;
-            onSave(changedLimits ? next : null, pl !== plan ? pl : null);
-            setEditing(false);
-          }}
-        >
-          <label>
-            5h %
-            <input type="number" min={1} max={100} step={1} value={five} required onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour stop, percent used`} />
-          </label>
-          <label title={`Ignored in the last hours before the weekly reset, so leftover usage gets spent`}>
-            Weekly %
-            <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly stop, percent used`} />
-          </label>
-          <label title="The most workers this machine runs at once; fewer when the 5-hour window is going too fast">
-            Max workers
-            <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
-          </label>
-          <label title="Weights this account's share of the hive's weekly budget">
-            Plan
-            <select value={pl} onChange={(e) => setPl(e.target.value as Plan)} aria-label={`${handle} Claude plan`}>
-              {PLANS.map((p) => (
-                <option key={p} value={p}>
-                  {PLAN_LABEL[p]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
-            {busy ? "Saving…" : "Save"}
-          </button>
-          <button
-            className="btn ghost"
-            type="button"
-            onClick={() => {
-              reset();
-              setEditing(false);
-            }}
-          >
-            Cancel
-          </button>
-        </form>
-      </Reveal>
+      <form
+        className="limits-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!ok || !changed) return;
+          onSave(changedLimits ? next : null, pl !== plan ? pl : null);
+        }}
+      >
+        <label>
+          5h %
+          <input type="number" min={1} max={100} step={1} value={five} required onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour stop, percent used`} />
+        </label>
+        <label title={`Ignored in the last hours before the weekly reset, so leftover usage gets spent`}>
+          Weekly %
+          <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly stop, percent used`} />
+        </label>
+        <label title="The most workers this machine runs at once; fewer when the 5-hour window is going too fast">
+          Max workers
+          <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
+        </label>
+        <label title="Weights this account's share of the hive's weekly budget">
+          Plan
+          <select value={pl} onChange={(e) => setPl(e.target.value as Plan)} aria-label={`${handle} Claude plan`}>
+            {PLANS.map((p) => (
+              <option key={p} value={p}>
+                {PLAN_LABEL[p]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </form>
     </div>
   );
 }
