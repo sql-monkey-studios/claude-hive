@@ -1,4 +1,5 @@
 // Check A08 (#397): can the account's Claude Code load Atlas?
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { atlasCheck, atlasReport, findAtlas } from "../src/atlas.js";
 import { fakeIo } from "../src/io/fake.js";
@@ -13,8 +14,8 @@ const installed = (o: Record<string, unknown>) => JSON.stringify({ version: 2, p
 
 describe("findAtlas", () => {
   it("finds Atlas synced by the organization, including the atlas~g3 folder", () => {
-    expect(findAtlas(fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/org_1/atlas`)]: "" } }), DIR)).toEqual(ok(`${H}/.claude/plugins/synced/org_1/atlas`));
-    expect(findAtlas(fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/org_1/atlas~g3`)]: "" } }), DIR)).toEqual(ok(`${H}/.claude/plugins/synced/org_1/atlas~g3`));
+    expect(findAtlas(fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/org_1/atlas`)]: "" } }), DIR)).toEqual(ok(join(`${H}/.claude/plugins/synced/org_1/atlas`)));
+    expect(findAtlas(fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/org_1/atlas~g3`)]: "" } }), DIR)).toEqual(ok(join(`${H}/.claude/plugins/synced/org_1/atlas~g3`)));
   });
 
   it("finds Atlas in installed_plugins.json", () => {
@@ -69,8 +70,8 @@ describe("findAtlas", () => {
     });
     expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@atlas-plugins": false }) }), DIR)).toEqual(ok(null));
     expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@JahnelGroup/atlas-plugins": false }) }), DIR)).toEqual(ok(null));
-    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@elsewhere": false }) }), DIR)).toEqual(ok(`${root}/atlas`));
-    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@atlas-plugins": true }) }), DIR)).toEqual(ok(`${root}/atlas`));
+    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@elsewhere": false }) }), DIR)).toEqual(ok(join(`${root}/atlas`)));
+    expect(findAtlas(fakeIo({ home: H, files: files({ "atlas@atlas-plugins": true }) }), DIR)).toEqual(ok(join(`${root}/atlas`)));
     // no meta file: any switched-off atlas@* counts
     const bare = { [SKILL(`${root}/atlas`)]: "", [`${H}/.claude/settings.json`]: JSON.stringify({ enabledPlugins: { "atlas@x": false } }) };
     expect(findAtlas(fakeIo({ home: H, files: bare }), DIR)).toEqual(ok(null));
@@ -86,16 +87,16 @@ describe("findAtlas", () => {
   it("prefers the newest synced generation, numerically", () => {
     const root = `${H}/.claude/plugins/synced/org_1`;
     const io = fakeIo({ home: H, files: { [SKILL(`${root}/atlas`)]: "", [SKILL(`${root}/atlas~g3`)]: "", [SKILL(`${root}/atlas~g10`)]: "" } });
-    expect(findAtlas(io, DIR)).toEqual(ok(`${root}/atlas~g10`));
+    expect(findAtlas(io, DIR)).toEqual(ok(join(`${root}/atlas~g10`)));
     const io2 = fakeIo({ home: H, files: { [SKILL(`${root}/atlas`)]: "", [SKILL(`${root}/atlas~g3`)]: "" } });
-    expect(findAtlas(io2, DIR)).toEqual(ok(`${root}/atlas~g3`));
+    expect(findAtlas(io2, DIR)).toEqual(ok(join(`${root}/atlas~g3`)));
   });
 
   it("expands ~, ~/ and ~\\ to the home dir through one shared helper", () => {
     const io = fakeIo({ home: H });
-    expect(expandHome(io, "~")).toBe(H);
-    expect(expandHome(io, "~/.claude")).toBe(`${H}/.claude`);
-    expect(expandHome(io, "~\\.claude").startsWith(H)).toBe(true);
+    expect(expandHome(io, "~")).toBe(join(H));
+    expect(expandHome(io, "~/.claude")).toBe(join(H, ".claude"));
+    expect(expandHome(io, "~\\.claude").startsWith(join(H))).toBe(true);
     expect(expandHome(io, "/abs/.claude")).toBe("/abs/.claude");
   });
 

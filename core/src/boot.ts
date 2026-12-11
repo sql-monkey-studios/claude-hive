@@ -26,7 +26,7 @@ export function toolPath(home: string, node: string, base: string, platform: Nod
   const extra =
     platform === "win32"
       ? [win32.dirname(node)]
-      : [posix.dirname(node), join(home, ".local", "bin"), join(home, ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+      : [posix.dirname(node), posix.join(home, ".local", "bin"), posix.join(home, ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
   const seen = new Set<string>();
   return [...base.split(sepr), ...extra].filter((d) => d && !seen.has(d) && seen.add(d)).join(sepr);
 }

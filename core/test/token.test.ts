@@ -1,11 +1,12 @@
 // The long-lived Claude sign-in (#426): stored per OS without the token in any argv, file or log outside the store,
 // made by `hive token` from `claude setup-token`'s output, read by A07 and used by usage. Every token here is a fake.
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runChecks } from "../src/checks/rules.js";
 import type { CheckResult } from "../src/checks/types.js";
 import { gatherFacts } from "../src/checks/gather.js";
 import { loadMachine } from "../src/config/load.js";
-import { out, type FakeIo } from "../src/io/fake.js";
+import { out, slash, type FakeIo } from "../src/io/fake.js";
 import { forgetToken, getToken, KEYCHAIN_SERVICE, putToken, tokenMeta, TOKEN_LIFETIME_MS, TOKEN_RE } from "../src/io/tokenstore.js";
 import { err, ok } from "../src/result.js";
 import { MESSAGES_URL, refreshUsage, signInEnds, USAGE_URL } from "../src/usage.js";
@@ -20,7 +21,7 @@ const target = { node: "/node", cli: "/cli.js", logFile: "/l", path: "" };
 
 /** nothing a test wrote anywhere (files, argv, logs) may hold the token, except the stores a test names */
 const leaks = (io: FakeIo, allowed: string[] = []) => [
-  ...[...io.files].filter(([f, v]) => v.includes(TOKEN) && !allowed.includes(f)).map(([f]) => `file ${f}`),
+  ...[...io.files].filter(([f, v]) => v.includes(TOKEN) && !allowed.map(slash).includes(f)).map(([f]) => `file ${f}`),
   ...io.calls.filter((c) => c.includes(TOKEN)).map((c) => `argv ${c}`),
 ];
 
@@ -64,7 +65,7 @@ describe("token store", () => {
     const io = world();
     io.platform = "linux";
     expect(await putToken(io, P, "Alice", TOKEN)).toMatchObject({ ok: true });
-    expect([...io.secrets]).toEqual([`${P.secrets}/alice.token`]);
+    expect([...io.secrets].map(slash)).toEqual([slash(`${P.secrets}/alice.token`)]);
     expect(leaks(io, [`${P.secrets}/alice.token`])).toEqual([]);
     expect(await getToken(io, P, "alice")).toEqual(ok(TOKEN));
     await forgetToken(io, P, "alice");
@@ -160,7 +161,7 @@ describe("hive token", () => {
     expect(r).toEqual(ok(undefined));
     expect(said.join("\n")).toContain("ends about 2027-12-04");
     expect(said.join("\n")).not.toContain("sk-ant");
-    expect(envs[0]).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: "", CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
+    expect(envs[0]).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: "", CLAUDE_CONFIG_DIR: join("/home/me/.claude-alice") });
     expect(leaks(io, [`${P.secrets}/alice.token`])).toEqual([]);
     expect(await getToken(io, P, "alice")).toEqual(ok(TOKEN));
   });

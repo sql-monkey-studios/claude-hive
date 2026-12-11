@@ -15,7 +15,7 @@ import { ok } from "../src/result.js";
 import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, scrubLog, sessionFiles, sessionLauncher, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
-import { out } from "../src/io/fake.js";
+import { out, slash } from "../src/io/fake.js";
 import { clearPathsCache } from "../src/models.js";
 import { putToken } from "../src/io/tokenstore.js";
 
@@ -95,7 +95,7 @@ describe("session runner", () => {
     // alice's assigned ticket is a dev pass, which runs on the default dev model (#428)
     expect(s.args).toEqual(["-p", "Start your pass now.", "--model", "sonnet", "--effort", "high", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]);
     expect(s.cwd).toBe(P.hive(HIVE));
-    expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
+    expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: join("/home/me/.claude-alice") });
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });
   });
 
@@ -123,7 +123,7 @@ describe("session runner", () => {
     const io = world();
     expect(configDirEnv(io, "~/.claude")).toEqual({});
     expect(configDirEnv(io, "/home/me/.claude/")).toEqual({});
-    expect(configDirEnv(io, "~/.claude-alice")).toEqual({ CLAUDE_CONFIG_DIR: "/home/me/.claude-alice" });
+    expect(configDirEnv(io, "~/.claude-alice")).toEqual({ CLAUDE_CONFIG_DIR: join("/home/me/.claude-alice") });
   });
 
   it("counts a pass that exits at once without saying it worked, backs off, and flags a crash loop at 3", async () => {
@@ -620,7 +620,7 @@ describe("session runner: long-lived token", () => {
     });
     expect(io.spawned[0]!.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
     expect(io.files.get(files.log)).toBe("printenv said CLAUDE_CODE_OAUTH_TOKEN=[token] and [token]\n");
-    expect([...io.files].filter(([f, v]) => v.includes(TOKEN) && f !== `${P.secrets}/alice.token`)).toEqual([]);
+    expect([...io.files].filter(([f, v]) => v.includes(TOKEN) && f !== slash(`${P.secrets}/alice.token`))).toEqual([]);
   });
 
   it("gives no token variable when none is stored, and runs on the normal login when the store cannot be read (said without the value)", async () => {
