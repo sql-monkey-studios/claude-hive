@@ -46,8 +46,6 @@ type NewFollow = Omit<Follow, "id" | "requester" | "tab" | "created" | "expires"
 export interface FollowDeps {
   db: Database.Database;
   projects: () => { id: string; name: string; repo: string }[];
-  /** the studio repo, for `#n` typed on the studio tab */
-  studioRepo: () => string | null;
   github: { issue(repo: string, n: number): Promise<GhIssue | null> };
   /** the current value of a studio setting, or null when there is no such setting */
   setting: (key: string) => string | null;
@@ -273,7 +271,7 @@ export class Followups {
     if (url) return { kind: url[2]!.toLowerCase() === "pull" ? "pr" : "issue", repo: url[1]!, number: Number(url[3]), label: `${url[1]}#${url[3]}` };
     const ref = REF_RE.exec(first);
     if (ref) {
-      const repo = ref[1] ?? (tab === "studio" ? this.d.studioRepo() : this.d.projects().find((p) => p.id === tab)?.repo) ?? null;
+      const repo = ref[1] ?? (this.d.projects().find((p) => p.id === tab)?.repo) ?? null;
       if (!repo) return "_Say which repo: `owner/repo#92`._";
       return { kind: "item", repo, number: Number(ref[2]), label: `${repo}#${ref[2]}` };
     }

@@ -225,7 +225,7 @@ describe("HubStore machine channel", () => {
 
 describe("VoiceHub machine channel", () => {
   const TOKEN = "test-token-0123456789";
-  const studio: StudioState = { repo: "o/studio", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } };
+  const studio: StudioState = { accounts: [], triagemasters: [], stack: [], activity: [] };
   let server: Server;
   let voice: VoiceHub;
   let url: string;

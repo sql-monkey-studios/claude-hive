@@ -32,7 +32,6 @@ function setup() {
   const fu = new Followups({
     db: db.raw,
     projects: () => [{ id: "pf", name: "Pickfight", repo: "o/pf" }],
-    studioRepo: () => "o/studio",
     github: {
       issue: async (repo, n) => {
         if (ghDown) throw new Error("GitHub 502");
@@ -67,10 +66,12 @@ describe("followups", () => {
     expect(await t.say("/follow https://github.com/x/y/issues/3 2d")).toMatch(/Following .*x\/y#3.*2 days/);
     expect(t.fu.list("sam")[0]).toMatchObject({ kind: "issue", repo: "x/y", number: 3 });
     expect(t.fu.list("sam")[0]!.expires - t.fu.list("sam")[0]!.created).toBe(2 * 86400);
-    t.gh.set("o/studio#5", t.item({ number: 5 }));
-    await t.say("/follow #5 99d", "sam", "studio");
-    expect(t.fu.list("sam")[1]).toMatchObject({ repo: "o/studio", number: 5 });
+    t.gh.set("o/pf#5", t.item({ number: 5 }));
+    await t.say("/follow #5 99d");
+    expect(t.fu.list("sam")[1]).toMatchObject({ repo: "o/pf", number: 5 });
     expect(t.fu.list("sam")[1]!.expires - t.fu.list("sam")[1]!.created).toBe(30 * 86400);
+    // the Overview tab has no repo of its own: a bare #n there asks which repo
+    expect(await t.say("/follow #5", "sam", "studio")).toMatch(/Say which repo/);
   });
 
   it("explains a bad command", async () => {

@@ -1,6 +1,6 @@
 // Pure parsers for what the hive scripts put on the private channel and in account confs.
 // Formats: template/tools/agents/hive-msg.sh ("<handle> <TYPE> <text>") and hive-beacon.sh (the USAGE text).
-import { STUDIO_SETTINGS_SPEC, isMaxWorkers, isTicketMakerMode, type AccountLimits, type ChannelMessage, type StudioSettings, type TicketMakerMode, type Usage } from "../shared/types.js";
+import { isTicketMakerMode, type ChannelMessage, type Usage } from "../shared/types.js";
 
 export const MESSAGE_TYPES = new Set(["CLAIM", "RELEASE", "USAGE", "ASK", "ANSWER", "INFO", "FIRE", "HELLO", "TM", "TICK"]);
 
@@ -106,81 +106,12 @@ export function handleFromConfName(name: string): string | null {
   return h.startsWith("_") || h.startsWith("example-") ? null : h;
 }
 
-/** studio/hive/projects.conf: one owner/name per line, top first; # comments and blanks ignored, duplicates dropped */
-export function parseStack(text: string): string[] {
-  const out: string[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const v = raw.replace(/#.*$/, "").trim();
-    if (/^[\w.-]+\/[\w.-]+$/.test(v) && !out.includes(v)) out.push(v);
-  }
-  return out;
-}
-
-/** studio/hive/accounts-active.conf: handle=on|off lines, in triagemaster order (top first); a handle not listed is on */
-export function parseActive(text: string): Map<string, boolean> {
-  const out = new Map<string, boolean>();
-  for (const raw of text.split(/\r?\n/)) {
-    const m = /^\s*([\w.-]+)\s*=\s*(on|off)\b/.exec(raw.replace(/#.*$/, ""));
-    if (m) out.set(m[1], m[2] === "on");
-  }
-  return out;
-}
-
-const LIMIT_KEYS = { five_h: "fiveHour", weekly: "weekly" } as const;
-
 /** a ticket limit: an integer percent 1-100 */
 export const isLimitPct = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 100;
-
-/** studio/hive/account-limits.conf: "<handle> [five_h=<1-100>] [weekly=<1-100>] [auto_file=<0|1>] [max_workers=<1-6>]" lines, # comments; keyed by lowercased handle */
-export function parseLimits(text: string): Map<string, AccountLimits> {
-  const out = new Map<string, AccountLimits>();
-  for (const raw of text.split(/\r?\n/)) {
-    const [handle, ...kvs] = raw.replace(/#.*$/, "").trim().split(/\s+/);
-    if (!handle || !/^(\*|[\w.-]+)$/.test(handle) || out.has(handle.toLowerCase())) continue;
-    const limits: AccountLimits = { fiveHour: null, weekly: null, autoFile: null };
-    for (const kv of kvs) {
-      const m = /^(five_h|weekly)=(\d+)$/.exec(kv);
-      if (m && isLimitPct(Number(m[2]))) limits[LIMIT_KEYS[m[1] as keyof typeof LIMIT_KEYS]] = Number(m[2]);
-      const f = /^auto_file=([01])$/.exec(kv);
-      if (f) limits.autoFile = f[1] === "1";
-      const w = /^max_workers=(\d+)$/.exec(kv);
-      if (w && isMaxWorkers(Number(w[1]))) limits.maxWorkers = Number(w[1]);
-    }
-    out.set(handle.toLowerCase(), limits);
-  }
-  return out;
-}
 
 /** Issue numbers a PR says it works on: Closes|Fixes|Resolves|Refs #N (hive-triage-watch.sh's rule). */
 export function linkedIssues(text: string): number[] {
   const out = new Set<number>();
   for (const m of text.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs)\s*:?\s*#(\d+)/gi)) out.add(Number(m[1]));
   return [...out];
-}
-
-/** studio/hive/ticket-maker.conf: "<owner/repo>=full|suggestions|off" lines, # comments; keyed by lowercased repo, bad lines ignored */
-export function parseTicketMaker(text: string): Map<string, TicketMakerMode> {
-  const out = new Map<string, TicketMakerMode>();
-  for (const raw of text.split(/\r?\n/)) {
-    const m = /^([\w.-]+\/[\w.-]+)\s*=\s*(\w+)$/.exec(raw.replace(/#.*$/, "").trim());
-    if (m && isTicketMakerMode(m[2])) out.set(m[1].toLowerCase(), m[2]);
-  }
-  return out;
-}
-
-/** studio/hive/settings.conf: key=value lines, # comments; unknown keys and out-of-range or non-integer values are ignored */
-export function parseSettings(text: string): Partial<StudioSettings> {
-  const out: Partial<StudioSettings> = {};
-  const byKey = new Map(Object.entries(STUDIO_SETTINGS_SPEC).map(([name, spec]) => [spec.key, { name: name as keyof StudioSettings, ...spec }]));
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/#.*$/, "").trim();
-    const i = line.indexOf("=");
-    if (i < 0) continue;
-    const spec = byKey.get(line.slice(0, i).trim());
-    const v = line.slice(i + 1).trim();
-    if (!spec || !/^\d+$/.test(v)) continue;
-    const n = Number(v);
-    if (n >= spec.min && n <= spec.max) out[spec.name] = n;
-  }
-  return out;
 }

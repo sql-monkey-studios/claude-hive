@@ -52,7 +52,7 @@ describe("triagemaster", () => {
     const inDays = (d: number) => new Date((NOW + d * 86400) * 1000).toISOString();
     const hello = (h: string) => msg(h, "HELLO", "up");
     const limits = (h: string) => ({ fiveHour: 95, weekly: h === "tk" ? 90 : 80, autoFile: true });
-    const tm = (ms: ChannelMessage[], settings?: StudioSettings) => triagemaster(accounts, ms, NOW, undefined, limits, settings);
+    const tm = (ms: ChannelMessage[], settings?: StudioSettings) => triagemaster(accounts, ms, NOW, limits, settings);
     // tk at 91% with its 90% stop two days off: sam (the queue: tk, sam)
     expect(tm([msg("tk", "USAGE", `5% 91% ${inDays(2)}`), hello("sam")])).toBe("sam");
     // at 89% tk keeps it: no hidden 85% level
@@ -79,7 +79,7 @@ describe("triagemaster", () => {
     const ms = [msg("tk", "HELLO", "up"), msg("sam", "HELLO", "up")]; // both heard 60 s ago
     const ticks = (tk: number | null, sam: number | null = NOW) => (h: string) => (h === "tk" ? tk : h === "sam" ? sam : null);
     const tm = (t?: (h: string) => number | null, extra: ChannelMessage[] = []) =>
-      triagemaster(accounts, [...ms, ...extra], NOW, undefined, undefined, undefined, t);
+      triagemaster(accounts, [...ms, ...extra], NOW, undefined, undefined, t);
     expect(tm(ticks(NOW - 120))).toBe("tk");
     expect(tm(ticks(NOW - 1700))).toBe("tk"); // 28 min: still the holder
     expect(tm(ticks(NOW - 1900))).toBe("sam"); // 31 min: the role passes down
@@ -97,7 +97,7 @@ describe("triagemaster", () => {
   });
   it("11-28 replay: the hub drops a TM that went dark 3h ago although its last message is inside offline_hours (issue #185)", () => {
     const ms = [msg("tk", "USAGE", "40% 20%", 3 * 3600), msg("tk", "HELLO", "up", 3 * 3600), msg("sam", "HELLO", "up")];
-    expect(triagemaster(accounts, ms, NOW, undefined, undefined, undefined, (h) => (h === "sam" ? NOW - 60 : null))).toBe("sam");
+    expect(triagemaster(accounts, ms, NOW, undefined, undefined, (h) => (h === "sam" ? NOW - 60 : null))).toBe("sam");
   });
   it("ignores a holder not in the roster", () => {
     expect(triagemaster(accounts, [msg("x", "TM", `stranger until failover ${NOW + 600}`)], NOW)).toBe("tk");

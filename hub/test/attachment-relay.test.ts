@@ -108,7 +108,7 @@ describe("voice: the ask carries the attachment", () => {
 
   async function ask(a?: Attachment): Promise<Extract<HubToHost, { type: "ask" }>> {
     const db = new HubDb(":memory:");
-    const studio = { repo: "o/s", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } } as StudioState;
+    const studio = { accounts: [], triagemasters: [], stack: [], activity: [] } as StudioState;
     voice = new VoiceHub({
       chat: db.chat, token: "tok-0123456789abcdef", weekly: () => new Map(), attachmentUrl: url,
       context: (tab, id) => askContext({ hiveName: "h", studioName: "S" }, { state: () => null, studioState: () => studio }, db.chat, tab, id, url),

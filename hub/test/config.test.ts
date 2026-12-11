@@ -42,3 +42,16 @@ it("loads the config `hive create` writes: no projects, one served hive", () => 
   writeFileSync(f, JSON.stringify({ hiveName: "h", studioName: "s", projects: [], hives: [] }));
   expect(() => loadConfig(f)).toThrow(/needs hiveName and projects/);
 });
+
+it("warns, and does not refuse, when a leftover studio key names the old studio repo (#476)", () => {
+  const f = join(mkdtempSync(join(tmpdir(), "cfg-")), "hub.config.json");
+  const base = { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "T" }] };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  writeFileSync(f, JSON.stringify({ ...base, studio: { repo: "o/studio" } }));
+  expect(loadConfig(f).projects).toHaveLength(1);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls[0][0]).toMatch(/studio.*ignored/);
+  // even a malformed one is only a warning now
+  writeFileSync(f, JSON.stringify({ ...base, studio: { repo: "not a repo" } }));
+  expect(() => loadConfig(f)).not.toThrow();
+});

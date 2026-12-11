@@ -15,7 +15,6 @@ const HIVE = "acme/acme-hive";
 const config: HubConfig = {
   hiveName: "the hive",
   studioName: "Acme",
-  studio: { repo: "acme/studio" },
   projects: [{ id: "pickfight", name: "Pickfight", repo: "acme/pickfight", topicEnv: "T1" }],
   hives: [HIVE],
 };
@@ -70,7 +69,7 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
       store.syncProjects(siteProjects(config, s.decisions));
       store.siteChanged();
     };
-    const github = { roster: async () => [], openIssues: async () => [], epics: async () => [], recentMerges: async () => [], file: async () => null, markdownDocs: async () => [], issue: async () => null } as unknown as GitHub;
+    const github = { roster: async () => [], openIssues: async () => [], epics: async () => [], recentMerges: async () => [], file: async () => null, issue: async () => null } as unknown as GitHub;
     store = new HubStore({ config, db, github, topics: {}, site, siteWriter: () => writer, siteRefresh: read });
     await read();
     await store.start();

@@ -133,18 +133,6 @@ export class GitHub {
     return out;
   }
 
-  /** markdown files at the repo root and in docs/ */
-  async markdownDocs(repo: string): Promise<{ path: string; url: string }[]> {
-    const out: { path: string; url: string }[] = [];
-    for (const dir of ["", "docs"]) {
-      const res = await this.call(`/repos/${repo}/contents/${dir}`);
-      if (!res.ok) continue;
-      for (const f of (await res.json()) as { type: string; path: string; html_url: string }[])
-        if (f.type === "file" && f.path.toLowerCase().endsWith(".md")) out.push({ path: f.path, url: f.html_url });
-    }
-    return out;
-  }
-
   /** a text file and its blob sha, or null when it does not exist */
   async file(repo: string, path: string): Promise<{ text: string; sha: string } | null> {
     const res = await this.call(`/repos/${repo}/contents/${path}`);
@@ -281,7 +269,7 @@ export class GitHub {
     return out;
   }
 
-  /** account confs in `dir` (game repos: tools/agents/accounts; the studio repo: accounts) */
+  /** account confs in `dir` (default: a game repo's tools/agents/accounts) */
   async roster(repo: string, dir = "tools/agents/accounts"): Promise<Account[]> {
     const files = (await (await this.get(`/repos/${repo}/contents/${dir}`)).json()) as { name: string; path: string }[];
     const accounts: Account[] = [];

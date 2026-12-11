@@ -13,7 +13,7 @@ import { MAX_ASK_CONTEXT, parseAsk, parseMachineMessage, type AskMsg } from "../
 import type { StudioState } from "../src/shared/types.js";
 
 const HIVE = "acme/acme-hive";
-const studio: StudioState = { repo: "o/studio", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } };
+const studio: StudioState = { accounts: [], triagemasters: [], stack: [], activity: [] };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let server: Server;
