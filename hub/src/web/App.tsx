@@ -287,7 +287,7 @@ type StudioAccount = StudioState["accounts"][number];
  * One account, once (#467): name, role and switch on top; what it is doing and its usage in the middle; its stops read-only
  * until Edit. Pills only for states (#464): Triagemaster, Paused / Switched out, pace. Everything else reads as text.
  */
-function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, onUp, onDown, onLimits, onPlan, drag }: {
+function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, onUp, onDown, onSave, drag }: {
   a: StudioAccount;
   rank: number;
   now: number;
@@ -299,8 +299,7 @@ function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, o
   onToggle: (on: boolean) => void;
   onUp?: () => void;
   onDown?: () => void;
-  onLimits: (l: LimitsUpdate) => void;
-  onPlan: (p: Plan) => void;
+  onSave: (l: LimitsUpdate | null, p: Plan | null) => void;
   drag: { draggable: boolean; onDragStart: React.DragEventHandler; onDragOver: React.DragEventHandler; onDrop: React.DragEventHandler };
 }) {
   const c = a.card;
@@ -345,7 +344,7 @@ function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, o
       ) : (
         c && <p className="muted small">No usage report yet.</p>
       )}
-      <Limits handle={a.handle} limits={a.limits} plan={a.plan ?? "pro"} running={u?.agents ?? null} editable={canEdit} busy={busy.limits} disabled={locked} onSave={onLimits} onPlan={onPlan} />
+      <Limits handle={a.handle} limits={a.limits} plan={a.plan ?? "pro"} running={u?.agents ?? null} editable={canEdit} busy={busy.limits} disabled={locked} onSave={onSave} />
       {c && (
         <div className="muted small">
           {c.lastSeen ? `Seen ${ago(now - c.lastSeen)}` : "Never heard from"}
@@ -715,7 +714,7 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
 }
 
 function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: string }) {
-  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet. Nothing on the channel in the last 24h but heartbeats."}</p>;
+  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet."}</p>;
   return (
     <ol className="list stream-list">
       {[...messages].reverse().map((m) => (
@@ -730,7 +729,7 @@ function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: strin
 }
 
 /** an account's stops, workers and plan: read-only, with Edit for any member (#467) */
-function Limits({ handle, limits, plan, running, editable, busy, disabled, onSave, onPlan }: {
+function Limits({ handle, limits, plan, running, editable, busy, disabled, onSave }: {
   handle: string;
   limits: AccountLimits;
   plan: Plan;
@@ -738,8 +737,8 @@ function Limits({ handle, limits, plan, running, editable, busy, disabled, onSav
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (l: LimitsUpdate) => void;
-  onPlan: (p: Plan) => void;
+  /** one save: the stops when they changed, the plan when it changed (sent one after the other, never at once) */
+  onSave: (l: LimitsUpdate | null, p: Plan | null) => void;
 }) {
   const str = (n: number | null) => (n === null ? "" : String(n));
   const [editing, setEditing] = useState(false);
@@ -785,8 +784,7 @@ function Limits({ handle, limits, plan, running, editable, busy, disabled, onSav
           onSubmit={(e) => {
             e.preventDefault();
             if (!ok || !changed) return;
-            if (changedLimits) onSave(next);
-            if (pl !== plan) onPlan(pl);
+            onSave(changedLimits ? next : null, pl !== plan ? pl : null);
             setEditing(false);
           }}
         >
@@ -1050,13 +1048,20 @@ function Settings({ login }: { login: string }) {
               now={now}
               tmGames={tmGames(a.handle)}
               locked={locked}
-              busy={{ toggle: busy === `a:${a.handle}`, limits: busy === `l:${a.handle}` || busy === `p:${a.handle}` }}
+              busy={{ toggle: busy === `a:${a.handle}`, limits: busy === `l:${a.handle}` }}
               canEdit={editLimits}
               onToggle={(on) => void toggle(a.handle, on)}
               onUp={i > 0 ? () => reorder(i, i - 1) : undefined}
               onDown={i < state.accounts.length - 1 ? () => reorder(i, i + 1) : undefined}
-              onLimits={(limits) => void run(`l:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/limits`, limits))}
-              onPlan={(plan) => void run(`p:${a.handle}`, () => putJson<StudioState>(`/api/studio/accounts/${encodeURIComponent(a.handle)}/plan`, { plan }))}
+              onSave={(limits, plan) =>
+                void run(`l:${a.handle}`, async () => {
+                  const at = `/api/studio/accounts/${encodeURIComponent(a.handle)}`;
+                  let s = state;
+                  if (limits) s = await putJson<StudioState>(`${at}/limits`, limits);
+                  if (plan) s = await putJson<StudioState>(`${at}/plan`, { plan });
+                  return s;
+                })
+              }
               drag={{
                 draggable: !locked,
                 onDragStart: (e) => e.dataTransfer.setData("text/plain", String(i)),
@@ -1230,7 +1235,7 @@ function Overview() {
 
 /** the hive's weekly budget (#470): one bar, a segment per switched-in account, sized by plan and stop */
 function HiveBudget({ state, now }: { state: StudioState; now: number }) {
-  const t = useT(0.4);
+  const t = useT(0.3);
   const b = hiveBudget(
     state.accounts.map((a) => ({
       handle: a.handle,

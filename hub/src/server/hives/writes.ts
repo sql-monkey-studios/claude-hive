@@ -104,7 +104,6 @@ export function updateProject(cur: unknown, repo: string, update: unknown): Writ
   if (!keys.length) return bad("nothing to change: send paused or ticketMaker");
   for (const k of keys) if (k !== "paused" && k !== "ticketMaker") return bad(`unknown project setting ${k}`);
   if (update.paused !== undefined && typeof update.paused !== "boolean") return bad("paused must be true or false");
-  if (update.plan !== undefined && !(PLANS as readonly unknown[]).includes(update.plan)) return bad(`plan must be one of ${PLANS.join(", ")}`);
   if (update.ticketMaker !== undefined && update.ticketMaker !== "full" && update.ticketMaker !== "suggestions" && update.ticketMaker !== "off") return bad('ticketMaker must be "full", "suggestions" or "off"');
   const list = projectList(cur);
   if (!list.ok) return list;

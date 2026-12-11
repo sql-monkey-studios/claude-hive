@@ -7,7 +7,7 @@ export const EASE = [0.32, 0.72, 0, 1] as const;
 
 /** the hub's transition, or an instant one under reduced motion */
 export function useT(duration = 0.24): Transition {
-  return useReducedMotion() ? { duration: 0 } : { duration, ease: EASE };
+  return useReducedMotion() ? { duration: 0 } : { duration: Math.min(duration, 0.3), ease: EASE };
 }
 
 /** a number that counts to its new value (from 0 on first show) */
@@ -20,7 +20,7 @@ export function Num({ value, suffix = "" }: { value: number; suffix?: string }) 
       mv.set(value);
       return;
     }
-    const c = animate(mv, value, { duration: 0.5, ease: EASE });
+    const c = animate(mv, value, { duration: 0.3, ease: EASE });
     return () => c.stop();
   }, [value, reduce, mv]);
   return <motion.span>{text}</motion.span>;

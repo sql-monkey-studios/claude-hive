@@ -41,6 +41,18 @@ describe("siteProjects", () => {
     ]);
   });
 
+  it("never gives a project the Overview or Settings tab's id (#469)", () => {
+    const d = {
+      name: "Acme", hubUrl: "https://hub", release: "v2.0.0", autoUpgrade: true, ntfyTopic: null, accounts: {},
+      projects: [entry("acme/overview"), entry("acme/settings"), entry("other/Settings")],
+    } satisfies HiveDecisions;
+    expect(siteProjects(config, d).map((p) => [p.id, p.repo])).toEqual([
+      ["overview-2", "acme/overview"],
+      ["settings-2", "acme/settings"],
+      ["settings-3", "other/Settings"],
+    ]);
+  });
+
   it("uses hub.config.json's projects until the config repo has been read", () => {
     expect(siteProjects(config, null).map((p) => p.id)).toEqual(["pickfight", "hive"]);
   });
@@ -172,6 +184,22 @@ describe("the site on the new hive", () => {
       [7, "working", "sam"],
       [8, "queued", null],
     ]);
+    delete issues["acme/pickfight"];
+  });
+
+  it("gives each project tab its open decision count, and marks it when the project has an open fire (#468)", async () => {
+    issues["acme/pickfight"] = [
+      { number: 9, title: "Which art style?", html_url: "u9", body: null, labels: [{ name: "ready-for-human" }], assignees: [], user: null },
+      { number: 10, title: "Which arena?", html_url: "u10", body: null, labels: [{ name: "ready-for-human" }], assignees: [], user: null },
+    ];
+    await store.refreshAll();
+    expect(store.projects()).toEqual([expect.objectContaining({ id: "pickfight", decisions: 2, fire: false })]);
+    // a check failing for five minutes raises a FIRE on the project
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
+    now += FAIL_FIRE_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
+    await read();
+    expect(store.projects()).toEqual([expect.objectContaining({ id: "pickfight", decisions: 2, fire: true })]);
     delete issues["acme/pickfight"];
   });
 
