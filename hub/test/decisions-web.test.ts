@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DecisionList, waitingFor } from "../src/web/App";
+import { DecisionList, sendOptimistic, waitingFor } from "../src/web/App";
 import type { DecisionBlock, DecisionItem } from "../src/shared/types";
 
 const item = (over: Partial<DecisionItem>): DecisionItem => ({
@@ -68,5 +68,33 @@ describe("Decisions panel (web)", () => {
     const html = render([1, 2, 3, 4, 5, 6].map((n) => item({ number: n })));
     expect(html).toContain("Show all 6");
     expect(html).not.toContain("#5");
+  });
+
+  it("hides an answered card before the send finishes and restores it with the error when the send fails (#480)", async () => {
+    const calls: string[] = [];
+    let release!: () => void;
+    const pending = sendOptimistic(
+      () => new Promise<void>((r) => (release = r)),
+      () => calls.push("hide"),
+      (m) => calls.push(`restore:${m}`),
+    );
+    expect(calls).toEqual(["hide"]);
+    release();
+    await pending;
+    expect(calls).toEqual(["hide"]);
+
+    const failed: string[] = [];
+    await sendOptimistic(
+      () => Promise.reject(new Error("boom")),
+      () => failed.push("hide"),
+      (m) => failed.push(`restore:${m}`),
+    );
+    expect(failed).toEqual(["hide", "restore:boom"]);
+  });
+
+  it("shows no 'Sending…' label on the answer buttons", () => {
+    const html = render([item({ number: 7, block }), item({ kind: "suggestion", number: 8 })]);
+    expect(html).not.toContain("Sending…");
+    expect(html).not.toContain("Approving…");
   });
 });

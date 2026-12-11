@@ -556,23 +556,48 @@ function DecisionCard({ project, d }: { project: string; d: DecisionItem }) {
   return d.block ? <BlockCard project={project} d={d} block={d.block} /> : <RewritingCard d={d} />;
 }
 
+/** send an answer with the card already gone (#480): `hide` runs first, `restore` brings the card back with the error if the send fails */
+export async function sendOptimistic(post: () => Promise<unknown>, hide: () => void, restore: (message: string) => void): Promise<void> {
+  hide();
+  try {
+    await post();
+  } catch (e) {
+    if (e instanceof LoginRequired) location.reload();
+    restore(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** an answered card leaves the list the moment the button is pressed (#480); it stays mounted so a failed send can bring it back with its typed text */
+function useAnsweredMotion(answered: boolean) {
+  const item = useItemMotion();
+  const { exit, ...rest } = item;
+  return {
+    ...rest,
+    exit,
+    animate: answered ? { opacity: 0, height: 0, paddingTop: 0, paddingBottom: 0, marginTop: 0, marginBottom: 0, borderWidth: 0 } : { opacity: 1, scale: 1, height: "auto" },
+    style: answered ? { overflow: "hidden", pointerEvents: "none" as const } : undefined,
+    "aria-hidden": answered || undefined,
+  };
+}
+
 /** a question with its decision block: Yes accepts the recommendation, each option is one button, Something else is free text */
 function BlockCard({ project, d, block }: { project: string; d: DecisionItem; block: DecisionBlock }) {
-  const item = useItemMotion();
   const [busy, setBusy] = useState<string | null>(null);
+  const item = useAnsweredMotion(busy !== null);
   const [writing, setWriting] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const send = async (key: string, body: { option?: number; text?: string; expect?: string }) => {
-    setBusy(key);
+    if (busy !== null) return;
     setError(null);
-    try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict: "approve", ...body });
-    } catch (e) {
-      if (e instanceof LoginRequired) location.reload();
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(null);
-    }
+    await sendOptimistic(
+      () => postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict: "approve", ...body }),
+      () => setBusy(key),
+      (message) => {
+        setError(message);
+        setBusy(null);
+      },
+    );
   };
   return (
     <motion.li className="sugg" {...item}>
@@ -593,7 +618,7 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
         >
           <input autoFocus value={text} maxLength={DECISION_TEXT_MAX} onChange={(e) => setText(e.target.value)} placeholder="Your answer (posted on the ticket)" aria-label={`Answer for #${d.number}`} />
           <button type="submit" className="btn approve" disabled={busy !== null || !text.trim()}>
-            {busy === "other" ? "Sending…" : "Answer"}
+            Answer
           </button>
           <button type="button" className="btn ghost" onClick={() => { setText(""); setWriting(false); }} disabled={busy !== null}>
             Cancel
@@ -602,11 +627,11 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
       ) : (
         <div className="sugg-actions">
           <button className="btn approve" onClick={() => void send("yes", { expect: block.recommended })} disabled={busy !== null}>
-            {busy === "yes" ? "Sending…" : "✓ Yes"}
+            ✓ Yes
           </button>
           {block.options.map((o, i) => (
             <button key={i} className="btn approve" onClick={() => void send(`option-${i}`, { option: i, expect: o })} disabled={busy !== null}>
-              {busy === `option-${i}` ? "Sending…" : o}
+              {o}
             </button>
           ))}
           <button className="btn ghost" onClick={() => setWriting(true)} disabled={busy !== null}>
@@ -635,22 +660,23 @@ function RewritingCard({ d }: { d: DecisionItem }) {
 
 /** a Discord report waiting for a member's approval (or a decline) */
 function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
-  const item = useItemMotion();
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
+  const item = useAnsweredMotion(busy !== null);
   const [writing, setWriting] = useState<"approve" | "deny" | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const waiting = waitingFor(d.waitingSince);
   const send = async (verdict: "approve" | "deny") => {
-    setBusy(verdict);
+    if (busy !== null) return;
     setError(null);
-    try {
-      await postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict, text: writing && text.trim() ? text.trim() : undefined });
-    } catch (e) {
-      if (e instanceof LoginRequired) location.reload();
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(null);
-    }
+    await sendOptimistic(
+      () => postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict, text: writing && text.trim() ? text.trim() : undefined }),
+      () => setBusy(verdict),
+      (message) => {
+        setError(message);
+        setBusy(null);
+      },
+    );
   };
   return (
     <motion.li className="sugg" {...item}>
@@ -683,7 +709,7 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
             aria-label={`${writing === "deny" ? "Reason for declining" : "Note for"} #${d.number}`}
           />
           <button type="submit" className={writing === "deny" ? "btn deny" : "btn approve"} disabled={busy !== null}>
-            {busy ? "Sending…" : writing === "deny" ? "Decline" : "Approve"}
+            {writing === "deny" ? "Decline" : "Approve"}
           </button>
           <button type="button" className="btn ghost" onClick={() => {
               setText("");
@@ -695,7 +721,7 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
       ) : (
         <div className="sugg-actions">
           <button className="btn approve" onClick={() => void send("approve")} disabled={busy !== null}>
-            {busy === "approve" ? "Approving…" : "✓ Approve"}
+            ✓ Approve
           </button>
           <button className="btn deny" onClick={() => {
               setText("");
