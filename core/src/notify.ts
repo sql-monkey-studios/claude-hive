@@ -29,11 +29,15 @@ export interface FireState {
   /** first tick the hub could not be reached in the current outage; null while it is reachable */
   hubDownSince: number | null;
   open: Record<string, FireRecord>;
+  /** FIREs the hub holds open that this machine has cleared but not yet told the hub about: sent again each tick */
+  clearing?: Record<string, FireRecord>;
 }
 
 export interface Delivery {
   /** the hub's `fire` message (#326); absent until the hub protocol exists */
   hub?: (f: FireRecord) => Promise<Result<void>>;
+  /** the hub's `fire` message with `clear`: ends on the hub a FIRE this machine raised there */
+  hubClear?: (f: FireRecord) => Promise<Result<void>>;
   /** the ntfy topic of the hive a FIRE belongs to (machine-wide FIREs: the first served hive with one), or null */
   ntfyTopic: (scope: string) => string | null;
   ntfyServer?: string;
@@ -102,10 +106,26 @@ export async function processFires(io: Io, p: Paths, results: CheckResult[], hub
   if (st.hubDownSince !== null) problems.push({ key: "H02|hub", scope: "machine", text: "the hub cannot be reached", now: false });
 
   const active = new Set(problems.map((x) => x.key));
+  const clearing = (st.clearing ??= {});
   for (const [key, rec] of Object.entries(st.open)) {
     if (active.has(key)) continue;
     if (rec.raisedAt !== null) appendLog(io, p, `CLEARED ${key}`);
+    // the hub keeps a FIRE it was given open until told otherwise (a machine-raised FIRE has no report to end it)
+    if (rec.deliveredVia === "hub") clearing[key] = rec;
     delete st.open[key];
+  }
+  for (const [key, rec] of Object.entries(clearing)) {
+    // a new episode of the same problem: the hub's FIRE is still the right one, so it is not cleared
+    if (active.has(key) || !d.hubClear) {
+      delete clearing[key];
+      continue;
+    }
+    if (!hubReachable) continue;
+    const r = await d.hubClear(rec);
+    if (r.ok) {
+      delete clearing[key];
+      appendLog(io, p, `CLEARED ${key} on the hub`);
+    }
   }
   for (const x of problems) {
     const rec: FireRecord = st.open[x.key] ?? { key: x.key, scope: x.scope, text: x.text, since: now, raisedAt: null, deliveredVia: null, lastError: null };

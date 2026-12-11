@@ -315,6 +315,7 @@ async function main(argv: string[]): Promise<number> {
         live: async (h) => link.live(h),
         report: async (s) => link.report(s),
         fire: async (f) => link.fire(f),
+        fireClear: async (f) => link.fire(f, true),
         upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
       });
       clearInterval(flush);

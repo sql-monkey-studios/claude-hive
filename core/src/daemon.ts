@@ -39,6 +39,8 @@ export interface TickOptions {
   report?: (status: TickStatus) => Promise<Result<void>>;
   /** the hub's `fire` message (#326) */
   fire?: (f: FireRecord) => Promise<Result<void>>;
+  /** the same message with `clear`: ends on the hub a FIRE this machine raised there */
+  fireClear?: (f: FireRecord) => Promise<Result<void>>;
   /** the weekly recovery drill (drill.ts); absent in tests that do not cover it */
   drill?: DrillDeps;
   /** move to the hives' pinned release when it differs (release.ts); absent in tests that do not cover it */
@@ -162,7 +164,7 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     for (const [id, t] of topics) if (scope.startsWith(`hive:${id}`) || scope.startsWith(`project:${id}:`)) return t;
     return topics.values().next().value ?? null;
   };
-  status.undelivered = await processFires(io, p, status.results, hubReachable, { hub: o.fire, ntfyTopic: topicFor });
+  status.undelivered = await processFires(io, p, status.results, hubReachable, { hub: o.fire, hubClear: o.fireClear, ntfyTopic: topicFor });
   const w = writeJson(io, p.status, status);
   if (!w.ok) status.results.push({ id: "D05", scope: "machine", status: "FAIL", detail: `could not write status: ${w.error}` });
   return status;

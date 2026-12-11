@@ -30,6 +30,37 @@ describe("FIREs", () => {
     expect(sent).toEqual(["M06|machine", "M06|machine"]);
   });
 
+  it("a FIRE delivered to the hub is cleared on the hub when the problem goes, retried until the hub takes it", async () => {
+    const io = world();
+    const cleared: string[] = [];
+    let hubUp = true;
+    const d = {
+      hub: async () => ok(undefined),
+      hubClear: async (f: { key: string }) => (hubUp ? (cleared.push(f.key), ok(undefined)) : err("ECONNREFUSED")),
+      ntfyTopic: () => null,
+    };
+    await processFires(io, P, [fail("D01")], true, d);
+    hubUp = false;
+    await processFires(io, P, [], true, d);
+    expect(cleared).toEqual([]);
+    expect(log(io)).toContain("CLEARED D01|machine");
+    hubUp = true;
+    await processFires(io, P, [], true, d);
+    await processFires(io, P, [], true, d);
+    expect(cleared).toEqual(["D01|machine"]);
+  });
+
+  it("a FIRE that went to ntfy, or was never raised, sends the hub no clear", async () => {
+    const io = world();
+    const cleared: string[] = [];
+    io.on("HTTP POST https://ntfy.sh/t", out("{}"));
+    const d = { hubClear: async (f: { key: string }) => (cleared.push(f.key), ok(undefined)), ntfyTopic: () => "t" };
+    await processFires(io, P, [fail("D01")], false, d);
+    await processFires(io, P, [fail("P01", "project:a/h:a/g")], false, d);
+    await processFires(io, P, [], true, d);
+    expect(cleared).toEqual([]);
+  });
+
   it("ordinary FAILs are left to the hub while it is reachable", async () => {
     const io = world();
     await processFires(io, P, [fail("P01", "project:a/h:a/g")], true, { ntfyTopic: () => null });
