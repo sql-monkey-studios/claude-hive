@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cutover } from "../src/cutover.js";
 import { out } from "../src/io/fake.js";
@@ -44,12 +45,12 @@ describe("hive cutover", () => {
     const r = await cutover(io, { apply: false, archiveDir: "/home/me/.claude-hive" });
     expect(r.ok && r.value.planned).toEqual([
       "old launchd job com.tkneeland.hive-derelict-login",
-      "old launchd file /home/me/Library/LaunchAgents/com.tkneeland.hive-derelict-login.plist",
+      `old launchd file ${join("/home/me/Library/LaunchAgents/com.tkneeland.hive-derelict-login.plist")}`,
       "old screen 6075.hive-watchdog-derelict-tkneeland",
       "old process 6075: SCREEN -dmS hive-watchdog-derelict-tkneeland bash /home/me/.claude/hive/hive-watchdog-derelict.sh",
       "old process 6325: bash /home/me/pickfight/tools/agents/hive-automerge.sh",
       "old crontab line: */5 * * * * bash /home/me/derelict/tools/agents/hive-beacon.sh",
-      "old state folder /home/me/.claude/hive",
+      `old state folder ${join("/home/me/.claude/hive")}`,
     ]);
     expect(io.killed).toEqual([]);
     expect(io.exists("/home/me/.claude/hive")).toBe(true);
@@ -74,7 +75,7 @@ describe("hive cutover", () => {
     io.on("tar -czf", out("", 1, "No space left on device"));
     const r = await cutover(io, { apply: true, archiveDir: "/home/me/.claude-hive" });
     expect(r.ok && r.value.failed[0]).toContain("No space left on device");
-    expect(r.ok && r.value.left).toEqual(["old state folder /home/me/.claude/hive"]);
+    expect(r.ok && r.value.left).toEqual([`old state folder ${join("/home/me/.claude/hive")}`]);
   });
 
   it("changes nothing when it cannot scan", async () => {

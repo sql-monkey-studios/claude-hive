@@ -26,17 +26,48 @@ export interface FakeIo extends Io {
   setNow(ms: number): void;
 }
 
+/** the fake filesystem keys paths with "/" only, so a path built with node:path's join (backslashes on Windows) finds the same file as one a test wrote with "/" */
+export const slash = (p: string): string => p.replaceAll("\\", "/");
+
+class SlashMap<V> extends Map<string, V> {
+  override get(k: string) {
+    return super.get(slash(k));
+  }
+  override set(k: string, v: V) {
+    return super.set(slash(k), v);
+  }
+  override has(k: string) {
+    return super.has(slash(k));
+  }
+  override delete(k: string) {
+    return super.delete(slash(k));
+  }
+}
+
+class SlashSet extends Set<string> {
+  override add(k: string) {
+    return super.add(slash(k));
+  }
+  override has(k: string) {
+    return super.has(slash(k));
+  }
+  override delete(k: string) {
+    return super.delete(slash(k));
+  }
+}
+
 export const out = (stdout = "", code = 0, stderr = ""): RunOutput => ({ code, stdout, stderr });
 
 export function fakeIo(init: { platform?: Platform; home?: string; now?: number; files?: Record<string, string> } = {}): FakeIo {
   let now = init.now ?? Date.UTC(2026, 11, 4, 12, 0, 0);
   let nextPid = 1000;
   const handlers: [string, Handler][] = [];
-  const files = new Map(Object.entries(init.files ?? {}));
-  const dirs = new Set<string>();
-  const links = new Map<string, string>();
+  const files = new SlashMap<string>();
+  for (const [k, v] of Object.entries(init.files ?? {})) files.set(k, v);
+  const dirs = new SlashSet();
+  const links = new SlashMap<string>();
   const parentsOf = (p: string) => {
-    const parts = p.split("/");
+    const parts = slash(p).split("/");
     for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/") || "/");
   };
   for (const p of files.keys()) parentsOf(p);
@@ -48,7 +79,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     dirs,
     calls: [],
     inputs: [],
-    secrets: new Set(),
+    secrets: new SlashSet(),
     captureChunk: 7,
     procs: new Map(),
     spawned: [],
@@ -59,7 +90,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       now = ms;
     },
     on(prefix, h) {
-      handlers.push([prefix, typeof h === "function" ? h : () => h]);
+      handlers.push([slash(prefix), typeof h === "function" ? h : () => h]);
       return io;
     },
     readFile: (p) => (files.has(p) ? ok(files.get(p)!) : err(`read ${p}: ENOENT`)),
@@ -78,13 +109,16 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       parentsOf(p + "/x");
       return ok(undefined);
     },
-    remove: (p) => {
+    remove: (path) => {
+      const p = slash(path);
       links.delete(p);
       for (const k of [...files.keys()]) if (k === p || k.startsWith(p + "/")) files.delete(k);
       for (const d of [...dirs]) if (d === p || d.startsWith(p + "/")) dirs.delete(d);
       return ok(undefined);
     },
-    rename: (from, to) => {
+    rename: (fromPath, toPath) => {
+      const from = slash(fromPath);
+      const to = slash(toPath);
       if (links.has(from)) {
         links.set(to, links.get(from)!);
         links.delete(from);
@@ -112,7 +146,8 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       return ok(undefined);
     },
     readLink: (p) => (links.has(p) ? ok(links.get(p)!) : err(`read link ${p}: ENOENT`)),
-    list: (d) => {
+    list: (dir) => {
+      const d = slash(dir);
       if (!dirs.has(d)) return err(`list ${d}: ENOENT`);
       const names = new Set<string>();
       for (const k of [...files.keys(), ...dirs]) {
@@ -121,7 +156,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       return ok([...names].sort());
     },
     run: async (cmd, args, opts = {}) => {
-      const line = [cmd, ...args].join(" ");
+      const line = slash([cmd, ...args].join(" "));
       io.calls.push(line);
       if (opts.input !== undefined) io.inputs.push(opts.input);
       // the longest matching prefix wins (the latest on a tie), so a test can override any handler

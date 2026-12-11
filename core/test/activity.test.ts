@@ -250,7 +250,7 @@ describe("buildActivity: a machine's children, logs and inbox", () => {
     const io = world({ [P.children]: "[]" });
     const before = new Map(io.files);
     buildActivity(io, P, NOW);
-    expect(io.files).toEqual(before);
+    expect([...io.files]).toEqual([...before]);
   });
 });
 

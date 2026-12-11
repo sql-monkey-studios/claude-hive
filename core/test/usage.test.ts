@@ -130,7 +130,7 @@ describe("usage snapshot: the daemon's single producer", () => {
     io.on("security find-generic-password", out("", 44));
     await refreshUsage(io, P, { ...ALICE, claudeConfigDir: "~/.claude-alt" });
     const u = readUsage(io, P, "alice");
-    expect(!u.ok && u.error).toMatch(/no Claude Code login for alice \(looked in keychain "Claude Code-credentials-[0-9a-f]{8}", \/home\/me\/\.claude-alt\/\.credentials\.json\): sign in with CLAUDE_CONFIG_DIR=~\/\.claude-alt claude/);
+    expect(!u.ok && u.error).toMatch(/no Claude Code login for alice \(looked in keychain "Claude Code-credentials-[0-9a-f]{8}", [\\/]home[\\/]me[\\/]\.claude-alt[\\/]\.credentials\.json\): sign in with CLAUDE_CONFIG_DIR=~\/\.claude-alt claude/);
   });
 
   it("each account's own login: a non-default config dir has its own keychain item", () => {

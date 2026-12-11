@@ -8,5 +8,5 @@ import { expandHome, type Io } from "./io/types.js";
  */
 export function configDirEnv(io: Io, dir: string): Record<string, string> {
   const full = expandHome(io, dir).replace(/[\\/]+$/, "");
-  return full === join(io.home, ".claude") ? {} : { CLAUDE_CONFIG_DIR: full };
+  return join(full) === join(io.home, ".claude") ? {} : { CLAUDE_CONFIG_DIR: full };
 }
