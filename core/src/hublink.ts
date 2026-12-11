@@ -322,8 +322,8 @@ export class HubLink {
     if (sentTo.size) this.activitySent = content;
   }
 
-  /** a FIRE this machine raises itself: to each hive it concerns (a machine-wide one to every hive served here) */
-  fire(f: FireRecord): Result<void> {
+  /** a FIRE this machine raises itself, or with `clear` ends: to each hive it concerns (a machine-wide one to every hive served here) */
+  fire(f: FireRecord, clear = false): Result<void> {
     const hive = scopeHive(f.scope);
     const targets = [...this.conns.values()].filter((c) => c.open && c.sock && (hive === null || c.hives.some((h) => h.toLowerCase() === hive.toLowerCase())));
     if (!targets.length) return err(hive ? `no open hub connection for ${hive}` : "no open hub connection");
@@ -332,7 +332,7 @@ export class HubLink {
     for (const c of targets)
       for (const h of hive ? [hive] : c.hives) {
         if (sent.has(h.toLowerCase())) continue;
-        const msg: FireMsg = { type: "fire", hive: h, key: f.key, text: f.text };
+        const msg: FireMsg = { type: "fire", hive: h, key: f.key, text: f.text, ...(clear ? { clear: true } : {}) };
         const s = c.sock!.send(JSON.stringify(msg));
         if (s.ok) sent.add(h.toLowerCase());
         else failed.push(`${h}: ${s.error}`);
