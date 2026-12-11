@@ -1,7 +1,7 @@
 // Keeps each project's sources fresh (GitHub polled, the channel streamed into SQLite) and tells listeners when to re-read.
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
-import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, IssueRef, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionBlock, DecisionItem, Usage, Verdict } from "../shared/types.js";
+import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionBlock, DecisionItem, Usage, Verdict } from "../shared/types.js";
 import { newestDecision, type DecisionRead, type DecisionSource } from "./decision-block.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
@@ -11,14 +11,14 @@ import { followChannel } from "./channel.js";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import type { HubDb } from "./db.js";
 import { GitHubError, type Account, type GhComment, type GhIssue, type GitHub } from "./github.js";
-import { DECISION_TEXT_MAX, DEFAULT_LIMITS_KEY, NO_LIMITS, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, STUDIO_SETTINGS_SPEC, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
-import { isoToEpoch, parseActive, parseLimits, parseManifestVersion, parseSettings, parseStack, parseTicketMaker, parseUsage } from "./parse.js";
+import { DECISION_TEXT_MAX, STUDIO_DEFAULT_LIMITS, isStudioOwner, STUDIO_SETTINGS_DEFAULTS, type StudioSettings, type TicketMakerMode, isTicketMakerMode, type LimitsUpdate } from "../shared/types.js";
+import { isoToEpoch, parseManifestVersion, parseUsage } from "./parse.js";
 import { HUB_SENDER } from "./relay.js";
 import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
 import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
-import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, issueRef, progressOf, decisionItems, toEpics } from "./state.js";
+import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, progressOf, decisionItems, toEpics } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
 import { absentHoursOf, hiveModels } from "../shared/core/config.js";
 import { stopLimits } from "../shared/core/stops.js";
@@ -29,31 +29,8 @@ const ISSUES_EVERY_MS = 60_000;
 const ROSTER_EVERY_MS = 10 * 60_000;
 /** db project key and change-event id for studio-wide state and hub actions */
 export const STUDIO = "_studio";
-const ACTIVE_PATH = "hive/accounts-active.conf";
-const STACK_PATH = "hive/projects.conf";
-const LIMITS_PATH = "hive/account-limits.conf";
-const SETTINGS_PATH = "hive/settings.conf";
-const TICKET_MAKER_PATH = "hive/ticket-maker.conf";
 const TICKET_MAKER_LABEL: Record<TicketMakerMode, string> = { full: "full", suggestions: "suggestions only", off: "off" };
 const noHive = () => new StudioError(404, "the site shows no hive");
-
-interface StudioData {
-  accounts: Account[];
-  rosterAt: number;
-  active: Map<string, boolean>;
-  /** keyed by lowercased handle */
-  limits: Map<string, AccountLimits>;
-  settings: Partial<StudioSettings>;
-  /** keyed by lowercased repo */
-  ticketMaker: Map<string, TicketMakerMode>;
-  stack: string[];
-  issues: IssueRef[];
-  docs: { path: string; url: string }[];
-  epics: GhIssue[];
-  epicLinks: Map<number, Dep[]>;
-  gates: Gate[];
-  source: SourceStatus;
-}
 
 export interface Decision {
   project: string;
@@ -136,7 +113,6 @@ export class HubStore {
   private data = new Map<string, ProjectData>();
   private events = new EventEmitter();
   private abort = new AbortController();
-  private timers: NodeJS.Timeout[] = [];
   /** the tabs, in order: hub.config.json's projects until syncProjects gives the hive's */
   private list: LiveProject[];
   /** per project: its GitHub poll and its channel stream, so a project leaving the list stops both */
@@ -151,7 +127,6 @@ export class HubStore {
   private lastTm = new Map<string, string | null>();
   /** TM handovers with their cause (issue #272), newest last; persisted in tm_handovers */
   private handoverLog: TmHandover[] = [];
-  private studio: StudioData = { accounts: [], rosterAt: 0, active: new Map(), limits: new Map(), settings: {}, ticketMaker: new Map(), stack: [], issues: [], docs: [], epics: [], epicLinks: new Map(), gates: [], source: down() };
 
   constructor(private deps: StoreDeps) {
     this.events.setMaxListeners(0);
@@ -246,41 +221,22 @@ export class HubStore {
     return this.deps.machineActivity?.(hive) ?? [];
   }
 
-  /** the one studio roster: the studio repo's accounts, or until it has any, the union of the game repos' rosters */
-  roster(): { accounts: Account[]; from: "studio" | "projects" } {
-    if (this.deps.config.studio && this.studio.accounts.length > 0) return { accounts: this.ordered(this.studio.accounts), from: "studio" };
+  /** the one roster: the union of the projects' rosters, each account at its best rank */
+  roster(): { accounts: Account[] } {
     const byHandle = new Map<string, Account>();
     for (const d of this.data.values())
       for (const a of d.accounts) {
         const had = byHandle.get(a.handle);
         if (!had || a.rank < had.rank) byHandle.set(a.handle, a);
       }
-    return {
-      accounts: this.ordered([...byHandle.values()].sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle))),
-      from: "projects",
-    };
+    return { accounts: [...byHandle.values()].sort((a, b) => a.rank - b.rank || a.handle.localeCompare(b.handle)) };
   }
 
-  /** the triagemaster queue: accounts in the studio accounts file's line order, then the rest by rank */
-  private ordered(accounts: Account[]): Account[] {
-    const order = [...this.studio.active.keys()].map((h) => h.toLowerCase());
-    const at = (a: Account) => {
-      const i = order.indexOf(a.handle.toLowerCase());
-      return i < 0 ? order.length : i;
-    };
-    return [...accounts].sort((a, b) => at(a) - at(b) || a.rank - b.rank || a.handle.localeCompare(b.handle));
-  }
-
-  /** who may log in: the studio roster plus anyone in a game repo's roster (during the move to one roster) */
+  /** who may log in on the old channel's paths: anyone in a project's roster */
   allowedHandles(): Set<string> {
     const s = new Set<string>();
-    for (const a of this.studio.accounts) s.add(a.handle.toLowerCase());
     for (const d of this.data.values()) for (const a of d.accounts) s.add(a.handle.toLowerCase());
     return s;
-  }
-
-  private isActive(handle: string): boolean | null {
-    return this.deps.config.studio ? (this.studio.active.get(handle) ?? true) : null;
   }
 
   /** the logins that may change studio controls: today every studio member (roster or allowed login) */
@@ -296,13 +252,11 @@ export class HubStore {
   }
 
   studioState(): StudioState {
-    const { accounts, from } = this.roster();
+    const { accounts } = this.roster();
     const now = nowS();
     const site = this.site();
     return {
-      repo: this.deps.config.studio?.repo ?? null,
       members: this.members(),
-      rosterFrom: from,
       // the site's hive: its accounts in succession order, in = not paused, with its stops
       accounts: site
         ? siteAccounts(site, accounts, this.activityRows(site.hive)).map((a) => {
@@ -322,7 +276,7 @@ export class HubStore {
         : accounts.map((a) => ({
             handle: a.handle,
             displayName: a.displayName,
-            active: this.isActive(a.handle) ?? true,
+            active: true,
             limits: this.limitsOf(a.handle),
           })),
       settings: this.settings(),
@@ -350,28 +304,19 @@ export class HubStore {
         return { repo, projectId: p?.id ?? null, name: p?.name ?? (isHiveRepo(repo) ? "The hive" : repo.split("/")[1]) };
       }),
       activity: this.deps.db.messagesSince(STUDIO, now - 7 * 24 * 3600),
-      issues: this.studio.issues,
-      docs: this.studio.docs,
-      epics: toEpics(this.studio.epics, new Set(), this.studio.epicLinks, this.studio.gates, this.deps.config.studio?.repo),
-      gates: this.studio.gates,
       progress: this.stackRepos().flatMap((repo) => {
         const entry = [...this.data].find(([, d]) => d.cfg.repo.toLowerCase() === repo.toLowerCase());
         if (!entry) return [];
         const [id, d] = entry;
         return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics, new Set(), d.epicLinks, d.gates, d.cfg.repo))];
       }),
-      source: this.studio.source,
     };
   }
 
-  /** the stack file's order, with configured projects it doesn't list appended in config order */
+  /** the projects' repos in priority order */
   private stackRepos(): string[] {
-    // the site's hive: projects.json's order is the priority order
-    if (this.site()) return this.list.map((p) => p.repo);
-    const out = [...this.studio.stack];
-    for (const p of this.list)
-      if (!out.some((r) => r.toLowerCase() === p.repo.toLowerCase())) out.push(p.repo);
-    return out;
+    // projects.json's order is the priority order
+    return this.list.map((p) => p.repo);
   }
 
   /** tell a project's listeners its state changed (the TM's state record or tick moved) */
@@ -398,8 +343,6 @@ export class HubStore {
       repo: d.cfg.repo,
       now,
       accounts: roster.length ? roster : d.accounts,
-      active: new Map(roster.map((a) => [a.handle, this.isActive(a.handle) ?? true])),
-      hasStudio: !!this.deps.config.studio,
       issues: d.issues,
       merges: d.merges,
       epics: d.epics,
@@ -484,7 +427,7 @@ export class HubStore {
       projects: inputs.map(({ id, input, state }) => ({
         id,
         name: state.name,
-        tm: tmHolder(tmFacts(input.accounts, input.latest, now, input.hasStudio ? input.active : undefined, input.limits, input.settings, input.ticks)),
+        tm: tmHolder(tmFacts(input.accounts, input.latest, now, input.limits, input.settings, input.ticks)),
         fires: state.fires.map((f) => ({ id: f.id, time: f.time, from: f.from, text: f.text })),
         prs: state.prs.map((p) => ({ number: p.number, title: p.title, state: p.state, draft: p.draft, updatedAt: p.updatedAt ?? null })),
         stalls: this.stallsFor(id),
@@ -607,10 +550,10 @@ export class HubStore {
     return this.deps.now ? this.deps.now() : nowS();
   }
 
-  /** the active members: who the health ping mentions */
+  /** the members the health ping mentions: every account on the roster */
   private pingMembers(): string[] {
     const { accounts } = this.roster();
-    return accounts.filter((a) => this.isActive(a.handle) ?? true).map((a) => a.handle);
+    return accounts.map((a) => a.handle);
   }
 
   /** this project's newest message per sender and type, except USAGE and HELLO, which come from whichever
@@ -855,12 +798,12 @@ export class HubStore {
 
   private detailCache = new Map<string, { at: number; value: EpicDetail }>();
 
-  /** an epic's own ticket tree (cached for a minute); id is a project id or "studio" */
+  /** an epic's own ticket tree (cached for a minute); id is a project id */
   async epicDetail(id: string, n: number): Promise<EpicDetail | null> {
-    const repo = id === STUDIO ? this.deps.config.studio?.repo : this.data.get(id)?.cfg.repo;
-    if (!repo) return null;
-    const epics = id === STUDIO ? this.studio.epics : this.data.get(id)!.epics;
-    const epic = epics.find((e) => e.number === n);
+    const d = this.data.get(id);
+    if (!d) return null;
+    const repo = d.cfg.repo;
+    const epic = d.epics.find((e) => e.number === n);
     if (!epic) return null;
     const key = `${id}#${n}`;
     const hit = this.detailCache.get(key);
@@ -877,7 +820,7 @@ export class HubStore {
       const i = await gh.issue(f.repo, f.number).catch(() => undefined);
       foreignDone.set(foreignKey(f), i?.state === "closed");
     }
-    const flight = id === STUDIO ? [] : (this.state(id)?.tickets ?? []);
+    const flight = this.state(id)?.tickets ?? [];
     const inFlight = new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number));
     const value: EpicDetail = {
       number: n,
@@ -912,20 +855,19 @@ export class HubStore {
     const clean = String(text ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300);
     if (!clean && type !== "HELLO") return { ok: false, error: "empty" };
     const want = String(repo ?? "").toLowerCase();
-    const studioRepo = this.deps.config.studio?.repo.toLowerCase();
-    const project = studioRepo && want === studioRepo ? STUDIO : this.list.find((p) => p.repo.toLowerCase() === want)?.id;
+    const project = this.list.find((p) => p.repo.toLowerCase() === want)?.id;
     if (!project) return { ok: false, error: "unknown repo" };
     const msg: ChannelMessage = { id: `hv-${handle.toLowerCase()}-${id}`, time: nowS(), from: handle, type, text: clean };
     const legacy = this.legacyCount(handle, want);
     if (!this.deps.db.addMessage(project, msg)) return { ok: true, msg: null, project, legacy };
     this.changed(project);
-    if (project !== STUDIO) for (const fn of this.channelListeners) fn(project, msg);
+    for (const fn of this.channelListeners) fn(project, msg);
     return { ok: true, msg, project, legacy };
   }
 
   /** the repo (owner/name) a stored message's project belongs to */
   repoOf(project: string): string | null {
-    return project === STUDIO ? (this.deps.config.studio?.repo ?? null) : (this.data.get(project)?.cfg.repo ?? null);
+    return this.data.get(project)?.cfg.repo ?? null;
   }
 
   /**
@@ -971,11 +913,6 @@ export class HubStore {
       if (this.lastTm.has(p.id) && this.lastTm.get(p.id) !== tm) { this.changed(p.id); this.recordHandover(p.id, this.lastTm.get(p.id) ?? null, tm); }
       this.lastTm.set(p.id, tm);
     }
-    // the studio repo (#290): machines run their hive from the studio checkout, and the hive has one triagemaster for the whole
-    // studio, so the studio gets the same verdict as the games (the first project's that names one). Without it a studio-home
-    // machine had no hub verdict and elected locally.
-    const studio = this.deps.config.studio?.repo;
-    if (studio && !(studio in out)) out[studio] = this.list.map((p) => out[p.repo]).find((v) => !!v) ?? null;
     return out;
   }
 
@@ -987,7 +924,7 @@ export class HubStore {
   private recordHandover(project: string, from: string | null, to: string | null): void {
     const input = this.stateInput(project);
     if (!input) return;
-    const facts = tmFacts(input.accounts, input.latest, this.now(), input.hasStudio ? input.active : undefined, input.limits, input.settings, input.ticks);
+    const facts = tmFacts(input.accounts, input.latest, this.now(), input.limits, input.settings, input.ticks);
     // on the site's hive the hub elected the holder (hives/election.ts): the old channel's facts say nothing about why
     const h: TmHandover = this.site()
       ? { project, at: this.now(), from, to, reason: "elected by the hub (succession order, live and unpaused)", skipped: [] }
@@ -1013,40 +950,6 @@ export class HubStore {
     for (const id of this.data.keys()) this.events.emit(id);
   }
 
-  async refreshStudio(force = false): Promise<void> {
-    const repo = this.deps.config.studio?.repo;
-    if (!repo) {
-      this.studio.source = { ok: false, at: null, error: "no studio repo in hub.config.json" };
-      return;
-    }
-    const gh = this.deps.github;
-    try {
-      if (force || Date.now() - this.studio.rosterAt >= ROSTER_EVERY_MS) {
-        this.studio.accounts = await gh.roster(repo, "accounts").catch((e) => {
-          if (e instanceof GitHubError && e.status === 404) return [];
-          throw e;
-        });
-        this.studio.docs = await gh.markdownDocs(repo);
-        this.studio.epics = await gh.epics(repo).catch(() => this.studio.epics);
-        await this.readDeps(repo, this.studio, this.studio.issues.map((i) => i.number));
-        this.studio.rosterAt = Date.now();
-      }
-      this.studio.issues = (await gh.openIssues(repo)).filter((i) => !i.pull_request).map(issueRef);
-      const [active, stack, limits, settings, tmaker] = await Promise.all(
-        [ACTIVE_PATH, STACK_PATH, LIMITS_PATH, SETTINGS_PATH, TICKET_MAKER_PATH].map((p) => gh.file(repo, p)),
-      );
-      this.studio.settings = parseSettings(settings?.text ?? "");
-      this.studio.ticketMaker = parseTicketMaker(tmaker?.text ?? "");
-      this.studio.active = parseActive(active?.text ?? "");
-      this.studio.limits = parseLimits(limits?.text ?? "");
-      this.studio.stack = parseStack(stack?.text ?? "");
-      this.studio.source = { ok: true, at: nowS(), error: null };
-    } catch (e) {
-      this.studio.source = { ...this.studio.source, ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-    this.changedAll();
-  }
-
   private announce(login: string, text: string) {
     const m: ChannelMessage = { id: `hub-${Date.now()}-${randomBytes(3).toString("hex")}`, time: nowS(), from: login, type: "INFO", text };
     this.deps.db.addMessage(STUDIO, m);
@@ -1059,16 +962,9 @@ export class HubStore {
     this.announce(login, on ? `switched ${handle} back into the hive` : `switched ${handle} out of the hive`);
   }
 
-  /** the limits in force for an account: its own line, then the "*" line, then STUDIO_DEFAULT_LIMITS, key by key */
-  limitsOf(handle: string): AccountLimits {
-    const own = this.studio.limits.get(handle.toLowerCase()) ?? NO_LIMITS;
-    const all = this.studio.limits.get(DEFAULT_LIMITS_KEY) ?? NO_LIMITS;
-    return {
-      fiveHour: own.fiveHour ?? all.fiveHour ?? STUDIO_DEFAULT_LIMITS.fiveHour,
-      weekly: own.weekly ?? all.weekly ?? STUDIO_DEFAULT_LIMITS.weekly,
-      autoFile: own.autoFile ?? all.autoFile ?? STUDIO_DEFAULT_LIMITS.autoFile,
-      maxWorkers: own.maxWorkers ?? all.maxWorkers ?? STUDIO_DEFAULT_LIMITS.maxWorkers,
-    };
+  /** the limits the old channel's state shows for an account: STUDIO_DEFAULT_LIMITS (the site's accounts carry their own, siteLimits) */
+  limitsOf(_handle: string): AccountLimits {
+    return { ...STUDIO_DEFAULT_LIMITS };
   }
 
   /**
@@ -1100,9 +996,9 @@ export class HubStore {
     this.announce(login, `set ${handle}'s plan to ${PLAN_LABEL[plan as Plan]}`);
   }
 
-  /** a game's ticket-maker mode: its line in hive/ticket-maker.conf, else full */
-  ticketMakerOf(repo: string): TicketMakerMode {
-    return this.studio.ticketMaker.get(repo.toLowerCase()) ?? "full";
+  /** a game's ticket-maker mode on a store with no site hive (the site's projects.json sets it otherwise): full */
+  ticketMakerOf(_repo: string): TicketMakerMode {
+    return "full";
   }
 
   /** set a game's ticket-maker mode (any member) */
@@ -1114,9 +1010,9 @@ export class HubStore {
     this.announce(login, `set the ${repo.split("/")[1] ?? repo} ticket-maker to ${TICKET_MAKER_LABEL[mode]}`);
   }
 
-  /** the studio settings in force: the file's values over STUDIO_SETTINGS_DEFAULTS */
+  /** the studio settings in force: STUDIO_SETTINGS_DEFAULTS */
   settings(): StudioSettings {
-    return { ...STUDIO_SETTINGS_DEFAULTS, ...this.studio.settings };
+    return { ...STUDIO_SETTINGS_DEFAULTS };
   }
 
   /**
@@ -1188,9 +1084,9 @@ export class HubStore {
     if (!d) return; // it left the hive's projects.json
     try {
       if (force || Date.now() - d.rosterAt >= ROSTER_EVERY_MS) {
-        // a repo without its own roster (the hive's) is fine once there is a studio roster
+        // a repo without its own roster (the hive's) has none to read
         d.accounts = await this.deps.github.roster(d.cfg.repo).catch((e) => {
-          if (e instanceof GitHubError && e.status === 404 && this.deps.config.studio) return [];
+          if (e instanceof GitHubError && e.status === 404) return [];
           throw e;
         });
         d.epics = await this.deps.github.epics(d.cfg.repo).catch(() => d.epics);
@@ -1227,11 +1123,11 @@ export class HubStore {
   private refreshing: Promise<void> | null = null;
   private refreshedAt = 0;
 
-  /** the refresh button: re-read every project and the studio repo now. Calls within 10s of the last one share it. */
+  /** the refresh button: re-read every project now. Calls within 10s of the last one share it. */
   refreshAll(): Promise<void> {
     if (this.refreshing) return this.refreshing;
     if (Date.now() - this.refreshedAt < 10_000) return Promise.resolve();
-    this.refreshing = Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)])
+    this.refreshing = Promise.all([...this.data.keys()].map((id) => this.refreshGitHub(id, true)))
       .then(() => undefined)
       .finally(() => {
         this.refreshedAt = Date.now();
@@ -1242,8 +1138,7 @@ export class HubStore {
 
   /** first GitHub read for every project (so login works at once), then the pollers and channel streams */
   async start(): Promise<void> {
-    await Promise.all([...[...this.data.keys()].map((id) => this.refreshGitHub(id, true)), this.refreshStudio(true)]);
-    if (this.deps.config.studio) this.timers.push(setInterval(() => void this.refreshStudio(), ISSUES_EVERY_MS));
+    await Promise.all([...this.data.keys()].map((id) => this.refreshGitHub(id, true)));
     for (const id of this.data.keys()) {
       this.projectTimers.set(id, setInterval(() => void this.refreshGitHub(id), ISSUES_EVERY_MS));
       this.follow(id);
@@ -1307,7 +1202,6 @@ export class HubStore {
 
   stop() {
     this.abort.abort();
-    for (const t of this.timers) clearInterval(t);
     for (const t of this.projectTimers.values()) clearInterval(t);
   }
 }

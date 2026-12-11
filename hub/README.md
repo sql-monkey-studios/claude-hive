@@ -6,18 +6,13 @@ Slice 1 is a read-only dashboard per project: who's triagemaster, each account's
 
 ## Config
 
-`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names an optional env var holding that project's private channel topic. Without it, the hub takes the topic from the first member's voice runner that reports it. `studio.repo` names the studio repo, which holds the studio hive's shared config:
-- `accounts/*.conf`: the one roster, shared by every project.
-- `hive/accounts-active.conf`: which accounts are switched in or out of the hive.
-- `hive/projects.conf`: the project priority stack.
-
-The Studio tab edits the last two by commit, and each change shows in every project's stream. Until the studio repo has accounts, the hub uses the combined rosters of the game repos.
+`hub.config.json` names the instance and its projects. It's gitignored, so start by copying `hub.config.example.json`. Each project's `topicEnv` names an optional env var holding that project's private channel topic. Without it, the hub takes the topic from the first member's voice runner that reports it. The hub has one mode: the site runs from the hive's config repo (`hives` and `hive`, below), and its `projects.json`, `accounts/` and `hive.json` hold the roster, the account switches and stops, the ticket-makers and the project priority. The Overview and Settings tabs edit them by commit. A leftover `studio` key (the pre-hive studio repo) is ignored with a warning at start-up. The studio repo is an ordinary project now: list it in `projects` if it should have a tab.
 
 Secrets come from the environment only. Never commit them, and never log the topic.
 
 | Var | What |
 | --- | --- |
-| `GITHUB_TOKEN` | Reads issues, PRs and the rosters. Commits to the studio repo's `hive/` files, so it needs contents write on that repo |
+| `GITHUB_TOKEN` | Reads issues, PRs and the rosters |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app for login. Callback URL: `<HUB_BASE_URL>/auth/callback` |
 | `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |
@@ -69,7 +64,7 @@ Type a command in any chat tab. The hub answers it itself (the voice is not aske
 
 | Command | What |
 | --- | --- |
-| `/follow #92` | Watch issue or PR 92 in this tab's repo (on the Studio tab: the studio repo) |
+| `/follow #92` | Watch issue or PR 92 in this tab's repo (on the Overview tab, name the repo: `owner/repo#92`) |
 | `/follow owner/repo#92` or a GitHub PR/issue URL | Watch that one |
 | `/follow q1763600000000123` | Wait for the ANSWER to that relay q-id |
 | `/follow setting offlineHours` | Wait for a studio setting to change |

@@ -1,9 +1,6 @@
 {
   "hiveName": "the hive",
   "studioName": "Example Studio",
-  "studio": {
-    "repo": "acme/studio"
-  },
   "projects": [
     {
       "id": "derelict",

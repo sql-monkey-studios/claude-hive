@@ -97,10 +97,6 @@ describe("HubStore", () => {
     // the handover is recorded with its cause (#272): the rule, and why tk (ranked above) was passed over
     expect(store.handovers("pf")[0]).toMatchObject({ project: "pf", from: "tk", to: "sam", reason: "leased" });
     expect(store.handovers("pf")[0].skipped).toEqual([{ handle: "tk", why: "its machine has sent no TM tick (its TM loop is not running healthy)" }]);
-    // the studio repo gets the same verdict, so a machine running from the studio checkout follows the hub (#290)
-    (config as { studio?: { repo: string } }).studio = { repo: "o/studio" };
-    expect(store.verdicts()).toEqual({ "o/pf": "sam", "o/studio": "sam" });
-    delete (config as { studio?: { repo: string } }).studio;
     store.stop();
     db.close();
 
@@ -167,13 +163,11 @@ describe("HubStore", () => {
         return roster;
       },
       file: async () => null,
-      markdownDocs: async () => [],
     } as unknown as GitHub;
     const store = new HubStore({
       config: {
         hiveName: "h",
         studioName: "s",
-        studio: { repo: "o/studio" },
         projects: [
           { id: "derelict", name: "Derelict", repo: "o/derelict", topicEnv: "TD" },
           { id: "hive", name: "The hive", repo: "o/claude-hive", topicEnv: "HIVE_TOPIC_HIVE" },

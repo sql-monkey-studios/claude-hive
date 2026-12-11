@@ -84,7 +84,7 @@ export interface AccountState {
   /** epoch seconds of the last HELLO or USAGE, null when never heard */
   lastSeen: number | null;
   online: boolean;
-  /** switched into the studio hive (studio/hive/accounts-active.conf); null when there is no studio repo */
+  /** switched into the hive: always null on the old channel's state (the site's accounts carry paused on the Overview) */
   active: boolean | null;
   usage: Usage | null;
   /** the new hive (accounts/<login>.json): paused, so it starts nothing; absent from the old hive */
@@ -243,14 +243,10 @@ export const STUDIO_SETTINGS_SPEC: Record<keyof StudioSettings, { key: string; m
   readyTicketMin: { key: "ready_ticket_min", min: 0, max: 50 },
 };
 
-/** the studio hive's shared config, from the studio repo */
+/** the site's hive: its accounts, controls and projects, as the Overview and Settings tabs show them */
 export interface StudioState {
-  /** owner/name of the studio repo, null when the hub config names none */
-  repo: string | null;
   /** the logins that may change studio controls (today: every studio member); absent from an older hub */
   members?: string[];
-  /** where the roster came from: the studio repo, or the union of the game repos' rosters until it exists */
-  rosterFrom: "studio" | "projects";
   accounts: {
     handle: string;
     displayName: string;
@@ -281,15 +277,6 @@ export interface StudioState {
   activity: ChannelMessage[];
   /** each game's progress, in stack order */
   progress: ProjectProgress[];
-  /** epics in the studio repo */
-  epics: Epic[];
-  /** plain tickets a studio epic depends on */
-  gates: Gate[];
-  /** open issues in the studio repo: studio business tasks */
-  issues: IssueRef[];
-  /** markdown docs at the studio repo's root and in docs/ */
-  docs: { path: string; url: string }[];
-  source: SourceStatus;
 }
 
 // ---- the voice (docs/hub/voice-protocol.md) ----

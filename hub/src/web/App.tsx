@@ -1018,8 +1018,8 @@ function Settings({ login }: { login: string }) {
     handles.splice(to, 0, h);
     void run("order", () => putJson<StudioState>("/api/studio/order", { handles }));
   };
-  const locked = (!state.repo && !state.hive) || busy !== null;
-  const editLimits = (!!state.repo || !!state.hive) && canEdit;
+  const locked = !state.hive || busy !== null;
+  const editLimits = !!state.hive && canEdit;
   const hiveProject = (repo: string) => state.hive?.projects.find((x) => x.repo.toLowerCase() === repo.toLowerCase()) ?? null;
   // the hub works out the holder per game; name the games when they differ
   const tmSplit = new Set((state.triagemasters ?? []).map((t) => t.handle)).size > 1;
@@ -1027,7 +1027,7 @@ function Settings({ login }: { login: string }) {
     const games = (state.triagemasters ?? []).filter((t) => t.handle === handle).map((t) => t.name);
     return games.length === 0 ? null : tmSplit ? games.join(", ") : "";
   };
-  const problems = [!connected && "Reconnecting to the hub…", error, !state.hive && !state.source.ok && `Studio repo: ${state.source.error}`].filter(Boolean);
+  const problems = [!connected && "Reconnecting to the hub…", error].filter(Boolean);
   const readOnly = !canEdit && <p className="muted small">Only hive members can change these.</p>;
 
   return (
@@ -1074,7 +1074,6 @@ function Settings({ login }: { login: string }) {
             />
           ))}
         </ol>
-        {state.rosterFrom === "projects" && <p className="muted small">Roster read from the game repos.</p>}
       </section>
       <section className="panel">
         <h2>Hive settings</h2>
@@ -1118,7 +1117,7 @@ function Settings({ login }: { login: string }) {
                     role="radio"
                     aria-checked={g.mode === o.mode}
                     className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
-                    disabled={locked || (!state.repo && !state.hive) || !canEdit || busy === `tmaker:${g.repo}`}
+                    disabled={locked || !canEdit || busy === `tmaker:${g.repo}`}
                     onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
                   >
                     {o.label}

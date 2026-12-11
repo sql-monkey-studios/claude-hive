@@ -286,7 +286,6 @@ store.onDecision((d) => {
 const followups = new Followups({
   db: db.raw,
   projects: () => store.projects().map((p) => ({ id: p.id, name: p.name, repo: p.repo })),
-  studioRepo: () => config.studio?.repo ?? null,
   github,
   setting: (key) => {
     const k = key as keyof typeof STUDIO_SETTINGS_SPEC;

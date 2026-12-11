@@ -21,7 +21,7 @@ const store: StoreView = {
   onChange: () => () => {},
   allowedHandles: () => new Set(["tk", "sam"]),
   healthFor: (s) => (s === "pf" || s === "studio" ? { level: "green", line: null, reasons: [] } : null),
-  studioState: () => ({ repo: "o/studio", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } }),
+  studioState: () => ({ accounts: [], triagemasters: [], stack: [], activity: [] }),
   setActive: async (login, handle, on) => {
     if (handle === "nobody") throw Object.assign(new Error("nobody is not in the roster"), { status: 400 });
     calls.push(`${login} ${handle} ${on}`);
@@ -39,7 +39,7 @@ const store: StoreView = {
   refreshAll: async () => {
     calls.push("refresh");
   },
-  epicDetail: async (id, n) => (n === 5 ? { number: 5, title: `E ${id}`, url: "u5", tickets: [] } : null),
+  epicDetail: async (id, n) => (id === "pf" && n === 5 ? { number: 5, title: `E ${id}`, url: "u5", tickets: [] } : null),
   decide: async (login, id, n, verdict, reason, option, expect) => {
     if (n === 404) throw Object.assign(new Error("not a suggestion"), { status: 404 });
     calls.push(`${login} ${id} ${n} ${verdict} ${reason ?? "-"}${option === null ? "" : ` option ${option}`}${expect ? ` expect ${expect}` : ""}`);
@@ -132,10 +132,10 @@ describe("app", () => {
     expect(calls).toEqual(["sam pf 3 approve -", "sam pf 4 deny   not our game ", "sam pf 5 approve yes", "sam pf 6 approve - option 1", "sam pf 6 approve - option 1 expect B"]);
     calls.length = 0;
   });
-  it("serves an epic's ticket tree, studio included", async () => {
+  it("serves a project's epic ticket tree, and none for studio (#476)", async () => {
     expect((await app.request("/api/epics/pf/5")).status).toBe(401);
     expect(await (await app.request("/api/epics/pf/5", cookie("tk"))).json()).toMatchObject({ title: "E pf" });
-    expect(await (await app.request("/api/epics/studio/5", cookie("tk"))).json()).toMatchObject({ title: "E _studio" });
+    expect((await app.request("/api/epics/studio/5", cookie("tk"))).status).toBe(404);
     expect((await app.request("/api/epics/pf/6", cookie("tk"))).status).toBe(404);
     expect((await app.request("/api/epics/pf/x", cookie("tk"))).status).toBe(404);
   });

@@ -17,7 +17,7 @@ async function waitFor(cond: () => boolean, what: string) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-const studio: StudioState = { repo: "o/studio", rosterFrom: "studio", accounts: [], triagemasters: [], stack: [], activity: [], source: { ok: true, at: 1, error: null } };
+const studio: StudioState = { accounts: [], triagemasters: [], stack: [], activity: [] };
 
 let server: Server;
 let voice: VoiceHub;

@@ -23,7 +23,6 @@ import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
-import { STUDIO as STUDIO_ID } from "./store.js";
 import type { HubConfig, HubEnv } from "./config.js";
 import type { WhatsNew } from "./whatsnew.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
@@ -292,11 +291,11 @@ export function createApp(deps: AppDeps): Hono<Vars> {
 
   app.get("/api/studio", (c) => c.json(store.studioState()));
 
-  /** one epic's own ticket tree; :id is a project id, or "studio" for the studio repo */
+  /** one epic's own ticket tree; :id is a project id */
   app.get("/api/epics/:id/:n", async (c) => {
     const n = Number(c.req.param("n"));
     if (!Number.isInteger(n) || n <= 0) return c.json({ error: "not found" }, 404);
-    const id = c.req.param("id") === "studio" ? STUDIO_ID : c.req.param("id");
+    const id = c.req.param("id");
     try {
       const d = await store.epicDetail(id, n);
       return d ? c.json(d) : c.json({ error: `no epic #${n}` }, 404);

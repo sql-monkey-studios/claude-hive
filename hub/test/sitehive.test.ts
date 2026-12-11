@@ -16,7 +16,6 @@ const HIVE = "acme/acme-hive";
 const config: HubConfig = {
   hiveName: "the hive",
   studioName: "Acme",
-  studio: { repo: "acme/studio" },
   projects: [
     { id: "pickfight", name: "Pickfight", repo: "acme/pickfight", topicEnv: "T1" },
     { id: "hive", name: "The hive", repo: "acme/claude-hive", topicEnv: "T2" },
@@ -79,7 +78,6 @@ describe("the site on the new hive", () => {
     recentMerges: async (repo: string) =>
       repo === "acme/pickfight" ? [{ number: 41, title: "Faster saves", html_url: "u41", user: { login: "sam" }, merged_at: new Date(now - 3_600_000).toISOString() }] : [],
     file: async () => null,
-    markdownDocs: async () => [],
     issue: async () => null,
   } as unknown as GitHub;
 

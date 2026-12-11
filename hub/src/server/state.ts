@@ -19,10 +19,6 @@ export interface StateInput {
   repo: string;
   now: number;
   accounts: Account[];
-  /** handle -> switched into the studio hive */
-  active?: Map<string, boolean>;
-  /** false when the instance has no studio repo: accounts then show active as null */
-  hasStudio?: boolean;
   issues: GhIssue[];
   merges?: Merge[];
   epics?: GhIssue[];
@@ -60,12 +56,11 @@ export function triagemaster(
   accounts: Account[],
   latest: ChannelMessage[],
   now: number,
-  active?: Map<string, boolean>,
   limits?: (handle: string) => AccountLimits,
   settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS,
   ticks?: (handle: string) => number | null,
 ): string | null {
-  return tmHolder(tmFacts(accounts, latest, now, active, limits, settings, ticks)).holder;
+  return tmHolder(tmFacts(accounts, latest, now, limits, settings, ticks)).holder;
 }
 
 /**
@@ -81,14 +76,12 @@ export function tmFacts(
   accounts: Account[],
   latest: ChannelMessage[],
   now: number,
-  active?: Map<string, boolean>,
   limits?: (handle: string) => AccountLimits,
   settings: StudioSettings = STUDIO_SETTINGS_DEFAULTS,
   ticks?: (handle: string) => number | null,
 ): TmFacts {
-  const isIn = (h: string) => active?.get(h) ?? true;
   const lc = (h: string) => h.toLowerCase();
-  const queue = accounts.filter((a) => isIn(a.handle)).map((a) => {
+  const queue = accounts.map((a) => {
     const mine = latest.filter((m) => lc(m.from) === lc(a.handle));
     const heard = mine.length ? Math.max(...mine.map((m) => m.time)) : null;
     // the hub is the one source of truth (owner 2026-12-01): a lease is a tick that reached the hub over the account's own runner.
@@ -431,7 +424,7 @@ export const ACTIVITY_S = 7 * DAY;
 
 export function deriveState(s: StateInput): ProjectState {
   if (s.site) return deriveSiteState(s, s.site);
-  const tm = triagemaster(s.accounts, s.latest, s.now, s.hasStudio ? s.active : undefined, s.limits, s.settings, s.ticks);
+  const tm = triagemaster(s.accounts, s.latest, s.now, s.limits, s.settings, s.ticks);
   const accounts: AccountState[] = s.accounts.map((a) => {
     const mine = s.latest.filter((m) => m.from === a.handle);
     const seen = mine.filter((m) => m.type === "HELLO" || m.type === "USAGE").map((m) => m.time);
@@ -443,7 +436,7 @@ export function deriveState(s: StateInput): ProjectState {
       role: a.handle === tm ? "triagemaster" : "dev",
       lastSeen,
       online: lastSeen !== null && s.now - lastSeen <= HOUR,
-      active: s.hasStudio ? (s.active?.get(a.handle) ?? true) : null,
+      active: null,
       usage: usageMsg ? parseUsage(usageMsg.text) : null,
     };
   });
