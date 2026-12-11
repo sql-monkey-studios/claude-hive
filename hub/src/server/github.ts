@@ -210,6 +210,11 @@ export class GitHub {
     return j.status === "ahead" || j.status === "behind" || j.status === "identical" || j.status === "diverged" ? j.status : null;
   }
 
+  /** closes an issue as completed */
+  async close(repo: string, n: number): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { state: "closed", state_reason: "completed" });
+  }
+
   async closeNotPlanned(repo: string, n: number): Promise<void> {
     await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { state: "closed", state_reason: "not_planned" });
   }

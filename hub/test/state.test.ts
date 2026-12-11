@@ -136,6 +136,20 @@ describe("tickets", () => {
     expect(t.find((x) => x.number === 4)?.pr?.number).toBe(100);
   });
 
+  it("leaves epics and verifying tickets out of the lanes (#457); a fix-failed one is work again", () => {
+    const t = tickets(
+      [
+        issue(1, ["ready-for-agent"]),
+        issue(2, ["ready-for-agent", "epic"]),
+        issue(3, ["ready-for-agent", "verifying"]),
+        issue(4, ["ready-for-agent", "verifying", "fix-failed"]),
+        issue(5, ["epic"]),
+      ],
+      new Map([[3, "sam"], [5, "sam"]]),
+    );
+    expect(t.map((x) => x.number)).toEqual([1, 4]);
+  });
+
   it("lists PRs blocked first, then ready to merge, then awaiting review", () => {
     const s = deriveState({
       id: "p", name: "P", repo: "o/r", now: NOW, accounts, recent: [], latest: [], sources: { github: ok, channel: ok },

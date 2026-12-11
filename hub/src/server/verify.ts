@@ -1,9 +1,9 @@
 // Fix verification (2026-12-01, hive.md rule 33; reads the new hive's reports since #388): a hive fix is done when it works on the live hive, not when its PR merges. Fixes kept
 // merging while the same problems went on, because a merged fix never reached the machines and nothing looked afterwards. Every
 // claude-hive PR merged into the default branch with `Fixes #N` (or Closes / Resolves) after the verifier first started is tracked:
-//   deploying  merged; waiting until it runs. A PR that changes template/ (machine code) runs when every machine with a fresh report
+//   deploying  merged; waiting until it runs. A PR that changes core/ or template/ (machine code) runs when every machine with a fresh report
 //              runs a release containing the merge commit (the report's release: a tag, or dev@<sha> for a checkout, compared on GitHub).
-//              A PR that does not touch template/ (the hub, docs) runs once the hub has redeployed (HUB_DEPLOY_SEC after the merge).
+//              A PR that touches neither (the hub, docs) runs once the hub has redeployed (HUB_DEPLOY_SEC after the merge).
 //              Still deploying after DEPLOY_AMBER_SEC: amber, naming what blocks it.
 //   watching   running everywhere, and the issue or PR names a `Live check: <check id>` (e.g. H02, D06). A FAIL or UNKNOWN of that
 //              check on a fresh machine counts as the problem coming back only after WATCH_GRACE_SEC (the old result needs a report
@@ -42,7 +42,7 @@ export interface Fix {
   title: string;
   /** a check id, from `Live check: <id>` in the PR or issue body; null when none was named */
   liveKey: string | null;
-  /** the PR changes template/ (code the machines run); false: hub or docs only, running once the hub redeploys */
+  /** the PR changes core/ or template/ (code the machines run); false: hub or docs only, running once the hub redeploys */
   machineCode: boolean;
   status: FixStatus;
   deployedAt: number | null;
@@ -106,6 +106,15 @@ export function liveKeyOf(...bodies: (string | null)[]): string | null {
     if (m) return m[1].toLowerCase();
   }
   return null;
+}
+
+/**
+ * does a PR's file list change code the machines run? That is `core/` (the daemon, plugin rules and skills) and `template/` (the old
+ * scripts), not their tests. Machine code runs once every machine runs a release containing the merge; anything else (the hub, docs)
+ * runs once the hub has redeployed. (Before #457 only `template/` counted, so a `core/` fix was judged by the hub's redeploy.)
+ */
+export function isMachineCode(files: string[]): boolean {
+  return files.some((f) => (f.startsWith("core/") || f.startsWith("template/")) && !/(^|\/)tests?\//.test(f));
 }
 
 /** the version a release string is compared by: a dev checkout's sha, or the tag; null when there is none */
@@ -234,7 +243,7 @@ export class FixVerifier {
       if (!issues.length) continue;
       // a failed read throws here and the row is not written, so the next pull retries (never tracked with a lost live check)
       const files = await this.deps.github.pullFiles(repo, p.number);
-      const machineCode = files.some((f) => f.startsWith("template/"));
+      const machineCode = isMachineCode(files);
       for (const n of issues) {
         const issue = await this.deps.github.issue(repo, n);
         put.run(repo, n, p.number, p.merge_commit_sha, mergedAt, issue?.title ?? p.title, liveKeyOf(p.body, issue?.body ?? null), machineCode ? 1 : 0);
