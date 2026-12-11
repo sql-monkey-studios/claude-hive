@@ -27,6 +27,8 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
    `[INTEGRATOR]` comment asks.
 7. **Waiting on live verification.** If every PR for the ticket has merged and the ticket stays open only until the
    fix is seen working live (its PRs said `Refs #<n>`, or it says "closes once …"), label it `verifying`:
-   `gh issue edit <n> -R <owner>/<repo> --add-label verifying`. The wake gate then gives it no pass of its own; the hub's
-   live verification closes it, or it is reopened as `fix-failed`. Take the label off if more code work turns up.
+   `gh issue edit <n> -R <owner>/<repo> --add-label verifying`. The wake gate then gives it no pass of its own. The hub closes it once the
+   fix runs everywhere and the `Live check: <check id>` named in the ticket (add that line to the ticket body) has passed
+   for 24 hours, or at once when it runs everywhere if no check is named. If the hub cannot judge it, it hands it to a
+   person as a `ready-for-human` decision after 24 hours. Take the label off if more code work turns up.
 8. **Clean up** after it merges: `git -C projects/<owner>__<repo> worktree remove "$PWD/work/<your login>/<owner>__<repo>/<n>"`.

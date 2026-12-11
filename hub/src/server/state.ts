@@ -169,6 +169,8 @@ export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticke
     if (i.pull_request) continue;
     const pr = prFor.get(i.number);
     const claimedBy = claimMap.get(i.number) ?? null;
+    // an epic has its own view, and a `verifying` ticket is done but for the hub's live check (#457): neither is work in flight
+    if (has(i, "epic") || (has(i, "verifying") && !has(i, "fix-failed"))) continue;
     if (!pr && !claimedBy && !has(i, "ready-for-agent")) continue;
     let state: TicketState = "queued";
     if (pr) state = has(pr, "review-blocked") ? "review blocked" : has(pr, "review-passed") ? "review passed" : "in review";

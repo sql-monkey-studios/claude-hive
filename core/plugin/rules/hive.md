@@ -113,7 +113,15 @@ owner merges"): in a hive, the merger merges.
    `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 6. **Waiting on live verification:** a ticket whose code has all merged but that stays open until the fix works live
    is labelled `verifying` by its developer. It is not work to start: no pass wakes for it, and the TM does not chase it
-   as a stall. Remove the label if more code work turns up; a `fix-failed` reopen makes it work again.
+   as a stall. The hub closes it (every 10 minutes it looks at each open `verifying` issue of the hive's own repo): with a
+   `Live check: <check id>` (issue body or a comment), once the ticket's newest merged PR runs everywhere (a PR touching
+   `core/` or `template/` runs when every machine with a fresh report runs a release containing the merge; a hub-only or
+   docs PR, once the hub has redeployed) and that check has passed on every such machine for 24 hours without a break;
+   with no live check, once the PR runs everywhere. The closing comment names the evidence. A failing check keeps it open.
+   If the hub cannot judge it (no merged PR names the ticket, nothing reports its check, or the check has failed for
+   24 hours), the hub turns it into a `ready-for-human` decision block after 24 hours: answer it on the site. The hub also
+   closes an open epic once every sub-issue is closed. Remove the label if more code work turns up; a `fix-failed`
+   reopen makes it work again.
 
 ## 5. As the triagemaster
 

@@ -20,6 +20,7 @@ import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/
 import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
 import { FixVerifier } from "./verify.js";
+import { ClosureWatcher } from "./verifying.js";
 import { HiveGitHub, Membership } from "./hives/github.js";
 import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
@@ -315,11 +316,20 @@ const verifier = new FixVerifier({
   tab: hiveProject()?.id ?? "studio",
 });
 store.extraReasons = () => verifier.reasons();
+// closing what nothing else closes (#457): `verifying` tickets once they are seen working live, epics once every sub-issue is closed
+const closer = new ClosureWatcher({
+  db: db.raw,
+  hiveRepo: () => hiveProject()?.repo ?? null,
+  github,
+  machines: () => liveStore.latestMachines().map((m) => ({ ...m, reportedAt: Math.floor(m.reportedAt / 1000) })),
+  checks: () => liveStore.allChecks(),
+});
 let verifiedAt = 0;
 store.onRefresh(() => {
   if (Date.now() - verifiedAt < 60_000) return;
   verifiedAt = Date.now();
   void verifier.check();
+  void closer.check();
 });
 const whatsnew = new WhatsNew({
   github,
