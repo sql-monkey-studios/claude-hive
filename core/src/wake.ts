@@ -1,5 +1,6 @@
 // The wake gate (#373): a session starts a `claude -p` pass only when the account has work. Pure: the runner reads the
-// tracker snapshot and pace and asks `workFor`. Anything unreadable fails open (a pass runs, as before this gate).
+// tracker snapshot and pace and asks `workFor`. Anything unreadable fails open (a pass runs, as before this gate), except a project whose read failed only
+// just now (#452): that is not work until the failure has lasted UNREADABLE_GRACE_MS, and then it is standing work (one pass per RETRY_MS).
 //
 // Two kinds of work:
 //  - events: something happened since the last pass ended (activity on the account's ticket or PR, a ticket or PR the
@@ -21,6 +22,8 @@ import { READY_FRESH_MS } from "./usage.js";
 export const STALL_MS = 2 * 3600_000;
 /** standing work that the last pass did not change is tried again after this long */
 export const RETRY_MS = 3600_000;
+/** a project the tracker could not read starts no pass until the failure has lasted this long (#452); then it is standing work, tried again each RETRY_MS */
+export const UNREADABLE_GRACE_MS = 5 * 60_000;
 /** an item updated no later than this after the account's own newest comment was updated by that comment, not by anyone else */
 export const OWN_WRITE_SLACK_MS = 60_000;
 
@@ -81,10 +84,19 @@ export function workFor(i: WakeInput): Wake {
   const t = i.tracker;
   if (!t) return yes("the tracker snapshot is missing");
   if (i.now - t.fetchedAt >= READY_FRESH_MS) return yes("the tracker snapshot is stale");
+  /** projects that stay unreadable past the grace (standing work) and those still inside it (not work yet) */
+  const unreadable: string[] = [];
+  const waitingOn: string[] = [];
   for (const p of i.hive.projects) {
     const s = t.projects[p.repo];
     if (!s) return yes(`the tracker snapshot has no ${p.repo}`);
-    if (!s.ok) return yes(`the tracker snapshot of ${p.repo} is unreadable`);
+    if (!s.ok) {
+      // a snapshot from before failedSince existed has no start time: fail open at once, as before
+      const since = t.failedSince?.[p.repo];
+      if (since === undefined) return yes(`the tracker snapshot of ${p.repo} is unreadable`);
+      if (i.now - since >= UNREADABLE_GRACE_MS) unreadable.push(p.repo);
+      else waitingOn.push(p.repo);
+    }
   }
   const tm = i.role === "triagemaster";
   const lastEnd = i.last?.endedAt ?? null;
@@ -95,7 +107,7 @@ export function workFor(i: WakeInput): Wake {
   const stalled = (at: string) => i.now - Date.parse(at) > STALL_MS && (lastEnd === null || Date.parse(at) + STALL_MS > lastEnd);
   // a message addressed to this account is work at once; a broadcast waits for the next pass that starts for other work
   const events: string[] = i.messages ? [`${i.messages} new agent-channel message(s) for ${i.login}`] : [];
-  const keys: { key: string; why: string }[] = [];
+  const keys: { key: string; why: string }[] = unreadable.map((repo) => ({ key: `unreadable:${repo}`, why: `the tracker snapshot of ${repo} is unreadable` }));
   for (const p of i.hive.projects) {
     const s = t.projects[p.repo];
     if (!s || !s.ok) continue;
@@ -152,5 +164,6 @@ export function workFor(i: WakeInput): Wake {
     const mins = Math.ceil((RETRY_MS - (i.now - l.endedAt)) / 60_000);
     return { work: false, why: `waiting: the last pass left the same work (${first}); trying again in ${mins} min`, keys: now };
   }
-  return { work: false, why: tm ? "idle: nothing to triage, review, assign or chase" : "idle: no assigned ticket or own PR needing action", keys: now };
+  const idle = tm ? "idle: nothing to triage, review, assign or chase" : "idle: no assigned ticket or own PR needing action";
+  return { work: false, why: waitingOn.length ? `${idle} (${waitingOn.join(", ")} unreadable, read again soon)` : idle, keys: now };
 }

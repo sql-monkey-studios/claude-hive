@@ -88,7 +88,12 @@ export interface TrackerSnapshot {
   hive: string;
   fetchedAt: number;
   projects: Record<string, Result<ProjectSnapshot>>;
+  /** when each repo that is unreadable now first failed (#452): the wake gate waits out a one-off failure before it wakes a pass */
+  failedSince?: Record<string, number>;
 }
+
+/** a failed read of a project is tried once more after this long, before it counts as failed (#452) */
+export const READ_RETRY_MS = 3_000;
 
 const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
 
@@ -218,13 +223,36 @@ export function readTracker(io: Io, p: Paths, hive: string): TrackerSnapshot | n
   return r.ok ? r.value : null;
 }
 
-/** the hive's snapshot: the cached one when it is fresh, else a new read that replaces it */
-export async function trackerFor(io: Io, p: Paths, hive: string, repos: string[], login: string | null, maxAgeMs = TRACKER_FRESH_MS): Promise<TrackerSnapshot> {
+/**
+ * the hive's snapshot: the cached one when it is fresh, else a new read that replaces it. A read that fails is tried once
+ * more after READ_RETRY_MS (#452). Every project that is still unreadable is logged once per change of its error, and the
+ * first good read after it is logged too, so a failure leaves its text in daemon.log; `failedSince` keeps when it began.
+ */
+export async function trackerFor(io: Io, p: Paths, hive: string, repos: string[], login: string | null, maxAgeMs = TRACKER_FRESH_MS, log?: (line: string) => void): Promise<TrackerSnapshot> {
   const have = readTracker(io, p, hive);
   if (have && io.now() - have.fetchedAt < maxAgeMs && repos.every((r) => r in have.projects)) return have;
   const gh = new GhAs(io);
   const snap: TrackerSnapshot = { hive, fetchedAt: io.now(), projects: {} };
-  for (const repo of repos) snap.projects[repo] = await fetchProject(gh, login, repo);
+  const failedSince: Record<string, number> = {};
+  for (const repo of repos) {
+    let r = await fetchProject(gh, login, repo);
+    let first: string | null = null;
+    if (!r.ok) {
+      first = r.error;
+      await io.sleep(READ_RETRY_MS);
+      r = await fetchProject(gh, login, repo);
+    }
+    const prev = have?.projects[repo];
+    if (!r.ok) {
+      if (!prev || prev.ok || prev.error !== r.error) log?.(`tracker ${repo}: unreadable: ${r.error}`);
+      failedSince[repo] = prev && !prev.ok ? have?.failedSince?.[repo] ?? io.now() : io.now();
+    } else {
+      if (prev && !prev.ok) log?.(`tracker ${repo}: readable again`);
+      else if (first !== null) log?.(`tracker ${repo}: one read failed, the retry worked: ${first}`);
+    }
+    snap.projects[repo] = r;
+  }
+  if (Object.keys(failedSince).length) snap.failedSince = failedSince;
   writeJson(io, cacheFile(p, hive), snap);
   return snap;
 }

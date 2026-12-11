@@ -54,6 +54,7 @@ export async function gatherFacts(
   release: string,
   bootTarget: BootTarget,
   configs?: Map<string, Result<HiveConfig>>,
+  log?: (line: string) => void,
 ): Promise<Facts> {
   const gh = new GhAs(io);
   const [boot, procs, remnants, auth] = await Promise.all([inspectBoot(io), io.processes(), scanRemnants(io), io.run("gh", ["auth", "status"])]);
@@ -71,7 +72,7 @@ export async function gatherFacts(
       for (const a of accounts) member[a] = await gh.visible(a, `repos/${id}`);
       const releaseTag = config.ok ? await gh.visible(accounts[0] ?? null, `repos/${CLAUDE_HIVE_REPO}/git/ref/tags/${config.value.settings.release}`) : null;
       const projects: ProjectFacts[] = [];
-      const snap = config.ok ? await trackerFor(io, p, id, config.value.projects.map((x) => x.repo), accounts[0] ?? null) : null;
+      const snap = config.ok ? await trackerFor(io, p, id, config.value.projects.map((x) => x.repo), accounts[0] ?? null, undefined, log) : null;
       if (config.ok)
         for (const proj of config.value.projects) {
           const push: ProjectFacts["push"] = {};
