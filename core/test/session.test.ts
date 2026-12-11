@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out, slash } from "../src/io/fake.js";
@@ -315,6 +315,19 @@ describe("wake gate in the runner (#373)", () => {
 describe("session runner: hand-over of a paused account (#458)", () => {
   const pausedHive: HiveConfig = { ...hive, accounts: { alice: { succession: 1, paused: true, maxWorkers: null, limits: {} } } };
   const over = { current: () => ({ hive: pausedHive, live, why: null }) };
+
+  it("the real current() hands a paused account the live state with no why, so the loop reaches the hand-over and a running pass is not stopped", () => {
+    const dir = P.config(HIVE);
+    const io = world(hiveFiles({ [join(dir, "accounts", "alice.json")]: JSON.stringify({ succession: 1, paused: true }) }));
+    writeJson(io, P.live(HIVE), live);
+    const cur = sessionCurrent(io, P, HIVE, "alice");
+    expect(cur.why).toBeNull();
+    expect(cur.hive?.accounts.alice?.paused).toBe(true);
+    expect(cur.live).toEqual(live);
+    // without the hub's live state it still says so
+    const bare = world(hiveFiles());
+    expect(sessionCurrent(bare, P, HIVE, "alice").why).toBe("no live state from the hub");
+  });
 
   it("a paused account with an assigned ticket runs one hand-over pass: its own prompt and start message, no work pass", async () => {
     const io = world();

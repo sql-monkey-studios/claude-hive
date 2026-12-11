@@ -34,6 +34,7 @@ import { passJob, passSetting, reviewIsRisky } from "./models.js";
 import { lastResult, recordRun } from "./runlog.js";
 import { absenceOf, absenceWords, absences, type Absence } from "./absence.js";
 import type { Issue, TrackerSnapshot } from "./tracker.js";
+import { loadHive as loadHiveConfig } from "./config/load.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
@@ -255,6 +256,18 @@ export interface LoopOptions {
 import { configDirEnv } from "./configdir.js";
 export { configDirEnv };
 
+/**
+ * What the session loop reads before every pass and while one runs. A paused account is NOT idle here (#458): it still gets
+ * its live state, because the loop itself reads `paused` from the config and runs the one hand-over pass.
+ */
+export function sessionCurrent(io: Io, p: Paths, hive: string, login: string): { hive: HiveConfig | null; live: Live | null; why: string | null } {
+  const cfg = loadHiveConfig(io, p, hive);
+  if (!cfg.ok) return { hive: null, live: null, why: `config unreadable: ${cfg.error}` };
+  const live = readJson<Live>(io, p.live(hive));
+  if (!live.ok) return { hive: cfg.value, live: null, why: "no live state from the hub" };
+  return { hive: cfg.value, live: live.value, why: null };
+}
+
 export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<void> {
   const f = sessionFiles(p, o.hive, o.login);
   // read at every prompt build, so a memory.md change the daemon synced ends the running pass like any other prompt change (#385)
@@ -306,7 +319,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     // a paused account (#458) runs no work: one hand-over pass gives its tickets back, then it idles
     const handover = !!cur.hive.accounts[o.login]?.paused;
     const held = handover ? heldItems(tracker, o.login) : [];
-    if (!handover && st.handoverTries) st.handoverTries = 0;
+    if ((!handover || held.length === 0) && st.handoverTries) st.handoverTries = 0;
     const wake = handover
       ? held.length === 0
         ? { work: false, why: "paused: nothing to hand over", keys: [] as string[] }
