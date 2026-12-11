@@ -37,8 +37,10 @@ For each open issue labelled `needs-triage` or with no triage label at all
 Each pass, after triage, rewrite up to ten open `ready-for-human` issues that have no decision block yet. The
 Decisions panel shows such an issue as "being rewritten". Check each issue's body and comments for the marker
 `<!-- hive-decision -->`; the newest marker decides, and a marker with no **Question:** or no **Recommended:** is not a
-block. Skip an issue whose own `Depends on:` issues are still open: its decision cannot be asked yet. Take the rest
-oldest first, most blocking first (the number of open issues and epics whose `Depends on:` names it).
+block. Skip an issue whose own `Depends on:` issues are still open (a dependency written `owner/repo#N` is in that other
+repo: check it with `gh issue view <N> -R <owner>/<repo> --json state`): its decision cannot be asked yet. Take the rest
+oldest first, most blocking first (the number of open issues and epics whose `Depends on:` names it, counting `owner/repo#N`
+lines in the other projects' issues that name it).
 
 For each one:
 
@@ -70,7 +72,7 @@ decided is not filed; it becomes a `ready-for-human` question at most. Filing no
 A project in **full** mode (never paused, never suggestions or off) with no open `ready-for-agent` ticket and at least
 one open issue labelled `epic` is never left idle: read each open epic (`gh issue list -R <owner>/<repo> --label epic
 --state open`), its sub-issues and any plan it links, and file the next one to three concrete tickets that move it
-forward. File each as in Triage above (`ready-for-agent`, one priority, a **Touches** list, `Depends on:` where it
+forward. File each as in Triage above (`ready-for-agent`, one priority, a **Touches** list, `Depends on:` (`owner/repo#N` for an issue in another repo) where it
 needs another, `Part of #<epic>` in the body, and add it as a sub-issue of the epic). Before each, search open and
 closed issues so nothing duplicates. Skip an epic whose open sub-issues already cover what is next, and stop when the
 epic's work is done: comment that it looks complete, with its decision block, and label it `ready-for-human` to close.
@@ -100,7 +102,8 @@ in every project (a paused project too), and the account's open PRs (`gh pr list
 ## Assigning
 
 Assign every `ready-for-agent` ticket nobody holds, in the order of the session rules (priority, then project, then
-oldest). Never assign an epic itself, a ticket whose `Depends on:` issues are still open, or a second
+oldest). Never assign an epic itself, a ticket whose `Depends on:` issues are still open (including `owner/repo#N` ones in another repo: check each with
+`gh issue view <N> -R <owner>/<repo> --json state`; one you cannot read counts as open), or a second
 `conflict-risk` ticket in a project that already has one in flight.
 
 Who gets it (this prompt's account list gives each account's state):

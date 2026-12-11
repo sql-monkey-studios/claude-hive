@@ -151,12 +151,15 @@ const epicState = (e: Epic): CellState =>
 const epicSub = (e: Epic) =>
   e.closed ? `#${e.number} · shipped` : e.total ? `#${e.number} · ${e.completed}/${e.total}` : `#${e.number}${e.active ? " · in flight" : ""}`;
 
+/** how a gate is named: "#12", or "owner/repo#12" when it lives in another repo */
+export const gateName = (g: Pick<Gate, "repo" | "number">) => `${g.repo ?? ""}#${g.number}`;
+
 function GateNode({ g }: { g: Gate }) {
   return (
-    <a className={`gate ${g.done ? "gate-done" : "gate-open"}`} href={g.url} target="_blank" rel="noreferrer" title={`#${g.number} ${g.title}: ${g.done ? "done" : "open"}`}>
+    <a className={`gate ${g.done ? "gate-done" : "gate-open"}`} href={g.url} target="_blank" rel="noreferrer" title={`${gateName(g)} ${g.title}: ${g.done ? "done" : "open"}`}>
       <span className="gate-dot">{g.done ? "✓" : ""}</span>
       <span className="gate-label">
-        <b>#{g.number}</b> {g.title}
+        <b>{gateName(g)}</b> {g.title}
       </span>
     </a>
   );
@@ -211,19 +214,28 @@ export function EpicTree({ epics, gates, repo, scope, empty }: { epics: Epic[]; 
     { key: "ready", n: count(["ready"]), label: "ready to start" },
     { key: "locked", n: count(["locked"]), label: "locked" },
   ];
-  const gateIds = new Set(gates.map((g) => g.number));
+  const plain = gates.filter((g) => !g.repo);
+  const gateIds = new Set(plain.map((g) => g.number));
+  // a gate in another repo has no number of this repo's own, so it gets a negative id of its own in the tree
+  const foreignIds = new Map(gates.filter((g) => g.repo).map((g, n) => [gateName(g).toLowerCase(), -(n + 1)]));
   const nodes: Node[] = [
-    ...gates
+    ...plain
       .filter((g) => epics.some((e) => e.deps.includes(g.number)))
       .map((g) => ({ id: g.number, deps: [], done: g.done, el: <GateNode g={g} /> })),
+    ...gates
+      .filter((g) => g.repo && epics.some((e) => (e.foreign ?? []).includes(gateName(g).toLowerCase())))
+      .map((g) => ({ id: foreignIds.get(gateName(g).toLowerCase())!, deps: [], done: g.done, el: <GateNode g={g} /> })),
     ...epics.map((e) => ({
       id: e.number,
-      deps: e.deps.filter((d) => gateIds.has(d) || epics.some((x) => x.number === d)),
+      deps: [
+        ...e.deps.filter((d) => gateIds.has(d) || epics.some((x) => x.number === d)),
+        ...(e.foreign ?? []).flatMap((k) => foreignIds.get(k) ?? []),
+      ],
       done: e.closed,
       el: <Cell percent={e.percent} label={e.title} sub={epicSub(e)} state={epicState(e)} onClick={() => setOpen(e.number)} />,
     })),
   ];
-  const linked = epics.some((e) => e.deps.length > 0);
+  const linked = epics.some((e) => e.deps.length > 0 || (e.foreign ?? []).length > 0);
   const ready = epics.filter((e) => epicState(e) === "ready");
   return (
     <>
@@ -236,7 +248,7 @@ export function EpicTree({ epics, gates, repo, scope, empty }: { epics: Epic[]; 
       <DepTree nodes={nodes} freeLabel="Not waiting on anything recorded" />
       {!linked && (
         <p className="muted small tree-hint">
-          No dependencies recorded yet, so every epic sits on one row. Add a <code>Depends on: #N</code> line to an epic (or a GitHub “blocked by” link) and it
+          No dependencies recorded yet, so every epic sits on one row. Add a <code>Depends on: #N</code> line to an epic (or <code>owner/repo#N</code> for another repo, or a GitHub “blocked by” link) and it
           moves below what it waits on.
         </p>
       )}
@@ -312,7 +324,7 @@ function EpicDialog({ scope, n, onClose }: { scope: string; n: number; onClose: 
                   <Cell
                     percent={x.state === "done" ? 100 : x.state === "active" ? 50 : 0}
                     label={x.title}
-                    sub={[`#${x.number}`, x.priority, x.assignee, x.external.length ? `waits on ${x.external.map((e) => `#${e}`).join(", ")}` : null]
+                    sub={[`#${x.number}`, x.priority, x.assignee, x.external.length || (x.foreign ?? []).length ? `waits on ${[...x.external.map((e) => `#${e}`), ...(x.foreign ?? [])].join(", ")}` : null]
                       .filter(Boolean)
                       .join(" · ")}
                     href={x.url}

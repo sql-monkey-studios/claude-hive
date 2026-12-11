@@ -538,6 +538,8 @@ export interface Epic {
   active: boolean;
   /** issues this epic waits on (other epics or plain tickets), from "Depends on: #N" lines and GitHub's blocked-by links */
   deps: number[];
+  /** issues in other repos this epic waits on, as "owner/repo#N" (lower case); each has a Gate with the same repo and number */
+  foreign: string[];
   /** open and some dependency is not done yet */
   locked: boolean;
 }
@@ -606,8 +608,9 @@ export type Verdict = "approve" | "deny";
 /** the longest answer or reason a member can post from the Decisions panel */
 export const DECISION_TEXT_MAX = 2000;
 
-/** a plain ticket (not an epic) that an epic depends on */
+/** a plain ticket (not an epic) that an epic depends on; with `repo` set, an issue in that other repo ("Depends on: owner/repo#N") */
 export interface Gate {
+  repo?: string;
   number: number;
   title: string;
   url: string;
@@ -625,6 +628,8 @@ export interface EpicTicket {
   deps: number[];
   /** issues outside this epic it waits on */
   external: number[];
+  /** issues in other repos it waits on, as "owner/repo#N" */
+  foreign: string[];
   assignee: string | null;
   priority: Priority | null;
 }

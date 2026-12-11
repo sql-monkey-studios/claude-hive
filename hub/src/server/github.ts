@@ -1,5 +1,6 @@
 // GitHub access: open issues and PRs, account rosters, and reading/committing the studio repo's hive config files.
 import { handleFromConfName, parseConf } from "./parse.js";
+import type { Dep } from "./state.js";
 
 export interface GhLabel {
   name: string;
@@ -249,12 +250,16 @@ export class GitHub {
     return (await res.json()) as GhIssue[];
   }
 
-  /** issue numbers GitHub's "blocked by" links say this issue waits on (same repo only) */
-  async blockedBy(repo: string, n: number): Promise<number[]> {
+  /** what GitHub's "blocked by" links say this issue waits on: a number for an issue in this repo, a ForeignDep for one in another */
+  async blockedBy(repo: string, n: number): Promise<Dep[]> {
     const res = await this.call(`/repos/${repo}/issues/${n}/dependencies/blocked_by?per_page=100`);
     if (!res.ok) return [];
     const list = (await res.json()) as (GhIssue & { repository_url?: string })[];
-    return list.filter((i) => !i.repository_url || sameRepoName(i.repository_url, repo)).map((i) => i.number);
+    return list.flatMap((i): Dep[] => {
+      if (!i.repository_url || sameRepoName(i.repository_url, repo)) return [i.number];
+      const m = /\/repos\/([^/]+\/[^/]+)\/?$/.exec(i.repository_url);
+      return m ? [{ repo: m[1].toLowerCase(), number: i.number }] : [];
+    });
   }
 
   /** issues labelled epic, open and closed (up to 100) */

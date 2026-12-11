@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GhIssue } from "../src/server/github.js";
-import { epicTickets, gateNumbers, parseDeps, toEpics } from "../src/server/state.js";
+import { decisionItems, epicTickets, foreignDepsOf, foreignGates, gateNumbers, parseDepRefs, parseDeps, toEpics } from "../src/server/state.js";
 import { crossings, layoutGraph, layoutTiers, splitLinked, treeEdges } from "../src/web/tree-layout.js";
 
 const issue = (number: number, body: string, state: "open" | "closed" = "open", title = `T${number}`): GhIssue => ({
@@ -17,6 +17,76 @@ describe("parseDeps", () => {
   it("ignores related links, prerequisite-for and itself", () => {
     expect(parseDeps("- Related: #44 trader\n- Prerequisite for Steam Deck\nParked: after the raid-feel work")).toEqual([]);
     expect(parseDeps("Depends on #7", 7)).toEqual([]);
+  });
+});
+
+describe("cross-repo dependencies", () => {
+  const studio = { repo: "sql-monkey-studios/studio", number: 12 };
+  it("parseDepRefs returns repo-qualified dependencies alongside plain ones", () => {
+    expect(parseDepRefs("Depends on: sql-monkey-studios/studio#12")).toEqual([studio]);
+    expect(parseDepRefs("Depends on: #3, SQL-Monkey-Studios/Studio#12 and #4")).toEqual([3, 4, studio]);
+    expect(parseDepRefs("Blocked by tkneeland/pickfight#9\nRequires #2")).toEqual([2, { repo: "tkneeland/pickfight", number: 9 }]);
+  });
+  it("parseDeps keeps returning only this repo's numbers", () => {
+    expect(parseDeps("Depends on: sql-monkey-studios/studio#12 and #5")).toEqual([5]);
+  });
+  it("a qualified ref to the ticket's own repo is a plain number; the same name under another owner is not; its own number is ignored", () => {
+    expect(parseDepRefs("Depends on: Tkneeland/Pickfight#9, other/pickfight#9", undefined, "tkneeland/pickfight")).toEqual([9, { repo: "other/pickfight", number: 9 }]);
+    expect(parseDepRefs("Depends on: x/y#7", 7)).toEqual([{ repo: "x/y", number: 7 }]);
+  });
+  it("does not read a qualified ref without a dependency keyword, or Related:", () => {
+    expect(parseDepRefs("Related: sql-monkey-studios/studio#12 and see a/b#3")).toEqual([]);
+  });
+  it("an epic stays locked until the other repo's issue closes", () => {
+    const epics = [issue(5, "Steam epic\nDepends on: sql-monkey-studios/studio#12"), issue(6, "Depends on: #5")];
+    const gate = (done: boolean) => [{ repo: studio.repo, number: 12, title: "LLC", url: "u", done }];
+    expect(foreignGates(epics)).toEqual([studio]);
+    expect(gateNumbers(epics)).toEqual([]);
+    const open = toEpics(epics, new Set(), new Map(), gate(false), "tkneeland/pickfight");
+    expect(open.map((e) => [e.number, e.deps, e.foreign, e.locked])).toEqual([
+      [5, [], ["sql-monkey-studios/studio#12"], true],
+      [6, [5], [], true],
+    ]);
+    const done = toEpics(epics, new Set(), new Map(), gate(true), "tkneeland/pickfight");
+    expect(done.map((e) => e.locked)).toEqual([false, true]);
+  });
+  it("a foreign gate does not mix with a same-numbered plain gate", () => {
+    const epics = [issue(5, "Depends on: #12 and sql-monkey-studios/studio#12")];
+    const gates = [
+      { number: 12, title: "plain", url: "u", done: true },
+      { repo: studio.repo, number: 12, title: "foreign", url: "u", done: false },
+    ];
+    expect(toEpics(epics, new Set(), new Map(), gates, "tkneeland/pickfight")[0].locked).toBe(true);
+    expect(toEpics(epics, new Set(), new Map(), [{ ...gates[0] }, { ...gates[1], done: true }], "tkneeland/pickfight")[0].locked).toBe(false);
+  });
+  it("reads GitHub blocked-by links to another repo too", () => {
+    const e = toEpics([issue(5, "")], new Set(), new Map([[5, [studio]]]), [{ repo: studio.repo, number: 12, title: "x", url: "u", done: false }], "tkneeland/pickfight");
+    expect(e[0].foreign).toEqual(["sql-monkey-studios/studio#12"]);
+    expect(e[0].locked).toBe(true);
+  });
+  it("an unknown foreign gate keeps the epic locked", () => {
+    expect(toEpics([issue(5, "Depends on: a/b#1")], new Set(), new Map(), [], "x/y")[0].locked).toBe(true);
+  });
+  it("same-repo behaviour is unchanged", () => {
+    const e = toEpics([issue(5, "Depends on: #35")], new Set(), new Map(), [{ number: 35, title: "m", url: "u", done: true }], "x/y");
+    expect(e[0]).toMatchObject({ deps: [35], foreign: [], locked: false });
+  });
+  it("a sub-issue waits while the other repo's issue is open or unknown, and is ready once it closes", () => {
+    const subs = [issue(1, "Depends on: sql-monkey-studios/studio#12")];
+    const key = "sql-monkey-studios/studio#12";
+    const t = epicTickets(subs, new Set());
+    expect(t[0].foreign).toEqual([key]);
+    expect(t[0].state).toBe("locked");
+    expect(epicTickets(subs, new Set(), new Map(), undefined, new Map([[key, false]]))[0].state).toBe("locked");
+    expect(epicTickets(subs, new Set(), new Map(), undefined, new Map([[key, true]]))[0].state).toBe("ready");
+  });
+  it("counts waiters in other repos when ordering decisions", () => {
+    const q = (n: number): GhIssue => ({ ...issue(n, "q"), labels: [{ name: "ready-for-human" }], created_at: "2026-12-01T00:00:00Z" });
+    const plain = decisionItems([q(1), q(2)]);
+    expect(plain.map((d) => d.number)).toEqual([1, 2]);
+    const counted = decisionItems([q(1), q(2)], { foreignWaiting: new Map([[2, 1]]) });
+    expect(counted.map((d) => [d.number, d.blocking])).toEqual([[2, 1], [1, 0]]);
+    expect(foreignDepsOf(issue(9, "Depends on: sql-monkey-studios/studio#2"), "tkneeland/pickfight")).toEqual([{ repo: "sql-monkey-studios/studio", number: 2 }]);
   });
 });
 
