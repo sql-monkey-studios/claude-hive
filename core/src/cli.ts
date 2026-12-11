@@ -37,7 +37,7 @@ import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
 import { keepAwakeLauncher, linuxInhibitError } from "./awake.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
-import { markDone, readSession, runSessionLoop, sessionFiles, sessionLauncher } from "./session.js";
+import { markDone, readSession, runSessionLoop, sessionCurrent, sessionFiles, sessionLauncher } from "./session.js";
 import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
 import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
@@ -437,14 +437,7 @@ async function main(argv: string[]): Promise<number> {
         cliCmd: [process.execPath, cli],
         gh: new GhAs(io),
         log,
-        current: () => {
-          const cfg = loadHiveConfig(io, p, hive);
-          if (!cfg.ok) return { hive: null, live: null, why: `config unreadable: ${cfg.error}` };
-          if (cfg.value.accounts[login]?.paused) return { hive: cfg.value, live: null, why: "account paused" };
-          const live = readJson<Live>(io, p.live(hive));
-          if (!live.ok) return { hive: cfg.value, live: null, why: "no live state from the hub" };
-          return { hive: cfg.value, live: live.value, why: null };
-        },
+        current: () => sessionCurrent(io, p, hive, login),
       });
       return 0;
     }

@@ -20,7 +20,7 @@ import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { deriveState, tmFacts, type StateInput, epicTickets, gateNumbers, issueRef, progressOf, decisionItems, toEpics } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
-import { hiveModels } from "../shared/core/config.js";
+import { absentHoursOf, hiveModels } from "../shared/core/config.js";
 import type { ConfigWriter, WriteResult } from "./hives/writes.js";
 
 const ISSUES_EVERY_MS = 60_000;
@@ -314,6 +314,7 @@ export class HubStore {
               release: site.decisions.release,
               autoUpgrade: site.decisions.autoUpgrade,
               models: hiveModels(site.decisions),
+              absentHours: absentHoursOf(site.decisions),
               projects: this.list.map((p) => ({ repo: p.repo, name: p.name, paused: !!p.paused })),
             },
           }
@@ -1095,14 +1096,15 @@ export class HubStore {
     return true;
   }
 
-  /** the site's hive's settings (#379, #428): {release?, autoUpgrade?, models?} */
-  async setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown; models?: unknown }): Promise<void> {
+  /** the site's hive's settings (#379, #428, #458): {release?, autoUpgrade?, models?, absentHours?} */
+  async setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown; models?: unknown; absentHours?: unknown }): Promise<void> {
     this.requireMember(login, "change the hive's settings");
     const change: Record<string, unknown> = {};
     if (update.release !== undefined) change.release = update.release;
     if (update.autoUpgrade !== undefined) change.autoUpgrade = update.autoUpgrade;
     if (update.models !== undefined) change.models = update.models;
-    if (!Object.keys(change).length) throw new StudioError(400, "send release, autoUpgrade or models");
+    if (update.absentHours !== undefined) change.absentHours = update.absentHours;
+    if (!Object.keys(change).length) throw new StudioError(400, "send release, autoUpgrade, absentHours or models");
     if (!(await this.siteWrite((w, hive) => w.updateSettings(hive, login, change)))) throw noHive();
     this.announce(login, `set ${Object.entries(change).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : String(v)}`).join(" ")}`);
   }

@@ -167,6 +167,14 @@ describe("config-repo writes", () => {
     }
   });
 
+  it("#458: sets the absence hours, keeping every other hive.json field, and refuses anything but a whole 1 to 168", async () => {
+    expect((await writer.updateSettings(HIVE, "ann", { absentHours: 8 })).ok).toBe(true);
+    expect(gh.json("hive.json")).toMatchObject({ absentHours: 8, release: "v2.0.0", extra: "kept" });
+    const before = gh.commits.length;
+    for (const bad of [0, 169, 1.5, "16", null, -4]) expect(await writer.updateSettings(HIVE, "ann", { absentHours: bad }), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
+    expect(gh.commits).toHaveLength(before);
+  });
+
   it("#428: sets one job's model or effort and keeps the other jobs the file already names", async () => {
     expect((await writer.updateSettings(HIVE, "ann", { models: { devPass: { model: "opus" } } })).ok).toBe(true);
     expect(gh.json("hive.json")).toMatchObject({ models: { devPass: { model: "opus", effort: "high" } }, extra: "kept" });

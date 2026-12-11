@@ -36,6 +36,18 @@ export interface HiveSettings {
   drill?: boolean;
   /** the model and effort per job (#428), only the jobs the file names (normalized: a model string gets its job's default effort); the rest run on DEFAULT_MODELS (see settingOf) */
   models?: Partial<HiveModels>;
+  /** hours with no fresh machine report after which an account counts as absent and the triagemaster takes its tickets (#458); absent = DEFAULT_ABSENT_HOURS */
+  absentHours?: number;
+}
+
+/** an account with no fresh machine report for this many hours is absent (#458), unless hive.json sets another number */
+export const DEFAULT_ABSENT_HOURS = 16;
+/** the most hours the site accepts for the absence threshold: a week */
+export const MAX_ABSENT_HOURS = 168;
+
+/** the hours without a machine report after which an account counts as absent (#458): the hive's setting, else the default */
+export function absentHoursOf(settings: { absentHours?: number }): number {
+  return settings.absentHours ?? DEFAULT_ABSENT_HOURS;
 }
 
 /** the jobs that run on a model of the hive's choosing (#428): a pass by its start reason, a chat ask, a What's-new summary */
@@ -244,7 +256,12 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
   }
   const drill = c.bool(raw, "drill", "", true);
   const models = c.models(raw);
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }) });
+  let absentHours: number | undefined;
+  if (raw.absentHours !== undefined) {
+    if (typeof raw.absentHours !== "number" || !Number.isFinite(raw.absentHours) || raw.absentHours < 1 || raw.absentHours > MAX_ABSENT_HOURS) c.bad("absentHours", `a number of hours from 1 to ${MAX_ABSENT_HOURS}`, raw.absentHours);
+    else absentHours = raw.absentHours;
+  }
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {

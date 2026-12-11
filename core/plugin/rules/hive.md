@@ -122,6 +122,12 @@ owner merges"): in a hive, the merger merges.
    24 hours), the hub turns it into a `ready-for-human` decision block after 24 hours: answer it on the site. The hub also
    closes an open epic once every sub-issue is closed. Remove the label if more code work turns up; a `fix-failed`
    reopen makes it work again.
+7. **Hand-over.** When your account is turned off on the site, your session runs one last pass before it stops, and this
+   prompt says it is your hand-over. Start nothing. For every ticket you hold and every PR you opened: push each
+   work-in-progress branch (never to a default branch), comment on it with where it got to (the branch, the PR if there is
+   one, the last push) and what is next, so whoever takes it continues from the existing branch or PR instead of starting
+   over; for a ticket, remove yourself as assignee and send `hive msg send RELEASE "#<n>"`. Leave your own PRs open. Never
+   put an epic or a human decision on an account.
 
 ## 5. As the triagemaster
 
@@ -139,7 +145,14 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    no fix for 2 hours, a ticket assigned for 2 hours with no claim, a question on a ticket with no answer. Comment
    on the ticket or PR saying what you saw and what should happen next; reassign an unstarted ticket (no claim, no
    branch, no PR) whose account has not touched it in a day.
-6. **Never idle while work is ready.** Ready work and no worker running, with no stop reached, is a problem to fix,
+6. **Take back an absent account's work.** The accounts list marks an account absent when it has had no machine report
+   for the hive's absence hours (set on the site, 16 by default), whatever the reason, and when it is paused. Take back
+   every ticket it holds, started or not, with the `claude-hive:hive-triage` skill's absence sweep: comment on the
+   ticket what you found (the branch, the PR, the last push), unassign the account, and give the ticket out again by the
+   headroom rule so the next account continues from the existing branch or PR. A paused account whose machine reports
+   hands its own tickets over first (item 7 of section 4): leave it alone until its tickets have had no update for 2
+   hours. Never leave an epic or a `ready-for-human` decision assigned to an account: unassign it.
+7. **Never idle while work is ready.** Ready work and no worker running, with no stop reached, is a problem to fix,
    not a state to report. As TM, an empty ready queue in a full-mode project with open epics is that problem: file
    the next tickets from the epics (the triage skill's "When the queue runs dry").
 

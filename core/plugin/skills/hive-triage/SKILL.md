@@ -76,6 +76,27 @@ closed issues so nothing duplicates. Skip an epic whose open sub-issues already 
 epic's work is done: comment that it looks complete, with its decision block, and label it `ready-for-human` to close.
 Filing nothing is fine.
 
+## Absence sweep
+
+Each pass, before assigning, take back the work of every account the accounts list calls **absent** (no machine
+report for the hive's absence hours, whatever the reason) or **paused**, and clear every epic and human decision off
+every account. List what each holds: `gh issue list -R <owner>/<repo> --state open --assignee <login> --json number,title,labels,updatedAt`
+in every project (a paused project too), and the account's open PRs (`gh pr list -R <owner>/<repo> --author <login>`).
+
+- **A paused account whose machine is reporting** (its line says it hands over its own tickets) is handing over right
+  now: leave a ticket alone until it has had no update for 2 hours, then take it like any other.
+- **For each ticket you take:** find its branch and PR (`gh pr list -R <owner>/<repo> --search "<n> in:body"`, and the
+  branch named `*issue-<n>-*` or starting `<n>-`) and its last push (`gh api repos/<owner>/<repo>/branches/<branch> --jq .commit.commit.committer.date`).
+  Comment what you found: the branch, the PR, the last push, and "continue from this branch or PR, do not start over".
+  Then `gh issue edit <n> -R <owner>/<repo> --remove-assignee <login>` and check it took.
+- **Hand it out again** in the Assigning step below like any ready ticket, by the headroom rule, and name the branch or
+  PR in the comment you make when you assign it. An account that took the ticket pushes to its own branch (never to
+  another account's) and opens its own PR from the existing branch's work.
+- **An epic or a `ready-for-human` ticket held by an account** is never taken to someone else: unassign it
+  (`--remove-assignee`) and say so in a comment. An epic is worked through its sub-issues; a decision lives in the
+  site's Decisions panel.
+- An account's open PR stays open: comment on it that its author is absent, so the ticket's next owner links it.
+
 ## Assigning
 
 Assign every `ready-for-agent` ticket nobody holds, in the order of the session rules (priority, then project, then
@@ -84,7 +105,7 @@ oldest). Never assign an epic itself, a ticket whose `Depends on:` issues are st
 
 Who gets it (this prompt's account list gives each account's state):
 
-1. Never an account that is paused or at its 5-hour or weekly stop.
+1. Never an account that is paused, absent (see the sweep above) or at its 5-hour or weekly stop.
 2. Split by **weekly headroom** (the weekly stop minus the week's usage): an account with twice the headroom gets
    about twice the tickets. An account whose usage is unknown gets tickets only when no account's usage is known;
    then split evenly by how many ready tickets each already holds.
