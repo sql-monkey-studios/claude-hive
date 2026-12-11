@@ -195,12 +195,8 @@ export function EpicTree({ epics, gates, repo, scope, empty }: { epics: Epic[]; 
   const [open, setOpen] = useState<number | null>(null);
   if (epics.length === 0)
     return (
-      <p className="calm">
-        {empty ?? (
-          <>
-            No epics yet. Label the big pieces of {repo} <code>epic</code> and give them sub-issues; each becomes a hex here that fills as its sub-issues close.
-          </>
-        )}
+      <p className="calm" title={`Label the big pieces of ${repo} "epic" and give them sub-issues; each becomes a hex that fills as its sub-issues close.`}>
+        {empty ?? "No epics yet."}
       </p>
     );
   const percent = Math.round(epics.reduce((n, e) => n + e.percent, 0) / epics.length);
@@ -235,9 +231,8 @@ export function EpicTree({ epics, gates, repo, scope, empty }: { epics: Epic[]; 
       )}
       <DepTree nodes={nodes} freeLabel="Not waiting on anything recorded" />
       {!linked && (
-        <p className="muted small tree-hint">
-          No dependencies recorded yet, so every epic sits on one row. Add a <code>Depends on: #N</code> line to an epic (or a GitHub “blocked by” link) and it
-          moves below what it waits on.
+        <p className="muted small tree-hint" title="Add a “Depends on: #N” line (or a GitHub “blocked by” link) and the epic moves below what it waits on.">
+          No dependencies recorded.
         </p>
       )}
       {open !== null && <EpicDialog scope={scope} n={open} onClose={() => setOpen(null)} />}
@@ -287,7 +282,7 @@ function EpicDialog({ scope, n, onClose }: { scope: string; n: number; onClose: 
         ) : !detail ? (
           <p className="muted">Loading the tickets…</p>
         ) : t.length === 0 ? (
-          <p className="calm">No sub-issues yet. Break this epic into tickets (GitHub sub-issues) and they show up here as a tree.</p>
+          <p className="calm">No sub-issues yet.</p>
         ) : (
           <>
             <MapSummary
@@ -323,7 +318,9 @@ function EpicDialog({ scope, n, onClose }: { scope: string; n: number; onClose: 
               }))}
             />
             {!t.some((x) => x.deps.length) && (
-              <p className="muted small tree-hint">These tickets don’t say what they wait on, so they sit on one row. A <code>Depends on: #N</code> line puts one below another.</p>
+              <p className="muted small tree-hint" title="A “Depends on: #N” line puts one ticket below another.">
+                No dependencies recorded.
+              </p>
             )}
           </>
         )}

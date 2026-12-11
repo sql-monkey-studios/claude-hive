@@ -117,9 +117,8 @@ function Result({ r, now, quiet }: { r: WhatsNewResult; now: number; quiet: stri
 function Head({ range, onPick, count }: { range: RangeKey; onPick: (r: RangeKey) => void; count: number | null }) {
   return (
     <>
-      <h3 className="lane-head">
+      <h3 className="lane-head" title="Merged work, big changes first">
         What's new {count !== null && <span className="count">{count}</span>}
-        <span className="lane-hint">merged work, big changes first</span>
       </h3>
       <Picker range={range} onPick={onPick} />
     </>

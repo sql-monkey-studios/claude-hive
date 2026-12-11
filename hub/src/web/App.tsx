@@ -165,18 +165,19 @@ function Project({ id }: { id: string }) {
         </div>
       </section>
       <section className="panel decisions">
-        <h2>
+        <h2
+          title={
+            state.intake
+              ? state.intake.state === "on"
+                ? `Discord intake reads #${state.intake.channel}${state.intake.reason ? `; ${state.intake.reason}` : ""}`
+                : `Discord intake is off for this project: ${state.intake.reason}`
+              : undefined
+          }
+        >
           Decisions <span className="count">{state.decisions.length}</span>
         </h2>
-        {state.decisions.length === 0 && <p className="calm">Nothing to decide. Tickets waiting on a human and new Discord suggestions land here.</p>}
+        {state.decisions.length === 0 && <p className="calm">Nothing to decide.</p>}
         {state.decisions.length > 0 && <DecisionList project={state.id} items={state.decisions} />}
-        {state.intake && (
-          <p className="muted">
-            {state.intake.state === "on"
-              ? `Discord intake reads #${state.intake.channel}${state.intake.reason ? `; ${state.intake.reason}` : ""}`
-              : `Discord intake is off for this project: ${state.intake.reason}`}
-          </p>
-        )}
       </section>
       <section className="panel map">
         <h2>Roadmap</h2>
@@ -190,19 +191,11 @@ function Project({ id }: { id: string }) {
       </section>
       <details className="panel stream">
         <summary>
-          <h2>
-            {onHive ? (
-              <>
-                Activity <span className="muted small">what the hive did: merges, FIREs, checks, triagemaster changes, last 7 days</span>
-              </>
-            ) : (
-              <>
-                Hive log <span className="muted small">what the sessions said to each other, last 24h</span>
-              </>
-            )}
+          <h2 title={onHive ? "Merges, FIREs, checks and triagemaster changes, last 7 days" : "What the sessions said to each other, last 24 h"}>
+            {onHive ? "Activity" : "Hive log"}
           </h2>
         </summary>
-        <Stream messages={state.stream} empty={onHive ? "Quiet. Nothing merged, raised or changed in the last 7 days." : undefined} />
+        <Stream messages={state.stream} empty="Quiet." />
       </details>
     </main>
   );
@@ -348,9 +341,8 @@ function Tickets({ project, tickets, prs, merges, now }: { project: string; tick
           .sort((a, b) => lane.states.indexOf(a.state) - lane.states.indexOf(b.state));
         return (
           <div key={lane.key} className={`lane lane-${lane.key}`}>
-            <h3 className="lane-head">
+            <h3 className="lane-head" title={lane.hint}>
               {lane.title} <span className="count">{items.length + (lane.key === "accept" ? loose.length : 0)}</span>
-              <span className="lane-hint">{lane.hint}</span>
             </h3>
             {items.length === 0 && (lane.key !== "accept" || loose.length === 0) ? (
               <p className="calm small">Empty.</p>
@@ -636,7 +628,7 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
 }
 
 function Stream({ messages, empty }: { messages: ChannelMessage[]; empty?: string }) {
-  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet. Nothing on the channel in the last 24h but heartbeats."}</p>;
+  if (messages.length === 0) return <p className="calm">{empty ?? "Quiet."}</p>;
   return (
     <ol className="list stream-list">
       {[...messages].reverse().map((m) => (
@@ -689,23 +681,20 @@ function Limits({ handle, limits, editable, busy, disabled, onSave }: {
       }}
     >
       <label>
-        5h %
+        <span title="At this % used the account starts no new work and the triagemaster role passes on; 100% always stops">5h %</span>
         <input type="number" min={1} max={100} step={1} value={five} required onChange={(e) => setFive(e.target.value)} aria-label={`${handle} 5-hour ticket limit, percent used`} />
       </label>
       <label>
-        Weekly %
+        <span title="Ignored in the last 24 h before the weekly reset, so leftover credits get used">Weekly %</span>
         <input type="number" min={1} max={100} step={1} value={week} required onChange={(e) => setWeek(e.target.value)} aria-label={`${handle} weekly ticket limit, percent used`} />
       </label>
       <label>
-        Max workers
+        <span title="The most this machine runs at once; fewer when the 5-hour window is going too fast">Max workers</span>
         <input type="number" min={1} max={6} step={1} value={workers} required onChange={(e) => setWorkers(e.target.value)} aria-label={`${handle} max workers at once`} />
       </label>
       <button className="btn" type="submit" disabled={disabled || !ok || !changed}>
         {busy ? "Saving…" : "Save"}
       </button>
-      <span className="muted small limits-hint">
-        Max workers: the most this machine runs at once (fewer when the 5-hour window is going too fast). Stops: at this % used the account starts no new work and the triagemaster role passes on; 100% always stops. In the last 24 hours before the account's weekly reset the weekly stop is ignored, so leftover credits get used (the hive config's resetSpendHours).
-      </span>
     </form>
   );
 }
@@ -741,24 +730,22 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
         }}
       >
         <label>
-          <span className="setting-label">Release</span>
+          <span className="setting-label" title="The claude-hive release every machine runs, e.g. v2.0.0. Machines move to it within a few minutes.">Release</span>
           <input type="text" value={release} onChange={(e) => setRelease(e.target.value)} aria-label="Hive release tag" spellCheck={false} />
           <button className="btn" type="submit" disabled={disabled || !ok || release.trim() === hive.release}>
             {busy ? "Saving…" : "Save"}
           </button>
         </label>
-        <span className="muted small setting-hint">The claude-hive release every machine runs, e.g. v2.0.0. Machines move to it within a few minutes.</span>
       </form>
       <div className="setting">
         <div className="setting-row">
-          <span className="setting-label">Auto-upgrade</span>
+          <span className="setting-label" title="On: machines follow the release above. Off: they stay where they are.">Auto-upgrade</span>
           <label className="switch">
             <input type="checkbox" role="switch" checked={hive.autoUpgrade} disabled={disabled} onChange={(e) => onSave({ autoUpgrade: e.target.checked })} aria-label="Auto-upgrade" />
             <span className="slider" />
             <span className="switch-label">{hive.autoUpgrade ? "On" : "Off"}</span>
           </label>
         </div>
-        <span className="muted small setting-hint">On: machines follow the release above. Off: they stay where they are.</span>
       </div>
       <form
         className="setting"
@@ -768,15 +755,17 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
         }}
       >
         <label>
-          <span className="setting-label">Absent after (hours)</span>
+          <span
+            className="setting-label"
+            title={`An account with no machine report for this long counts as absent: the triagemaster hands its tickets to the others, who continue from its branch or PR. Default ${DEFAULT_ABSENT_HOURS} h.`}
+          >
+            Absent after (hours)
+          </span>
           <input type="number" min={1} max={MAX_ABSENT_HOURS} step={1} value={absent} onChange={(e) => setAbsent(e.target.value)} aria-label="Hours without a machine report before an account is absent" />
           <button className="btn" type="submit" disabled={disabled || !absentOk || absentN === hive.absentHours}>
             {busy ? "Saving…" : "Save"}
           </button>
         </label>
-        <span className="muted small setting-hint">
-          An account with no machine report for this long, for any reason, counts as absent: the triagemaster takes back every ticket it holds and hands them to the others, who continue from its branch or PR. Default {DEFAULT_ABSENT_HOURS} h. A paused account hands its own tickets over first.
-        </span>
       </form>
     </div>
   );
@@ -810,7 +799,9 @@ export function HiveModels({ models, editable, disabled, onSave }: {
         return (
           <div className="setting" key={job}>
             <label>
-              <span className="setting-label">{label}</span>
+              <span className="setting-label" title={hint}>
+                {label}
+              </span>
               <select value={model} disabled={!editable || disabled} onChange={(e) => onSave(job, { model: e.target.value })} aria-label={`${label} model`}>
                 {choices.map((m) => (
                   <option key={m} value={m}>
@@ -829,7 +820,6 @@ export function HiveModels({ models, editable, disabled, onSave }: {
                 default {dflt.model}, {dflt.effort}
               </span>
             </label>
-            <span className="muted small setting-hint">{hint}</span>
           </div>
         );
       })}
@@ -923,12 +913,10 @@ function Studio({ login }: { login: string }) {
         <StudioMap state={state} />
       </section>
       <section className="panel">
-        <h2>Hive members</h2>
-        <p className="muted small">
-          In: the account's Claude works on its own. Out: it finishes or hands back what it holds, starts nothing new, and gets no work.
-          The order is the triagemaster queue: the highest account that is in holds the role. Drag or use the arrows.
-          {state.rosterFrom === "projects" && " Roster read from the game repos until the studio repo has accounts."}
-        </p>
+        <h2 title="In: the account's Claude works on its own. Out: it finishes or hands back what it holds and gets no work. The order is the triagemaster queue: the highest account that is in holds the role.">
+          Hive members
+        </h2>
+        {state.rosterFrom === "projects" && <p className="muted small">Roster read from the game repos.</p>}
         <ol className="list members">
           {state.accounts.map((a, i) => (
             <li
@@ -986,9 +974,7 @@ function Studio({ login }: { login: string }) {
       </section>
       <section className="panel">
         <h2>Hive settings</h2>
-        <p className="muted small">
-          For the whole hive. Each person's 5-hour and weekly stops are on their row above.{!canEdit && " Only hive members can change these."}
-        </p>
+        {!canEdit && <p className="muted small">Members only.</p>}
         {state.hive ? (
           <HiveRelease
             hive={state.hive}
@@ -1004,10 +990,7 @@ function Studio({ login }: { login: string }) {
       {state.hive && (
         <section className="panel">
           <h2>Models</h2>
-          <p className="muted small">
-            The model each job runs on: every pass or answer of that job uses the model chosen here, from its next start. The default shows beside each choice.
-            {!canEdit && " Only hive members can change these."}
-          </p>
+          {!canEdit && <p className="muted small">Members only.</p>}
           <HiveModels
             models={state.hive.models}
             editable={canEdit}
@@ -1018,9 +1001,7 @@ function Studio({ login }: { login: string }) {
       )}
       <section className="panel">
         <h2>Ticket-maker</h2>
-        <p className="muted small">
-          What each game's hive may turn into tickets.{!canEdit && " Only studio members can change these."}
-        </p>
+        {!canEdit && <p className="muted small">Members only.</p>}
         <ul className="list tmaker">
           {(state.ticketMaker ?? []).map((g) => (
             <li key={g.repo} className="tmaker-row">
@@ -1033,6 +1014,7 @@ function Studio({ login }: { login: string }) {
                     role="radio"
                     aria-checked={g.mode === o.mode}
                     className={`tm-opt${g.mode === o.mode ? " on" : ""}`}
+                    title={o.hint}
                     disabled={locked || (!state.repo && !state.hive) || !canEdit || busy === `tmaker:${g.repo}`}
                     onClick={() => g.mode !== o.mode && void run(`tmaker:${g.repo}`, () => putJson<StudioState>("/api/studio/ticket-maker", { repo: g.repo, mode: o.mode }))}
                   >
@@ -1040,17 +1022,14 @@ function Studio({ login }: { login: string }) {
                   </button>
                 ))}
               </span>
-              <span className="muted small tmaker-hint">{TICKET_MAKER_OPTIONS.find((o) => o.mode === g.mode)?.hint}</span>
             </li>
           ))}
         </ul>
       </section>
       <section className="panel">
-        <h2>Project priority</h2>
-        <p className="muted small">
-          Workers take tickets from the top project first, then by critical, high, medium, low. Drag or use the arrows.
-          {state.hive && " Paused: triage only, no new work; reviewed PRs still merge."}
-        </p>
+        <h2 title="Workers take tickets from the top project first, then by critical, high, medium, low. Paused: triage only, no new work; reviewed PRs still merge.">
+          Project priority
+        </h2>
         <ol className="list stack">
           {state.stack.map((p, i) => (
             <li
@@ -1116,9 +1095,7 @@ function Studio({ login }: { login: string }) {
       <StudioBusiness state={state} />
       <StudioWhatsNew />
       <section className="panel">
-        <h2>
-          Activity <span className="muted small">last 7 days</span>
-        </h2>
+        <h2 title="Last 7 days">Activity</h2>
         {state.activity.length === 0 ? (
           <p className="calm">No changes yet.</p>
         ) : (

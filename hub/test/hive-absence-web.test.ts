@@ -9,13 +9,13 @@ const hive = { id: "acme/acme-hive", release: "v2.0.0", autoUpgrade: true, absen
 const render = (editable: boolean) => renderToStaticMarkup(createElement(HiveRelease, { hive, editable, busy: false, disabled: false, onSave: () => {} }));
 
 describe("Hive settings: absent after N hours (#458)", () => {
-  it("members get a number field with the current hours, its limits and the default in the hint", () => {
+  it("members get a number field with the current hours, its limits and the default in the tooltip", () => {
     const html = render(true);
     expect(html).toContain("Absent after (hours)");
     expect(html).toContain('value="16"');
     expect(html).toContain('max="168"');
     expect(html).toContain("Default 16 h");
-    expect(html).toContain("takes back every ticket it holds");
+    expect(html).toContain("title=\"An account with no machine report for this long counts as absent");
   });
 
   it("everyone else sees the hours, with no field", () => {

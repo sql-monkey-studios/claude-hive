@@ -267,7 +267,6 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 @media (max-width: 1300px) { .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .lane { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
 .lane-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 14px; font-weight: 750; }
-.lane-hint { flex-basis: 100%; font-size: 12px; font-weight: 500; color: var(--muted); }
 .lane-todo { border-top: 3px solid var(--muted); }
 .lane-dev { border-top: 3px solid var(--honey); }
 .lane-accept { border-top: 3px solid var(--good); }
@@ -311,9 +310,7 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .settings label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .settings .setting-label { min-width: 11em; font-weight: 600; }
 .settings input { width: 6em; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
-.settings .setting-hint { padding-left: calc(11em + 8px); }
 .settings .btn { align-self: flex-start; }
-@media (max-width: 640px) { .settings .setting-hint { padding-left: 0; } }
 .settings input[type="text"] { width: 12em; }
 .settings select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .stack-item { flex-wrap: wrap; }
@@ -332,9 +329,7 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .tm-opt.on { background: var(--honey); color: #1b1606; font-weight: 600; }
 .tm-opt:disabled { cursor: default; }
 .tm-opt:disabled:not(.on) { opacity: 0.6; }
-.tmaker-hint { flex-basis: 100%; }
 .limits .btn { padding: 4px 12px; }
-.limits-hint { flex-basis: 100%; }
 @media (max-width: 600px) { .limits { padding-left: 0; } }
 .member.out .member-name, .member.out img { opacity: .55; }
 .tm-chip { margin-left: 6px; font-size: 11px; vertical-align: 1px; }
