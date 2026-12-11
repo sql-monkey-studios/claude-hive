@@ -183,7 +183,7 @@ scope) and drives the health light from them.
 | P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`, `verifying`) |
 | P04 | project | Atlas settings match the hive standard: guardrails off, human-only `ready-for-human` and `closed` (round 11 item 1) |
 | P05 | project | no old-system files on the default branch (`tools/agents/hive-*.sh`, `hive.conf`, MANIFEST) after its cutover PR |
-| P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out |
+| P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out. A red main whose every failed run died before any real step (a failed job has only "Set up job", "Initialize containers" or "Complete job" steps that ran, or the run never started) and was not re-run yet is not a failure for 10 min: the TM's daemon re-runs those runs once (`gh run rerun <id> --failed`, `core/src/mainrerun.ts`; GitHub's `run_attempt` and `cache/main-reruns.json` keep it to once per run) and the check FAILs only if the re-run fails too, or the run was not re-run in time. A failure in any real step (build, tests, export, deploy), or one whose runs cannot be read, FAILs at once with no re-run (#461) |
 | P07 | project | no open non-draft PR waiting on the gate > 2 h |
 | P08 | project | collaborators equal the config repo's (access-sync) |
 | P09 | project | every PR merged into the default branch in the last 24 h has `review-passed` and not `review-blocked` (bots excepted); clears when the TM labels it `review-passed` after the fact (#417) |

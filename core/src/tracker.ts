@@ -70,6 +70,36 @@ export interface ProjectSnapshot {
   issues: Issue[];
   /** the newest merged PRs (by update), for check P09 (#417); absent in a snapshot written before it */
   merged?: MergedPr[];
+  /**
+   * why the default branch is red (#461), read only while `mainState` is FAILURE or ERROR: its newest failed run of each
+   * workflow, with whether the run died before any real step. null when that could not be read (P06 then treats main as
+   * broken); absent when main is not red or in a snapshot written before it.
+   */
+  mainFailures?: MainFailure[] | null;
+}
+
+/** one failed Actions run on the default branch's head commit (#461) */
+export interface MainFailure {
+  runId: number;
+  workflow: string;
+  /** 1 for the first try; 2 after one re-run (GitHub counts it, so "re-run once" needs no memory of ours) */
+  attempt: number;
+  updatedAt: string;
+  /** every failed job died in "Set up job" or "Initialize containers" (or never started): the runner, not the code */
+  setupOnly: boolean;
+}
+
+/** steps that run before the job's own steps, plus the one that always closes a job */
+const SETUP_STEPS = ["Set up job", "Initialize containers", "Complete job"];
+
+/** did this job fail without running any real step of its own (#461). Pure. */
+export function jobDiedInSetup(steps: { name: string; conclusion: string | null }[]): boolean {
+  return steps.every((s) => SETUP_STEPS.includes(s.name) || s.conclusion === null || s.conclusion === "skipped");
+}
+
+/** the failed runs to re-run once: there are some, every one died in setup, and none has been re-run yet (#461). Else null. */
+export function rerunnable(failures: MainFailure[] | null | undefined): MainFailure[] | null {
+  return failures && failures.length > 0 && failures.every((f) => f.setupOnly && f.attempt === 1) ? failures : null;
 }
 
 /** a merged PR as check P09 (#417) needs it: did it pass review before it merged */
@@ -212,7 +242,48 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
       issueAfter = repoData.issues.pageInfo.endCursor;
     }
   }
+  if (snap.mainState === "FAILURE" || snap.mainState === "ERROR") snap.mainFailures = await readMainFailures(gh, login, repo, snap.mainSha);
   return ok(snap);
+}
+
+/** the newest failed run of each workflow on the head commit, and whether each died in setup (#461); null if unreadable */
+async function readMainFailures(gh: GhAs, login: string | null, repo: string, sha: string): Promise<MainFailure[] | null> {
+  const runsRaw = await gh.api(login, `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`);
+  if (!runsRaw.ok) return null;
+  let runs: any[];
+  try {
+    runs = JSON.parse(runsRaw.value).workflow_runs;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(runs)) return null;
+  // only the newest run of each workflow counts, as for GitHub's own checks (#432)
+  const newest = new Map<number, any>();
+  for (const r of runs) {
+    const prev = newest.get(r.workflow_id);
+    if (!prev || r.run_number > prev.run_number) newest.set(r.workflow_id, r);
+  }
+  const out: MainFailure[] = [];
+  for (const r of newest.values()) {
+    if (!["failure", "timed_out", "startup_failure"].includes(r.conclusion)) continue;
+    let setupOnly = true;
+    if (r.conclusion !== "startup_failure") {
+      const jobsRaw = await gh.api(login, `repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`);
+      if (!jobsRaw.ok) return null;
+      let jobs: any[];
+      try {
+        jobs = JSON.parse(jobsRaw.value).jobs;
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(jobs)) return null;
+      const failed = jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out");
+      // a failed run with no failed job (cancelled around it, or unreadable) is not shown to be a setup failure
+      setupOnly = failed.length > 0 && failed.every((j) => jobDiedInSetup(j.steps ?? []));
+    }
+    out.push({ runId: r.id, workflow: r.name ?? String(r.workflow_id), attempt: r.run_attempt ?? 1, updatedAt: r.updated_at ?? "", setupOnly });
+  }
+  return out;
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
