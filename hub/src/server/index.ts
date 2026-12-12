@@ -23,6 +23,7 @@ import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
 import { FixVerifier } from "./verify.js";
 import { ClosureWatcher } from "./verifying.js";
+import { QuietClock } from "./quietclock.js";
 import { HiveGitHub, Membership } from "./hives/github.js";
 import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
@@ -325,12 +326,15 @@ const closer = new ClosureWatcher({
   machines: () => liveStore.latestMachines().map((m) => ({ ...m, reportedAt: Math.floor(m.reportedAt / 1000) })),
   checks: () => liveStore.allChecks(),
 });
+// the quiet clock of human claims (#494): a Decision after 24 quiet hours, the claim released after 48
+const quietClock = new QuietClock({ db: db.raw, repos: () => store.projects().map((p) => p.repo), github });
 let verifiedAt = 0;
 store.onRefresh(() => {
   if (Date.now() - verifiedAt < 60_000) return;
   verifiedAt = Date.now();
   void verifier.check();
   void closer.check();
+  void quietClock.check();
 });
 const whatsnew = new WhatsNew({
   github,

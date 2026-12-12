@@ -176,6 +176,32 @@ export class GitHub {
     await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { labels });
   }
 
+  /** takes `logins` off an issue's assignees */
+  async unassign(repo: string, n: number, logins: string[]): Promise<void> {
+    await this.write(`/repos/${repo}/issues/${n}/assignees`, "DELETE", { assignees: logins });
+  }
+
+  /**
+   * The branch a human claim's ticket is built on (named `<ticket>-<slug>`, ADR 0005): its name and the time of its newest
+   * commit (epoch seconds, null when GitHub gave no date). The newest of several matching branches; null when there is none.
+   */
+  async claimBranch(repo: string, n: number): Promise<{ name: string; pushedAt: number | null } | null> {
+    const res = await this.call(`/repos/${repo}/git/matching-refs/heads/${n}-`);
+    if (res.status === 404 || res.status === 410) return null;
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo} branches of #${n}`);
+    const refs = (await res.json()) as { ref: string; object: { sha: string } }[];
+    let best: { name: string; pushedAt: number | null } | null = null;
+    for (const r of refs) {
+      const c = await this.call(`/repos/${repo}/commits/${r.object.sha}`);
+      if (!c.ok) throw new GitHubError(c.status, `GitHub ${c.status} for ${repo} commit of ${r.ref}`);
+      const j = (await c.json()) as { commit?: { committer?: { date?: string }; author?: { date?: string } } };
+      const t = Date.parse(j.commit?.committer?.date ?? j.commit?.author?.date ?? "");
+      const pushedAt = Number.isNaN(t) ? null : Math.floor(t / 1000);
+      if (!best || (pushedAt ?? 0) > (best.pushedAt ?? 0)) best = { name: r.ref.replace(/^refs\/heads\//, ""), pushedAt };
+    }
+    return best;
+  }
+
   /** the paths a PR changed (up to 300) */
   async pullFiles(repo: string, n: number): Promise<string[]> {
     const out: string[] = [];
