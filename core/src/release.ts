@@ -7,6 +7,7 @@
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { HiveConfig } from "./shared/config.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
+import { refreshMemberPlugin } from "./memberplugin.js";
 import type { Paths } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 
@@ -170,5 +171,7 @@ export async function upgradeNow(io: Io, p: Paths, st: UpgradeState, node: strin
   }
   st.lastError = null;
   writeJson(io, p.upgrade, st);
-  return { action: `switched to release ${st.target}; restarting`, problem: null, restart: true };
+  // the member plugin moves in step with the release (#496); it never holds the upgrade back
+  const member = await refreshMemberPlugin(io, p, join(inst.ok ? inst.value : p.release(st.target), "core"), st.target);
+  return { action: `switched to release ${st.target}; restarting${member.ok ? "" : ` (${member.lines.join("; ")})`}`, problem: null, restart: true };
 }

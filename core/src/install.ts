@@ -9,6 +9,7 @@ import type { GhAs } from "./io/ghas.js";
 import { tokenCommand, tokenMeta } from "./io/tokenstore.js";
 import { readJson, runOk, stripBom, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
+import { refreshMemberPlugin } from "./memberplugin.js";
 import { installRelease, npmCli, releaseGit, switchTo, TAG_RE } from "./release.js";
 import { parseHiveSettings, parseMachine, REPO_RE, type HiveSettings, type MachineConfig } from "./shared/config.js";
 import { err, ok, type Result } from "./result.js";
@@ -166,6 +167,10 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
   // 4b. Atlas (#397): every ticket is built with /atlas-implement. Its marketplace is an org marketplace GitHub logins
   // cannot clone, so this verifies and says the fix; it never fails the install
   for (const l of atlasReport(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
+
+  // 4b2. the member plugin (#496): the claim skill and session-start board for the member's own Claude Code sessions, at user
+  // level for each account; never fails the install
+  if (!o.keepOldSystem) for (const l of (await refreshMemberPlugin(io, p, join(r.value, "core"), tag)).lines) o.say(l);
 
   // 4c. the long-lived sign-in (#426): a browser sign-in once, then a login expiry never comes up. Never fails the install.
   if (o.token && hasToken(io, p, o.login)) o.say(`${o.login}: long-lived Claude sign-in already stored (\`${tokenCommand(o.login)}\` makes a new one)`);

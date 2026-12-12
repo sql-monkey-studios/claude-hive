@@ -1,0 +1,5 @@
+{
+  "name": "hive-member",
+  "description": "For members of a Claude Hive working in their own Claude Code session: what is available to build, claiming a ticket, and a short session-start board. Carries no guard hook and none of the hive's triagemaster or developer skills.",
+  "version": "2.0.0-alpha.0"
+}

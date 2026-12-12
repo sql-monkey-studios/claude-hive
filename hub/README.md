@@ -118,6 +118,16 @@ does not list, a project in `unread`) counts as open, as in the triage skill.
 holds a ticket in development, then one Humans lane naming the member on each card. A member's draft PR is ignored: the ticket
 stays `working`.
 
+### The quiet clock (`src/server/quietclock.ts`, #494)
+
+A human claim that goes quiet is not held for ever. Activity is a push to the claim's branch (`<ticket>-<slug>`), an update to
+its open PR, or a comment from the claimant on the ticket or the PR; the `[CLAIM]` comment starts the clock. After 24 wall-clock
+hours without activity the hub posts a decision block on the ticket for the claimant (keep or release) and labels it
+`ready-for-human`, so the Decisions panel shows it. "Keep" resets the clock; an answer that starts with "release" releases at once;
+activity after the Decision was raised withdraws it. After 48 hours the hub unassigns the member, removes `claimed-by-human` (and the
+Decision's `ready-for-human`) and comments with the branch, the PR and the last activity; the ticket returns to the triagemaster's
+pool. Every project of the hive is covered; weekends count. The job runs from the hub's minute refresh, at most every 5 minutes.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

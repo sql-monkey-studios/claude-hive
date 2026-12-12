@@ -43,6 +43,18 @@ jobs:
       - run: npm run typecheck
       - run: npx vitest run
       - run: npm run build
+  recorder:
+    # The call recorder (#483): its offline tests (Discord, Whisper and the hub faked) need no install.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recorder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --test test/
   scripts:
     runs-on: ubuntu-latest
     # the old scripts are tested as they were; the old-system-off tag on claude-hive (set 2026-12-07) would stop them here

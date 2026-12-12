@@ -19,7 +19,9 @@
 //   hive pass-done <hive> <login>                      (run by a session) this pass worked
 //   hive msg send <ASK|ANSWER|CLAIM|RELEASE|INFO> ... | hive msg inbox
 //                                                      (run by a session) the hive's agent channel (channel.ts, #383)
-import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
+//   hive claim <ticket> [--take-over] | release [<ticket>] | available [--all] | board [--all] [--brief] | watch [<ticket>] | file ...
+//                                                      a member's human claims (claim.ts, epic #488): build a ticket yourself
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectBoot, installBoot, removeBoot, toolPath, type BootTarget } from "./boot.js";
@@ -41,6 +43,8 @@ import { markDone, readSession, runSessionLoop, sessionCurrent, sessionFiles, se
 import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
 import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
+import { claimCommand } from "./claim.js";
+import { memberHook } from "./memberhook.js";
 import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
 import { atlasReport } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
@@ -449,6 +453,26 @@ async function main(argv: string[]): Promise<number> {
     }
     case "msg":
       return msgCommand(io, p, rest, { env: process.env, say: (line) => console.log(line) });
+    case "member-hook": {
+      // the member plugin's session-start hook (#496): the session's folder arrives as JSON on stdin; it never fails a session
+      let cwd = process.cwd();
+      try {
+        if (process.stdin.isTTY) throw new Error("no hook input");
+        const raw = readFileSync(0, "utf8");
+        const c = (JSON.parse(raw) as { cwd?: unknown }).cwd;
+        if (typeof c === "string" && c) cwd = c;
+      } catch {
+        // no stdin or not JSON: the process's own folder
+      }
+      return memberHook(io, p, { cwd, env: process.env, say: (line) => console.log(line) });
+    }
+    case "claim":
+    case "release":
+    case "available":
+    case "board":
+    case "watch":
+    case "file":
+      return claimCommand(io, p, cmd, rest, { say: (line) => console.log(line), cwd: process.cwd() });
     case "cutover": {
       const apply = rest.includes("--apply");
       const r = await cutover(io, { apply, archiveDir: p.root });
@@ -474,7 +498,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | version");
+      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | claim|release|available|board|watch|file | member-hook | version");
       return cmd ? 1 : 0;
   }
 }
