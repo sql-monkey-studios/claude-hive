@@ -36,6 +36,24 @@ describe("the member plugin's contents", () => {
   });
 });
 
+describe("the session-start launcher", () => {
+  it("prints nothing when Claude Hive is not installed, and passes on nothing from a release that fails or lacks member-hook", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const launcher = join(REAL, "bin", "session-start.mjs");
+    const home = mkdtempSync(join(tmpdir(), "hive-launch-"));
+    const run = () => spawnSync(process.execPath, [launcher], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+    expect(run()).toMatchObject({ status: 0, stdout: "" });
+    const cli = join(home, ".claude-hive", "current", "core", "dist");
+    mkdirSync(cli, { recursive: true });
+    writeFileSync(join(cli, "cli.js"), 'console.log("usage: hive install | ..."); process.exit(1);');
+    expect(run()).toMatchObject({ status: 0, stdout: "" });
+    writeFileSync(join(cli, "cli.js"), 'console.log("board line"); process.exit(0);');
+    expect(run()).toMatchObject({ status: 0, stdout: "board line\n" });
+  });
+});
+
 describe("registering the member plugin", () => {
   it("copies the release's plugin into a local marketplace with the release's version, and registers it for the account", async () => {
     const io = release();

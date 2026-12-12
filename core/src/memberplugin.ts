@@ -73,7 +73,7 @@ export function writeMemberMarketplace(io: Io, p: Paths, releaseCore: string, ta
 }
 
 async function claude(io: Io, env: Record<string, string>, args: string[]): Promise<{ ok: boolean; text: string }> {
-  const r = await io.run("claude", args, { env, timeoutMs: 120_000 });
+  const r = await io.run("claude", args, { env, timeoutMs: 30_000 });
   if (!r.ok) return { ok: false, text: r.error };
   return { ok: r.value.code === 0, text: (r.value.stderr || r.value.stdout).trim().split("\n").slice(-2).join(" | ") };
 }

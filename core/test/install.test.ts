@@ -13,7 +13,7 @@ import { HIVE, P, SYNCED_ATLAS_SKILL, world } from "./helpers.js";
 const NODE = "/usr/local/bin/node";
 const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
 /** the member plugin files a built release must hold (#496) */
-export const MEMBER_FILES = ["plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json"];
+const MEMBER_FILES = ["plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json"];
 const SETTINGS = { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.1", autoUpgrade: false };
 
 /** a machine with no machine.json yet, where releases build and alice can see the Acme hive */

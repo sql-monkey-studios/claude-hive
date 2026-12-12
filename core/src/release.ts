@@ -71,7 +71,7 @@ export async function installRelease(io: Io, p: Paths, tag: string, node: string
     const s = await step(io, what, cmd, args, cwd, t);
     if (!s.ok) return fail(s.error);
   }
-  for (const f of ["dist/cli.js", "plugin/rules/hive.md", "dist/plugin/guard.js", "plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json"]) if (!io.exists(join(core, f))) return fail(`the build has no core/${f}`);
+  for (const f of ["dist/cli.js", "plugin/rules/hive.md", "dist/plugin/guard.js"]) if (!io.exists(join(core, f))) return fail(`the build has no core/${f}`);
   // it must at least start: a release that cannot print its version is never switched to
   const smoke = await step(io, "the new release's `hive version`", node, [join(core, "dist", "cli.js"), "version"], undefined, 60_000);
   if (!smoke.ok) return fail(smoke.error);

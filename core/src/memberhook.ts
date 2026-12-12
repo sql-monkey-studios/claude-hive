@@ -4,7 +4,8 @@
 // than print nothing, because a missing list is not an empty one. Outside a hive project, in a hive's own session, or where
 // Claude Hive is not installed it prints nothing at all: a hook must never get in the way of a session.
 import { join } from "node:path";
-import { claimCommand, repoOfRemote, sameRepo } from "./claim.js";
+import { claimCommand, repoOfRemote } from "./claim.js";
+import { GhAs } from "./io/ghas.js";
 import { loadHive, loadMachine } from "./config/load.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
@@ -39,7 +40,7 @@ async function projectOf(io: Io, p: Paths, cwd: string): Promise<{ hive: string;
   if (!repo) return null;
   for (const hive of served.keys()) {
     const cfg = loadHive(io, p, hive);
-    const project = cfg.ok ? cfg.value.projects.map((x) => x.repo).find((x) => sameRepo(x, repo)) : undefined;
+    const project = cfg.ok ? cfg.value.projects.map((x) => x.repo).find((x) => x.toLowerCase() === repo.toLowerCase()) : undefined;
     if (project) return { hive, project };
   }
   return null;
@@ -63,7 +64,9 @@ export async function memberHook(io: Io, p: Paths, o: MemberHookOptions): Promis
   const where = await projectOf(io, p, o.cwd);
   if (!where) return 0;
 
-  const key = `${where.hive}|${where.project}`;
+  // the lines name the member's own PRs, so the cache is the member's: keyed by the gh login the commands will use
+  const who = await new GhAs(io).api(null, "user", "--jq", ".login");
+  const key = `${who.ok ? who.value.trim().toLowerCase() : ""}|${where.hive}|${where.project}`;
   const cache = readJson<Cache>(io, cachePath(p));
   const cached = cache.ok && cache.value ? cache.value[key] : undefined;
   if (cached && io.now() - cached.at >= 0 && io.now() - cached.at < HOOK_CACHE_MS) {

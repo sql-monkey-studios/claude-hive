@@ -8,7 +8,8 @@ import { join } from "node:path";
 
 const cli = join(homedir(), ".claude-hive", "current", "core", "dist", "cli.js");
 if (existsSync(cli)) {
-  const r = spawnSync(process.execPath, [cli, "member-hook"], { stdio: ["inherit", "inherit", "ignore"], timeout: 25_000 });
-  if (r.error) process.exit(0);
+  // stdout is passed on only when the command succeeded: an installed release that has no member-hook prints its usage text
+  const r = spawnSync(process.execPath, [cli, "member-hook"], { stdio: ["inherit", "pipe", "ignore"], timeout: 25_000, encoding: "utf8" });
+  if (!r.error && r.status === 0 && r.stdout) process.stdout.write(r.stdout);
 }
 process.exit(0);

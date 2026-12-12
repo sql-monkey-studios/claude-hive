@@ -64,6 +64,17 @@ describe("member plugin session-start hook", () => {
     expect(r.said.join("\n")).toContain("#6 ticket 6");
   });
 
+  it("keeps each gh login's lines apart: a second account never sees the first one's ACTION line", async () => {
+    const r = rig({ board: [entry(5, { holder: "mia", human: true, state: "review blocked" })] });
+    await r.run();
+    expect(r.said[0]).toMatch(/^ACTION: your #5/);
+    r.said.length = 0;
+    r.io.on("gh api user --jq .login", out("bob\n")).on("gh auth token --user bob", out("tok-bob\n"));
+    await r.run();
+    expect(r.state.boardCalls).toBe(2);
+    expect(r.said.join("\n")).not.toMatch(/ACTION/);
+  });
+
   it("says the hub is unreachable instead of nothing, and does not cache that", async () => {
     const r = rig({ hub: "down" });
     expect(await r.run()).toBe(0);
@@ -78,6 +89,7 @@ describe("member plugin session-start hook", () => {
   it("is silent outside a hive project: another repo, no git remote, no hive on the machine, a hive's own session", async () => {
     for (const r of [
       rig({ remote: "https://github.com/someone/else.git" }),
+      rig({ remote: "https://github.com/mia/game.git" }),
       rig({ remote: null }),
       (() => {
         const x = rig();

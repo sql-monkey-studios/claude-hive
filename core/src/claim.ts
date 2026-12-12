@@ -134,7 +134,7 @@ export function repoOfRemote(url: string): string | null {
 const lc = (s: string) => s.toLowerCase();
 const nameOf = (repo: string) => lc(repo.split("/").pop() ?? repo);
 /** the same repo: equal, or equal by name (a repo that moved owner keeps working through GitHub's redirect) */
-export const sameRepo = (a: string, b: string) => lc(a) === lc(b) || nameOf(a) === nameOf(b);
+const sameRepo = (a: string, b: string) => lc(a) === lc(b) || nameOf(a) === nameOf(b);
 
 async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<string, string>, needProject: boolean): Promise<Result<Ctx>> {
   const machine = loadMachine(io, p);
