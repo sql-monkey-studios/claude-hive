@@ -11,7 +11,7 @@ import { usageFile } from "../src/usage.js";
 import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
-import { ok } from "../src/result.js";
+import { err, ok, type Result } from "../src/result.js";
 import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
@@ -229,7 +229,68 @@ describe("session runner", () => {
     // the prompt itself still shows the headroom buckets
     expect(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob: e(u(20, 33)), carol: e(u(20, 33)) } })).toContain("weekly headroom ~60%");
     expect(fp(u(20, 55))).toBe(fp(u(20, 33)));
-    expect(fp(u(99, 33))).not.toBe(fp(u(20, 33)));
+    // #512: another account's stop is not this pass's business either
+    expect(fp(u(99, 33))).toBe(fp(u(20, 33)));
+    expect(fp(u(20, 99))).toBe(fp(u(20, 33)));
+  });
+
+  describe("#512: the fingerprint covers the session's job and the account's own stop, not its pace", () => {
+    const withAccounts: HiveConfig = { ...hive, accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} }, carol: { succession: 2, paused: false, maxWorkers: 2, limits: {} } } };
+    const now = Date.UTC(2026, 11, 4, 12);
+    const u = (u5: number, u7: number, at = now): UsageRead => ({ ok: true, error: null, snapshot: { at, fiveHour: { usedPct: u5, resetsAt: now + 150 * 60_000 }, weekly: { usedPct: u7, resetsAt: now + 96 * 3600_000 } } });
+    const e = (r: UsageRead, throttle: Result<string | null> = ok(null), at = now) => ({ usage: r, pace: pace({ now: at, usage: r, limits: { ...paceLimits(undefined), maxWorkers: 2, fiveHourStop: 90 }, ready: 1, throttle }) });
+    const tripped: Result<string | null> = ok("load high");
+    const fp = (bob: ReturnType<typeof e>, carol: ReturnType<typeof e> = e(u(20, 33)), extra: Partial<Parameters<typeof buildPrompt>[0]> = {}) =>
+      fingerprint(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob, carol }, forFingerprint: true, now, ...extra }));
+    const base = () => fp(e(u(20, 33)));
+
+    it("unchanged when this account crosses AHEAD and BEHIND (its max workers flips 2 <-> 1)", () => {
+      const behind = e(u(20, 33));
+      const ahead = e(u(70, 33));
+      expect(behind.pace.maxWorkers).not.toBe(ahead.pace.maxWorkers);
+      expect(fp(ahead)).toBe(fp(behind));
+      expect(fp(ahead)).toBe(base());
+    });
+
+    it("unchanged when its snapshot goes stale (UNKNOWN)", () => {
+      const stale = e(u(20, 33), ok(null), now + 31 * 60_000);
+      expect(stale.pace.state).toBe("UNKNOWN");
+      expect(fp(stale)).toBe(base());
+    });
+
+    it("unchanged when the machine throttle trips or becomes unreadable", () => {
+      expect(fp(e(u(20, 33), tripped))).toBe(base());
+      expect(fp(e(u(20, 33), err("unreadable")))).toBe(base());
+    });
+
+    it("unchanged when another account reaches or leaves a stop, or has no snapshot", () => {
+      expect(fp(e(u(20, 33)), e(u(95, 33)))).toBe(base());
+      expect(fp(e(u(20, 33)), e(u(20, 99)))).toBe(base());
+    });
+
+    it("the max workers line is not in the fingerprint text, but is in the prompt", () => {
+      const usage = { bob: e(u(20, 33)) };
+      expect(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage })).toContain("Your max workers:");
+      expect(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage, forFingerprint: true })).not.toContain("Your max workers:");
+    });
+
+    it("changed when this account reaches its own 5-hour or weekly stop", () => {
+      expect(fp(e(u(95, 33)))).not.toBe(base());
+      expect(fp(e(u(20, 100)))).not.toBe(base());
+      expect(fp(e(u(95, 33)))).not.toBe(fp(e(u(20, 100))));
+    });
+
+    it("changed when the rules, config, team memory, role or hand-over change", () => {
+      const b = e(u(20, 33));
+      const mk = (o: Partial<Parameters<typeof buildPrompt>[0]>) => fingerprint(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob: b }, forFingerprint: true, now, ...o }));
+      const ref = mk({});
+      expect(mk({ rules: `${RULES} more` })).not.toBe(ref);
+      expect(mk({ memory: "- a line" })).not.toBe(ref);
+      expect(mk({ hive: { ...withAccounts, accounts: { ...withAccounts.accounts, bob: { ...withAccounts.accounts.bob, maxWorkers: 1 } } } })).not.toBe(ref);
+      expect(mk({ hive: { ...withAccounts, accounts: { ...withAccounts.accounts, carol: { ...withAccounts.accounts.carol, paused: true } } } })).not.toBe(ref);
+      expect(mk({ live: { ...live, tm: { login: "carol", machineId: "m-3", since: 0 } } })).not.toBe(ref);
+      expect(mk({ handover: true })).not.toBe(ref);
+    });
   });
 
   it("audit 2026-12-09: the pass is told the runner's cap and to keep work resumable", () => {
