@@ -121,8 +121,10 @@ export interface PromptInput {
   memory?: string | null;
   /** the `hive msg` command line the agent channel runs (channel.ts, #383); absent: the prompt names no channel command */
   msgCmd?: string;
-  /** build the text a running pass is fingerprinted on: each account's stop, not its headroom, so another account's usage
-   * moving never ends this pass (audit 2026-12-09: 20 of 110 passes were killed mid-work on prompt changes) */
+  /** build the text a running pass is fingerprinted on (#512): only what changes the session's job (rules, config, team memory, role,
+   * hand-over) and this account's own weekly, 5-hour or paused stop. Headroom does not end a pass: not this account's max workers
+   * (pace flips it with the pass's own token use), not another account's usage or stop, and not the machine throttle.
+   * (audit 2026-12-09: 20 of 110 passes were killed mid-work on prompt changes) */
   forFingerprint?: boolean;
   /** the clock, for the accounts that are absent (#458); without it no account is marked absent */
   now?: number;
@@ -135,7 +137,12 @@ export { DEFAULT_MAX_WORKERS };
 
 const usageWords = (i: PromptInput, login: string) => {
   const u = i.usage?.[login];
-  if (i.forFingerprint) return u ? promptStop(u.pace) : "usage not reported yet (unknown)";
+  if (i.forFingerprint) {
+    // only this account's own stop; the machine throttle is shared and moves with the pass's own load, so it reads as no stop
+    if (login !== i.login) return "";
+    const stop = u ? promptStop(u.pace) : "no stop";
+    return stop === "machine throttled" ? "no stop" : stop;
+  }
   return u ? promptUsage(u.pace, u.usage) : "usage not reported yet (unknown)";
 };
 
@@ -189,7 +196,8 @@ export function buildPrompt(i: PromptInput): string {
     .map(([login, a]) => {
       const gone: Absence | null = i.now === undefined ? null : absenceOf(i.hive, i.live, login, i.now);
       const state = gone ? `: ${absenceWords(gone, i.hive, !!i.forFingerprint)}` : a.paused ? ": paused (assign nothing)" : `: max workers ${a.maxWorkers ?? DEFAULT_MAX_WORKERS}`;
-      return `- ${login}${state}; ${usageWords(i, login)}`;
+      const words = usageWords(i, login);
+      return `- ${login}${state}${words ? `; ${words}` : ""}`;
     })
     .join("\n");
   const memory = i.memory && i.memory.trim() ? teamMemorySection(i.hive.id, i.memory) : null;
@@ -207,12 +215,13 @@ export function buildPrompt(i: PromptInput): string {
       : []),
     `Your environment may hold a Claude sign-in token (CLAUDE_CODE_OAUTH_TOKEN). Never print, echo, log, commit, paste or send it anywhere (no \`env\`, \`printenv\`, \`set\`, no reading /proc/*/environ), and never put an environment dump in a PR, issue, comment, report or message.`,
     // pace's max workers for this account now (#333): 0 at a stop, 1 while AHEAD or UNKNOWN
-    `Your max workers: ${i.usage?.[i.login]?.pace.maxWorkers ?? me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`,
+    // left out of the fingerprint form (#512): it is headroom, and it moves with the pass's own token use
+    ...(i.forFingerprint ? [] : [`Your max workers: ${i.usage?.[i.login]?.pace.maxWorkers ?? me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`]),
     `Projects, in priority order:\n${projects}`,
     `Accounts:\n${accounts || "- none listed in the config repo"}`,
     `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,
     `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash.`,
-    `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change; the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
+    `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change, or your own account reaches its weekly or 5-hour stop (your max workers, other accounts' usage and stops, and the machine throttle moving do not end it); the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
     ...(i.msgCmd
       ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
       : []),
