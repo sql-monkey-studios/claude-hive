@@ -56,3 +56,11 @@ _Avoid_: studio (when you mean the hive or its config repo), company tab
 **Decision**:
 Something in a project that only a member can settle: an open question the hive raised for a human, or a reported suggestion waiting for approval. Problems the hive handles itself are not decisions.
 _Avoid_: needs a human, needs you, approval queue
+
+**Human claim**:
+A member holding a ticket to build it themselves, outside the hive. While it lasts no account is given the ticket or builds it; the member's own session also answers its review. It ends when the member releases it or when it goes quiet.
+_Avoid_: assigned to a human, ready for human (that is a decision), manual ticket
+
+**In development**:
+A ticket an account or a person holds that is queued, being worked, or blocked in review. A ticket waiting on the triagemaster's review or on the merger is not in development.
+_Avoid_: in flight, active, WIP
