@@ -23,8 +23,8 @@ project's `projects/` checkout.
    `gh issue list -R <owner>/<repo> --state all --search "<keywords>"` (open and recently closed). If one matches, offer it
    and use it; never file a duplicate.
 2. **No match: file it.** Write the ticket to a file (what, who/why, done-when, and a **Touches** list of backticked
-   paths), then `hive file --title "<title>" --body-file <file> --priority <critical|high|medium|low>` (add `--bug` with a
-   `Live check: <check id>` line, `--conflict-risk` or `--needs-plan` when they apply). It files the ticket
+   paths), then `hive file --title "<title>" --body-file <file> --priority <critical|high|medium|low>` (add `--bug`, with a
+   `Live check: <check id>` line when the project is the hive's own repo, `--conflict-risk` or `--needs-plan` when they apply). It files the ticket
    `ready-for-agent` and warns about overlaps with work in development.
 3. **A product, design or priority call** the change needs is the member's to make: ask them directly in this session. Do
    not file a `ready-for-human` ticket for it.
@@ -32,7 +32,7 @@ project's `projects/` checkout.
    - *Send it to the hive:* stop after filing; the triagemaster assigns it.
    - *Start it here:* `hive claim <n>` (add `--take-over` only when the member says to take a ticket an account already
      started). It labels the ticket `claimed-by-human`, assigns the member, comments `[CLAIM] <login> (human)` and checks
-     out the branch `<n>-<slug>` in this checkout. Build there with the project's own rules (its tests, its `CLAUDE.md`),
+     out the branch `feat/issue-<n>-<slug>` in this checkout (`--type fix|docs|chore|test|refactor` changes the `feat` prefix). Build there with the project's own rules (its tests, its `CLAUDE.md`),
      open the PR with `Closes #<n>`, and leave it for the triagemaster's review and the merger. Never review, label or
      merge your own PR. `hive release` ends the claim if the member stops.
 5. After the PR is open, run `hive watch` in the background: it returns when the PR is review-blocked, conflicting,

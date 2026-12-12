@@ -4,8 +4,8 @@
 // Every write to GitHub is made as the member's own login (the machine's gh login), never the hub's.
 //
 //   claim <ticket> [--take-over]   `claimed-by-human` label (the ticket keeps `ready-for-agent`, ADR 0004), the member as
-//                                  assignee, a `[CLAIM] <login> (human)` comment, and the branch `<ticket>-<slug>` in the project
-//                                  repo (ADR 0005). A ticket an account started is refused without --take-over.
+//                                  assignee, a `[CLAIM] <login> (human)` comment, and the branch `feat/issue-<ticket>-<slug>` in the
+//                                  project repo (ADR 0005; `--type fix|docs|chore|test|refactor` picks the prefix). A ticket an account started is refused without --take-over.
 //   release [<ticket>]             ends the claim: label and assignee off, a comment naming the branch and PR
 //   available [--all] [--json]     what the hub says is free to take, in the hive's order of work
 //   board [--all] [--brief]        what is in development; --brief is the few lines a session-start hook prints
@@ -15,6 +15,7 @@
 // Exit 0: done; 1: refused, failed or bad usage; 2: watch timed out.
 import { resolve as resolvePath } from "node:path";
 import { msgCommand } from "./channel.js";
+import { CLAUDE_HIVE_REPO } from "./checks/gather.js";
 import { loadHive, loadMachine } from "./config/load.js";
 import { GhAs } from "./io/ghas.js";
 import { defaultBranch } from "./io/git.js";
@@ -44,7 +45,9 @@ export interface ClaimOptions {
 
 type CmdName = "claim" | "release" | "available" | "board" | "watch" | "file";
 
-const VALUE_FLAGS = ["--hive", "--project", "--as", "--title", "--body-file", "--priority", "--timeout", "--poll"];
+const VALUE_FLAGS = ["--hive", "--project", "--as", "--title", "--body-file", "--priority", "--timeout", "--poll", "--type"];
+/** the branch prefixes `--type` picks from (hive-ticket's): `feat` is the default */
+const BRANCH_TYPES = ["feat", "fix", "docs", "chore", "test", "refactor"];
 const BOOL_FLAGS = ["--take-over", "--all", "--brief", "--json", "--claim", "--bug", "--conflict-risk", "--needs-plan"];
 
 // ---------- the hub's answers (hub/src/server/work.ts) ----------
@@ -285,8 +288,8 @@ async function remoteBranches(ctx: Ctx, repo: string): Promise<Result<string[]>>
 const linksTo = (text: string, n: number) => new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\\s*:?\\s*#${n}(?!\\d)`, "i").test(text);
 /** a branch a hive account builds this ticket on: `feat/issue-<n>-<slug>` (hive-ticket) */
 const accountBranch = (b: string, n: number) => new RegExp(`^(?:[A-Za-z]+/)?issue-${n}-`).test(b);
-/** the branch a human claim builds on: `<n>-<slug>` (ADR 0005) */
-const humanBranch = (b: string, n: number) => new RegExp(`^${n}-`).test(b);
+/** the branch a human claim builds on: `<type>/issue-<n>-<slug>` (ADR 0005, hive-ticket's form). The older bare `<n>-<slug>` is still read, so earlier claims stay tied to their tickets. */
+const humanBranch = (b: string, n: number) => new RegExp(`^${n}-`).test(b) || accountBranch(b, n);
 
 /** a branch name safe to hand to git: no leading dash, no `..`, ordinary characters only */
 const safeBranch = (b: string) => /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(b) && !b.includes("..") && !b.endsWith("/") && !b.endsWith(".lock");
@@ -372,6 +375,8 @@ function overlapLines(mine: string[], others: BoardEntry[], self: number): strin
 async function doClaim(a: Ask, ctx: Ctx, project: string, n: number): Promise<number> {
   const { io, o } = a;
   const takeOver = a.bools.has("--take-over");
+  const type = a.flags["--type"] ?? "feat";
+  if (!BRANCH_TYPES.includes(type)) return fail(o, `--type must be one of ${BRANCH_TYPES.join(", ")}.`);
   const b = await board(io, ctx, project);
   if (!b.ok) return fail(o, b.error);
   const got = await readIssue(ctx, project, n);
@@ -403,7 +408,9 @@ async function doClaim(a: Ask, ctx: Ctx, project: string, n: number): Promise<nu
     const now = io.now();
     for (const c of comments.value)
       if (/^\s*\[CLAIM\]/i.test(c.body) && !/\(human\)/i.test(c.body) && lc(c.by) !== me && now - c.at < STARTED_WITHIN_MS) started.push(`a [CLAIM] from ${c.by} at ${new Date(c.at).toISOString()}`);
-    theirBranch = branches.value.find((x) => accountBranch(x, n) && safeBranch(x)) ?? null;
+    // a branch in the account's form is the account's, unless this member claimed the ticket before (a re-claim after a release): then it is theirs to reuse
+    const claimedBefore = comments.value.some((c) => /^\s*\[CLAIM\]/i.test(c.body) && /\(human\)/i.test(c.body) && lc(c.by) === me);
+    theirBranch = claimedBefore ? null : (branches.value.find((x) => accountBranch(x, n) && safeBranch(x)) ?? null);
     if (theirBranch) started.push(`the branch ${theirBranch}`);
     const prs = pulls.value.filter((x) => (linksTo(`${x.title}\n${x.body}`, n) || accountBranch(x.head, n)) && lc(x.author) !== me);
     for (const x of prs) {
@@ -457,7 +464,7 @@ async function doClaim(a: Ask, ctx: Ctx, project: string, n: number): Promise<nu
   // the branch, in the session's own checkout of the project
   const rem = await io.run("git", ["-C", o.cwd, "remote", "get-url", "origin"]);
   const here = rem.ok && rem.value.code === 0 ? repoOfRemote(rem.value.stdout) : null;
-  const name = theirBranch ?? existingMine ?? `${n}-${slugOf(issue.title)}`;
+  const name = theirBranch ?? existingMine ?? `${type}/issue-${n}-${slugOf(issue.title)}`;
   if (!here || !sameRepo(here, project)) {
     o.say(`this folder is not a checkout of ${project}, so no branch was made: in a checkout run \`git checkout -b ${name}\` and push it (the hive finds the work by the branch name).`);
     return 0;
@@ -732,16 +739,18 @@ async function file(a: Ask): Promise<number> {
   // a ticket is public text: refuse a file that is not one (too big, or holding what looks like a secret)
   if (body.value.length > MAX_BODY) return fail(o, `${path} is over ${MAX_BODY} characters: a ticket body is not that long.`);
   if (scrub(body.value).redacted) return fail(o, `${path} holds what looks like a secret: take it out, nothing was filed.`);
-  // the hive's filing standard: Touches always, a Live check for a bug
+  // the hive's filing standard: Touches always (a bug's Live check is asked below, once the project is known)
   const touches = parseTouches(body.value);
   if (!touches.length) problems.push("the body must list its files under **Touches** (backticked paths)");
-  if (a.bools.has("--bug") && !/^\s*Live check:\s*\S+/im.test(body.value)) problems.push("a bug ticket names its live check as a line `Live check: <check id>`");
   if (problems.length) return fail(o, `the ticket does not meet the filing standard: ${problems.join("; ")}.`);
 
   const ctx = await context(io, a.p, o, a.flags, true);
   if (!ctx.ok) return fail(o, ctx.error);
   const c = ctx.value;
   const project = c.project!;
+  // only the hive's own repo has live checks to name; a game repo has none
+  if (a.bools.has("--bug") && sameRepo(project, CLAUDE_HIVE_REPO) && !/^\s*Live check:\s*\S+/im.test(body.value))
+    return fail(o, "the ticket does not meet the filing standard: a bug ticket names its live check as a line `Live check: <check id>`.");
   const b = await board(io, c, project);
   if (!b.ok) return fail(o, b.error);
   const warnings = overlapLines(touches, b.value.board, -1);

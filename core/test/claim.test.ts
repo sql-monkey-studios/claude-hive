@@ -124,18 +124,18 @@ describe("reading a ticket's Touches and a remote", () => {
 });
 
 describe("hive claim", () => {
-  it("claims a free ticket: label, assignee, [CLAIM] (human) comment, and the branch <ticket>-<slug> created from the default branch and pushed", async () => {
+  it("claims a free ticket: label, assignee, [CLAIM] (human) comment, and the branch feat/issue-<ticket>-<slug> created from the default branch and pushed", async () => {
     const r = rig();
     expect(await r.run("claim", ["7"])).toBe(0);
     expect(r.writes()).toEqual([
       `gh label create claimed-by-human -R ${PROJ} --color 1d76db --description a member builds this ticket themselves --force`,
       `gh issue edit 7 -R ${PROJ} --add-label claimed-by-human --add-assignee mia`,
       `gh issue comment 7 -R ${PROJ} --body [CLAIM] mia (human)`,
-      `git -C ${CWD} checkout -b 7-the-ticket origin/main`,
-      `git -C ${CWD} push -u origin 7-the-ticket`,
+      `git -C ${CWD} checkout -b feat/issue-7-the-ticket origin/main`,
+      `git -C ${CWD} push -u origin feat/issue-7-the-ticket`,
     ]);
     expect(r.said.join("\n")).toContain("claimed acme/game#7 (The ticket) for mia");
-    expect(r.said.join("\n")).toContain("on branch 7-the-ticket");
+    expect(r.said.join("\n")).toContain("on branch feat/issue-7-the-ticket");
   });
 
   it("works as the member's own login: gh's token for that login signs the hub call and every write", async () => {
@@ -202,11 +202,33 @@ describe("hive claim", () => {
     expect(msg.text).toContain("acme/game#7");
   });
 
-  it("an existing human branch is reused (a claim made again after a release)", async () => {
+  it("an existing bare <n>-<slug> branch (the older claim form) is still found and continued", async () => {
     const r = rig();
     r.set.branches.push("7-the-ticket");
     expect(await r.run("claim", ["7"])).toBe(0);
     expect(r.set.checkedOut).toEqual(["checkout -b 7-the-ticket --track origin/7-the-ticket"]);
+  });
+
+  it("--type picks the branch prefix: fix gives fix/issue-<n>-<slug>", async () => {
+    const r = rig();
+    expect(await r.run("claim", ["7", "--type", "fix"])).toBe(0);
+    expect(r.set.checkedOut).toEqual(["checkout -b fix/issue-7-the-ticket origin/main"]);
+    expect(r.writes()).toContain(`git -C ${CWD} push -u origin fix/issue-7-the-ticket`);
+  });
+
+  it("--type must be one of feat, fix, docs, chore, test, refactor: nothing is written otherwise", async () => {
+    const r = rig();
+    expect(await r.run("claim", ["7", "--type", "banana"])).toBe(1);
+    expect(r.said.join("\n")).toContain("--type must be one of feat, fix, docs, chore, test, refactor");
+    expect(r.writes()).toEqual([]);
+  });
+
+  it("a member's own earlier branch in the new form is reused after a release, not mistaken for an account's", async () => {
+    const r = rig();
+    r.set.branches.push("feat/issue-7-the-ticket");
+    r.set.comments.push({ by: "mia", body: "[CLAIM] mia (human)", at: NOW - 30 * H });
+    expect(await r.run("claim", ["7"])).toBe(0);
+    expect(r.set.checkedOut).toEqual(["checkout -b feat/issue-7-the-ticket --track origin/feat/issue-7-the-ticket"]);
   });
 
   it("refuses an epic, a pull request, a closed or missing ticket, an untriaged one, one waiting on a decision, one claimed by another member", async () => {
@@ -256,7 +278,7 @@ describe("hive claim", () => {
     const r = rig();
     r.io.on("git -C /work/game checkout", out("", 1, "error: local changes would be overwritten"));
     expect(await r.run("claim", ["7"])).toBe(1);
-    expect(r.said.join("\n")).toContain("the claim is recorded, but the branch 7-the-ticket could not be made");
+    expect(r.said.join("\n")).toContain("the claim is recorded, but the branch feat/issue-7-the-ticket could not be made");
   });
 });
 
@@ -518,23 +540,32 @@ describe("hive file", () => {
     r.set.issue.title = "Do the thing";
     expect(await r.run("file", args("--claim"))).toBe(0);
     expect(r.writes()).toContain(`gh issue edit 31 -R ${PROJ} --add-label claimed-by-human --add-assignee mia`);
-    expect(r.writes()).toContain(`git -C ${CWD} checkout -b 31-do-the-thing origin/main`);
+    expect(r.writes()).toContain(`git -C ${CWD} checkout -b feat/issue-31-do-the-thing origin/main`);
   });
 
-  it("refuses what does not meet the filing standard: no priority, no Touches, a bug with no Live check", async () => {
+  it("refuses what does not meet the filing standard: no priority, no Touches", async () => {
     const a = rigFile();
     expect(await a.run("file", ["--title", "t", "--body-file", "b.md"])).toBe(1);
     expect(a.said.join("\n")).toContain("--priority must be one of critical, high, medium, low");
     const b = rigFile("no touches here");
     expect(await b.run("file", args())).toBe(1);
     expect(b.said.join("\n")).toContain("**Touches**");
-    const c = rigFile();
-    expect(await c.run("file", args("--bug"))).toBe(1);
-    expect(c.said.join("\n")).toContain("Live check: <check id>");
     const d = rigFile(`${BODY}\n\nLive check: H02`);
     expect(await d.run("file", args("--bug"))).toBe(0);
     expect(d.writes()[0]).toContain("--label bug");
-    expect([a, b, c].flatMap((x) => x.writes())).toEqual([]);
+    expect([a, b].flatMap((x) => x.writes())).toEqual([]);
+  });
+
+  it("a Live check is required of a bug only in the hive's own repo: a game repo files it without one", async () => {
+    const game = rigFile();
+    expect(await game.run("file", args("--bug"))).toBe(0);
+    expect(game.writes()[0]).toContain("--label bug");
+    const HIVE_REPO = "sql-monkey-studios/claude-hive";
+    const own = rigFile();
+    own.io.files.set(join(P.config(HIVE), "projects.json"), JSON.stringify([{ repo: PROJ }, { repo: HIVE_REPO }]));
+    expect(await own.run("file", args("--bug", "--project", HIVE_REPO))).toBe(1);
+    expect(own.said.join("\n")).toContain("Live check: <check id>");
+    expect(own.writes()).toEqual([]);
   });
 
   it("warns when its Touches overlap a ticket in development, and passes --conflict-risk on", async () => {
@@ -563,7 +594,7 @@ describe("hardening (red team)", () => {
     expect(await r.run("claim", ["7"])).toBe(1);
     expect(await r.run("claim", ["7", "--take-over"])).toBe(0);
     // no account branch to continue on: a fresh branch from the default branch
-    expect(r.set.checkedOut).toEqual(["checkout -b 7-the-ticket origin/main"]);
+    expect(r.set.checkedOut).toEqual(["checkout -b feat/issue-7-the-ticket origin/main"]);
   });
 
   it("a branch name git could read as an option or a path trick is not used", async () => {
@@ -571,7 +602,7 @@ describe("hardening (red team)", () => {
     r.set.branches.push("issue-7-..%2Fx", "7--upload-pack=evil", "7-ok..name");
     expect(await r.run("claim", ["7", "--take-over"])).toBe(0);
     expect(r.set.checkedOut.every((c) => !c.includes(".."))).toBe(true);
-    expect(r.set.checkedOut).toEqual(["checkout -b 7-the-ticket origin/main"]);
+    expect(r.set.checkedOut).toEqual(["checkout -b feat/issue-7-the-ticket origin/main"]);
   });
 
   it("two members claiming at the same moment: the one who finds another assignee steps back", async () => {
