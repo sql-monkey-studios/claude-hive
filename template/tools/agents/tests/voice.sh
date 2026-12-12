@@ -115,7 +115,7 @@ printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; cat > "$FAKE
 env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
 if grep -qx -- 'text' "$FAKE_DIR/args.$n"; then echo "- Fake bullet"; exit 0; fi   # a summarize run: plain text
 if grep -q 'PLEASE FAIL' "$FAKE_DIR/stdin.$n"; then echo "fake claude: boom" >&2; exit 3; fi
-if grep -q 'PLEASE HANG' "$FAKE_DIR/stdin.$n"; then exec sleep 30; fi
+if grep -q 'PLEASE HANG' "$FAKE_DIR/stdin.$n"; then exec sleep 120; fi
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}}'
 echo 'not json at all'
@@ -148,12 +148,13 @@ printf 'example/ignored\tASK\told\n' > "$ST/hub-outbox/old.msg"
 node -e 'const t=Date.now()/1000-120; require("fs").utimesSync(process.argv[1], t, t)' "$ST/hub-outbox/old.msg"
 touch "$ST/hub-listen-alive"
 date +%s > "$ST/tm-tick"   # a fresh TM liveness tick (issue #185): sent to the hub once
-env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=8 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
+env -u HUB_URL -u HUB_VOICE_TOKEN -u HIVE_VOICE_MODEL HIVE_VOICE_TIMEOUT=30 HIVE_STATE="$ST" HIVE_HANDLE=tester HIVE_VOICE_CLAUDE="$T/claude" FAKE_DIR="$T/fake" \
   "${NODE[@]}" "$AG/hive-voice.mjs" 2>"$T/runner.err" & RP=$!
 
-# the timeout (8 s) only has to cut the hung a3 short; it is also every other ask's budget, so it must stay well above a
-# loaded runner's startup time (issue #255: 2 s killed a6 before its prompt landed). The deadline covers the hang plus slack.
-wait_for '^HELLO 2 ' "$HL" 600 || echo "FAIL no reconnect hello (hub log: $(tr '\n' '|' < "$HL"))"
+# the timeout (30 s) only has to cut the hung a3 short; it is also every other ask's budget, so it must stay well above a
+# loaded runner's startup time (issue #255: 2 s killed a6 before its prompt landed; issue #515: 8 s killed a1, a5 and a6 on a
+# loaded CI box, so their stub never ran and every check on their capture read empty). The deadline covers the hang plus slack.
+wait_for '^HELLO 2 ' "$HL" 900 || echo "FAIL no reconnect hello (hub log: $(tr '\n' '|' < "$HL"))"
 # 1 auth header and path
 check "auth header" "$(grep -c '^UPGRADE /voice/ws auth=Bearer s3cret-voice-token$' "$HL")" 3
 check "retried after 401" "$(grep -c '^REFUSED$' "$HL")" 1
@@ -167,7 +168,7 @@ l1=$(grep -n '^DONE 1 a1' "$HL" | cut -d: -f1); l2=$(grep -n '^ERROR 1 a2' "$HL"
 check "a2 after a1" "$([ -n "$l1" ] && [ -n "$l2" ] && [ "$l1" -lt "$l2" ] && echo yes)" yes
 check "no deltas for a2" "$(grep -c '^DELTA 1 a2' "$HL")" 0
 # 4b a hung claude is killed after HIVE_VOICE_TIMEOUT and gives error
-check "a3 timeout" "$(grep -c '^ERROR 1 a3 timed out after 8s$' "$HL")" 1
+check "a3 timeout" "$(grep -c '^ERROR 1 a3 timed out after 30s$' "$HL")" 1
 # 4b2 tabs run in parallel: a3 (studio) started before a1 (game1) finished
 s3=$(grep -n 'ask a3 from' "$ST/voice.log" | head -n 1 | cut -d: -f1); d1=$(grep -n 'ask a1: done' "$ST/voice.log" | head -n 1 | cut -d: -f1)
 check "tabs in parallel" "$([ -n "$s3" ] && [ -n "$d1" ] && [ "$s3" -lt "$d1" ] && echo yes)" yes
