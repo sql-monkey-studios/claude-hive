@@ -323,6 +323,11 @@ describe("held items (#458, #491)", () => {
     expect(heldItems(t, "alice")).toEqual([{ repo: "acme/a", number: 1, kind: "ticket" }]);
     expect(heldItems(null, "alice")).toEqual([]);
   });
+  it("#492: a PR the account holds through its ticket is held; its own PR on a ticket a member took over is not", () => {
+    const pr = (number: number, author: string, headRef: string) => ({ number, title: "p", author, isDraft: false, labels: [], createdAt: "", updatedAt: "", headRef, headSha: "s", baseRef: "main", mergeable: "MERGEABLE", reviewDecision: null, checks: [] });
+    const u = { ...t, projects: { "acme/a": ok({ repo: "acme/a", defaultBranch: "main", mainState: null, mainSha: "", prs: [pr(10, "bob", "1-x"), pr(11, "alice", "2-x"), pr(12, "alice", "free-branch")], issues: (t.projects["acme/a"] as any).value.issues }) } };
+    expect(heldItems(u, "alice")).toEqual([{ repo: "acme/a", number: 1, kind: "ticket" }, { repo: "acme/a", number: 10, kind: "PR" }, { repo: "acme/a", number: 12, kind: "PR" }]);
+  });
 });
 
 describe("session runner: hand-over of a paused account (#458)", () => {

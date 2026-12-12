@@ -26,6 +26,7 @@ import { DEFAULT_MAX_WORKERS, humanClaimed, promptStop, promptUsage, type Pace, 
 import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
+import { prHolders } from "./holder.js";
 import { err, ok, type Result } from "./result.js";
 import { scrub, sessionTokenEnv } from "./token.js";
 import { tokenCommand } from "./io/tokenstore.js";
@@ -76,7 +77,7 @@ export function heldItems(t: TrackerSnapshot | null, login: string): { repo: str
     if (!s.ok) continue;
     // a ticket under a human claim is the member's, not the account's to hand over (ADR 0004)
     for (const is of s.value.issues as Issue[]) if (is.assignees.some((a) => a.toLowerCase() === me) && !humanClaimed(is.labels)) out.push({ repo, number: is.number, kind: "ticket" });
-    for (const pr of s.value.prs) if (pr.author.toLowerCase() === me) out.push({ repo, number: pr.number, kind: "PR" });
+    for (const pr of s.value.prs) if (prHolders(pr, s.value.issues).includes(me)) out.push({ repo, number: pr.number, kind: "PR" });
   }
   return out;
 }

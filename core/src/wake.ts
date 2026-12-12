@@ -19,6 +19,7 @@ import { agentWork, humanClaimed, type Pace } from "./pace.js";
 import { checksDoneAndGreen, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 import { takeable, type Absence } from "./absence.js";
+import { prHolders, prTickets } from "./holder.js";
 
 /** a ready ticket or a blocked PR untouched this long is a stall the TM chases */
 export const STALL_MS = 2 * 3600_000;
@@ -118,7 +119,8 @@ export function workFor(i: WakeInput): Wake {
     const s = t.projects[p.repo];
     if (!s || !s.ok) continue;
     const { prs, issues } = s.value;
-    const ownPrs = prs.filter((pr) => mine(pr.author));
+    // whoever holds a ticket holds its PR (#492, ADR 0005): the holder, not the author, is woken for it
+    const ownPrs = prs.filter((pr) => prHolders(pr, issues).some(mine));
     for (const pr of ownPrs) {
       const c = checksDoneAndGreen(pr);
       const bad = pr.labels.includes("review-blocked") ? "review-blocked" : pr.mergeable === "CONFLICTING" ? "conflicting" : c.failed.length > 0 ? "failing checks" : null;
@@ -126,11 +128,17 @@ export function workFor(i: WakeInput): Wake {
       if (activity(pr)) events.push(`activity on ${p.repo}#${pr.number} since the last pass`);
     }
     for (const is of issues) {
+      // a member took over a ticket the account held (ADR 0005): the account hands its work over, once; its `[HANDOVER]` comment ends it
+      if (humanClaimed(is.labels) && is.assignees.some((a) => !mine(a)) && !(is.handedOver ?? []).includes(me)) {
+        const held = prs.some((pr) => mine(pr.author) && prTickets(pr, issues).includes(is)) || (i.last?.keys ?? []).includes(`ticket:${p.repo}#${is.number}`);
+        if (held) keys.push({ key: `handover:${p.repo}#${is.number}`, why: `${p.repo}#${is.number} was taken over by ${is.assignees.filter((a) => !mine(a)).join(", ")}: hand over your work on it` });
+      }
       if (!is.assignees.some(mine)) continue;
       // under a human claim (ADR 0004): not the account's to build, even assigned to its own login; nothing on it is the account's activity
       if (humanClaimed(is.labels)) continue;
       if (activity(is)) events.push(`activity on ${p.repo}#${is.number} since the last pass`);
-      if (!p.paused && agentWork(is.labels) && !ownPrs.some((pr) => pr.headRef.startsWith(`${is.number}-`)))
+      // a PR of its own, or a ready PR of anyone's, is the ticket's work in review; a member's draft is work to continue
+      if (!p.paused && agentWork(is.labels) && !prs.some((pr) => prTickets(pr, issues).includes(is) && (mine(pr.author) || !pr.isDraft)))
         keys.push({ key: `ticket:${p.repo}#${is.number}`, why: `assigned ticket ${p.repo}#${is.number}` });
     }
     if (!tm) continue;

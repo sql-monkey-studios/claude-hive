@@ -9,7 +9,7 @@ Only the triagemaster runs this. The merger merges a PR only once this review ha
 never ships.
 
 1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,headRefOid,labels,closingIssuesReferences,body`.
-   Skip a draft. Read the ticket it closes, and that ticket's epic when it has one.
+   Skip a draft (a member's draft too). A member's ready PR is reviewed like any other; the review only marks it, never edits it. Read the ticket it closes, and that ticket's epic when it has one.
 2. **Review it in a worktree of the PR's head** (`gh pr checkout` in a fresh worktree under `./work/<your login>/`,
    never in `./projects/`):
    - Always run `/code-review medium` (correctness).
