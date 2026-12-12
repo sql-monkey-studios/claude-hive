@@ -14,7 +14,7 @@ const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
 
 /** a machine where cloning and building a tag works, unless `breakAt` names the step that fails */
 function machine(breakAt?: "clone" | "ci" | "build" | "smoke" | "plugin"): FakeIo {
-  const io = fakeIo({ home: "/home/me", files: { [NPM]: "" } });
+  const io = fakeIo({ home: "/home/me", files: { [NPM]: "", [P.machineFile]: JSON.stringify({ version: 1, machineId: "m-1", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: [] }] }) } });
   io.on("git clone", (args) => {
     if (breakAt === "clone") return out("", 128, "fatal: Remote branch v9.9.9 not found");
     const dir = args[args.length - 1]!;
@@ -24,9 +24,10 @@ function machine(breakAt?: "clone" | "ci" | "build" | "smoke" | "plugin"): FakeI
   io.on(`${NODE} ${NPM} ci`, () => (breakAt === "ci" ? out("", 1, "npm ERR! network") : out("")));
   io.on(`${NODE} ${NPM} run build`, (_a, opts) => {
     if (breakAt === "build") return out("", 2, "error TS2304");
-    for (const f of ["dist/cli.js", "dist/plugin/guard.js", ...(breakAt === "plugin" ? [] : ["plugin/rules/hive.md"])]) io.writeFile(join(opts.cwd!, f), "");
+    for (const f of ["dist/cli.js", "dist/plugin/guard.js", "plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json", ...(breakAt === "plugin" ? [] : ["plugin/rules/hive.md"])]) io.writeFile(join(opts.cwd!, f), f.endsWith("plugin.json") ? '{"name":"hive-member","version":"0"}' : "");
     return out("");
   });
+  io.on("claude ", out(""));
   io.on(`${NODE} `, (args) => (args[1] === "version" ? (breakAt === "smoke" ? out("", 1, "SyntaxError") : out("v2.0.0\n")) : out("", 1, "unexpected")));
   return io;
 }
@@ -119,6 +120,18 @@ describe("upgrading to the pin", () => {
     io.setNow(io.now() + WAIT_FOR_PASSES_MS);
     const u = await maybeUpgrade(io, P, o);
     expect(u).toEqual({ action: "switched to release v2.0.1; restarting", problem: null, restart: true });
+    expect(currentRelease(io, P)).toEqual({ ok: true, value: "v2.0.1" });
+    // the member plugin moves in step with the release (#496)
+    expect(io.calls).toContain("claude plugin update hive-member@hive-members");
+    expect(JSON.parse(io.files.get("/home/me/.claude-hive/member-marketplace/hive-member/.claude-plugin/plugin.json")!).version).toBe("2.0.1");
+  });
+
+  it("a member plugin that cannot be registered never holds the upgrade back, and the action says so", async () => {
+    const io = machine();
+    io.on("claude ", out("", 1, "claude: command not found"));
+    const u = await maybeUpgrade(io, P, { release: "v2.0.0", configs: configs("v2.0.1"), node: NODE, passesRunning: () => false });
+    expect(u.restart).toBe(true);
+    expect(u.action).toMatch(/switched to release v2.0.1; restarting \(member plugin not registered for ~\/\.claude/);
     expect(currentRelease(io, P)).toEqual({ ok: true, value: "v2.0.1" });
   });
 

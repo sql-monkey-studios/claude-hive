@@ -1,0 +1,108 @@
+// The member plugin (#496): registered at user level by `hive install`, refreshed by every upgrade, and holding only the claim
+// skill and the session-start hook (no guard hook, none of the hive's skills).
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { out } from "../src/io/fake.js";
+import { MEMBER_PLUGIN_DIR, memberMarketDir, refreshMemberPlugin, writeMemberMarketplace } from "../src/memberplugin.js";
+import { P, world } from "./helpers.js";
+
+const REAL = join(dirname(fileURLToPath(import.meta.url)), "..", MEMBER_PLUGIN_DIR);
+const CORE = "/rel/v2.0.1/core";
+const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)).map((f) => `${e.name}/${f}`) : [e.name]));
+
+/** the real plugin-member folder placed in the fake release */
+function release(extra: Record<string, string> = {}) {
+  const files: Record<string, string> = { ...extra };
+  for (const f of walk(REAL)) files[join(CORE, MEMBER_PLUGIN_DIR, f)] = readFileSync(join(REAL, f), "utf8");
+  return world(files);
+}
+
+describe("the member plugin's contents", () => {
+  const files = walk(REAL).sort();
+  it("holds only the claim skill, the session-start hook and its launcher", () => {
+    expect(files).toEqual([".claude-plugin/plugin.json", "bin/session-start.mjs", "hooks/hooks.json", "skills/hive-claim/SKILL.md"]);
+  });
+  it("carries no guard hook and none of the hive's own skills", () => {
+    const hooks = readFileSync(join(REAL, "hooks", "hooks.json"), "utf8");
+    expect(Object.keys(JSON.parse(hooks).hooks)).toEqual(["SessionStart"]);
+    expect(hooks).not.toMatch(/guard|PreToolUse/);
+    for (const hive of ["hive-ticket", "hive-review", "hive-triage"]) expect(files.some((f) => f.includes(hive))).toBe(false);
+  });
+  it("its skill names the commands and the two questions the ticket asks for", () => {
+    const skill = readFileSync(join(REAL, "skills", "hive-claim", "SKILL.md"), "utf8");
+    for (const w of ["hive available", "hive claim", "hive file", "hive watch", "send it to the hive, or start it here?", "Search first"]) expect(skill).toContain(w);
+  });
+});
+
+describe("the session-start launcher", () => {
+  it("prints nothing when Claude Hive is not installed, and passes on nothing from a release that fails or lacks member-hook", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const launcher = join(REAL, "bin", "session-start.mjs");
+    const home = mkdtempSync(join(tmpdir(), "hive-launch-"));
+    const run = () => spawnSync(process.execPath, [launcher], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+    expect(run()).toMatchObject({ status: 0, stdout: "" });
+    const cli = join(home, ".claude-hive", "current", "core", "dist");
+    mkdirSync(cli, { recursive: true });
+    writeFileSync(join(cli, "cli.js"), 'console.log("usage: hive install | ..."); process.exit(1);');
+    expect(run()).toMatchObject({ status: 0, stdout: "" });
+    writeFileSync(join(cli, "cli.js"), 'console.log("board line"); process.exit(0);');
+    expect(run()).toMatchObject({ status: 0, stdout: "board line\n" });
+  });
+});
+
+describe("registering the member plugin", () => {
+  it("copies the release's plugin into a local marketplace with the release's version, and registers it for the account", async () => {
+    const io = release();
+    io.on("claude ", out(""));
+    const r = await refreshMemberPlugin(io, P, CORE, "v2.0.1");
+    expect(r.ok).toBe(true);
+    expect(r.lines).toEqual(["member plugin hive-member@hive-members 2.0.1 registered for ~/.claude"]);
+    const market = memberMarketDir(P);
+    expect(JSON.parse(io.files.get(join(market, ".claude-plugin", "marketplace.json"))!).plugins[0]).toMatchObject({ name: "hive-member", source: "./hive-member", version: "2.0.1" });
+    expect(JSON.parse(io.files.get(join(market, "hive-member", ".claude-plugin", "plugin.json"))!).version).toBe("2.0.1");
+    expect(io.files.has(join(market, "hive-member", "skills", "hive-claim", "SKILL.md"))).toBe(true);
+    expect(io.calls.filter((c) => c.startsWith("claude "))).toEqual([
+      `claude plugin marketplace add ${market}`,
+      "claude plugin marketplace update hive-members",
+      "claude plugin install hive-member@hive-members --scope user",
+      "claude plugin update hive-member@hive-members",
+    ]);
+  });
+
+  it("a second release replaces the copy, so it never holds files the release dropped", async () => {
+    const io = release();
+    io.on("claude ", out(""));
+    io.writeFile(join(memberMarketDir(P), "hive-member", "skills", "old", "SKILL.md"), "old");
+    await refreshMemberPlugin(io, P, CORE, "v2.0.2");
+    expect(io.files.has(join(memberMarketDir(P), "hive-member", "skills", "old", "SKILL.md"))).toBe(false);
+    expect(JSON.parse(io.files.get(join(memberMarketDir(P), "hive-member", ".claude-plugin", "plugin.json"))!).version).toBe("2.0.2");
+  });
+
+  it("registers once per Claude config dir, with that account's CLAUDE_CONFIG_DIR", async () => {
+    const io = release({ [P.machineFile]: JSON.stringify({ version: 1, machineId: "m", accounts: [{ login: "a", claudeConfigDir: "~/.claude", hives: [] }, { login: "b", claudeConfigDir: "~/.claude-b", hives: [] }, { login: "c", claudeConfigDir: "~/.claude-b", hives: [] }] }) });
+    const envs: (string | undefined)[] = [];
+    io.on("claude plugin install", (_a, o) => (envs.push(o.env?.CLAUDE_CONFIG_DIR), out("")));
+    io.on("claude ", out(""));
+    const r = await refreshMemberPlugin(io, P, CORE, "v2.0.1");
+    expect(r.lines).toHaveLength(2);
+    expect(envs).toEqual([undefined, "/home/me/.claude-b"]);
+  });
+
+  it("says the command to run when claude cannot register it, and never throws", async () => {
+    const io = release();
+    io.on("claude ", out("", 1, "claude: command not found"));
+    const r = await refreshMemberPlugin(io, P, CORE, "v2.0.1");
+    expect(r.ok).toBe(false);
+    expect(r.lines[0]).toMatch(/not registered for ~\/\.claude .*Run: claude plugin marketplace add .*claude plugin install hive-member@hive-members --scope user/);
+  });
+
+  it("a release with no member plugin is said, not an error", async () => {
+    const io = world();
+    expect((await refreshMemberPlugin(io, P, CORE, "v1.0.0")).lines).toEqual(["release v1.0.0 has no member plugin: nothing to register"]);
+    expect(writeMemberMarketplace(io, P, CORE, "v1.0.0").ok).toBe(false);
+  });
+});

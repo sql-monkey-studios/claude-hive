@@ -1,0 +1,10 @@
+{
+  "description": "Claude Hive member board: a few lines at session start inside a hive project, silent elsewhere",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/session-start.mjs\"", "timeout": 30 }]
+      }
+    ]
+  }
+}
