@@ -28,6 +28,8 @@ import type { HubConfig, HubEnv } from "./config.js";
 import type { WhatsNew } from "./whatsnew.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
 import type { Parsed } from "../shared/core/protocol.js";
+import type { CallerAuth } from "./hives/caller.js";
+import type { AvailableEntry, BoardEntry } from "./work.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
@@ -57,6 +59,8 @@ export interface StoreView {
   decide(login: string, id: string, n: number, verdict: "approve" | "deny", text: string | null, option: number | null, expect?: string | null): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
+  /** the hive's board and available tickets (#493); null when the site shows no hive */
+  work(project?: string): { hive: string; board: BoardEntry[]; available: AvailableEntry[]; unread: string[] } | null;
 }
 
 /** what the chat routes need from the voice (voice.ts's VoiceHub) */
@@ -106,6 +110,8 @@ export interface AppDeps {
    * through `hives.membership` (cached there). The old roster still lets its handles in during the move.
    */
   siteHive?: string | null;
+  /** who is calling /hives/:owner/:repo/*: a member's own GitHub token, the same caller check as every hive route (hives/caller.ts); missing: those routes answer 404 */
+  hiveCaller?: Pick<CallerAuth, "authenticate">;
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
   /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
@@ -223,6 +229,27 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
     const r = deps.calls!.setOptout(b.body, c.get("login"));
     return c.json(r.body, r.status);
+  });
+
+  // the board and the available tickets of a hive (#493), read by the `hive` CLI with the member's own GitHub token (no
+  // session cookie). :owner/:repo is the hive's config repo; only the hive the site shows is served.
+  const hiveRoute = async (c: Context<Vars>, next: () => Promise<void>) => {
+    if (!deps.hiveCaller) return c.json({ error: "not found" }, 404);
+    const a = await deps.hiveCaller.authenticate(c.req.header("authorization"));
+    if (!a.ok) return c.json({ error: a.error }, a.status);
+    c.set("login", a.login);
+    const hive = `${c.req.param("owner")}/${c.req.param("repo")}`;
+    if (!deps.siteHive || hive.toLowerCase() !== deps.siteHive.toLowerCase()) return c.json({ error: "not found" }, 404);
+    await next();
+  };
+  app.get("/hives/:owner/:repo/board", hiveRoute, (c) => {
+    const w = store.work();
+    return w ? c.json({ hive: w.hive, board: w.board, unread: w.unread }) : c.json({ error: "not found" }, 404);
+  });
+  app.get("/hives/:owner/:repo/available", hiveRoute, (c) => {
+    const project = c.req.query("project");
+    const w = store.work(project || undefined);
+    return w ? c.json({ hive: w.hive, available: w.available, unread: w.unread }) : c.json({ error: "not found" }, 404);
   });
 
   app.get("/auth/login", (c) => {

@@ -119,6 +119,38 @@ export interface Ticket {
   state: TicketState;
   pr: { number: number; url: string } | null;
   conflictRisk: boolean;
+  /** under a human claim (the `claimed-by-human` label, ADR 0004): a member builds it, the assignee is that member */
+  human: boolean;
+  /** epoch seconds of the ticket's newest push: its PR's last update (a push updates it), else the issue's; null when unknown */
+  lastPush: number | null;
+}
+
+/** the ticket states a lane shows: in development (GLOSSARY.md), not waiting on the triagemaster's review or the merger */
+export const LANE_STATES: readonly TicketState[] = ["queued", "working", "review blocked"];
+
+/** one ticket card on an Overview lane */
+export interface LaneCard {
+  /** the project's id (its tab) and name */
+  project: string;
+  projectName: string;
+  number: number;
+  title: string;
+  url: string;
+  state: TicketState;
+  lastPush: number | null;
+  /** the member who holds it, in the Humans lane only */
+  member: string | null;
+}
+
+/** an Overview lane: one per switched-in account (shown even empty), then the Humans lane last */
+export interface Lane {
+  kind: "account" | "humans";
+  /** the account's login; null for the Humans lane */
+  handle: string | null;
+  label: string;
+  /** an account switched out keeps its lane only while it holds a ticket in development */
+  active: boolean;
+  cards: LaneCard[];
 }
 
 export interface ProjectState {
@@ -267,6 +299,8 @@ export interface StudioState {
    * stops, order, ticket-maker, project priority, projects, release). Absent from an older hub.
    */
   hive?: { id: string; release: string; autoUpgrade: boolean; /** hours with no machine report after which an account is absent (#458) */ absentHours: number; models: Record<ModelJob, JobModel>; projects: { repo: string; name: string; paused: boolean }[] };
+  /** who is building what (#493): one lane per switched-in account, then Humans; absent from an older hub and the old hive */
+  lanes?: Lane[];
   /** each game's ticket-maker mode, in stack order ("full" when the file names none) */
   ticketMaker: { repo: string; name: string; mode: TicketMakerMode }[];
   /** who holds triagemaster in each game: the highest account that is in and viable (online, usage left) */

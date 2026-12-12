@@ -119,8 +119,8 @@ describe("chat: tabs", () => {
         { handle: "bob", displayName: "bob", role: "dev", lastSeen: NOW - 7200, online: false, active: true, usage: null },
       ],
       tickets: [
-        { number: 12, title: "Fix  the spawn", url: "", priority: null, assignee: "bob", claimedBy: "bob", state: "working", pr: null, conflictRisk: false },
-        { number: 13, title: "Other", url: "", priority: null, assignee: "tom", claimedBy: null, state: "in review", pr: { number: 40, url: "" }, conflictRisk: false },
+        { number: 12, title: "Fix  the spawn", url: "", priority: null, assignee: "bob", claimedBy: "bob", state: "working", pr: null, conflictRisk: false, human: false, lastPush: null },
+        { number: 13, title: "Other", url: "", priority: null, assignee: "tom", claimedBy: null, state: "in review", pr: { number: 40, url: "" }, conflictRisk: false, human: false, lastPush: null },
       ],
       stream: [
         { id: "1", time: NOW - 900, from: "bob", type: "CLAIM", text: "#12 starting" },

@@ -15,11 +15,11 @@
 // secrets ("token: ...") but cannot catch a secret said aloud, which is why the notes repo must be private.
 // A call whose proposal fails (no triagemaster connected, a timeout, GitHub down) is retried every RETRY_MS for a day;
 // what was already filed is never filed twice.
-import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { GitHub } from "./github.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import { scrub } from "./scrub.js";
+import { CallerAuth, type CallerResult } from "./hives/caller.js";
 
 /** the largest request body /calls reads; it, not MAX_SEGMENTS x MAX_SEGMENT_TEXT, is the real cap (3 hours is well under) */
 export const MAX_CALL_BODY_BYTES = 1024 * 1024;
@@ -371,16 +371,15 @@ interface Row {
   at: number;
 }
 
-const digest = (s: string) => createHash("sha256").update(s).digest();
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class CallNotes {
   private busy = new Map<string, Promise<void>>();
-  /** token hash -> login, so a recorder's calls do not each ask GitHub who it is */
-  private logins = new Map<string, { login: string; until: number }>();
+  private caller: CallerAuth | null;
   private privacy = new Map<string, { at: number; private: boolean | null }>();
 
   constructor(private o: CallNotesOptions) {
+    this.caller = o.isMember ? new CallerAuth({ verify: (t) => this.o.verify(t), isMember: (l) => this.o.isMember!(l), now: () => this.now() }) : null;
     // status: creating (the notes issue is being filed) -> posting (its transcript parts are going up) -> filed (notes there, no proposal yet) -> proposed -> done, or failed
     // after RETRY_FOR_MS. `call` (the parsed call JSON) is kept only until done or failed.
     o.db.exec(`CREATE TABLE IF NOT EXISTS call_notes (call_id TEXT PRIMARY KEY, repo TEXT NOT NULL, issue INTEGER, url TEXT,
@@ -399,26 +398,9 @@ export class CallNotes {
     return !!this.o.repo && !!this.o.isMember;
   }
 
-  /**
-   * who is calling: `Authorization: GitHub <token>` (or `Bearer <token>`) with the member's own GitHub token, the way hive
-   * machines sign in. The login is cached 10 minutes by a hash of the token (never the token); membership is re-checked
-   * through the site's cached collaborator check. 401 no or a bad token, 403 not a member, 503 GitHub could not say.
-   */
-  async authenticate(header: string | undefined): Promise<{ ok: true; login: string } | { ok: false; status: 401 | 403 | 503; error: string }> {
-    const m = /^(?:GitHub|Bearer) (\S+)$/.exec((header ?? "").trim());
-    if (!m || !this.o.isMember) return { ok: false, status: 401, error: "sign in with your GitHub token" };
-    const key = digest(m[1]!).toString("hex");
-    let hit = this.logins.get(key);
-    if (!hit || hit.until < this.now()) {
-      const login = await this.o.verify(m[1]!).catch(() => null);
-      if (!login) return { ok: false, status: 401, error: "GitHub did not accept that token" };
-      hit = { login, until: this.now() + 10 * 60_000 };
-      this.logins.set(key, hit);
-    }
-    const member = await this.o.isMember(hit.login).catch((e: unknown) => ({ ok: false as const, error: errText(e) }));
-    if (!member.ok) return { ok: false, status: 503, error: "the hub could not check hive membership; try again" };
-    if (!member.value) return { ok: false, status: 403, error: `${hit.login} is not a member of the hive` };
-    return { ok: true, login: hit.login };
+  /** who is calling: a member signed in with their own GitHub token (hives/caller.ts); 401, 403 or 503 otherwise */
+  authenticate(header: string | undefined): Promise<CallerResult> {
+    return this.caller ? this.caller.authenticate(header) : Promise.resolve({ ok: false, status: 401, error: "sign in with your GitHub token" });
   }
 
   /**

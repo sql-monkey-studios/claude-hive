@@ -185,6 +185,45 @@ describe("the site on the new hive", () => {
     delete issues["acme/pickfight"];
   });
 
+  it("builds the Overview lanes, the board and the available list from the hive's tickets (#493)", async () => {
+    const t = (number: number, labels: string[], assignee?: string, body: string | null = null) =>
+      ({ number, title: `T${number}`, html_url: `u${number}`, body, labels: labels.map((name) => ({ name })), assignees: assignee ? [{ login: assignee }] : [], user: null }) as GhIssue;
+    issues["acme/pickfight"] = [
+      t(1, ["ready-for-agent"], "sam", "**Touches:** `src/a.ts`"),
+      t(2, ["ready-for-agent", "claimed-by-human"], "ann", "**Touches:** `src/`"),
+      t(3, ["ready-for-agent"], undefined, "**Touches:** `src/b.ts`"),
+    ];
+    await store.refreshAll();
+    // ann is switched out (paused) but holds a human claim, which is the Humans lane, not hers
+    expect(store.studioState().lanes!.map((l) => [l.label, l.active, l.cards.map((c) => c.number)])).toEqual([
+      ["tk", true, []],
+      ["sam", true, [1]],
+      ["Humans", true, [2]],
+    ]);
+    expect(store.studioState().lanes!.at(-1)!.cards[0]).toMatchObject({ member: "ann", project: "pickfight" });
+    const w = store.work()!;
+    expect(w.hive).toBe(HIVE);
+    expect(w.board.map((b) => [b.number, b.holder, b.human])).toEqual([[1, "sam", false], [2, "ann", true]]);
+    expect(w.available.map((a) => [a.number, a.overlaps])).toEqual([[3, [{ number: 2, paths: ["src/b.ts"] }]], [1, [{ number: 2, paths: ["src/a.ts"] }]]]);
+    expect(w.unread).toEqual([]);
+    // a project the hive does not list is no such project, not "nothing available"
+    expect(store.work("acme/other")).toBeNull();
+    expect(store.work("ACME/Pickfight")!.available.map((a) => a.number)).toEqual([3, 1]);
+    // a project whose GitHub read failed is named, so a session never takes its empty list for "nothing"
+    const gh = github as unknown as { openIssues: (repo: string) => Promise<GhIssue[]> };
+    const working = gh.openIssues;
+    gh.openIssues = async () => {
+      throw new Error("GitHub answered 502");
+    };
+    try {
+      await store.refreshGitHub("pickfight", true);
+      expect(store.work()!.unread).toEqual(["acme/pickfight"]);
+    } finally {
+      gh.openIssues = working;
+    }
+    delete issues["acme/pickfight"];
+  });
+
   it("gives each project tab its open decision count, and marks it when the project has an open fire (#468)", async () => {
     issues["acme/pickfight"] = [
       { number: 9, title: "Which art style?", html_url: "u9", body: null, labels: [{ name: "ready-for-human" }], assignees: [], user: null },
