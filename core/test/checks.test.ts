@@ -205,7 +205,7 @@ describe("checks", () => {
     io.on(`gh api repos/${PROJ}/labels`, out("bug\n"));
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(byId(rs, "P01")[0]!.detail).toContain("uncommitted");
-    expect(byId(rs, "P03")[0]!.detail).toContain("review-passed, review-blocked, conflict-risk, verifying");
+    expect(byId(rs, "P03")[0]!.detail).toContain("review-passed, review-blocked, conflict-risk, verifying, claimed-by-human");
     io.remove(P.project(HIVE, PROJ));
     expect(byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "P01")[0]!.status).toBe("FAIL");
   });

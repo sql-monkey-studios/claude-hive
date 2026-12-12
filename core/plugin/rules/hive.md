@@ -97,11 +97,14 @@ owner merges"): in a hive, the merger merges.
   labelled `conflict-risk`. Only the TM files, assigns and orders them, one in flight per project at a time.
 - **Claims:** before starting a ticket, comment `[CLAIM]` on it. Never start a ticket another account claimed in the
   last 24 hours.
+- **Human claim:** a ticket labelled `claimed-by-human` is a member building it themselves. It keeps `ready-for-agent`,
+  but no account is given it, builds it, counts it as ready, chases it as a stall or takes it back, even when it is
+  assigned to an account's own login. Skip it everywhere this section's other labels would send you to it.
 
 ## 4. As a developer
 
 1. Work only `ready-for-agent` tickets assigned to you, in the order of section 3. Never start an unassigned ticket,
-   even one that looks free. With nothing assigned, end the pass: the TM sees who has room and assigns.
+   even one that looks free, and never one labelled `claimed-by-human`, even assigned to you. With nothing assigned, end the pass: the TM sees who has room and assigns.
 2. Build each ticket with the `claude-hive:hive-ticket` skill: claim, worktree, Atlas, PR.
 3. After the PR is open, keep it moving: fix every finding that makes a reviewer add `review-blocked`, answer
    questions on it, and rebase when asked. Never review or label your own PR, and never merge it.
@@ -139,7 +142,8 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    as a duplicate, fixed or stale. Each pass also rewrites open `ready-for-human` tickets that have no block yet
    (that skill's backlog step).
 2. **File** tickets only as that skill's filing bar and the project's ticket-maker mode allow.
-3. **Assign** every ready ticket nobody holds, by that skill's headroom rule. Only you assign.
+3. **Assign** every ready ticket nobody holds, by that skill's headroom rule. Only you assign. Never assign a
+   `claimed-by-human` ticket, and never chase one as a stall or take it back.
 4. **Review** every open PR that has neither `review-passed` nor `review-blocked`, your own included, with the
    `claude-hive:hive-review` skill. Never wait on someone else to review your own PRs.
 5. **Look after the team.** Each pass, look for stalls: a claim with no push for 2 hours, a `review-blocked` PR with
@@ -152,7 +156,7 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    ticket what you found (the branch, the PR, the last push), unassign the account, and give the ticket out again by the
    headroom rule so the next account continues from the existing branch or PR. A paused account whose machine reports
    hands its own tickets over first (item 7 of section 4): leave it alone until its tickets have had no update for 2
-   hours. Never leave an epic or a `ready-for-human` decision assigned to an account: unassign it.
+   hours. Leave a `claimed-by-human` ticket where it is. Never leave an epic or a `ready-for-human` decision assigned to an account: unassign it.
 7. **Never idle while work is ready.** Ready work and no worker running, with no stop reached, is a problem to fix,
    not a state to report. As TM, an empty ready queue in a full-mode project with open epics is that problem: file
    the next tickets from the epics (the triage skill's "When the queue runs dry").

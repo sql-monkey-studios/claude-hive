@@ -11,10 +11,11 @@
 //    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
 //
-// Not work (#415): a ticket labelled `verifying` (its code merged; it waits only on the hub's live verification), and an
+// Not work (#415): a ticket labelled `verifying` (its code merged; it waits only on the hub's live verification), a ticket labelled
+// `claimed-by-human` (a member builds it; no build, assign, stall or take-back wake, ADR 0004), and an
 // update to the account's own ticket or PR that is only its own newest comment.
 import type { HiveConfig } from "./shared/config.js";
-import { READY_LABEL, verifying, type Pace } from "./pace.js";
+import { agentWork, humanClaimed, type Pace } from "./pace.js";
 import { checksDoneAndGreen, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 import { takeable, type Absence } from "./absence.js";
@@ -28,7 +29,7 @@ export const UNREADABLE_GRACE_MS = 5 * 60_000;
 /** an item updated no later than this after the account's own newest comment was updated by that comment, not by anyone else */
 export const OWN_WRITE_SLACK_MS = 60_000;
 
-export { VERIFYING_LABEL, verifying } from "./pace.js";
+export { VERIFYING_LABEL, verifying, HUMAN_CLAIM_LABEL, humanClaimed } from "./pace.js";
 
 /** the item's last update is the account's own newest comment: not activity for that account (#415) */
 export function ownWriteOnly(updatedAt: string, last: LastComment | null | undefined, login: string): boolean {
@@ -126,8 +127,10 @@ export function workFor(i: WakeInput): Wake {
     }
     for (const is of issues) {
       if (!is.assignees.some(mine)) continue;
+      // under a human claim (ADR 0004): not the account's to build, even assigned to its own login; nothing on it is the account's activity
+      if (humanClaimed(is.labels)) continue;
       if (activity(is)) events.push(`activity on ${p.repo}#${is.number} since the last pass`);
-      if (!p.paused && is.labels.includes(READY_LABEL) && !verifying(is.labels) && !ownPrs.some((pr) => pr.headRef.startsWith(`${is.number}-`)))
+      if (!p.paused && agentWork(is.labels) && !ownPrs.some((pr) => pr.headRef.startsWith(`${is.number}-`)))
         keys.push({ key: `ticket:${p.repo}#${is.number}`, why: `assigned ticket ${p.repo}#${is.number}` });
     }
     if (!tm) continue;
@@ -137,6 +140,8 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `unassign:${p.repo}#${is.number}`, why: `${p.repo}#${is.number} is ${isEpicLabel(is) ? "an epic" : "a human decision"} held by ${is.assignees.join(", ")}: unassign it` });
         continue;
       }
+      // a human claim is never taken back: the member holds it, whatever the assignee's account is doing
+      if (humanClaimed(is.labels)) continue;
       for (const who of is.assignees) {
         const gone = i.absence?.[who];
         if (gone && takeable(gone, is.updatedAt, i.now)) keys.push({ key: `absent:${p.repo}#${is.number}:${who.toLowerCase()}`, why: `${p.repo}#${is.number} is held by ${who}, who is absent: take it back` });
@@ -147,17 +152,17 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });
         if (since(is.updatedAt)) events.push(`new untriaged ${p.repo}#${is.number}`);
       }
-      if (!p.paused && is.labels.includes(READY_LABEL) && !verifying(is.labels) && is.assignees.length === 0) {
+      if (!p.paused && agentWork(is.labels) && is.assignees.length === 0) {
         keys.push({ key: `assign:${p.repo}#${is.number}`, why: `ready ticket ${p.repo}#${is.number} to assign` });
         if (since(is.updatedAt)) events.push(`new ready ticket ${p.repo}#${is.number} to assign`);
       }
-      if (is.labels.includes(READY_LABEL) && !verifying(is.labels) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
+      if (agentWork(is.labels) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
     }
     // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket (a verifying ticket
-    // is not one: it is not work to start, hive rule 4.6). One stable key per
+    // or a human-claimed one is not one: it is not work to start, hive rule 4.6 and ADR 0004). One stable key per
     // project, so RETRY_MS throttles it when an epic has nothing fileable.
     const isEpic = (is: { labels: string[] }) => is.labels.includes("epic");
-    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => is.labels.includes(READY_LABEL) && !verifying(is.labels) && !isEpic(is)) && issues.some(isEpic))
+    if (!p.paused && p.ticketMaker === "full" && !issues.some((is) => agentWork(is.labels) && !isEpic(is)) && issues.some(isEpic))
       keys.push({ key: `epics:${p.repo}`, why: `${p.repo} has open epics and no ready ticket: file the next ones` });
     for (const pr of prs) {
       if (!pr.isDraft && !pr.labels.includes("review-passed") && !pr.labels.includes("review-blocked")) {
