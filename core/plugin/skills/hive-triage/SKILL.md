@@ -92,6 +92,8 @@ in every project (a paused project too), and the account's open PRs (`gh pr list
 
 - **A paused account whose machine is reporting** (its line says it hands over its own tickets) is handing over right
   now: leave a ticket alone until it has had no update for 2 hours, then take it like any other.
+- **A `claimed-by-human` ticket** is a member's, not the account's: never take it back, unassign it, or comment on it
+  as absent work, even when it is assigned to the absent account's login.
 - **For each ticket you take:** find its branch and PR (`gh pr list -R <owner>/<repo> --search "<n> in:body"`, and the
   branch named `*issue-<n>-*` or starting `<n>-`) and its last push (`gh api repos/<owner>/<repo>/branches/<branch> --jq .commit.commit.committer.date`).
   Comment what you found: the branch, the PR, the last push, and "continue from this branch or PR, do not start over".
@@ -106,7 +108,7 @@ in every project (a paused project too), and the account's open PRs (`gh pr list
 
 ## Assigning
 
-Assign every `ready-for-agent` ticket nobody holds, in the order of the session rules (priority, then project, then
+Assign every `ready-for-agent` ticket nobody holds (never one labelled `claimed-by-human`: a member builds it), in the order of the session rules (priority, then project, then
 oldest). Never assign an epic itself, a ticket whose `Depends on:` issues are still open (including `owner/repo#N` ones in another repo: check each with
 `gh issue view <N> -R <owner>/<repo> --json state`; one you cannot read counts as open), or a second
 `conflict-risk` ticket in a project that already has one in flight.

@@ -183,6 +183,10 @@ describe("ready count (#216: from the tracker snapshot, never a 0 on no data)", 
   it("does not count a ticket waiting on live verification, unless the hub reopened it as fix-failed (#415)", () => {
     expect(readyCount(t, [proj("acme/c")], "alice")).toBe(1);
   });
+  it("does not count a ticket under a human claim, assigned to nobody, to the account or to anyone else (#491)", () => {
+    const c: TrackerSnapshot = { ...t, projects: { "acme/h": snap([{ labels: ["ready-for-agent", "claimed-by-human"], assignees: [] }, { labels: ["ready-for-agent", "claimed-by-human"], assignees: ["alice"] }, { labels: ["ready-for-agent"], assignees: ["alice"] }]) } };
+    expect(readyCount(c, [proj("acme/h")], "alice")).toBe(1);
+  });
   it("is unknown when any project could not be read, is missing, or there is no snapshot", () => {
     expect(readyCount(t, [proj("acme/a"), proj("acme/broken")], "alice")).toBeNull();
     expect(readyCount(t, [proj("acme/a"), proj("acme/new")], "alice")).toBeNull();

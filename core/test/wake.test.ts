@@ -3,7 +3,7 @@ import type { HiveConfig } from "../src/shared/config.js";
 import type { Pace } from "../src/pace.js";
 import { err, ok } from "../src/result.js";
 import type { Issue, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
-import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, UNREADABLE_GRACE_MS, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
+import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, UNREADABLE_GRACE_MS, HUMAN_CLAIM_LABEL, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
 const REPO = "acme/game";
@@ -109,6 +109,34 @@ describe("wake gate (#373)", () => {
     expect(wake({ tracker: snap({ issues: [issue({ number: 4, labels: ["ready-for-human"], assignees: ["alice"], updatedAt: fresh })] }) }).work).toBe(true);
     // activity before the last pass ended was that pass's own
     expect(wake({ tracker: snap({ prs: [pr({ number: 3, updatedAt: iso(NOW - RETRY_MS) })] }) }).work).toBe(false);
+  });
+
+  describe("#491: a ticket under a human claim (claimed-by-human) is nobody's work", () => {
+    const claimed = (o: Partial<Issue> = {}) => issue({ number: 491, labels: [READY, HUMAN_CLAIM_LABEL], assignees: ["alice"], ...o });
+    it("a claimed ticket assigned to the account's own login gives no build key and no activity wake", () => {
+      for (const last of [null, lastPass([]), lastPass(null), lastPass([`ticket:${REPO}#491`], { endedAt: NOW - RETRY_MS })])
+        expect(wake({ tracker: snap({ issues: [claimed({ updatedAt: iso(NOW - 60_000) })] }), last })).toMatchObject({ work: false, why: "idle: no assigned ticket or own PR needing action", keys: [] });
+      // the same ticket without the label is standing work
+      expect(wake({ tracker: snap({ issues: [claimed({ labels: [READY] })] }), last: null }).keys).toEqual([`ticket:${REPO}#491`]);
+    });
+
+    it("the triagemaster does not assign it, chase it as a stall, or count it as an empty queue", () => {
+      const tmWake = (issues: Issue[], h: HiveConfig = hive) => wake({ role: "triagemaster", hive: h, tracker: snap({ issues }) });
+      const stale = iso(NOW - STALL_MS - 60_000);
+      expect(tmWake([claimed({ assignees: [], updatedAt: LONG_AGO })]).work).toBe(false);
+      expect(tmWake([claimed({ assignees: ["bob"], updatedAt: stale })]).work).toBe(false);
+      expect(tmWake([claimed({ assignees: ["bob"], labels: [READY] , updatedAt: stale })]).work).toBe(true);
+      const full: HiveConfig = { ...hive, projects: [{ ...hive.projects[0]!, ticketMaker: "full" }] };
+      const epic = issue({ number: 1, labels: ["epic"] });
+      expect(tmWake([epic, claimed()], full).keys).toEqual([`epics:${REPO}`]);
+    });
+
+    it("the triagemaster does not take it back from an absent account, though it takes an unclaimed one", () => {
+      const absence = { bob: { kind: "silent", hours: 20 } } as const;
+      const tmAbsent = (labels: string[]) => wake({ role: "triagemaster", tracker: snap({ issues: [issue({ number: 5, labels, assignees: ["bob"], updatedAt: iso(NOW - 60_000) })] }), absence });
+      expect(tmAbsent([READY, HUMAN_CLAIM_LABEL])).toMatchObject({ work: false, keys: [] });
+      expect(tmAbsent([READY]).keys).toEqual([`absent:${REPO}#5:bob`]);
+    });
   });
 
   describe("#415: no hourly pass for work that only waits on live verification", () => {

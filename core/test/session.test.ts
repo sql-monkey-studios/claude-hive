@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { ok } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out, slash } from "../src/io/fake.js";
@@ -309,6 +309,19 @@ describe("wake gate in the runner (#373)", () => {
     writeJson(io, files.state, { passStartedAt: null, short: 0, crashLoop: false, backoffMs: 0, last: null, idleWhy: "idle: no assigned ticket or own PR needing action" });
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", { node: "/n", cli: "/c", logFile: "/l" }));
     expect(rs.find((x) => x.id === "A04")).toMatchObject({ status: "PASS", detail: "idle: no assigned ticket or own PR needing action" });
+  });
+});
+
+describe("held items (#458, #491)", () => {
+  const issue = (number: number, labels: string[], assignees: string[]) => ({ number, title: "t", labels, assignees, createdAt: "", updatedAt: "" });
+  const t = {
+    hive: "acme/hive",
+    fetchedAt: 0,
+    projects: { "acme/a": ok({ repo: "acme/a", defaultBranch: "main", mainState: null, mainSha: "", prs: [], issues: [issue(1, ["ready-for-agent"], ["Alice"]), issue(2, ["ready-for-agent", "claimed-by-human"], ["alice"]), issue(3, ["ready-for-agent"], ["bob"])] }) },
+  };
+  it("lists the account's own tickets but never one under a human claim, which is the member's to hand over", () => {
+    expect(heldItems(t, "alice")).toEqual([{ repo: "acme/a", number: 1, kind: "ticket" }]);
+    expect(heldItems(null, "alice")).toEqual([]);
   });
 });
 

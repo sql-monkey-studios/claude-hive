@@ -22,7 +22,7 @@ import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import type { Launcher, Live } from "./resolve.js";
-import { DEFAULT_MAX_WORKERS, promptStop, promptUsage, type Pace, type UsageRead } from "./pace.js";
+import { DEFAULT_MAX_WORKERS, humanClaimed, promptStop, promptUsage, type Pace, type UsageRead } from "./pace.js";
 import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
 import { usageStop, workFor } from "./wake.js";
@@ -74,7 +74,8 @@ export function heldItems(t: TrackerSnapshot | null, login: string): { repo: str
   const out: { repo: string; number: number; kind: "ticket" | "PR" }[] = [];
   for (const [repo, s] of Object.entries(t.projects)) {
     if (!s.ok) continue;
-    for (const is of s.value.issues as Issue[]) if (is.assignees.some((a) => a.toLowerCase() === me)) out.push({ repo, number: is.number, kind: "ticket" });
+    // a ticket under a human claim is the member's, not the account's to hand over (ADR 0004)
+    for (const is of s.value.issues as Issue[]) if (is.assignees.some((a) => a.toLowerCase() === me) && !humanClaimed(is.labels)) out.push({ repo, number: is.number, kind: "ticket" });
     for (const pr of s.value.prs) if (pr.author.toLowerCase() === me) out.push({ repo, number: pr.number, kind: "PR" });
   }
   return out;
