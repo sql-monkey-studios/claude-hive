@@ -43,6 +43,8 @@ export interface Pr {
   checks: PrCheck[];
   /** the newest comment's author and last edit, so the wake gate can tell the account's own comment from activity (#415) */
   lastComment?: LastComment | null;
+  /** the open issues of the same repo that merging this PR closes (its closing links, #492); absent in a snapshot written before it */
+  closes?: number[];
 }
 
 export interface LastComment {
@@ -127,6 +129,9 @@ export const READ_RETRY_MS = 3_000;
 
 const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
 
+/** the issues a PR closes (#492): the PR is tied to its ticket by this link as well as by its branch name */
+const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }`;
+
 const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
   nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
 
@@ -136,7 +141,7 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
-      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CHECKS} } }
+      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} } }${
     prAfter === null && issueAfter === null
@@ -154,7 +159,7 @@ function parseLastComment(n: any): LastComment | null {
   return c ? { author: c.author?.login ?? "ghost", updatedAt: c.updatedAt } : null;
 }
 
-function parsePr(n: any): Result<Pr> {
+function parsePr(n: any, repo: string): Result<Pr> {
   const commit = n.commits?.nodes?.[0]?.commit;
   const rollup = commit?.statusCheckRollup;
   if (rollup?.contexts?.pageInfo?.hasNextPage) return err(`PR #${n.number} has over 100 checks; not read in full`);
@@ -180,6 +185,9 @@ function parsePr(n: any): Result<Pr> {
     reviewDecision: n.reviewDecision ?? null,
     checks,
     lastComment: parseLastComment(n),
+    closes: (n.closingIssuesReferences?.nodes ?? [])
+      .filter((c: any) => String(c.repository?.nameWithOwner ?? repo).toLowerCase() === repo.toLowerCase())
+      .map((c: any) => Number(c.number)),
   });
 }
 
@@ -220,7 +228,7 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
     }
     if (morePrs) {
       for (const n of repoData.pullRequests.nodes) {
-        const pr = parsePr(n);
+        const pr = parsePr(n, repo);
         if (!pr.ok) return err(`${repo}: ${pr.error}`);
         snap.prs.push(pr.value);
       }
