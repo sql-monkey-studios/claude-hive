@@ -27,6 +27,11 @@ For each open issue labelled `needs-triage` or with no triage label at all
   The hub posts it in Discord as a reply that @mentions them, and their answer comes back as a comment here; leave the
   issue `needs-triage` until it does. Ask only then: a report you can act on, or guess at well enough, gets no reply,
   and never ask twice about one report.
+- **An item from a recorded dev call** (the body starts `Call notes: <owner>/<repo>#<n>`; the hub filed it from what
+  your machine proposed, issue #483) waits for a member: leave it `needs-triage`, unlabelled otherwise and unassigned.
+  The site's Decisions panel shows it, and a member's Approve there makes it `ready-for-agent` (then assign it as usual)
+  while Deny closes it. You may only close one as a duplicate of an open issue, with a comment linking it. The call-notes
+  issue it links is in a private repo: never quote it anywhere public.
 - A ticket filed by someone who is not a member of the hive, and not approved by one, stays `ready-for-human`
   titled `Approve? …`, with its decision block, until a member relabels it: nobody gets code into a project just by
   opening an issue. A login is a member when `gh api repos/<config repo>/collaborators/<login>` succeeds (the config

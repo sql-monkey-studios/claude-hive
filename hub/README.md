@@ -58,6 +58,41 @@ report, 404 an unknown project (or no feedback), 413 too large, 429 rate limited
 project per hour; `Retry-After` is set; the client is Fly's `fly-client-ip`), 502/503 Discord or GitHub could not take it.
 The route answers CORS (`Access-Control-Allow-Origin: *`, on the preflight and the POST) so a web build can call it.
 
+## Call notes (#483)
+
+A member on a dev voice call runs the call recorder on their own machine (`docs/hub/call-recorder.md`). It brings the
+studio's Discord bot into the call, transcribes each speaker locally with Whisper, and sends the finished transcript to
+`POST /calls`, signed in with that member's own GitHub token (`Authorization: GitHub <token>`): the hub checks the login is
+a collaborator on the site's hive config repo, as it does for hive machines (401 no or bad token, 403 not a member, 503
+GitHub could not say). No shared secret. The hub then:
+
+1. files one "Call notes" issue holding the transcript in `calls.repo`, which **must be private**: the hub checks on
+   every call and refuses (503) when GitHub says it is public or the token cannot see it;
+2. asks the triagemaster's machine to read the transcript with no tools (the same no-tools ask What's new uses; a long
+   call is read in parts) and to propose the call's tickets and decisions as JSON, each with its project repo;
+3. files each (at most 10) as a `needs-triage` issue whose first line is `Call notes: <repo>#<n>`, so it shows in the
+   site's Decisions panel for a member to approve or decline. Transcript quotes go only into private repos; a public
+   repo's issue gets the description and a link. Likely duplicates are linked;
+4. comments the summary and the filed list on the call-notes issue and closes it.
+
+When no triagemaster can read the call, the hub tries again every 15 minutes for a day, then says so on the call-notes
+issue. Nothing is filed twice. Setup: `"calls": {"repo": "<owner>/<private repo>", "tab": "studio"}` in
+`hub.config.json` (`tab` is optional); it needs the site hive (`hives`), whose members may record. The hub's
+`GITHUB_TOKEN` must be able to create issues in `calls.repo` and in every project repo. Body:
+`{"id", "channel", "startedBy", "startedAt", "endedAt", "stopReason": "command|empty|cap|error", "participants": [names],
+"segments": [{"speaker", "start", "end", "text"}]}` (times ISO, `start` and `end` in ms into the call; the body at most
+1 MB). Answers: 200 `{ok, issue, url}` (the same issue for a repeated `id`), 400 a bad call, 401/403 sign-in, 404 off,
+409 the same call is being filed right now, 413 too large, 502 GitHub failed, 503 the repo is public or unseen.
+
+`GET /calls/optouts` answers `{users: [Discord user ids]}`, the people who reacted 🚫 on a recorder's notice; `POST
+/calls/optouts` with `{"user": "<Discord user id>", "out": true|false}` adds or removes one and answers the new list. Same
+sign-in. Every member's recorder reads the list at start, so an opt-out holds on any machine.
+
+`GET /calls/bot` answers `{token, guildId}`: the studio bot's `DISCORD_BOT_TOKEN` and `DISCORD_GUILD_ID`, which the
+recorder logs the bot in with for the call. Same sign-in, so exactly the hive's members get it; `Cache-Control: no-store`;
+each hand-out is logged with the member's login (never the token); 503 when the hub has no bot secrets. The token is never
+committed or stored on a member's machine, and changing the Fly secret rotates it for every recorder at its next start.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

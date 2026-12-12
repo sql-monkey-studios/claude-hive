@@ -244,3 +244,19 @@ Terms are in `GLOSSARY.md`. Supersedes the 11-27 clarification that "the studio 
 4. **Second accounts join once the foundation is in.** The launcher, project resolver and reconciler, and health
    contract are built first, in sequence; independent modules are then filed as `parallel-ok` issues for other
    accounts' hand-started sessions. Owner: "let me know when we need to loop in austin, and tell me what to do."
+
+## Round 12, 2026-12-11 (call recorder, #483; grilled with agage-JG)
+
+1. **ClaudeChat records dev calls, run locally**: the bot already in the server, same token, brought online by a
+   recorder a member on the call runs on their own machine ("one of us will always be on this call"); no server, no
+   cost. Speech-to-text is Whisper on that machine. The recorder signs in to the hub as that member.
+2. **Consent is announce plus opt-out**: a notice and a 🔴 Recording nickname when it starts; react 🚫 to the notice to
+   be left out, remembered by the hub for every recorder. The member starts it with a local command and stops it with
+   Ctrl+C; it also stops when the channel is empty for 2 minutes, or at 3 hours. No slash commands.
+3. **The bot may post its start/stop notice and one link to the call notes**: a narrow exception to #273 for the hub's
+   own bot while a member's recorder runs. Hive agents and scripts still never post.
+4. **Transcripts live only in a private repo** (sqlmonkey-hive), never in studio or a game repo, which are all public.
+   The hub refuses to file into a public one.
+5. **The triagemaster proposes, the hub files**: the TM's machine reads the transcript with no tools and answers with
+   the tickets and decisions; the hub files them as `needs-triage` for a member to approve in the Decisions panel.
+   Nothing is auto-approved. Two PRs: the hub side first, then the recorder. (#483, docs/hub/call-recorder.md)

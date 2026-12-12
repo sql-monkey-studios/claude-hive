@@ -28,6 +28,12 @@ export interface HubConfig {
    * tabs and its machine reports give the live account data. Must be one of `hives`; missing: the first of `hives`.
    */
   hive?: string;
+  /**
+   * recorded Discord calls (#483, calls.ts): `repo` (owner/name, a PRIVATE repo, checked on every call) gets one call-notes
+   * issue per call, and the triagemaster's machine reads it through the speaker of chat tab `tab` (default "studio").
+   * Missing, or when the hub serves no site hive (recorders sign in as its members): /calls answers 404.
+   */
+  calls?: { repo: string; tab?: string };
 }
 
 /** the hive the site at / shows, or null when the hub serves none */
@@ -81,6 +87,11 @@ export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): 
   }
   if (c.hive !== undefined && !(c.hives ?? []).some((h) => h.toLowerCase() === String(c.hive).toLowerCase()))
     throw new Error(`${path}: hive "${String(c.hive)}" must be one of hives`);
+  if (c.calls !== undefined) {
+    const k = c.calls as unknown as Record<string, unknown> | null;
+    if (typeof k !== "object" || k === null || typeof k.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(k.repo)) throw new Error(`${path}: calls.repo must be owner/name`);
+    if (k.tab !== undefined && (typeof k.tab !== "string" || !/^[a-z0-9-]+$/.test(k.tab))) throw new Error(`${path}: calls.tab must be a tab id (lowercase letters, digits and dashes)`);
+  }
   return c;
 }
 

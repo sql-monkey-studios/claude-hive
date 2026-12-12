@@ -20,6 +20,7 @@ import {
 } from "./auth.js";
 import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
+import { MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, type CallNotes } from "./calls.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -107,6 +108,8 @@ export interface AppDeps {
   siteHive?: string | null;
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
+  /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
+  calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -183,6 +186,44 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json(r.body, r.status as 200, { ...cors, ...("retryAfter" in r && r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
     },
   );
+
+  // recorded Discord calls (#483, calls.ts): a member's recorder signs in with their own GitHub token (no session cookie),
+  // checked before any body is read
+  const recorder = async (c: Context<Vars>, next: () => Promise<void>) => {
+    if (!deps.calls?.enabled) return c.json({ error: "not found" }, 404);
+    const a = await deps.calls.authenticate(c.req.header("authorization"));
+    if (!a.ok) return c.json({ error: a.error }, a.status);
+    c.set("login", a.login);
+    await next();
+  };
+  /** the JSON body, or a 400; a body cut off by bodyLimit (sent without Content-Length) rethrows, so it answers its 413 */
+  const jsonBody = async (c: Context<Vars>): Promise<{ ok: true; body: unknown } | { ok: false }> => {
+    try {
+      return { ok: true, body: await c.req.json() };
+    } catch (e) {
+      if (e instanceof Error && e.name === "BodyLimitError") throw e;
+      return { ok: false };
+    }
+  };
+  app.post("/calls", recorder, bodyLimit({ maxSize: MAX_CALL_BODY_BYTES, onError: (c) => c.json({ error: "the call is too large" }, 413) }), async (c) => {
+    const b = await jsonBody(c);
+    if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
+    const r = await deps.calls!.submit(b.body, c.get("login"));
+    return c.json(r.body, r.status as 200);
+  });
+  app.get("/calls/optouts", recorder, (c) => c.json({ users: deps.calls!.optouts() }));
+  // the bot's token for a member's recorder (it logs the bot in for the call); kept in memory there, never cached here
+  app.get("/calls/bot", recorder, (c) => {
+    const b = deps.calls!.botFor(c.get("login"));
+    if (!b) return c.json({ error: "the hub has no Discord bot token" }, 503, { "Cache-Control": "no-store" });
+    return c.json(b, 200, { "Cache-Control": "no-store" });
+  });
+  app.post("/calls/optouts", recorder, bodyLimit({ maxSize: MAX_OPTOUT_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {
+    const b = await jsonBody(c);
+    if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
+    const r = deps.calls!.setOptout(b.body, c.get("login"));
+    return c.json(r.body, r.status);
+  });
 
   app.get("/auth/login", (c) => {
     const state = newState();
