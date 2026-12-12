@@ -31,6 +31,14 @@ describe("tracker", () => {
     expect(r.value.issues.map((i) => i.lastComment)).toEqual([c, null]);
   });
 
+  it("#492: reads each PR's closing links to issues of its own repo, so the holder of the ticket is the holder of the PR", async () => {
+    const io = world();
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [{ number: 7, closes: [3, 4] }, { number: 8 }] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.prs.map((p) => p.closes)).toEqual([[3, 4], []]);
+  });
+
   it("#417: reads the newest merged PRs once, on the first page, and calls an answer without them an error", async () => {
     const io = world();
     let call = 0;

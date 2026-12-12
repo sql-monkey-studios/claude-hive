@@ -139,6 +139,42 @@ describe("wake gate (#373)", () => {
     });
   });
 
+  describe("#492: whoever holds a ticket holds its PR, and a take-over hands the work over", () => {
+    const held = (o: Partial<Issue> = {}) => issue({ number: 7, labels: [READY], assignees: ["alice"], ...o });
+    const member = (o: Partial<Pr> = {}) => pr({ number: 70, author: "bob", headRef: "7-thing", labels: [], ...o });
+    it("the holder is woken for a blocked, conflicting or red PR a member authored, and the author is not", () => {
+      for (const bad of [{ labels: ["review-blocked"] }, { mergeable: "CONFLICTING" as const }, { checks: [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }] }]) {
+        const tracker = snap({ issues: [held()], prs: [member(bad as Partial<Pr>)] });
+        expect(wake({ tracker, last: null }).keys.some((k) => k.startsWith(`pr:${REPO}#70:`))).toBe(true);
+        expect(wake({ login: "bob", tracker, last: null }).keys.some((k) => k.startsWith("pr:"))).toBe(false);
+      }
+    });
+    it("a PR tied by its closing link, or by a type/issue-N branch, is the holder's too", () => {
+      const blocked = { labels: ["review-blocked"] };
+      expect(wake({ tracker: snap({ issues: [held()], prs: [member({ ...blocked, headRef: "weird", closes: [7] })] }), last: null }).keys.some((k) => k.startsWith("pr:"))).toBe(true);
+      expect(wake({ tracker: snap({ issues: [held()], prs: [member({ ...blocked, headRef: "feat/issue-7-thing" })] }), last: null }).keys.some((k) => k.startsWith("pr:"))).toBe(true);
+      // a PR of nobody's ticket stays its author's
+      expect(wake({ tracker: snap({ issues: [held()], prs: [member({ ...blocked, headRef: "8-other" })] }), last: null }).keys).toEqual([`ticket:${REPO}#7`]);
+    });
+    it("a ready member's PR is the ticket's work in review; a member's draft is work to continue", () => {
+      expect(wake({ tracker: snap({ issues: [held()], prs: [member()] }), last: null }).keys).toEqual([]);
+      expect(wake({ tracker: snap({ issues: [held()], prs: [member({ isDraft: true })] }), last: null }).keys).toEqual([`ticket:${REPO}#7`]);
+    });
+    it("a take-over yields one hand-over wake for the account that held the ticket, and none for others", () => {
+      const taken = issue({ number: 7, labels: [READY, HUMAN_CLAIM_LABEL], assignees: ["bob"] });
+      const own = pr({ number: 71, author: "alice", headRef: "7-thing", labels: [] });
+      expect(wake({ tracker: snap({ issues: [taken], prs: [own] }), last: null })).toMatchObject({ work: true, keys: [`handover:${REPO}#7`] });
+      // held through a standing ticket key of the last pass, no PR yet
+      expect(wake({ tracker: snap({ issues: [taken] }), last: lastPass([`ticket:${REPO}#7`]) }).keys).toEqual([`handover:${REPO}#7`]);
+      // the account that never held it, the member itself, and an account that handed over (its comment is newest) get nothing
+      expect(wake({ tracker: snap({ issues: [taken] }), last: lastPass([]) }).work).toBe(false);
+      expect(wake({ login: "bob", tracker: snap({ issues: [taken], prs: [own] }), last: null }).keys).toEqual([]);
+      expect(wake({ tracker: snap({ issues: [{ ...taken, lastComment: { author: "Alice", updatedAt: LONG_AGO } }], prs: [own] }), last: null }).keys).toEqual([]);
+      // the PR is under the claim: nobody is woken for its block
+      expect(wake({ tracker: snap({ issues: [taken], prs: [{ ...own, labels: ["review-blocked"] }] }), last: null }).keys).toEqual([`handover:${REPO}#7`]);
+    });
+  });
+
   describe("#415: no hourly pass for work that only waits on live verification", () => {
     it("an assigned ready ticket labelled verifying gives no key, so the developer is idle, not trying again", () => {
       const t = issue({ number: 336, labels: [READY, VERIFYING_LABEL], assignees: ["alice"] });

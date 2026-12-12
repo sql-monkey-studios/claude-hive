@@ -13,6 +13,13 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
    `owner/repo#N` is in another, so check it with `gh issue view <N> -R <owner>/<repo> --json state` (closed means done).
    If it cannot be read, treat it as still open.
 2. **Claim it.** `gh issue comment <n> -R <owner>/<repo> --body "[CLAIM] <your login>"`.
+   **Taking over from someone.** If the ticket already has a branch and PR (a member's, after a released human claim, or
+   a previous holder's), do not branch off and open a new PR (ADR 0005): check out that branch in the worktree
+   (`git worktree add <path> <branch>` after the fetch; it is named `<n>-<slug>` or `<type>/issue-<n>-<slug>`), continue
+   on it, push to it, and keep its PR. Say in a PR comment that you took it over. This is the one case where you push
+   to another account's branch.
+   **Handing over.** If the wake says a member took the ticket over (`claimed-by-human`, assigned to someone else), push
+   your work-in-progress branch, comment on the ticket where it got to, and stop; do not touch the PR.
 3. **Make a worktree** from the project's checkout, never working in the checkout itself. From the session's folder
    (the hive folder, where `projects/` and `work/` are):
    `git -C projects/<owner>__<repo> fetch origin` then

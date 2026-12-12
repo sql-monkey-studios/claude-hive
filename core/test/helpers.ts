@@ -63,6 +63,7 @@ export function world(files: Record<string, string> = {}): FakeIo {
 
 export interface FakePr {
   number: number;
+  closes?: number[];
   createdAt?: string;
   labels?: string[];
   isDraft?: boolean;
@@ -103,6 +104,7 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             reviewDecision: null,
             author: { login: p.author ?? "alice" },
             labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
+            closingIssuesReferences: { nodes: (p.closes ?? []).map((c) => ({ number: c, repository: { nameWithOwner: "acme/game" } })) },
             comments: { nodes: p.lastComment ? [{ author: { login: p.lastComment.author }, updatedAt: p.lastComment.updatedAt }] : [] },
             commits: {
               nodes: [
