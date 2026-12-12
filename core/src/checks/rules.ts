@@ -5,7 +5,8 @@ import { usageCheck } from "../usage.js";
 import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
-import { rerunnable } from "../tracker.js";
+import { rerunnable, unreviewedMerges } from "../tracker.js";
+export { UNREVIEWED_MERGE_MS } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
 
 export const CONFIG_STALE_MS = 5 * 60_000;
@@ -260,8 +261,6 @@ const M08: MachineCheck = (f) => {
   return [r("M08", "machine", f.awake.value.prevented ? "PASS" : "FAIL", f.awake.value.detail)];
 };
 
-export const UNREVIEWED_MERGE_MS = 24 * 3600_000;
-
 /**
  * P09 (#417): every PR merged into the default branch in the last 24 h passed review. A merge outside the merger (a
  * session's `gh pr merge`, a person's button) shows here even when the guard was got around. It clears once the TM
@@ -272,13 +271,7 @@ const P09: ProjectCheck = (f, h, p) => {
   if (!p.tracker.ok) return [unknown("P09", scope, p.tracker)];
   const t = p.tracker.value;
   if (!t.merged) return [r("P09", scope, "UNKNOWN", "the tracker snapshot has no merged PRs yet")];
-  const bad = t.merged.filter(
-    (m) =>
-      m.baseRef === t.defaultBranch &&
-      !m.author.endsWith("[bot]") &&
-      f.now - Date.parse(m.mergedAt) < UNREVIEWED_MERGE_MS &&
-      (!m.labels.includes("review-passed") || m.labels.includes("review-blocked")),
-  );
+  const bad = unreviewedMerges(t, f.now);
   return [
     bad.length
       ? r("P09", scope, "FAIL", `merged without passing review: ${bad.map((m) => `#${m.number} (by ${m.mergedBy}${m.labels.includes("review-blocked") ? ", review-blocked" : ""})`).join(", ")}; the TM reviews it after the fact and labels it review-passed, or reverts it`)

@@ -6,7 +6,7 @@
 //  - events: something happened since the last pass ended (activity on the account's ticket or PR, a ticket or PR the
 //    TM has not seen, a stall threshold crossed). They wake at once.
 //  - standing work: the state says there is something to do (an assigned ticket with no PR, an own PR with failing
-//    checks, an issue to triage, a PR to review, a ticket to assign). Its keys are kept at each pass start. It wakes at
+//    checks, an issue to triage, a PR to review, a merge that skipped review, a ticket to assign). Its keys are kept at each pass start. It wakes at
 //    once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
 //    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
@@ -16,7 +16,7 @@
 // update to the account's own ticket or PR that is only its own newest comment.
 import type { HiveConfig } from "./shared/config.js";
 import { agentWork, humanClaimed, type Pace } from "./pace.js";
-import { checksDoneAndGreen, type LastComment, type TrackerSnapshot } from "./tracker.js";
+import { checksDoneAndGreen, unreviewedMerges, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 import { takeable, type Absence } from "./absence.js";
 import { prHolders, prTickets } from "./holder.js";
@@ -179,6 +179,11 @@ export function workFor(i: WakeInput): Wake {
         if (since(pr.updatedAt)) events.push(`PR ${p.repo}#${pr.number} needs review`);
       }
       if (pr.labels.includes("review-blocked") && stalled(pr.updatedAt)) events.push(`stall on ${p.repo}#${pr.number}`);
+    }
+    // a merge that skipped review (check P09, #519): the TM reviews it after the fact, so it is work until it is labelled
+    for (const m of unreviewedMerges(s.value, i.now)) {
+      keys.push({ key: `postreview:${p.repo}#${m.number}`, why: `PR ${p.repo}#${m.number} merged without review: review it after the fact` });
+      if (since(m.mergedAt)) events.push(`PR ${p.repo}#${m.number} merged without review`);
     }
   }
   const now = keys.map((k) => k.key).sort();

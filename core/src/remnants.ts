@@ -8,9 +8,15 @@ import type { Io, ProcessInfo } from "./io/types.js";
 /** processes of the old system: its scripts run from ~/.claude/hive or from a project's tools/agents */
 export const OLD_PROCESS_RE = /\.claude[\\/]hive[\\/]|tools[\\/]agents[\\/](hive-|windows[\\/]hive-)|hive-supervise\.sh/;
 
+/** a fixture of claude-hive's template tests: all.sh runs every test under one hive-allrun.XXXXXX dir (#518) */
+const TEST_RUN_RE = /[\\/]hive-allrun\.[A-Za-z0-9]+[\\/]/;
+
 export function oldProcesses(procs: ProcessInfo[]): ProcessInfo[] {
-  // claude-hive's own source (template/tools/agents) being read or tested is not the old system running
-  return procs.filter((p) => OLD_PROCESS_RE.test(p.command) && !/\bgrep\b/.test(p.command) && !/template[\\/]tools[\\/]agents/.test(p.command));
+  // claude-hive's own source (template/tools/agents) being read or tested is not the old system running, and neither is
+  // a test's copy of the old scripts in a temp repo (#518: a test run on a hive machine stopped its daemon)
+  return procs.filter(
+    (p) => OLD_PROCESS_RE.test(p.command) && !/\bgrep\b/.test(p.command) && !/template[\\/]tools[\\/]agents/.test(p.command) && !TEST_RUN_RE.test(p.command),
+  );
 }
 
 /** any launchd label or plist with "hive" in it, except the new daemon's own (the old system used several namings,

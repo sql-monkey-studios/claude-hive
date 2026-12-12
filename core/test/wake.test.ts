@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { HiveConfig } from "../src/shared/config.js";
 import type { Pace } from "../src/pace.js";
 import { err, ok } from "../src/result.js";
-import type { Issue, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
+import type { Issue, MergedPr, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
 import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, UNREADABLE_GRACE_MS, HUMAN_CLAIM_LABEL, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -268,6 +268,34 @@ describe("wake gate (#373)", () => {
 
   describe("triagemaster", () => {
     const tm = (o: Partial<WakeInput>) => wake({ role: "triagemaster", ...o });
+
+    it("#519: a merge that skipped review is the TM's work until it is reviewed after the fact", () => {
+      const merged = (o: Partial<MergedPr> & { number: number }): MergedPr => ({ author: "bob", mergedBy: "bob", mergedAt: iso(NOW - 3600_000), baseRef: "main", labels: [], ...o });
+      const withMerged = (m: MergedPr[]): TrackerSnapshot => {
+        const t = snap();
+        const p = t.projects[REPO]!;
+        return { ...t, projects: { [REPO]: ok({ ...(p.ok ? p.value : ({} as ProjectSnapshot)), merged: m }) } };
+      };
+      // merged after the last pass ended: an event, at once
+      expect(tm({ tracker: withMerged([merged({ number: 7, mergedAt: iso(NOW - 60_000) })]) })).toMatchObject({ work: true, why: `PR ${REPO}#7 merged without review` });
+      // older: standing work, kept as a key
+      const w = tm({ tracker: withMerged([merged({ number: 7 })]), last: lastPass([]) });
+      expect(w).toMatchObject({ work: true, keys: [`postreview:${REPO}#7`] });
+      expect(w.why).toContain("review it after the fact");
+      // the same key as the last pass: waits for RETRY_MS like other standing work
+      expect(tm({ tracker: withMerged([merged({ number: 7 })]), last: lastPass([`postreview:${REPO}#7`]) }).work).toBe(false);
+      // review-blocked still counts; reviewed, bot, other-branch and day-old merges do not
+      expect(tm({ tracker: withMerged([merged({ number: 7, labels: ["review-passed", "review-blocked"] })]), last: null }).keys).toEqual([`postreview:${REPO}#7`]);
+      for (const m of [
+        merged({ number: 8, labels: ["review-passed"] }),
+        merged({ number: 9, author: "dependabot[bot]" }),
+        merged({ number: 10, baseRef: "release" }),
+        merged({ number: 11, mergedAt: iso(NOW - 25 * 3600_000) }),
+      ])
+        expect(tm({ tracker: withMerged([m]), last: null }).work).toBe(false);
+      // a developer is not woken by it
+      expect(wake({ tracker: withMerged([merged({ number: 7, mergedAt: iso(NOW - 60_000) })]) }).work).toBe(false);
+    });
 
     it("idle with nothing to triage, review, assign or chase", () => {
       const t = snap({ issues: [issue({ number: 1, labels: ["ready-for-human"] })], prs: [pr({ number: 2, author: "bob" }), pr({ number: 3, author: "bob", isDraft: true, labels: [] })] });
