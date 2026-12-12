@@ -18,6 +18,7 @@ import { scrub } from "./scrub.js";
 import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type HealthFacts, type HealthReason } from "../shared/health.js";
 import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
+import { board, available, lanes, type BoardEntry, type AvailableEntry, type WorkProject } from "./work.js";
 import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, progressOf, decisionItems, toEpics } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
 import { absentHoursOf, hiveModels } from "../shared/core/config.js";
@@ -280,6 +281,7 @@ export class HubStore {
             limits: this.limitsOf(a.handle),
           })),
       settings: this.settings(),
+      ...(site ? { lanes: this.lanesOf(site, accounts) } : {}),
       ...(site && site.decisions
         ? {
             hive: {
@@ -311,6 +313,36 @@ export class HubStore {
         return [progressOf(id, d.cfg.name, this.state(id)?.epics ?? toEpics(d.epics, new Set(), d.epicLinks, d.gates, d.cfg.repo))];
       }),
     };
+  }
+
+  /** each project's issues and derived tickets, in the hive's priority order (lanes, board and available read these) */
+  private workProjects(): WorkProject[] {
+    return this.list.flatMap((p) => {
+      const d = this.data.get(p.id);
+      const s = d ? this.state(p.id) : null;
+      return d && s ? [{ id: p.id, name: d.cfg.name, repo: d.cfg.repo, issues: d.issues, tickets: s.tickets, read: d.github.ok }] : [];
+    });
+  }
+
+  private lanesOf(site: SiteSnapshot, roster: Account[]) {
+    const accounts = siteAccounts(site, roster, this.activityRows(site.hive)).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused }));
+    return lanes(accounts, this.workProjects());
+  }
+
+  /**
+   * The hive's board (tickets in development with who holds each) and the tickets available to take (#493), for the site's
+   * hive, and `unread`, the repos whose last GitHub read failed; null when the site shows no hive or `project` is not one of
+   * its projects. `project` (owner/name) limits the available list to one repo.
+   */
+  work(project?: string): { hive: string; board: BoardEntry[]; available: AvailableEntry[]; unread: string[] } | null {
+    const site = this.site();
+    if (!site) return null;
+    const projects = this.workProjects();
+    // a project named in `project` that the hive does not list is not "nothing available": it is no such project
+    if (project && !projects.some((p) => p.repo.toLowerCase() === project.toLowerCase())) return null;
+    const inDevelopment = board(projects);
+    // the repos whose last GitHub read failed (or has not happened): their lists may be empty or old, never a clean "nothing"
+    return { hive: site.hive, board: inDevelopment, available: available(projects, inDevelopment, project), unread: projects.filter((p) => !p.read).map((p) => p.repo) };
   }
 
   /** the projects' repos in priority order */

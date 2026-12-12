@@ -93,6 +93,31 @@ recorder logs the bot in with for the call. Same sign-in, so exactly the hive's 
 each hand-out is logged with the member's login (never the token); 503 when the hub has no bot secrets. The token is never
 committed or stored on a member's machine, and changing the Fly secret rotates it for every recorder at its next start.
 
+## The board and the available tickets (human claims, #493)
+
+`GET /hives/<owner>/<repo>/board` and `GET /hives/<owner>/<repo>/available[?project=<owner/name>]`, where `<owner>/<repo>` is the
+hive's config repo (only the hive the site shows is served, else 404). Signed in like `/calls`: `Authorization: GitHub <token>`
+with the member's own GitHub token, a collaborator on the config repo (401 no or a bad token, 403 not a member, 503 GitHub
+could not say).
+
+- `board` answers `{hive, board: [...]}`: every ticket in development (queued, working or review blocked; see GLOSSARY.md), with
+  `project`, `number`, `title`, `holder` (the account's login, or the member's for a human claim), `human`, `state`,
+  `lastPush`, `pr` and `touches`.
+- `available` answers `{hive, available: [...]}`: open `ready-for-agent` tickets with no PR, no open dependency, no human claim, in
+  the hive's order of work (priority, then the project's place in the hive, then the oldest). Tickets nobody holds come first,
+  then those assigned to an account with no PR yet (the hub reads no comments, so it cannot tell whether that account started:
+  each carries `updatedAt`). Each carries its `touches` and `overlaps`: the tickets in development in the same project whose
+  Touches share a file (a directory counts as every file below it) with the shared paths.
+
+Both answers carry `unread`: the repos whose last GitHub read failed, whose lists may be empty or old, so a session never takes
+them for "nothing". `?project=` naming a repo the hive does not list answers 404. A dependency nobody can read (a repo the hive
+does not list, a project in `unread`) counts as open, as in the triage skill.
+
+`lastPush` is the ticket's PR's last update (a push updates it), else the issue's last update. The Overview's lanes
+(`StudioState.lanes`) come from the same data: one lane per switched-in account, even empty, a switched-out account only while it
+holds a ticket in development, then one Humans lane naming the member on each card. A member's draft PR is ignored: the ticket
+stays `working`.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

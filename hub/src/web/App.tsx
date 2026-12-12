@@ -3,7 +3,7 @@ import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react
 import { Num, Reveal, useItemMotion, useT } from "./motion";
 import { PLANS, PLAN_LABEL, hiveBudget, type Plan } from "../shared/budget";
 import { DECISION_TEXT_MAX } from "../shared/types";
-import type { AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, Ticket } from "../shared/types";
+import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
@@ -1233,12 +1233,53 @@ function Overview() {
       <section className="panel wide">
         <HiveBudget state={state} now={now} />
       </section>
+      {state.lanes && (
+        <section className="panel wide">
+          <h2>In development</h2>
+          <HiveLanes lanes={state.lanes} now={now} />
+        </section>
+      )}
       <section className="panel wide map">
         <h2>Projects</h2>
         <StudioMap state={state} />
       </section>
       <StudioWhatsNew />
     </main>
+  );
+}
+
+/** who is building what (#493): a lane per switched-in account, then Humans, each card a ticket in development */
+export function HiveLanes({ lanes, now }: { lanes: Lane[]; now: number }) {
+  return (
+    <div className="hive-lanes">
+      {lanes.map((l) => (
+        <div key={l.handle ?? "humans"} className={`hive-lane${l.kind === "humans" ? " humans" : ""}${l.active ? "" : " out"}`}>
+          <h3>
+            {l.label} <span className="muted small">{l.cards.length}</span>
+            {!l.active && <span className="muted small"> · switched out</span>}
+          </h3>
+          {l.cards.length === 0 ? (
+            <p className="calm small">Nothing in development.</p>
+          ) : (
+            <ul>
+              {l.cards.map((c) => (
+                <li key={`${c.project}#${c.number}`} className={`lane-card ${c.state.replace(" ", "-")}`}>
+                  <span className="lane-project">{c.projectName}</span>
+                  <a href={c.url} target="_blank" rel="noreferrer">
+                    #{c.number} {c.title}
+                  </a>
+                  <span className="lane-meta">
+                    {c.state === "review blocked" && <span className="chip bad">review blocked</span>}
+                    {c.member && <span className="lane-member">{c.member}</span>}
+                    <span className="muted small">{c.lastPush ? `pushed ${ago(now - c.lastPush)}` : "no push yet"}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }
 

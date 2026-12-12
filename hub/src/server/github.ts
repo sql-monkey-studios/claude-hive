@@ -16,6 +16,8 @@ export interface GhIssue {
   /** set on a pull request; merged_at is null until it merges */
   pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";
+  /** set on a pull request */
+  draft?: boolean;
   closed_at?: string | null;
   created_at?: string;
   updated_at?: string;

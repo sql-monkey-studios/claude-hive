@@ -571,6 +571,23 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .budget-used.unknown { display: none; }
 .budget-name { position: relative; z-index: 1; display: block; padding: 0 8px; line-height: 34px; font-size: 12.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* Overview lanes (#493): a column per account, Humans last; they stack on a phone */
+.hive-lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; }
+@media (max-width: 860px) { .hive-lanes { grid-template-columns: minmax(0, 1fr); } }
+.hive-lane { background: var(--chip); border-radius: 10px; padding: 10px; min-width: 0; }
+.hive-lane.humans { background: var(--honey-soft); }
+.hive-lane.out { opacity: .75; }
+.hive-lane h3 { margin: 0 0 8px; font-size: 14px; }
+.hive-lane ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.lane-card { background: var(--panel); border-radius: 8px; padding: 8px 10px; display: grid; gap: 3px; min-width: 0; border-left: 3px solid var(--line); }
+.lane-card.working { border-left-color: var(--good); }
+.lane-card.review-blocked { border-left-color: var(--bad); }
+.lane-card a { color: inherit; text-decoration: none; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.lane-card a:hover { text-decoration: underline; }
+.lane-project { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.lane-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.lane-member { font-size: 12px; font-weight: 650; color: var(--honey); }
+
 @media (max-width: 860px) {
   .grid.settings-page { grid-template-columns: minmax(0, 1fr); }
   .tab-settings { margin-left: 0; }

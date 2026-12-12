@@ -167,8 +167,11 @@ export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticke
     // an epic has its own view, and a `verifying` ticket is done but for the hub's live check (#457): neither is work in flight
     if (has(i, "epic") || (has(i, "verifying") && !has(i, "fix-failed"))) continue;
     if (!pr && !claimedBy && !has(i, "ready-for-agent")) continue;
+    const human = has(i, "claimed-by-human");
+    // a member's draft PR is ignored by the hive (epic #488): the ticket stays in the member's hands, not in review
+    const live = pr && !(human && pr.draft);
     let state: TicketState = "queued";
-    if (pr) state = has(pr, "review-blocked") ? "review blocked" : has(pr, "review-passed") ? "review passed" : "in review";
+    if (live) state = has(pr, "review-blocked") ? "review blocked" : has(pr, "review-passed") ? "review passed" : "in review";
     else if (claimedBy) state = "working";
     const p = priorityOf(i.labels.map((l) => l.name));
     out.push({
@@ -181,6 +184,8 @@ export function tickets(issues: GhIssue[], claimMap: Map<number, string>): Ticke
       state,
       pr: pr ? { number: pr.number, url: pr.html_url } : null,
       conflictRisk: has(i, "conflict-risk"),
+      human,
+      lastPush: isoToEpoch((pr ?? i).updated_at) ?? null,
     });
   }
   return out.sort(
@@ -199,7 +204,7 @@ export function pullRequests(issues: GhIssue[]): PullRequest[] {
       url: i.html_url,
       author: i.user?.login ?? null,
       state: (has(i, "review-blocked") ? "review blocked" : has(i, "review-passed") ? "review passed" : "awaiting review") as PullRequest["state"],
-      draft: !!(i as { draft?: boolean }).draft,
+      draft: !!i.draft,
       updatedAt: i.updated_at ? isoToEpoch(i.updated_at) : null,
       issues: linkedIssues(`${i.title}\n${i.body ?? ""}`),
     }))

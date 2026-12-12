@@ -18,6 +18,7 @@ import { isoToEpoch } from "./parse.js";
 import { Followups } from "./followups.js";
 import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
 import { CallNotes } from "./calls.js";
+import { CallerAuth } from "./hives/caller.js";
 import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
 import { FixVerifier } from "./verify.js";
@@ -383,8 +384,10 @@ const calls = new CallNotes({
   log: (line) => console.log(`hub: ${line}`),
 });
 if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => console.log(`hub: calls: tick failed: ${e instanceof Error ? e.message : String(e)}`)), 60_000).unref();
+// the `hive` CLI's board and available routes (#493): the same caller check as the recorder's, a member's own GitHub token
+const hiveCaller = hiveProtocol && siteName ? new CallerAuth({ verify: (t) => GitHub.loginOf(t), isMember: (login) => hiveMembership.isMember(siteName, login) }) : undefined;
 const app = createApp({
-  config, env, store, voice, feedback, followups, calls, transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, hiveCaller, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });
