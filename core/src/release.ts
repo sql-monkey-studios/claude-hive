@@ -7,6 +7,7 @@
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { HiveConfig } from "./shared/config.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
+import { refreshMemberPlugin } from "./memberplugin.js";
 import type { Paths } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 
@@ -70,7 +71,7 @@ export async function installRelease(io: Io, p: Paths, tag: string, node: string
     const s = await step(io, what, cmd, args, cwd, t);
     if (!s.ok) return fail(s.error);
   }
-  for (const f of ["dist/cli.js", "plugin/rules/hive.md", "dist/plugin/guard.js"]) if (!io.exists(join(core, f))) return fail(`the build has no core/${f}`);
+  for (const f of ["dist/cli.js", "plugin/rules/hive.md", "dist/plugin/guard.js", "plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json"]) if (!io.exists(join(core, f))) return fail(`the build has no core/${f}`);
   // it must at least start: a release that cannot print its version is never switched to
   const smoke = await step(io, "the new release's `hive version`", node, [join(core, "dist", "cli.js"), "version"], undefined, 60_000);
   if (!smoke.ok) return fail(smoke.error);
@@ -170,5 +171,7 @@ export async function upgradeNow(io: Io, p: Paths, st: UpgradeState, node: strin
   }
   st.lastError = null;
   writeJson(io, p.upgrade, st);
-  return { action: `switched to release ${st.target}; restarting`, problem: null, restart: true };
+  // the member plugin moves in step with the release (#496); it never holds the upgrade back
+  const member = await refreshMemberPlugin(io, p, join(inst.ok ? inst.value : p.release(st.target), "core"), st.target);
+  return { action: `switched to release ${st.target}; restarting${member.ok ? "" : ` (${member.lines.join("; ")})`}`, problem: null, restart: true };
 }

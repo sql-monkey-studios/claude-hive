@@ -237,6 +237,17 @@ The plugin carries what a session loads on demand and what guards it:
   whose name merges a PR is refused. A guard that throws refuses (exit 2): Claude Code lets a call through on any
   other exit. Check P09 catches a merge the guard missed.
 
+**The member plugin** (`core/plugin-member/`, #496) is a second plugin in the same release, for a member working in their own
+Claude Code session. It carries only the `hive-claim` skill (what is available, start on a change, wake handling for a
+claimed PR) and a SessionStart hook, and no guard hook and none of the skills above. `hive install` copies it into a local
+marketplace at `~/.claude-hive/member-marketplace/` (its version is the release tag) and registers it at user level for each
+account's Claude config dir (`claude plugin marketplace add`, `claude plugin install hive-member@hive-members --scope user`);
+every upgrade replaces the copy and updates it, so it moves with the release. A `claude` that cannot register it is a line
+with the command to run, never a failed install or upgrade. The hook runs `hive member-hook`: inside a repo that is a project
+of a served hive it prints at most 10 lines (the member's own PRs needing action first, then tickets in development and their
+holders, from `hive board --brief`), cached 5 minutes, and says "hub unreachable" rather than nothing; it is silent outside a
+hive project, in a hive's own session (`HIVE_SESSION`) and where Claude Hive is not installed.
+
 The runner starts no pass while the rules file is missing or empty or the guard or hook file is missing (the reason
 shows as the session's idle reason), and ends a pass when the rules change. The project's own `CLAUDE.md` and Atlas
 setup load as usual inside each ticket's worktree.

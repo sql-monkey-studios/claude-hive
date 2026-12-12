@@ -12,6 +12,8 @@ import { HIVE, P, SYNCED_ATLAS_SKILL, world } from "./helpers.js";
 
 const NODE = "/usr/local/bin/node";
 const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
+/** the member plugin files a built release must hold (#496) */
+export const MEMBER_FILES = ["plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json"];
 const SETTINGS = { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.1", autoUpgrade: false };
 
 /** a machine with no machine.json yet, where releases build and alice can see the Acme hive */
@@ -21,7 +23,7 @@ function fresh(): FakeIo {
   io.on("git clone", (args) => (io.writeFile(join(args[args.length - 1]!, "core", "package.json"), "{}"), out("")))
     .on(`${NODE} ${NPM} ci`, out(""))
     .on(`${NODE} ${NPM} run build`, (_a, o) => {
-      for (const f of ["dist/cli.js", "dist/plugin/guard.js", "plugin/rules/hive.md"]) io.writeFile(join(o.cwd!, f), "");
+      for (const f of ["dist/cli.js", "dist/plugin/guard.js", "plugin/rules/hive.md", ...MEMBER_FILES]) io.writeFile(join(o.cwd!, f), f.endsWith("plugin.json") ? '{"name":"hive-member","version":"0"}' : "{}");
       return out("");
     })
     .on(`${NODE} `, out("v2.0.1\n"))
@@ -61,6 +63,22 @@ describe("hive install", () => {
     expect(machineOf(io)).toEqual(ok({ version: 1, machineId: "uuid-1", accounts: [{ login: "alice", claudeConfigDir: "~/.claude", hives: [HIVE] }] }));
     expect(o.booted).toBe(1);
     expect(io.exists(join(P.root, "old-system-off"))).toBe(true);
+  });
+
+  it("registers the release's member plugin for the account at user level and says so; a claude that cannot is a line, never a failure (#496)", async () => {
+    const io = fresh();
+    io.on("claude ", out(""));
+    const o = opts();
+    expect(await install(io, P, new GhAs(io), o)).toEqual(ok(undefined));
+    expect(o.said).toContain("member plugin hive-member@hive-members 2.0.1 registered for ~/.claude");
+    expect(io.calls).toContain("claude plugin install hive-member@hive-members --scope user");
+
+    const io2 = fresh();
+    io2.on("claude ", out("", 127, "claude: command not found"));
+    const o2 = opts();
+    expect(await install(io2, P, new GhAs(io2), o2)).toEqual(ok(undefined));
+    expect(o2.said.join("\n")).toMatch(/member plugin not registered for ~\/\.claude .*Run: claude plugin marketplace add/);
+    expect(o2.booted).toBe(1);
   });
 
   it("verifies Atlas for the account and prints the fix when it is missing, without failing the install", async () => {
