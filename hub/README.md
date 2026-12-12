@@ -120,8 +120,12 @@ stays `working`.
 
 ### The quiet clock (`src/server/quietclock.ts`, #494)
 
-A human claim that goes quiet is not held for ever. Activity is a push to the claim's branch (`<ticket>-<slug>`), an update to
-its open PR, or a comment from the claimant on the ticket or the PR; the `[CLAIM]` comment starts the clock. After 24 wall-clock
+A human claim that goes quiet is not held for ever. Activity is only the claimant's own: the `[CLAIM]` comment, a push to the
+claim's branch (`<type>/issue-<n>-<slug>`; the head commit's date), a comment, review or other event by the claimant on the ticket or its
+PR (read from the PR's timeline), and the hub's "Keep it" answer. The PR's `updated_at` is not counted: the triagemaster's labels and the
+merger's rebase requests move it. The clock is paused while the next move is the hive's: the PR is ready with neither `review-passed`
+nor `review-blocked`, or it is `review-passed`, or its checks are pending. A paused claim raises no Decision, releases nothing, and has
+an open Decision withdrawn; quiet time counts from the later of the last activity and the end of the last pause. After 24 wall-clock
 hours without activity the hub posts a decision block on the ticket for the claimant (keep or release) and labels it
 `ready-for-human`, so the Decisions panel shows it. "Keep" resets the clock; an answer that starts with "release" releases at once;
 activity after the Decision was raised withdraws it. After 48 hours the hub unassigns the member, removes `claimed-by-human` (and the

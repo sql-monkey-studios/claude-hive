@@ -1,7 +1,13 @@
 // The quiet clock of a human claim (epic #488, ticket #494). A member who claims a ticket builds it themselves; a claim that
 // goes quiet must not hold the ticket for ever.
-//   activity   a push to the claim's branch (`<ticket>-<slug>`, ADR 0005), an update to its open PR, or a comment from the
-//              claimant on the ticket or its PR. The `[CLAIM]` comment starts the clock.
+//   activity   only the claimant's own: the `[CLAIM]` comment, a push to the claim's branch (`<type>/issue-<n>-<slug>`, ADR 0005;
+//              the head commit's date), a comment, review or other event by the claimant on the ticket or its PR (the PR's
+//              timeline), and the hub's "Keep it" answer. The PR's `updated_at` does not count: it moves when the triagemaster
+//              labels the PR or the merger asks for a rebase, and those are the hive's actions, not the member's (#505).
+//   pause      while the next move belongs to the hive the clock is paused: the PR is ready with neither `review-passed` nor
+//              `review-blocked` (waiting on the triagemaster), it is `review-passed` (waiting on checks or the merger), or its
+//              checks are pending. A paused claim raises no Decision, releases nothing, and has an open Decision withdrawn.
+//              Quiet time is the time since the later of the last activity and the end of the last pause.
 //   24 hours   the hub raises a Decision for the claimant (keep or release): a decision block on the ticket, labelled
 //              `ready-for-human` so the Decisions panel shows it. Answering "keep" resets the clock; answering "release"
 //              releases it at once. Any activity after the Decision was raised withdraws it.
@@ -34,6 +40,10 @@ export interface QuietClockDeps {
     openIssues(repo: string): Promise<GhIssue[]>;
     issueComments(repo: string, n: number): Promise<GhComment[]>;
     claimBranch(repo: string, n: number): Promise<{ name: string; pushedAt: number | null } | null>;
+    /** when `login` acted on the PR, from its timeline (epoch seconds) */
+    prActivityBy(repo: string, n: number, login: string): Promise<number[]>;
+    /** whether any check on the PR's head has not finished */
+    checksPending(repo: string, n: number): Promise<boolean>;
     comment(repo: string, n: number, body: string): Promise<void>;
     setLabels(repo: string, n: number, labels: string[]): Promise<void>;
     unassign(repo: string, n: number, logins: string[]): Promise<void>;
@@ -46,6 +56,10 @@ interface ClockRow {
   first_seen: number;
   decision_at: number | null;
   kept_at: number | null;
+  /** when the clock was seen to pause (null while running) */
+  paused_at: number | null;
+  /** when the last pause was seen to end */
+  resumed_at: number | null;
 }
 
 type Answer = { at: number; release: boolean };
@@ -75,6 +89,12 @@ export class QuietClock {
     deps.db.exec(`CREATE TABLE IF NOT EXISTS quiet_clock (
       repo TEXT NOT NULL, issue INTEGER NOT NULL, claimant TEXT NOT NULL, first_seen INTEGER NOT NULL,
       decision_at INTEGER, kept_at INTEGER, PRIMARY KEY (repo, issue));`);
+    // the pause columns came with #505: add them to a table made before
+    for (const col of ["paused_at", "resumed_at"]) {
+      if (!(deps.db.prepare("PRAGMA table_info(quiet_clock)").all() as { name: string }[]).some((c) => c.name === col)) {
+        deps.db.exec(`ALTER TABLE quiet_clock ADD COLUMN ${col} INTEGER`);
+      }
+    }
   }
 
   /** run at most once per QUIET_EVERY_SEC; one run at a time. Errors never escape (the next run retries). */
@@ -111,7 +131,7 @@ export class QuietClock {
     // a new claimant starts a new claim: nothing of the last one's clock carries over
     if (had && had.claimant.toLowerCase() !== claimant.toLowerCase()) db.prepare("DELETE FROM quiet_clock WHERE repo = ? AND issue = ?").run(repo, issue.number);
     db.prepare("INSERT OR IGNORE INTO quiet_clock (repo, issue, claimant, first_seen) VALUES (?, ?, ?, ?)").run(repo, issue.number, claimant, now);
-    return db.prepare("SELECT claimant, first_seen, decision_at, kept_at FROM quiet_clock WHERE repo = ? AND issue = ?").get(repo, issue.number) as ClockRow;
+    return db.prepare("SELECT claimant, first_seen, decision_at, kept_at, paused_at, resumed_at FROM quiet_clock WHERE repo = ? AND issue = ?").get(repo, issue.number) as ClockRow;
   }
 
   private async judge(repo: string, issue: GhIssue, prs: GhIssue[]): Promise<void> {
@@ -128,6 +148,7 @@ export class QuietClock {
     const pr = prs.find((p) => linkedIssues(`${p.title}\n${p.body ?? ""}`).includes(n)) ?? null;
     const prComments = pr ? await this.deps.github.issueComments(repo, pr.number) : [];
     const branch = await this.deps.github.claimBranch(repo, n);
+    const prEvents = pr ? await this.deps.github.prActivityBy(repo, pr.number, claimant) : [];
 
     // when the claim started (its newest [CLAIM] comment), then every kind of activity
     const stamp = (c: GhComment) => isoToEpoch(c.created_at) ?? null;
@@ -137,7 +158,8 @@ export class QuietClock {
     // the hub's own comments (a Decision, an answer posted for a member) are not the claimant's work
     const mine = (c: GhComment) => c.user?.login.toLowerCase() === me && !(c.body ?? "").includes(DECISION_MARK) && !ANSWER.test(c.body ?? "");
     for (const c of [...comments, ...prComments]) if (mine(c)) times.push(stamp(c) ?? 0);
-    if (pr?.updated_at) times.push(isoToEpoch(pr.updated_at) ?? 0);
+    // the claimant's own events on the PR (its timeline); never `pr.updated_at`, which the hive's labels and comments move too
+    times.push(...prEvents);
     if (branch?.pushedAt) times.push(branch.pushedAt);
     if (w.kept_at) times.push(w.kept_at);
     const lastActivity = () => (times.length ? Math.max(...times) : w.first_seen);
@@ -161,6 +183,20 @@ export class QuietClock {
       }
     }
 
+    // paused while the next move is the hive's: nothing is raised or released, and an open Decision is withdrawn
+    const why = pr ? await this.pauseReason(repo, pr) : null;
+    if (why) {
+      this.deps.db.prepare("UPDATE quiet_clock SET paused_at = COALESCE(paused_at, ?), decision_at = NULL WHERE repo = ? AND issue = ?").run(now, repo, n);
+      if (w.decision_at && names(issue).includes(READY_FOR_HUMAN)) await this.deps.github.setLabels(repo, n, names(issue).filter((l) => l !== READY_FOR_HUMAN));
+      return void this.status.set(key, `paused: ${why}`);
+    }
+    if (w.paused_at) {
+      this.deps.db.prepare("UPDATE quiet_clock SET paused_at = NULL, resumed_at = ? WHERE repo = ? AND issue = ?").run(now, repo, n);
+      w.resumed_at = now;
+    }
+    // quiet time runs from the later of the last activity and the end of the last pause
+    if (w.resumed_at) times.push(w.resumed_at);
+
     const last = lastActivity();
     const quiet = now - last;
     if (quiet >= QUIET_RELEASE_SEC) return await this.release(repo, issue, claimant, pr, branch, last, `no activity for ${hours(quiet)} hours`);
@@ -177,6 +213,15 @@ export class QuietClock {
     this.status.set(key, `quiet since ${when(last)}: the Decision was raised for ${claimant}`);
   }
 
+  /** why the clock is paused for this claim's PR (the next move is the hive's), or null when it runs */
+  private async pauseReason(repo: string, pr: GhIssue): Promise<string | null> {
+    const labels = names(pr);
+    if (labels.includes("review-passed")) return `PR #${pr.number} is review-passed: waiting on checks or the merger`;
+    if (!pr.draft && !labels.includes("review-blocked")) return `PR #${pr.number} is ready and waiting for review`;
+    if (await this.deps.github.checksPending(repo, pr.number)) return `PR #${pr.number} has checks still running`;
+    return null;
+  }
+
   /** the Decision: a block on the ticket, and `ready-for-human` so the Decisions panel shows it */
   private async raise(repo: string, issue: GhIssue, claimant: string, last: number): Promise<void> {
     const n = issue.number;
@@ -184,7 +229,7 @@ export class QuietClock {
       DECISION_MARK,
       `**Question:** ${claimant}, are you still working on #${n}?`,
       "**Context:**",
-      `#${n} (${issue.title}) is claimed by ${claimant} to build themselves, outside the hive. Nothing has happened on it since ${when(last)}: no push to its branch, no update to its PR, no comment from ${claimant}.`,
+      `#${n} (${issue.title}) is claimed by ${claimant} to build themselves, outside the hive. Nothing has happened on it since ${when(last)}: no push to its branch, no comment or other action from ${claimant} on the ticket or its PR.`,
       `If it stays quiet for ${hours(QUIET_RELEASE_SEC)} hours in all, the hub releases the claim and the hive continues on the branch and PR.`,
       "**Options:**",
       `- ${KEEP_OPTION}`,
