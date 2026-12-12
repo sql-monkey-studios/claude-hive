@@ -19,7 +19,7 @@ For each open issue labelled `needs-triage` or with no triage label at all
   recommendation. A question the project's docs, glossary, ADRs, earlier decisions or team memory already answer is not
   a call for a person: decide it, and say why in a comment.
 - **Otherwise:** label `ready-for-agent` and one priority (`critical` only for a true outage). Every ticket in
-  `tkneeland/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
+  `sql-monkey-studios/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
   edits a file another open ticket lists, `needs-plan` when it has several deliverables or an open design question.
 - **A player's Discord report** (the body starts `Discord message:`) **much too vague to act on**, where you cannot
   tell what broke or where: ask the player one short question in a comment whose first line is exactly

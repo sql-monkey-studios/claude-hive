@@ -32,7 +32,7 @@ owner merges"): in a hive, the merger merges.
 3. **Health, FIREs, usage and upgrades.** It checks the machine every minute, raises FIREs to the team, measures
    each account's usage and pace, and upgrades itself to the hive's pinned release.
 4. **Anything broken in the hive itself** (a check that is wrong, a merger stuck, a rule that does not fit) is a
-   ticket in `tkneeland/claude-hive`, labelled `high`, never a fix in a project. File it without asking (search for
+   ticket in `sql-monkey-studios/claude-hive`, labelled `high`, never a fix in a project. File it without asking (search for
    a duplicate first) and say so in your pass summary.
 
 ## 2. Every session
@@ -84,7 +84,7 @@ owner merges"): in a hive, the merger merges.
 ## 3. Tickets and labels
 
 - **Priority:** `critical` (drop everything; only a true outage), `high`, `medium` (also what no label means), `low`.
-  Every ticket in `tkneeland/claude-hive` is `high`.
+  Every ticket in `sql-monkey-studios/claude-hive` is `high`.
 - **Ready:** `ready-for-agent` tickets are the only ones a developer works. `ready-for-human` names the decision a
   person must make, and carries its decision block (section 2, item 9). `needs-triage` is not yet looked at.
 - **Order of work:** priority first, then the project's place in this prompt's list, then the oldest.
