@@ -19,7 +19,6 @@ Secrets come from the environment only. Never commit them, and never log the top
 | `HIVE_TOPIC_<PROJECT>` | The channel topic, from a machine's `$HIVE_STATE/msg.conf` (each project's `topicEnv`, e.g. `HIVE_TOPIC_HIVE` for the hive's own tab). Optional: a project without one connects when a member's voice runner reports its topic from `~/.claude/hive/<owner>__<repo>/<handle>/msg.conf`; until then its relays are refused with a note saying so |
 | `HUB_VOICE_TOKEN` | Optional. Voice runners sign in with their member's own GitHub login (roster handles only), so nothing has to be shared. Set this only to also accept a shared secret from `$HIVE_STATE/hub.conf` |
 | `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` | Optional. The Discord bot token (secret) and the server id. Together they turn on the bug-channel intake (#377): each project's `#<id>-bugs` channel is read and each new player message is filed as a `needs-triage` issue in that project's repo. Without either, the intake is off and the site's Decisions panel says so |
-| `HUB_RECORDER_TOKEN` | Optional. The call recorder's shared secret (#483, below). With `calls` in `hub.config.json` it turns on `POST /calls` |
 | `HUB_DB`, `PORT`, `HUB_CONFIG` | Optional. Defaults are `hub.db`, `8787` and `hub.config.json` |
 
 Only GitHub logins on the roster, and collaborators on the site's hive's config repo (below), can sign in.
@@ -61,8 +60,11 @@ The route answers CORS (`Access-Control-Allow-Origin: *`, on the preflight and t
 
 ## Call notes (#483)
 
-The studio's Discord bot records a dev voice call when a member asks it to, and the call recorder (a separate service,
-see `docs/hub/call-recorder.md`) sends the finished, per-speaker transcript to `POST /calls`. The hub then:
+A member on a dev voice call runs the call recorder on their own machine (`docs/hub/call-recorder.md`). It brings the
+studio's Discord bot into the call, transcribes each speaker locally with Whisper, and sends the finished transcript to
+`POST /calls`, signed in with that member's own GitHub token (`Authorization: GitHub <token>`): the hub checks the login is
+a collaborator on the site's hive config repo, as it does for hive machines (401 no or bad token, 403 not a member, 503
+GitHub could not say). No shared secret. The hub then:
 
 1. files one "Call notes" issue holding the transcript in `calls.repo`, which **must be private**: the hub checks on
    every call and refuses (503) when GitHub says it is public or the token cannot see it;
@@ -75,12 +77,16 @@ see `docs/hub/call-recorder.md`) sends the finished, per-speaker transcript to `
 
 When no triagemaster can read the call, the hub tries again every 15 minutes for a day, then says so on the call-notes
 issue. Nothing is filed twice. Setup: `"calls": {"repo": "<owner>/<private repo>", "tab": "studio"}` in
-`hub.config.json` (`tab` is optional) and `HUB_RECORDER_TOKEN` on both the hub and the recorder. The hub's
+`hub.config.json` (`tab` is optional); it needs the site hive (`hives`), whose members may record. The hub's
 `GITHUB_TOKEN` must be able to create issues in `calls.repo` and in every project repo. Body:
 `{"id", "channel", "startedBy", "startedAt", "endedAt", "stopReason": "command|empty|cap|error", "participants": [names],
 "segments": [{"speaker", "start", "end", "text"}]}` (times ISO, `start` and `end` in ms into the call; the body at most
-1 MB). Answers: 200 `{ok, issue, url}` (the same issue for a repeated `id`), 400 a bad call, 401 a wrong or missing token,
-404 off, 409 the same call is being filed right now, 413 too large, 502 GitHub failed, 503 the repo is public or unseen.
+1 MB). Answers: 200 `{ok, issue, url}` (the same issue for a repeated `id`), 400 a bad call, 401/403 sign-in, 404 off,
+409 the same call is being filed right now, 413 too large, 502 GitHub failed, 503 the repo is public or unseen.
+
+`GET /calls/optouts` answers `{users: [Discord user ids]}`, the people who reacted 🚫 on a recorder's notice; `POST
+/calls/optouts` with `{"user": "<Discord user id>", "out": true|false}` adds or removes one and answers the new list. Same
+sign-in. Every member's recorder reads the list at start, so an opt-out holds on any machine.
 
 ## Follow-ups ("tell me when that is done")
 

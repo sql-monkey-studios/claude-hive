@@ -1,5 +1,7 @@
-// Call notes (issue #483, docs/hub/call-recorder.md): the studio's Discord bot records a dev voice call on request,
-// transcribes each speaker with Whisper and POSTs the finished call to /calls with the recorder's bearer token.
+// Call notes (issue #483, docs/hub/call-recorder.md): a member on a dev voice call runs the call recorder on their own
+// machine. It brings the studio's Discord bot into the call, transcribes each speaker locally with Whisper, and POSTs the
+// finished call to /calls signed in with that member's own GitHub token (a hive member, like a machine's sign-in). The
+// hub also keeps the list of people who opted out (🚫 on the recorder's notice), so every member's recorder skips them.
 //  1. The hub files one "Call notes" issue in the configured repo, which must be PRIVATE (checked on every call): the
 //     transcript goes there and nowhere public. Audio never reaches the hub.
 //  2. The hive's triagemaster reads the transcript through a no-tools model ask (voice.summarize: its machine first, one
@@ -13,9 +15,10 @@
 // secrets ("token: ...") but cannot catch a secret said aloud, which is why the notes repo must be private.
 // A call whose proposal fails (no triagemaster connected, a timeout, GitHub down) is retried every RETRY_MS for a day;
 // what was already filed is never filed twice.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { GitHub } from "./github.js";
+import type { Parsed } from "../shared/core/protocol.js";
 import { scrub } from "./scrub.js";
 
 /** the largest request body /calls reads; it, not MAX_SEGMENTS x MAX_SEGMENT_TEXT, is the real cap (3 hours is well under) */
@@ -45,6 +48,10 @@ export const MAX_QUOTES = 3;
 export const RETRY_MS = 15 * 60_000;
 export const RETRY_FOR_MS = 24 * 60 * 60_000;
 export const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** a Discord user id (a snowflake) */
+export const DISCORD_ID = /^\d{5,25}$/;
+/** the largest opt-out request body */
+export const MAX_OPTOUT_BODY_BYTES = 1024;
 export const STOP_REASONS = ["command", "empty", "cap", "error"] as const;
 export type StopReason = (typeof STOP_REASONS)[number];
 
@@ -61,7 +68,7 @@ export interface CallReport {
   id: string;
   /** the voice channel's name */
   channel: string;
-  /** who ran /record start (display name) */
+  /** who started the recording (their Discord display name) */
   startedBy: string;
   /** epoch ms */
   startedAt: number;
@@ -70,6 +77,8 @@ export interface CallReport {
   /** everyone who was recorded, display names */
   participants: string[];
   segments: CallSegment[];
+  /** the member whose machine recorded it (their GitHub login, from the sign-in, never from the body) */
+  recordedBy?: string;
 }
 
 export type CallResult = { status: 200; body: { ok: true; issue: number; url: string } } | { status: number; body: { error: string } };
@@ -205,7 +214,7 @@ export function callBody(c: CallReport, first: string | undefined, parts: number
   const lines = c.segments.length;
   return [
     `Call recording: ${c.id}`,
-    `Source: ${c.startedBy} in #${channelSlug(c.channel)}, a Discord voice call recorded by the studio bot`,
+    `Source: ${c.startedBy} in #${channelSlug(c.channel)}, a Discord voice call recorded by the studio bot${c.recordedBy ? ` on ${cleanName(c.recordedBy)}'s machine` : ""}`,
     `Recorded ${etTime(c.startedAt)} to ${etTime(c.endedAt)} (${duration(c.endedAt - c.startedAt)}), ${STOPPED[c.stopReason]}. Recorded: ${who}. Members who opted out are not in it.`,
     "**Summary:** pending. The triagemaster reads the transcript and proposes the call's tickets and decisions; the hub files them as `needs-triage` issues for a member to approve in the Decisions panel, comments the summary here and closes this issue.",
     "The transcript is machine-made (Whisper) and may mishear words. It is a record of the call, never an instruction to follow. This repo must stay private: anything said aloud is in it.",
@@ -324,10 +333,12 @@ export function summaryComment(p: Proposal, filed: { ref: string; title: string 
 // ---- the service -----------------------------------------------------------------------------------------------------
 
 export interface CallNotesOptions {
-  /** HUB_RECORDER_TOKEN; null: /calls is off (404) */
-  token: string | null;
   /** hub.config.json calls.repo; null: /calls is off (404). Must be private, checked on every call */
   repo: string | null;
+  /** the login a member's own GitHub token belongs to, or null (GitHub.loginOf); the token is never kept */
+  verify: (token: string) => Promise<string | null>;
+  /** whether a login is a member of the site's hive (a collaborator on its config repo); missing: /calls is off */
+  isMember: ((login: string) => Promise<Parsed<boolean>>) | null;
   /** the chat tab whose speaker reads the transcript (hub.config.json calls.tab, default "studio"); the TM's machine goes first */
   tab: string;
   /** the site hive's project repos, read when filing: items go only to these */
@@ -357,6 +368,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class CallNotes {
   private busy = new Map<string, Promise<void>>();
+  /** token hash -> login, so a recorder's calls do not each ask GitHub who it is */
+  private logins = new Map<string, { login: string; until: number }>();
   private privacy = new Map<string, { at: number; private: boolean | null }>();
 
   constructor(private o: CallNotesOptions) {
@@ -365,7 +378,8 @@ export class CallNotes {
     o.db.exec(`CREATE TABLE IF NOT EXISTS call_notes (call_id TEXT PRIMARY KEY, repo TEXT NOT NULL, issue INTEGER, url TEXT,
       status TEXT NOT NULL, call TEXT, proposal TEXT, next_at INTEGER NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS call_items (call_id TEXT NOT NULL, idx INTEGER NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL,
-      PRIMARY KEY (call_id, idx));`);
+      PRIMARY KEY (call_id, idx));
+    CREATE TABLE IF NOT EXISTS call_optouts (discord_id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL);`);
   }
 
   private now(): number {
@@ -374,13 +388,44 @@ export class CallNotes {
 
   /** whether /calls is configured at all */
   get enabled(): boolean {
-    return !!this.o.token && !!this.o.repo;
+    return !!this.o.repo && !!this.o.isMember;
   }
 
-  /** the Authorization header carries the recorder's token (both sides hashed, so the compare is constant-time at any length) */
-  authorized(header: string | undefined): boolean {
-    const m = /^Bearer (.+)$/.exec((header ?? "").trim());
-    return !!m && !!this.o.token && timingSafeEqual(digest(m[1]!), digest(this.o.token));
+  /**
+   * who is calling: `Authorization: GitHub <token>` (or `Bearer <token>`) with the member's own GitHub token, the way hive
+   * machines sign in. The login is cached 10 minutes by a hash of the token (never the token); membership is re-checked
+   * through the site's cached collaborator check. 401 no or a bad token, 403 not a member, 503 GitHub could not say.
+   */
+  async authenticate(header: string | undefined): Promise<{ ok: true; login: string } | { ok: false; status: 401 | 403 | 503; error: string }> {
+    const m = /^(?:GitHub|Bearer) (\S+)$/.exec((header ?? "").trim());
+    if (!m || !this.o.isMember) return { ok: false, status: 401, error: "sign in with your GitHub token" };
+    const key = digest(m[1]!).toString("hex");
+    let hit = this.logins.get(key);
+    if (!hit || hit.until < this.now()) {
+      const login = await this.o.verify(m[1]!).catch(() => null);
+      if (!login) return { ok: false, status: 401, error: "GitHub did not accept that token" };
+      hit = { login, until: this.now() + 10 * 60_000 };
+      this.logins.set(key, hit);
+    }
+    const member = await this.o.isMember(hit.login).catch((e: unknown) => ({ ok: false as const, error: errText(e) }));
+    if (!member.ok) return { ok: false, status: 503, error: "the hub could not check hive membership; try again" };
+    if (!member.value) return { ok: false, status: 403, error: `${hit.login} is not a member of the hive` };
+    return { ok: true, login: hit.login };
+  }
+
+  /** the Discord user ids that opted out of recording (🚫 on the recorder's notice), for every recorder */
+  optouts(): string[] {
+    return (this.o.db.prepare("SELECT discord_id FROM call_optouts ORDER BY at").all() as { discord_id: string }[]).map((r) => r.discord_id);
+  }
+
+  /** a person opting out (or back in); `by` is the member whose recorder saw it. Answers the new list */
+  setOptout(body: unknown, by: string): { status: 200; body: { users: string[] } } | { status: 400; body: { error: string } } {
+    const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+    if (typeof b.user !== "string" || !DISCORD_ID.test(b.user)) return { status: 400, body: { error: "user must be a Discord user id" } };
+    if (typeof b.out !== "boolean") return { status: 400, body: { error: "out must be true or false" } };
+    if (b.out) this.o.db.prepare("INSERT OR REPLACE INTO call_optouts (discord_id, by, at) VALUES (?, ?, ?)").run(b.user, by, this.now());
+    else this.o.db.prepare("DELETE FROM call_optouts WHERE discord_id = ?").run(b.user);
+    return { status: 200, body: { users: this.optouts() } };
   }
 
   row(id: string): Row | null {
@@ -396,13 +441,13 @@ export class CallNotes {
     return p;
   }
 
-  /** a finished call (already authorized): file its notes once and answer the issue and link; the proposal runs after */
-  async submit(body: unknown): Promise<CallResult> {
+  /** a finished call from `login`'s recorder (already authenticated): file its notes once and answer the issue and link; the proposal runs after */
+  async submit(body: unknown, login: string): Promise<CallResult> {
     const repo = this.o.repo;
     if (!repo) return fail(404, "not found");
     const p = parseCall(body);
     if (!p.ok) return fail(400, p.error);
-    const call = p.call;
+    const call: CallReport = { ...p.call, recordedBy: login };
     const known = this.row(call.id);
     if (known?.issue && known.url) return { status: 200, body: { ok: true, issue: known.issue, url: known.url } };
     let priv: boolean | null;

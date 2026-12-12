@@ -1,32 +1,35 @@
 # Call recorder (issue #483)
 
-The studio's Discord bot (ClaudeChat, the hub's `DISCORD_BOT_TOKEN`) records a dev voice call on request, transcribes it
-per speaker, and hands the text to the hive. The triagemaster files the tickets and decisions the call produced as
-`needs-triage` issues, which members approve or decline in the site's Decisions panel. Nothing is auto-approved.
+The studio's Discord bot (ClaudeChat, the hub's `DISCORD_BOT_TOKEN`) records a dev voice call when a member on the call
+runs the recorder on their own machine. Each speaker is transcribed locally with Whisper, and the text goes to the hive.
+The triagemaster's machine proposes the tickets and decisions the call produced, the hub files them as `needs-triage`
+issues, and members approve or decline them in the site's Decisions panel. Nothing is auto-approved and nothing is hosted:
+the recorder costs nothing to run.
 
 ## Decisions (grill with agage-JG, 2026-12-11)
 
 | Question | Decision |
 | --- | --- |
 | Which bot | ClaudeChat, the bot already in the server, same token. No new Discord application. |
-| Where it runs | Its own small always-on process (a separate Fly app, `hive-recorder`), because the hub is a 256 MB REST-only machine and cannot hold a gateway + voice connection. It hands each finished call to the hub over an authenticated endpoint. |
-| Speech-to-text | Local Whisper (whisper.cpp) inside the recorder. No paid transcription provider. |
-| Who files tickets | The hive's elected triagemaster's machine reads the transcript through a **no-tools** ask and proposes the items and their repos as JSON; the hub files them (revised after the red-team: a chat ask caps filing at two tickets, holds wide write powers and its reply is parsed for `@relay` commands, so spoken words could steer it). |
-| Transcript storage | One "Call notes" issue in a **private** repo (`sql-monkey-studios/sqlmonkey-hive` for this instance; revised after the red-team found `studio` and every game repo public). The hub refuses to file when the repo is public. Transcript in a collapsed code block. Raw audio is deleted as soon as each utterance is transcribed. |
-| Consent | The bot announces when it starts recording (a notice in the voice channel's text chat and a "🔴 Recording" nickname). Anyone can `/record optout` (remembered); their audio is never captured. Leaving the channel also stops capture. |
-| Posting on Discord (#273) | A narrow, documented exception for the hub's own bot: slash-command replies, the start/stop notice and one link to the call-notes issue after the call. Hive agents and hive scripts still never post. |
-| Auto-stop | `/record stop`, or no humans left in the channel for 2 minutes, or 3 hours. |
+| Where it runs | **Locally, on the machine of a member who is on the call** ("one of us will always be on this call"). No server and no Fly app: the bot is online only while someone's recorder runs. Revised from an always-on Fly app once the ~$15/month machine came up. |
+| Speech-to-text | Local Whisper (whisper.cpp) on that machine. Free; audio never leaves it. |
+| Start, stop, opt out | The member runs a local command (it joins the voice channel they are in) and stops it with Ctrl+C. Auto-stop: nobody left for 2 minutes, or 3 hours. The bot's notice says to react 🚫 to be left out; the hub remembers that for every member's recorder. No slash commands (they only work while someone's recorder runs, and two recorders would both answer). |
+| Who files tickets | The elected triagemaster's machine reads the transcript through a **no-tools** ask and proposes the items and their repos as JSON; the hub files them (revised after the red-team: a chat ask caps filing at two tickets, holds wide write powers and its reply is parsed for `@relay` commands, so spoken words could steer it). |
+| Transcript storage | One "Call notes" issue in a **private** repo (`sql-monkey-studios/sqlmonkey-hive` for this instance; revised after the red-team found `studio` and every game repo public). The hub refuses to file when the repo is public. Raw audio is deleted as soon as each utterance is transcribed. |
+| Hub sign-in | The recorder signs in to the hub with the member's own GitHub token (`gh auth token`), checked as a member of the site's hive, the way hive machines sign in. No shared secret to hand around. |
+| Posting on Discord (#273) | A narrow, documented exception for ClaudeChat while a member's recorder runs: the start notice, the stop notice, and one link to the call-notes issue. Hive agents and hive scripts still never post. |
 | Delivery | Two PRs under #483: PR 1 the hub side (testable offline), PR 2 the recorder. |
 
 ## Flow
 
-1. A member with the Dev role runs `/record start` in a voice channel. ClaudeChat joins, posts the notice and changes its
-   nickname. Members who opted out are never subscribed to.
+1. A member on the call runs the recorder. ClaudeChat logs in, joins that member's voice channel, posts the notice in the
+   channel's text chat ("recording started by X; react 🚫 to be left out") and changes its nickname to "🔴 Recording".
+   People on the hub's opt-out list, and anyone who reacts 🚫, are never subscribed to.
 2. For each utterance (a speaker's audio up to 800 ms of silence) the recorder decodes Opus to 16 kHz mono WAV, runs
    whisper.cpp on it, keeps `{speaker, start, end, text}` and deletes the WAV.
-3. On stop it drains the queue and `POST`s the call to the hub's `/calls` with `Authorization: Bearer <HUB_RECORDER_TOKEN>`.
-4. The hub checks the notes repo is private, creates the call-notes issue (idempotent on the recorder's call id) and
-   replies `{issue, url}`. The recorder posts that link in the channel and leaves.
+3. On stop it drains the queue and `POST`s the call to the hub's `/calls` with `Authorization: GitHub <the member's token>`.
+4. The hub checks the notes repo is private, creates the call-notes issue (idempotent on the recorder's call id, and
+   noting whose machine recorded it) and replies `{issue, url}`. The recorder posts that link in the channel and leaves.
 5. The hub sends the transcript to the elected TM's machine as a no-tools, one-turn ask (`voice.summarize`, the same kind
    What's new uses), in parts of at most 26 000 characters (the prompt is a command-line argument, and Windows caps those
    near 32 000). The answer is JSON: a summary and up to 10 items, each `ticket` or `decision` with its project repo.
@@ -40,68 +43,83 @@ per speaker, and hands the text to the hive. The triagemaster files the tickets 
 ## PR 1: hub side (as built)
 
 - **Config.** `hub.config.json` gains optional `calls: { "repo": "owner/name", "tab": "studio" }`; `tab` defaults to
-  `studio`. The secret `HUB_RECORDER_TOKEN` (Fly secret) is the recorder's bearer token. Without both, `/calls` answers
-  404 and nothing runs. Nothing studio-specific is hard-coded in claude-hive.
-- **`POST /calls`** (`hub/src/server/calls.ts`, routed in `app.ts` outside the member session check). The bearer token is
-  checked (both sides hashed, constant time) before the body is read; body limit 1 MB (the real cap); strict validation:
-  call id `[A-Za-z0-9_-]{1,64}`, ISO times, a call of at most 4 hours, at most 50 speakers and 20 000 segments, segment
-  text at most 2 000 characters. Names are reduced to letters, digits, spaces and `._'-`. Every line is run through
-  `scrub()`, which removes written secrets but cannot catch one said aloud: that is why the notes repo must be private.
+  `studio`. Without it, or when the hub serves no site hive to check members against, `/calls` answers 404 and nothing
+  runs. Nothing studio-specific is hard-coded in claude-hive.
+- **Sign-in.** `Authorization: GitHub <token>` (or `Bearer <token>`): the hub asks GitHub whose token it is (cached 10
+  minutes by a hash of the token, never the token) and checks that login is a collaborator on the site's hive config repo
+  (the site's own cached check). 401 no or bad token, 403 not a member, 503 membership could not be checked. Checked
+  before any body is read.
+- **`POST /calls`** (`hub/src/server/calls.ts`). Body limit 1 MB (the real cap); strict validation: call id
+  `[A-Za-z0-9_-]{1,64}`, ISO times, a call of at most 4 hours, at most 50 speakers and 20 000 segments, segment text at
+  most 2 000 characters. Names are reduced to letters, digits, spaces and `._'-`. Every line is run through `scrub()`,
+  which removes written secrets but cannot catch one said aloud: that is why the notes repo must be private.
+- **`GET /calls/optouts`, `POST /calls/optouts`** `{"user": "<Discord user id>", "out": true|false}`: the opt-out list,
+  shared by every member's recorder. Stored by Discord user id with the member whose recorder saw the 🚫.
 - **Call-notes issue.** Title `Call notes <ET time> in #<channel> (<duration>)`. Body: a `Call recording: <id>` marker
-  (deliberately not `Call notes:`), a `Source:` line, who was recorded, "summary pending", then the transcript as
-  `[mm:ss] Name: text` in a `~~~` code block inside `<details>` (no @mentions, #links or HTML; runs of three backticks or
-  tildes in speech are cut to two). A long transcript continues in comments. No labels.
-- **Ledger.** `call_notes` (status creating, filed, proposed, done or failed; the parsed call kept only until done) and
-  `call_items` (each filed item) in the hub DB. A repeated POST returns the same issue, two at once get one 200 and one
-  409, a GitHub failure on the notes frees the id for a retry. A proposal that fails (no TM machine, a timeout, JSON that
-  does not parse, GitHub down) is retried every 15 minutes for a day, then noted on the call-notes issue; items already
-  filed are never filed again.
+  (deliberately not `Call notes:`), a `Source:` line naming whose machine recorded it, who was recorded, "summary
+  pending", then the transcript as `[mm:ss] Name: text` in a `~~~` code block inside `<details>` (no @mentions, #links or
+  HTML; runs of three backticks or tildes in speech are cut to two). A long transcript continues in comments. No labels.
+- **Ledger.** `call_notes` (status creating, filed, proposed, done or failed; the parsed call kept only until done),
+  `call_items` (each filed item) and `call_optouts` in the hub DB. A repeated POST returns the same issue, two at once get
+  one 200 and one 409, a GitHub failure on the notes frees the id for a retry. A proposal that fails (no TM machine, a
+  timeout, JSON that does not parse, GitHub down) is retried every 15 minutes for a day, then noted on the call-notes
+  issue; items already filed are never filed again.
 - **Filed items.** At most 10; the rest, and items with no matching project, are listed on the call-notes issue. Quotes
   go only into private repos; a public repo's issue gets the description and the link. `@` is split in model text.
 - **Decisions panel.** `decisionItems` treats an open `needs-triage` issue (not approved, not ready-for-agent) whose body
   *starts* with `Call notes: <owner/repo>#<n>` as a suggestion; author and channel come from its `Source:` line.
 - **Docs.** `hub/README.md` (setup and the API), `template/docs/agents/hive.md` rule 18 and the core's `hive-triage` skill
   (call items wait for a member).
-- **Tests** (`hub/test/calls.test.ts`, 23): auth (missing, wrong, oversize unauthenticated, right; off when unconfigured),
-  validation, cleaning and code-block safety, chunking, prompt size, proposal parsing (invented quotes, unknown repos,
-  @mentions), the private-repo guard, idempotency and the concurrent race, retry and give-up, partial filing, the 10-item
-  cap, multi-part reads, and `decisionItems` for the marker.
+- **Tests** (`hub/test/calls.test.ts`): sign-in (none, bad, outsider, oversize unauthenticated, member; 503; off when
+  unconfigured), the opt-out list, validation, cleaning and code-block safety, chunking, prompt size, proposal parsing
+  (invented quotes, unknown repos, @mentions), the private-repo guard, idempotency and the concurrent race, retry and
+  give-up, partial filing, the 10-item cap, multi-part reads, and `decisionItems` for the marker.
 
 ### Red-team (2026-12-11) and what changed
 
 Verdict FAIL with two blockers, both fixed before code: the studio repo is public (notes now go to a private repo,
 checked per call), and a chat ask could not do the job safely (the TM's machine now only reads, with no tools; the hub
-files). Also taken: one run per call and nothing filed twice, the `Call notes:` marker anchored to line one, the token
-checked before the body, consistent size caps, no claim that scrub catches speech. Left for PR 2: extend
-`discord-post-guard.sh` to `recorder/` with an allowlist of its three posts, and tag speakers without the Dev role.
+files). Also taken: one run per call and nothing filed twice, the `Call notes:` marker anchored to line one, sign-in
+checked before the body, consistent size caps, no claim that scrub catches speech. Moving the recorder onto members'
+machines later removed the shared recorder secret altogether. Left for PR 2: extend `discord-post-guard.sh` to
+`recorder/` with an allowlist of its three posts.
 
 ## PR 2: recorder
 
-- `recorder/` package (own `package.json`, Dockerfile with whisper.cpp and the `base.en` model, `fly.toml` for
-  `hive-recorder`, shared-cpu-2x / 2 GB, a 1 GB volume for opt-outs). `discord.js`, `@discordjs/voice` with DAVE support,
-  an Opus decoder.
-- Slash commands `/record start|stop|optout|optin`, registered as guild commands. Start and stop need the Dev role
-  (`DISCORD_DEV_ROLE`); opt-out and opt-in are for anyone.
-- Env: `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `DISCORD_DEV_ROLE`, `HUB_URL`, `HUB_RECORDER_TOKEN`, `WHISPER_MODEL`.
-- A deploy workflow like `deploy-hub.yml`. Tests: utterance windowing, opt-out filtering, auto-stop timers, payload
-  shape (Discord and whisper faked).
+- A `recorder/` Node package in claude-hive with its own `package.json`, run on a member's machine (macOS, Windows,
+  Linux): `discord.js`, `@discordjs/voice` with DAVE support, and a pure-JavaScript Opus decoder (`opusscript`), so
+  nothing has to compile on Windows. whisper.cpp's `whisper-cli` on the PATH, with a model file (`base.en` by default;
+  `small.en` is more accurate and fine on a laptop).
+- One command: `npm run record` in `recorder/` (or a `hive` subcommand later). It reads a local config file outside any
+  repo: the bot token, the server id, the member's own Discord user id (to find their voice channel), the hub URL and the
+  Whisper model path. The GitHub token comes from `gh auth token` at the moment it is needed.
+- One recording per server at a time: a bot can be in only one voice channel per server, so the recorder refuses to start
+  when ClaudeChat is already in one.
+- Auto-stop: nobody but bots left for 2 minutes, or 3 hours. Ctrl+C stops and still sends what was recorded.
+- If the hub cannot be reached at the end, the transcript is saved locally and sent again on the next start.
+- Tests: utterance windowing, opt-out filtering (list and 🚫), auto-stop timers, the single-channel guard and the payload
+  shape, with Discord, Whisper and the hub faked. `discord-post-guard.sh` scans `recorder/` with an allowlist.
 
 ## Human prerequisites
 
-- Re-invite ClaudeChat with the `applications.commands` scope and the Connect, View Channel, Send Messages and Change
-  Nickname permissions (Speak is not needed: it never talks).
-- `fly secrets set HUB_RECORDER_TOKEN=...` on the hub and the recorder; `"calls": {"repo": "sql-monkey-studios/sqlmonkey-hive"}`
-  in `HUB_CONFIG_JSON`. The hub's `GITHUB_TOKEN` must be able to create issues there and in every project repo.
-- Create the `hive-recorder` Fly app and its deploy token.
+- On ClaudeChat's application page (Discord Developer Portal, OAuth2), re-invite it with the `bot` scope and the View
+  Channel, Connect, Send Messages, Add Reactions, Read Message History and Change Nickname permissions. No privileged
+  intents.
+- `"calls": {"repo": "sql-monkey-studios/sqlmonkey-hive"}` in the hub's `HUB_CONFIG_JSON`. The hub's `GITHUB_TOKEN` must
+  be able to create issues there and in every project repo.
+- Each member who will run the recorder: whisper.cpp installed (`brew install whisper-cpp` on a Mac, the release zip on
+  Windows) plus a model file, Node 20+, `gh` signed in, and the bot token in the recorder's config file (shared out of
+  band, as `discord.conf` is today; never committed).
 - Post a recording notice in the server (for example in the rules channel): calls may be recorded on request, how the
-  bot announces it, and how to opt out.
+  bot announces it, and that reacting 🚫 keeps you out.
 
 ## Risks
 
-- **Two sessions on one token.** The hub uses REST only and the hive machines poll REST, so the recorder holds the only
-  gateway session. If anything else opens one, slash-command interactions could go to it.
-- **Whisper speed.** `base.en` on two shared vCPUs runs at roughly real time for short utterances. A backlog only delays
-  the notes; `WHISPER_MODEL=tiny.en` is the fallback.
+- **Two sessions on one token.** The hub uses REST only and the hive machines poll REST, so a running recorder holds the
+  only gateway session. Two recorders at once would both be logged in; the single-channel guard keeps only one recording.
+- **The recorder's machine leaves.** If the member running it drops off the call or their machine sleeps, recording
+  stops; what was transcribed so far is sent when it reconnects or next starts.
+- **Whisper speed.** `base.en` runs faster than real time on a recent laptop. A backlog only delays the notes.
 - **No TM online.** `voice.summarize` falls back to another connected member's machine, else fails at once; the hub
   retries every 15 minutes for a day. The call-notes issue already exists, so nothing is lost.
 - **Prompt size on Windows.** A summary ask's prompt is a command-line argument on the machine; parts are kept under

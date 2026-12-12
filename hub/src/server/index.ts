@@ -370,8 +370,10 @@ if (hiveProtocol)
 // recorded Discord calls (#483): the recorder POSTs a finished call, the hub files its notes in a private repo, the
 // triagemaster's machine reads them with no tools, and the hub files what it proposes as needs-triage issues
 const calls = new CallNotes({
-  token: env.recorderToken ?? null,
   repo: config.calls?.repo ?? null,
+  // a recorder signs in as a member of the site's hive, with the member's own GitHub token (like a hive machine)
+  verify: (t) => GitHub.loginOf(t),
+  isMember: hiveProtocol && siteName ? (login) => hiveMembership.isMember(siteName, login) : null,
   tab: config.calls?.tab ?? "studio",
   projects: () => store.projects(),
   github,

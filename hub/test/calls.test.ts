@@ -28,7 +28,8 @@ import type { GhIssue } from "../src/server/github.js";
 const NOTES = "studio/hive-config";
 const GAME = "studio/match3";
 const PRIVATE_GAME = "studio/secret-game";
-const TOKEN = "recorder-secret";
+const TOKEN = "gho_member";
+const OUTSIDER = "gho_outsider";
 const T0 = Date.parse("2026-12-11T20:00:00Z");
 
 const call = (extra: Record<string, unknown> = {}) => ({
@@ -78,7 +79,8 @@ function setup(o: { notesPrivate?: boolean | null; answer?: string | (() => Prom
   };
   const answer = o.answer ?? ANSWER;
   const notes = new CallNotes({
-    token: TOKEN,
+    verify: async (t) => (t === TOKEN ? "austin-gh" : t === OUTSIDER ? "stranger" : null),
+    isMember: async (login) => (login === "stranger" ? { ok: true, value: false } : login === "austin-gh" ? { ok: true, value: true } : { ok: false, error: "GitHub 502" }),
     repo: NOTES,
     tab: "studio",
     projects: () => [{ repo: GAME }, { repo: PRIVATE_GAME }],
@@ -188,7 +190,7 @@ describe("the proposal", () => {
 describe("CallNotes", () => {
   it("files the notes privately, then files each proposed item for approval and closes the notes", async () => {
     const s = setup();
-    const r = await s.notes.submit(call());
+    const r = await s.notes.submit(call(), "austin-gh");
     expect(r).toEqual({ status: 200, body: { ok: true, issue: 100, url: `https://github.com/${NOTES}/issues/100` } });
     await s.notes.work("call-1");
     expect(s.created[0]).toMatchObject({ repo: NOTES, labels: [] });
@@ -213,16 +215,16 @@ describe("CallNotes", () => {
   });
 
   it("refuses a public or invisible notes repo", async () => {
-    expect((await setup({ notesPrivate: false }).notes.submit(call())).status).toBe(503);
+    expect((await setup({ notesPrivate: false }).notes.submit(call(), "austin-gh")).status).toBe(503);
     const hidden = setup({ notesPrivate: null });
-    expect(await hidden.notes.submit(call())).toMatchObject({ status: 503 });
+    expect(await hidden.notes.submit(call(), "austin-gh")).toMatchObject({ status: 503 });
     expect(hidden.created).toEqual([]);
   });
 
   it("files a call once, however often it is sent", async () => {
     const s = setup();
-    const [a, b] = await Promise.all([s.notes.submit(call()), s.notes.submit(call())]);
-    const c = await s.notes.submit(call());
+    const [a, b] = await Promise.all([s.notes.submit(call(), "austin-gh"), s.notes.submit(call(), "austin-gh")]);
+    const c = await s.notes.submit(call(), "austin-gh");
     expect(s.created.filter((x) => x.repo === NOTES)).toHaveLength(1);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     expect(c).toEqual(a.status === 200 ? a : b);
@@ -231,15 +233,15 @@ describe("CallNotes", () => {
   it("lets the recorder try again when GitHub refuses the notes", async () => {
     let fail = true;
     const s = setup({ failCreate: (repo) => repo === NOTES && fail });
-    expect((await s.notes.submit(call())).status).toBe(502);
+    expect((await s.notes.submit(call(), "austin-gh")).status).toBe(502);
     fail = false;
-    expect((await s.notes.submit(call())).status).toBe(200);
+    expect((await s.notes.submit(call(), "austin-gh")).status).toBe(200);
   });
 
   it("tries again later when no triagemaster answers, and gives up after a day with a note", async () => {
     let up = false;
     const s = setup({ answer: async () => (up ? ANSWER : Promise.reject(new Error("no voice host connected"))) });
-    await s.notes.submit(call());
+    await s.notes.submit(call(), "austin-gh");
     await s.notes.work("call-1");
     expect(s.notes.row("call-1")).toMatchObject({ status: "filed" });
     s.clock.now += RETRY_MS - 1;
@@ -251,7 +253,7 @@ describe("CallNotes", () => {
     expect(s.notes.row("call-1")!.status).toBe("done");
 
     const g = setup({ answer: async () => Promise.reject(new Error("no voice host connected")) });
-    await g.notes.submit(call());
+    await g.notes.submit(call(), "austin-gh");
     g.clock.now += RETRY_FOR_MS;
     await g.notes.tick();
     expect(g.notes.row("call-1")).toMatchObject({ status: "failed", call: null });
@@ -261,7 +263,7 @@ describe("CallNotes", () => {
   it("never files an item twice when filing stops part way", async () => {
     let fail = true;
     const s = setup({ failCreate: (repo) => repo === PRIVATE_GAME && fail });
-    await s.notes.submit(call());
+    await s.notes.submit(call(), "austin-gh");
     await s.notes.work("call-1");
     expect(s.notes.row("call-1")!.status).toBe("proposed");
     fail = false;
@@ -276,7 +278,7 @@ describe("CallNotes", () => {
   it(`files at most ${MAX_FILED} and lists the rest`, async () => {
     const items = Array.from({ length: MAX_FILED + 2 }, (_, i) => ({ kind: "ticket", repo: GAME, title: `item ${i}`, body: "b", speaker: "a", quotes: [] }));
     const s = setup({ answer: JSON.stringify({ summary: [], items }) });
-    await s.notes.submit(call());
+    await s.notes.submit(call(), "austin-gh");
     await s.notes.work("call-1");
     expect(s.created.filter((x) => x.repo === GAME)).toHaveLength(MAX_FILED);
     expect(s.comments.at(-1)!.body).toContain(`item ${MAX_FILED + 1}`);
@@ -285,7 +287,7 @@ describe("CallNotes", () => {
   it("reads a long call in parts, each its own ask", async () => {
     const segments = Array.from({ length: 60 }, (_, i) => ({ speaker: "a", start: i * 1000, end: i * 1000 + 500, text: "z".repeat(1000) }));
     const s = setup({ answer: '{"summary": ["s"], "items": []}' });
-    await s.notes.submit(call({ segments }));
+    await s.notes.submit(call({ segments }), "austin-gh");
     await s.notes.work("call-1");
     expect(s.prompts.length).toBeGreaterThan(1);
     for (const p of s.prompts) expect(p.length).toBeLessThan(30_000);
@@ -301,27 +303,55 @@ describe("POST /calls", () => {
   const post = (app: ReturnType<typeof mkApp>, body: string, auth?: string) =>
     app.request("/calls", { method: "POST", body, headers: { "Content-Type": "application/json", ...(auth ? { Authorization: auth } : {}) } });
 
-  it("is off without the recorder token or repo", async () => {
-    expect((await post(mkApp(), JSON.stringify(call()), `Bearer ${TOKEN}`)).status).toBe(404);
-    const off = new CallNotes({ ...({} as never), token: null, repo: NOTES, tab: "studio", projects: () => [], github: {} as never, summarize: async () => "", db: new HubDb(":memory:").raw, log: () => {} });
-    expect((await post(mkApp(off), JSON.stringify(call()), `Bearer ${TOKEN}`)).status).toBe(404);
+  it("is off without a notes repo or a site hive to check members against", async () => {
+    expect((await post(mkApp(), JSON.stringify(call()), `GitHub ${TOKEN}`)).status).toBe(404);
+    const base = { tab: "studio", verify: async () => "austin-gh", projects: () => [], github: {} as never, summarize: async () => "", db: new HubDb(":memory:").raw, log: () => {} };
+    expect((await post(mkApp(new CallNotes({ ...base, repo: null, isMember: async () => ({ ok: true, value: true }) })), JSON.stringify(call()), `GitHub ${TOKEN}`)).status).toBe(404);
+    expect((await post(mkApp(new CallNotes({ ...base, repo: NOTES, isMember: null })), JSON.stringify(call()), `GitHub ${TOKEN}`)).status).toBe(404);
   });
 
-  it("needs the right bearer token, checked before the body is read", async () => {
+  it("needs a hive member's own GitHub token, checked before the body is read", async () => {
     const s = setup();
     const app = mkApp(s.notes);
     expect((await post(app, JSON.stringify(call()))).status).toBe(401);
-    expect((await post(app, JSON.stringify(call()), "Bearer nope")).status).toBe(401);
-    expect((await post(app, "x".repeat(2 * 1024 * 1024), "Bearer nope")).status).toBe(401);
-    expect((await post(app, "{nope", `Bearer ${TOKEN}`)).status).toBe(400);
+    expect((await post(app, JSON.stringify(call()), "GitHub nope")).status).toBe(401);
+    expect((await post(app, "x".repeat(2 * 1024 * 1024), "GitHub nope")).status).toBe(401);
+    expect((await post(app, JSON.stringify(call()), `GitHub ${OUTSIDER}`)).status).toBe(403);
+    expect(s.created).toEqual([]);
+    expect((await post(app, "{nope", `GitHub ${TOKEN}`)).status).toBe(400);
     const ok = await post(app, JSON.stringify(call()), `Bearer ${TOKEN}`);
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ ok: true, issue: 100, url: `https://github.com/${NOTES}/issues/100` });
+    // whose machine recorded it comes from the sign-in, never the body
+    expect(s.created[0]!.body).toContain("on austin-gh's machine");
+  });
+
+  it("answers 503 when membership cannot be checked", async () => {
+    const s = setup();
+    const notes = s.notes as unknown as { o: { verify: (t: string) => Promise<string | null> } };
+    notes.o.verify = async () => "someone-else";
+    expect((await post(mkApp(s.notes), JSON.stringify(call()), `GitHub ${TOKEN}`)).status).toBe(503);
+  });
+
+  it("keeps the opt-out list for every member's recorder", async () => {
+    const s = setup();
+    const app = mkApp(s.notes);
+    const opt = (body: unknown, auth = `GitHub ${TOKEN}`) =>
+      app.request("/calls/optouts", { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: auth } });
+    expect((await app.request("/calls/optouts")).status).toBe(401);
+    expect((await opt({ user: "123456789012345678", out: true }, `GitHub ${OUTSIDER}`)).status).toBe(403);
+    expect((await opt({ user: "<@1>", out: true })).status).toBe(400);
+    expect((await opt({ user: "123456789012345678", out: "yes" })).status).toBe(400);
+    expect(await (await opt({ user: "123456789012345678", out: true })).json()).toEqual({ users: ["123456789012345678"] });
+    expect(await (await opt({ user: "223456789012345678", out: true })).json()).toEqual({ users: ["123456789012345678", "223456789012345678"] });
+    expect(await (await opt({ user: "123456789012345678", out: false })).json()).toEqual({ users: ["223456789012345678"] });
+    const list = await app.request("/calls/optouts", { headers: { Authorization: `GitHub ${TOKEN}` } });
+    expect(await list.json()).toEqual({ users: ["223456789012345678"] });
   });
 
   it("refuses a body over the limit", async () => {
     const s = setup();
-    const r = await post(mkApp(s.notes), JSON.stringify(call({ pad: "x".repeat(1024 * 1024) })), `Bearer ${TOKEN}`);
+    const r = await post(mkApp(s.notes), JSON.stringify(call({ pad: "x".repeat(1024 * 1024) })), `GitHub ${TOKEN}`);
     expect(r.status).toBe(413);
   });
 });

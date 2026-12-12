@@ -29,9 +29,9 @@ export interface HubConfig {
    */
   hive?: string;
   /**
-   * recorded Discord calls (#483, calls.ts): `repo` (owner/name, one of the site hive's projects) gets one call-notes issue
-   * per call, and the triagemaster is asked in chat tab `tab` (default "studio") to file what the call decided. Missing,
-   * or without HUB_RECORDER_TOKEN: POST /calls answers 404.
+   * recorded Discord calls (#483, calls.ts): `repo` (owner/name, a PRIVATE repo, checked on every call) gets one call-notes
+   * issue per call, and the triagemaster's machine reads it through the speaker of chat tab `tab` (default "studio").
+   * Missing, or when the hub serves no site hive (recorders sign in as its members): /calls answers 404.
    */
   calls?: { repo: string; tab?: string };
 }
@@ -59,8 +59,6 @@ export interface HubEnv {
   discordToken: string | null;
   /** the Discord server (guild) id the bug channels are in, with DISCORD_BOT_TOKEN; null turns the intake off */
   discordGuildId: string | null;
-  /** shared secret the call recorder sends as a Bearer token on POST /calls (#483); null or missing turns /calls off */
-  recorderToken?: string | null;
 }
 
 export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
@@ -119,6 +117,5 @@ export function loadEnv(env = process.env): HubEnv {
     voiceToken: env.HUB_VOICE_TOKEN || null,
     discordToken: env.DISCORD_BOT_TOKEN || null,
     discordGuildId: env.DISCORD_GUILD_ID || null,
-    recorderToken: env.HUB_RECORDER_TOKEN || null,
   };
 }
