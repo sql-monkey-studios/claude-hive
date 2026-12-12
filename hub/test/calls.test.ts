@@ -56,7 +56,7 @@ const ANSWER = JSON.stringify({
   ],
 });
 
-function setup(o: { notesPrivate?: boolean | null; answer?: string | (() => Promise<string>); failCreate?: (repo: string, title: string) => boolean } = {}) {
+function setup(o: { notesPrivate?: boolean | null; answer?: string | (() => Promise<string>); failCreate?: (repo: string, title: string) => boolean; bot?: { token: string | null; guildId: string | null } } = {}) {
   const clock = { now: T0 + 60 * 60_000 };
   const created: { repo: string; title: string; body: string; labels: string[]; number: number }[] = [];
   const comments: { repo: string; n: number; body: string }[] = [];
@@ -91,6 +91,7 @@ function setup(o: { notesPrivate?: boolean | null; answer?: string | (() => Prom
       return typeof answer === "string" ? answer : answer();
     },
     db,
+    ...(o.bot ? { bot: o.bot } : {}),
     now: () => clock.now,
     log: (l) => logs.push(l),
   });
@@ -343,6 +344,23 @@ describe("POST /calls", () => {
     const notes = s.notes as unknown as { o: { verify: (t: string) => Promise<string | null> } };
     notes.o.verify = async () => "someone-else";
     expect((await post(mkApp(s.notes), JSON.stringify(call()), `GitHub ${TOKEN}`)).status).toBe(503);
+  });
+
+  it("hands the bot token only to a signed-in member, never cached and never logged", async () => {
+    const BOT = "bot-token-value";
+    const s = setup({ bot: { token: BOT, guildId: "1000000000000000001" } });
+    const app = mkApp(s.notes);
+    const get = (auth?: string) => app.request("/calls/bot", { headers: auth ? { Authorization: auth } : {} });
+    expect((await get()).status).toBe(401);
+    expect((await get(`GitHub ${OUTSIDER}`)).status).toBe(403);
+    const ok = await get(`GitHub ${TOKEN}`);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("cache-control")).toBe("no-store");
+    expect(await ok.json()).toEqual({ token: BOT, guildId: "1000000000000000001" });
+    expect(s.logs.some((l) => l.includes("austin-gh"))).toBe(true);
+    expect(s.logs.join("\n")).not.toContain(BOT);
+    // a hub without the bot's secrets says so
+    expect((await mkApp(setup().notes).request("/calls/bot", { headers: { Authorization: `GitHub ${TOKEN}` } })).status).toBe(503);
   });
 
   it("keeps the opt-out list for every member's recorder", async () => {

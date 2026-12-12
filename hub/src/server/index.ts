@@ -379,6 +379,7 @@ const calls = new CallNotes({
   github,
   summarize: (tab, prompt, timeoutMs) => voice.summarize(tab, prompt, timeoutMs),
   db: db.raw,
+  bot: { token: env.discordToken, guildId: env.discordGuildId },
   log: (line) => console.log(`hub: ${line}`),
 });
 if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => console.log(`hub: calls: tick failed: ${e instanceof Error ? e.message : String(e)}`)), 60_000).unref();

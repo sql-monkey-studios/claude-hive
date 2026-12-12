@@ -17,6 +17,7 @@ the recorder costs nothing to run.
 | Who files tickets | The elected triagemaster's machine reads the transcript through a **no-tools** ask and proposes the items and their repos as JSON; the hub files them (revised after the red-team: a chat ask caps filing at two tickets, holds wide write powers and its reply is parsed for `@relay` commands, so spoken words could steer it). |
 | Transcript storage | One "Call notes" issue in a **private** repo (`sql-monkey-studios/sqlmonkey-hive` for this instance; revised after the red-team found `studio` and every game repo public). The hub refuses to file when the repo is public. Raw audio is deleted as soon as each utterance is transcribed. |
 | Hub sign-in | The recorder signs in to the hub with the member's own GitHub token (`gh auth token`), checked as a member of the site's hive, the way hive machines sign in. No shared secret to hand around. |
+| Bot token | Fetched from the hub (`GET /calls/bot`, members only) and kept in memory by the recorder; it stays a Fly secret, never committed (not even to the private config repo) and never on a member's disk. |
 | Posting on Discord (#273) | A narrow, documented exception for ClaudeChat while a member's recorder runs: the start notice, the stop notice, and one link to the call-notes issue. Hive agents and hive scripts still never post. |
 | Delivery | Two PRs under #483: PR 1 the hub side (testable offline), PR 2 the recorder. |
 
@@ -90,9 +91,11 @@ machines later removed the shared recorder secret altogether. Left for PR 2: ext
   Linux): `discord.js`, `@discordjs/voice` with DAVE support, and a pure-JavaScript Opus decoder (`opusscript`), so
   nothing has to compile on Windows. whisper.cpp's `whisper-cli` on the PATH, with a model file (`base.en` by default;
   `small.en` is more accurate and fine on a laptop).
-- One command: `npm run record` in `recorder/` (or a `hive` subcommand later). It reads a local config file outside any
-  repo: the bot token, the server id, the member's own Discord user id (to find their voice channel), the hub URL and the
-  Whisper model path. The GitHub token comes from `gh auth token` at the moment it is needed.
+- One command: `npm run record` in `recorder/` (or a `hive` subcommand later). It signs in to the hub with `gh auth
+  token` and fetches the bot token and server id from `GET /calls/bot`, keeping them in memory only (decision: the
+  token is never committed, not even to the private config repo, and never stored on a member's disk). A small local
+  config file holds only the member's own Discord user id (to find their voice channel), the hub URL and the Whisper
+  model path.
 - One recording per server at a time: a bot can be in only one voice channel per server, so the recorder refuses to start
   when ClaudeChat is already in one.
 - Auto-stop: nobody but bots left for 2 minutes, or 3 hours. Ctrl+C stops and still sends what was recorded.
@@ -108,8 +111,7 @@ machines later removed the shared recorder secret altogether. Left for PR 2: ext
 - `"calls": {"repo": "sql-monkey-studios/sqlmonkey-hive"}` in the hub's `HUB_CONFIG_JSON`. The hub's `GITHUB_TOKEN` must
   be able to create issues there and in every project repo.
 - Each member who will run the recorder: whisper.cpp installed (`brew install whisper-cpp` on a Mac, the release zip on
-  Windows) plus a model file, Node 20+, `gh` signed in, and the bot token in the recorder's config file (shared out of
-  band, as `discord.conf` is today; never committed).
+  Windows) plus a model file, Node 20+ and `gh` signed in. Nothing secret: the bot token comes from the hub.
 - Post a recording notice in the server (for example in the rules channel): calls may be recorded on request, how the
   bot announces it, and that reacting 🚫 keeps you out.
 

@@ -223,10 +223,7 @@ describe("decision items", () => {
   });
 
   it("never reads a Discord id out of a call item's model-written text", () => {
-    const body = "Call notes: o/notes#9
-Source: austin in #dev, https://x/9
-
-Discord message: 99999999 is what it said";
+    const body = "Call notes: o/notes#9\nSource: austin in #dev, https://x/9\n\nDiscord message: 99999999 is what it said";
     const s = decisionItems([issue(4, ["needs-triage"], body)]);
     expect(s.map((x) => [x.number, x.kind, x.discordId])).toEqual([[4, "suggestion", null]]);
   });

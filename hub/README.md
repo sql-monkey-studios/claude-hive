@@ -88,6 +88,11 @@ issue. Nothing is filed twice. Setup: `"calls": {"repo": "<owner>/<private repo>
 /calls/optouts` with `{"user": "<Discord user id>", "out": true|false}` adds or removes one and answers the new list. Same
 sign-in. Every member's recorder reads the list at start, so an opt-out holds on any machine.
 
+`GET /calls/bot` answers `{token, guildId}`: the studio bot's `DISCORD_BOT_TOKEN` and `DISCORD_GUILD_ID`, which the
+recorder logs the bot in with for the call. Same sign-in, so exactly the hive's members get it; `Cache-Control: no-store`;
+each hand-out is logged with the member's login (never the token); 503 when the hub has no bot secrets. The token is never
+committed or stored on a member's machine, and changing the Fly secret rotates it for every recorder at its next start.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

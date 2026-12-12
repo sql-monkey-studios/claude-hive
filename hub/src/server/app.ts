@@ -109,7 +109,7 @@ export interface AppDeps {
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
   /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
-  calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout">;
+  calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -212,6 +212,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     return c.json(r.body, r.status as 200);
   });
   app.get("/calls/optouts", recorder, (c) => c.json({ users: deps.calls!.optouts() }));
+  // the bot's token for a member's recorder (it logs the bot in for the call); kept in memory there, never cached here
+  app.get("/calls/bot", recorder, (c) => {
+    const b = deps.calls!.botFor(c.get("login"));
+    if (!b) return c.json({ error: "the hub has no Discord bot token" }, 503, { "Cache-Control": "no-store" });
+    return c.json(b, 200, { "Cache-Control": "no-store" });
+  });
   app.post("/calls/optouts", recorder, bodyLimit({ maxSize: MAX_OPTOUT_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {
     const b = await jsonBody(c);
     if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);

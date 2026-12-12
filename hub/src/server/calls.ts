@@ -350,6 +350,11 @@ export interface CallNotesOptions {
   /** voice.summarize: one no-tools model answer from the triagemaster's machine */
   summarize: (tab: string, prompt: string, timeoutMs?: number) => Promise<string>;
   db: Database.Database;
+  /**
+   * the studio bot's credentials (DISCORD_BOT_TOKEN and DISCORD_GUILD_ID, Fly secrets) that a member's recorder logs the
+   * bot in with: handed out by GET /calls/bot after sign-in, so the token is never in git or on a member's disk
+   */
+  bot?: { token: string | null; guildId: string | null };
   now?: () => number;
   log: (line: string) => void;
 }
@@ -414,6 +419,17 @@ export class CallNotes {
     if (!member.ok) return { ok: false, status: 503, error: "the hub could not check hive membership; try again" };
     if (!member.value) return { ok: false, status: 403, error: `${hit.login} is not a member of the hive` };
     return { ok: true, login: hit.login };
+  }
+
+  /**
+   * the bot's token and server for `login`'s recorder, or null when the hub has none. Every hand-out is logged with who
+   * took it (never the token); rotating the Fly secret rotates it for every recorder at its next start
+   */
+  botFor(login: string): { token: string; guildId: string } | null {
+    const b = this.o.bot;
+    if (!b?.token || !b.guildId) return null;
+    this.o.log(`calls: gave the bot token to ${login}'s recorder`);
+    return { token: b.token, guildId: b.guildId };
   }
 
   /** the Discord user ids that opted out of recording (🚫 on the recorder's notice), for every recorder */
