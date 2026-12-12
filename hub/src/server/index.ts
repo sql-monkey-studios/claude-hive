@@ -33,6 +33,7 @@ import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { SiteHive, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
+import { entryOf } from "../shared/build.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -398,8 +399,11 @@ const app = createApp({
 
 const web = "dist/web";
 if (existsSync(web)) {
-  app.use("/*", serveStatic({ root: web }));
   const index = readFileSync(`${web}/index.html`, "utf8");
+  // the build this hub serves (stale tabs): an open tab on another build reloads itself
+  const build = entryOf(index) ?? "";
+  app.get("/hub-build", (c) => c.text(build, 200, { "Cache-Control": "no-store" }));
+  app.use("/*", serveStatic({ root: web }));
   app.get("*", (c) => c.html(index));
 }
 
