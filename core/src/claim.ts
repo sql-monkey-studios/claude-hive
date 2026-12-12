@@ -324,6 +324,11 @@ export async function claimCommand(io: Io, p: Paths, cmd: string, args: string[]
     return 1;
   }
   const given = ticketArg ? Number(ticketArg[1]) : null;
+  // before any command can write (`file --claim` makes the ticket first)
+  if (flags["--type"] !== undefined && !BRANCH_TYPES.includes(flags["--type"])) {
+    o.say(`--type must be one of ${BRANCH_TYPES.join(", ")}.`);
+    return 1;
+  }
   const ask = { io, p, o, flags, bools, given };
   switch (cmd as CmdName) {
     case "claim":
@@ -375,8 +380,7 @@ function overlapLines(mine: string[], others: BoardEntry[], self: number): strin
 async function doClaim(a: Ask, ctx: Ctx, project: string, n: number): Promise<number> {
   const { io, o } = a;
   const takeOver = a.bools.has("--take-over");
-  const type = a.flags["--type"] ?? "feat";
-  if (!BRANCH_TYPES.includes(type)) return fail(o, `--type must be one of ${BRANCH_TYPES.join(", ")}.`);
+  const type = a.flags["--type"] ?? "feat"; // checked in claimCommand, before anything is written
   const b = await board(io, ctx, project);
   if (!b.ok) return fail(o, b.error);
   const got = await readIssue(ctx, project, n);
@@ -423,6 +427,10 @@ async function doClaim(a: Ask, ctx: Ctx, project: string, n: number): Promise<nu
     if (started.length && !takeOver) {
       return fail(o, `#${n} is started: ${started.join("; ")}${others.length ? ` (held by ${others.join(", ")})` : ""}. Taking it over means the work continues on that branch and PR: run \`hive claim ${n} --take-over\`.`);
     }
+  } else {
+    // already the member's claim, run again (maybe on another machine): continue on the branch it has, never make a second one
+    const branches = await remoteBranches(ctx, project);
+    if (branches.ok) existingMine = branches.value.find((x) => humanBranch(x, n) && safeBranch(x)) ?? null;
   }
 
   // the claim: label (created if the repo has none), assignee, comment

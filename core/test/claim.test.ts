@@ -223,6 +223,21 @@ describe("hive claim", () => {
     expect(r.writes()).toEqual([]);
   });
 
+  it("--type is checked before anything is written, so a bad one with file --claim files no ticket", async () => {
+    const r = rig();
+    r.io.files.set(BODY_FILE, BODY);
+    expect(await r.run("file", ["--title", "t", "--body-file", "b.md", "--priority", "high", "--claim", "--type", "banana"])).toBe(1);
+    expect(r.said.join("\n")).toContain("--type must be one of");
+    expect(r.writes()).toEqual([]);
+  });
+
+  it("running claim again on a ticket that is already the member's continues on its existing branch", async () => {
+    const r = rig({ issue: { labels: ["ready-for-agent", "claimed-by-human"], assignees: ["mia"] } });
+    r.set.branches.push("feat/issue-7-the-ticket");
+    expect(await r.run("claim", ["7", "--type", "fix"])).toBe(0);
+    expect(r.set.checkedOut).toEqual(["checkout -b feat/issue-7-the-ticket --track origin/feat/issue-7-the-ticket"]);
+  });
+
   it("a member's own earlier branch in the new form is reused after a release, not mistaken for an account's", async () => {
     const r = rig();
     r.set.branches.push("feat/issue-7-the-ticket");
