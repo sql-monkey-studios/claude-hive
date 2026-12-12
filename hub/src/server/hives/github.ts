@@ -62,6 +62,37 @@ export class HiveGitHub {
     }
   }
 
+  /** a repo's tag names, newest pages first (auto-upgrade, #521): up to 300 */
+  async tags(repo: string): Promise<Parsed<string[]>> {
+    if (!REPO_RE.test(repo)) return { ok: false, error: `${repo} is not owner/name` };
+    const out: string[] = [];
+    try {
+      for (let page = 1; page <= 3; page++) {
+        const res = await this.call(`/repos/${repo}/tags?per_page=100&page=${page}`);
+        if (!res.ok) return { ok: false, error: `GitHub answered ${res.status} listing ${repo}'s tags` };
+        const j = (await res.json()) as { name?: unknown }[];
+        if (!Array.isArray(j)) return { ok: false, error: `GitHub gave no tag list for ${repo}` };
+        for (const t of j) if (typeof t.name === "string") out.push(t.name);
+        if (j.length < 100) break;
+      }
+      return { ok: true, value: out };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable listing ${repo}'s tags: ${errorText(e)}` };
+    }
+  }
+
+  /** the login the hub's own token belongs to */
+  async login(): Promise<Parsed<string>> {
+    try {
+      const res = await this.call("/user");
+      if (!res.ok) return { ok: false, error: `GitHub answered ${res.status} for the hub token's user` };
+      const j = (await res.json()) as { login?: unknown };
+      return typeof j.login === "string" ? { ok: true, value: j.login } : { ok: false, error: "GitHub gave no login for the hub token" };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable reading the hub token's user: ${errorText(e)}` };
+    }
+  }
+
   /** a login's GitHub user id, for its noreply commit address */
   async userId(login: string): Promise<Parsed<number>> {
     if (!LOGIN_RE.test(login)) return { ok: false, error: `${login} is not a GitHub login` };

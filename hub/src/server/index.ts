@@ -31,6 +31,7 @@ import { studioActivity } from "./hives/activity.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
+import { AUTO_UPGRADE_MS, RELEASE_REPO, autoUpgradeTick } from "./hives/autoupgrade.js";
 import { SiteHive, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
 
@@ -372,6 +373,24 @@ if (hiveProtocol)
       .then(readSite)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
+// auto-upgrade (#521): with the site hive's setting on, a newer claude-hive release tag moves its pin; machines follow
+if (hiveWriter && siteName) {
+  const w = hiveWriter;
+  const autoUpgrade = () =>
+    void autoUpgradeTick({
+      hive: siteName,
+      settingsText: () => hiveGitHub.file(siteName, "hive.json"),
+      tags: () => hiveGitHub.tags(RELEASE_REPO),
+      hubLogin: () => hiveGitHub.login(),
+      write: async (login, release) => {
+        const r = await w.updateSettings(siteName, login, { release });
+        return r.ok ? { ok: true } : { ok: false, error: r.error };
+      },
+      log: (line) => console.log(`hub: ${line}`),
+    }).catch((e: unknown) => console.log(`hub: auto-upgrade failed: ${e instanceof Error ? e.message : String(e)}`));
+  setInterval(autoUpgrade, AUTO_UPGRADE_MS).unref();
+  setTimeout(autoUpgrade, 30_000).unref();
+}
 // recorded Discord calls (#483): the recorder POSTs a finished call, the hub files its notes in a private repo, the
 // triagemaster's machine reads them with no tools, and the hub files what it proposes as needs-triage issues
 const calls = new CallNotes({
