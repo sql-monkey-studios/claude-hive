@@ -49,6 +49,7 @@ import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
 import { atlasReport } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { readChildren } from "./supervise.js";
+import { writeLogLine } from "./daemonlog.js";
 import { loadHive, syncConfig } from "./config/load.js";
 import { servedHives } from "./resolve.js";
 import { randomUUID } from "node:crypto";
@@ -103,14 +104,14 @@ async function release(): Promise<string> {
 }
 
 function log(line: string) {
-  const text = `${new Date(io.now()).toISOString()} ${line}\n`;
-  process.stdout.write(text);
-  try {
-    mkdirSync(p.logs, { recursive: true });
-    appendFileSync(join(p.logs, "daemon.log"), text);
-  } catch {
-    // stdout above already carries the line; the boot entry captures stdout to the same file
-  }
+  writeLogLine(`${new Date(io.now()).toISOString()} ${line}\n`, {
+    append: (text) => {
+      mkdirSync(p.logs, { recursive: true });
+      appendFileSync(join(p.logs, "daemon.log"), text);
+    },
+    write: (text) => process.stdout.write(text),
+    isTTY: process.stdout.isTTY === true,
+  });
 }
 
 function render(results: CheckResult[]): string {
