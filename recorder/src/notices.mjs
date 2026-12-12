@@ -1,0 +1,51 @@
+// EVERY write the recorder makes on Discord is in this file, and nothing else in recorder/ writes (the guard test
+// template/tools/agents/tests/discord-post-guard.sh checks that). The allowed writes are the narrow exception to issue #273 that
+// docs/hub/call-recorder.md documents: the start notice (with its 🚫 reaction and the "🔴 Recording" nickname), the stop notice,
+// and one link to the call-notes issue. Hive agents and scripts still never post on Discord.
+
+export const RECORDING_NICK = "🔴 Recording";
+export const OPTOUT_EMOJI = "🚫";
+
+export const startText = (who) =>
+  `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).`;
+export const stopText = (reason) =>
+  `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)", failed: " (the recorder could not join the call, so nothing was recorded)" }[reason] ?? ""}.`;
+export const linkText = (url) => `📝 Call notes: ${url}`;
+export const emptyText = () => "📝 Nothing was said that could be transcribed, so there are no call notes.";
+export const savedText = () => "📝 The hive could not be reached; the notes are kept on the recorder's computer and are sent the next time a recorder starts.";
+
+/**
+ * The notices over a Discord channel and the bot's own member. `channel.send`, `msg.react` and `me.setNickname` are the only
+ * writes; a failure of any of them (a missing permission) is logged and never stops the recording.
+ */
+export function makeNotices({ channel, me, log = () => {} }) {
+  const tryTo = async (what, f) => {
+    try {
+      return await f();
+    } catch (e) {
+      log(`could not ${what}: ${e instanceof Error ? e.message : e}`);
+      return null;
+    }
+  };
+  let nickBefore;
+  return {
+    /** posts the start notice with the opt-out reaction; returns its message id (null if it could not be posted; the nickname is then left alone) */
+    async start(who) {
+      const msg = await tryTo("post the start notice", () => channel.send({ content: startText(who), allowedMentions: { parse: [] } }));
+      if (!msg) return null; // nothing was announced: the caller must not record
+      await tryTo("add the opt-out reaction", () => msg.react(OPTOUT_EMOJI));
+      if (me) {
+        nickBefore = me.nickname ?? null;
+        await tryTo("set the nickname", () => me.setNickname(RECORDING_NICK, "call recording"));
+      }
+      return msg.id ?? null;
+    },
+    /** the stop notice, then the one link (or why there is none), then the nickname back */
+    async stop(reason, outcome) {
+      await tryTo("post the stop notice", () => channel.send({ content: stopText(reason), allowedMentions: { parse: [] } }));
+      const text = outcome.url ? linkText(outcome.url) : outcome.empty ? emptyText() : outcome.saved ? savedText() : null;
+      if (text) await tryTo("post the call-notes link", () => channel.send({ content: text, allowedMentions: { parse: [] } }));
+      if (me && nickBefore !== undefined) await tryTo("restore the nickname", () => me.setNickname(nickBefore, "call recording ended"));
+    },
+  };
+}

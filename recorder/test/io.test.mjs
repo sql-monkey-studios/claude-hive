@@ -1,0 +1,198 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, readdir, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HubError, makeHub, retryable } from "../src/hub.mjs";
+import { listPending, resendPending, savePending } from "../src/pending.mjs";
+import { checkConfig } from "../src/config.mjs";
+import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
+import { emptyText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
+import { beginRecording } from "../src/begin.mjs";
+import { startProblem } from "../src/session.mjs";
+
+const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+test("hub client: signs in with the member's GitHub token on every request, to the right routes", async () => {
+  const seen = [];
+  const fetchFn = async (url, init) => {
+    seen.push({ url, method: init.method, auth: init.headers.Authorization, body: init.body });
+    if (url.endsWith("/calls/bot")) return res(200, { token: "BOT", guildId: "42" });
+    if (url.endsWith("/calls/optouts") && init.method === "GET") return res(200, { users: ["1", "2"] });
+    if (url.endsWith("/calls/optouts")) return res(200, { users: ["1", "2", "3"] });
+    return res(200, { ok: true, issue: "o/r#1", url: "https://x/1" });
+  };
+  const hub = makeHub({ url: "https://hub.example/", token: async () => "gho_member", fetchFn });
+  assert.deepEqual(await hub.bot(), { token: "BOT", guildId: "42" });
+  assert.deepEqual([...(await hub.optouts())], ["1", "2"]);
+  await hub.setOptout("3", true);
+  const r = await hub.postCall({ id: "c" });
+  assert.equal(r.url, "https://x/1");
+  assert.deepEqual(seen.map((s) => `${s.method} ${s.url}`), [
+    "GET https://hub.example/calls/bot",
+    "GET https://hub.example/calls/optouts",
+    "POST https://hub.example/calls/optouts",
+    "POST https://hub.example/calls",
+  ]);
+  assert.ok(seen.every((s) => s.auth === "GitHub gho_member"));
+  assert.equal(seen[2].body, JSON.stringify({ user: "3", out: true }));
+});
+
+test("hub client: errors carry the status, an unreachable hub is status 0, and only the temporary ones are worth retrying", async () => {
+  const refused = makeHub({ url: "https://h", token: async () => "t", fetchFn: async () => res(403, { error: "not a member" }) });
+  await assert.rejects(refused.bot(), (e) => e instanceof HubError && e.status === 403 && /not a member/.test(e.message));
+  const down = makeHub({ url: "https://h", token: async () => "t", fetchFn: async () => { throw new Error("ECONNREFUSED"); } });
+  await assert.rejects(down.postCall({}), (e) => e.status === 0);
+  assert.equal(retryable(new HubError("x", 0)), true);
+  assert.equal(retryable(new HubError("x", 502)), true);
+  assert.equal(retryable(new HubError("x", 409)), true);
+  assert.equal(retryable(new HubError("x", 400)), false);
+  assert.equal(retryable(new HubError("x", 403)), false);
+  assert.equal(retryable(new Error("other")), true);
+});
+
+test("pending calls: saved to disk, sent again later, kept when the hub is down, dropped when the hub says they are invalid", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rec-pending-"));
+  try {
+    const file = await savePending(dir, { id: "call-a", segments: [] });
+    await savePending(dir, { id: "call-b", segments: [] });
+    assert.deepEqual((await listPending(dir)).map((p) => p.payload.id), ["call-a", "call-b"]);
+    assert.equal(JSON.parse(await readFile(file, "utf8")).id, "call-a");
+
+    const answers = { "call-a": new HubError("down", 0), "call-b": new HubError("bad", 400) };
+    const hub = { postCall: async (p) => { throw answers[p.id]; } };
+    await resendPending(dir, hub, retryable);
+    assert.deepEqual((await readdir(dir)).sort(), ["call-a.json"]);
+
+    const ok = { postCall: async (p) => ({ issue: "o/r#1", url: `https://x/${p.id}` }) };
+    assert.deepEqual(await resendPending(dir, ok, retryable), ["https://x/call-a"]);
+    assert.deepEqual(await readdir(dir), []);
+    assert.deepEqual(await listPending(join(dir, "missing")), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("config: says exactly what is missing, lets the environment override, and never asks for a secret", () => {
+  assert.throws(() => checkConfig({}, {}), /hubUrl[\s\S]*discordUserId[\s\S]*whisperModel/);
+  const c = checkConfig({ discordUserId: "123456789" }, { HIVE_HUB_URL: "https://hub", HIVE_WHISPER_MODEL: "/m/ggml-base.en.bin" });
+  assert.equal(c.hubUrl, "https://hub");
+  assert.equal(c.whisperModel, "/m/ggml-base.en.bin");
+  assert.equal(c.whisperBin, "whisper-cli");
+  assert.throws(() => checkConfig({ hubUrl: "hub", discordUserId: "abc", whisperModel: "m" }, {}), /hubUrl[\s\S]*discordUserId/);
+  assert.doesNotMatch(JSON.stringify(c), /token/i);
+});
+
+test("whisper: runs the CLI with an argument list, returns cleaned text, and deletes the WAV even when it fails", async () => {
+  const dirs = [];
+  let args;
+  const exec = (bin, a, opts, cb) => {
+    args = { bin, a };
+    cb(null, " [BLANK_AUDIO] Hello   there (laughs)\n*cough* team ");
+  };
+  const t = makeTranscriber({ bin: "whisper-cli", model: "/m/base.en.bin", exec, dir: tmpdir() });
+  const text = await t(new Int16Array(16000));
+  assert.equal(text, "Hello there team");
+  assert.equal(args.bin, "whisper-cli");
+  assert.deepEqual(args.a.slice(0, 2), ["-m", "/m/base.en.bin"]);
+  const wav = args.a[args.a.indexOf("-f") + 1];
+  await assert.rejects(stat(wav), /ENOENT/); // gone as soon as it was read
+  dirs.push(wav);
+
+  const failing = makeTranscriber({ model: "m", exec: (b, a, o, cb) => { args = a; cb(new Error("no such binary")); }, dir: tmpdir() });
+  await assert.rejects(failing(new Int16Array(16000)), /no such binary/);
+  await assert.rejects(stat(args[args.indexOf("-f") + 1]), /ENOENT/);
+  assert.throws(() => makeTranscriber({}), /model/);
+  assert.equal(cleanWhisper("[ Silence ]"), "");
+});
+
+/** a Discord channel and bot member that record their writes */
+function fakeDiscord(failing = []) {
+  const log = { sent: [], reacted: [], nick: [] };
+  const maybe = (what) => { if (failing.includes(what)) throw new Error(`${what} denied`); };
+  const channel = {
+    send: async (m) => { maybe("send"); log.sent.push(m); return { id: "m1", react: async (e) => { maybe("react"); log.reacted.push(e); } }; },
+  };
+  const me = { nickname: "ClaudeChat", setNickname: async (n) => { maybe("nick"); log.nick.push(n); } };
+  return { channel, me, log };
+}
+
+test("notices: the start notice explains the recording, carries the opt-out reaction and sets the nickname", async () => {
+  const d = fakeDiscord();
+  const n = makeNotices(d);
+  assert.equal(await n.start("Ann"), "m1");
+  assert.equal(d.log.sent.length, 1);
+  assert.equal(d.log.sent[0].content, startText("Ann"));
+  assert.match(d.log.sent[0].content, new RegExp(OPTOUT_EMOJI));
+  assert.deepEqual(d.log.sent[0].allowedMentions, { parse: [] });
+  assert.deepEqual(d.log.reacted, [OPTOUT_EMOJI]);
+  assert.deepEqual(d.log.nick, [RECORDING_NICK]);
+});
+
+test("notices: stopping posts the stop notice and exactly one link, then puts the nickname back", async () => {
+  const d = fakeDiscord();
+  const n = makeNotices(d);
+  await n.start("Ann");
+  await n.stop("command", { url: "https://github.com/o/r/issues/9" });
+  assert.deepEqual(d.log.sent.slice(1).map((m) => m.content), [stopText("command"), linkText("https://github.com/o/r/issues/9")]);
+  assert.deepEqual(d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
+  assert.equal(d.log.sent.length, 3); // start, stop, link: nothing else is ever posted
+});
+
+test("notices: when there is no link it says why, and a failing write (a missing permission) never throws", async () => {
+  const a = fakeDiscord();
+  const na = makeNotices(a);
+  await na.stop("empty", { empty: true });
+  assert.deepEqual(a.log.sent.map((m) => m.content), [stopText("empty"), emptyText()]);
+  const b = fakeDiscord();
+  const nb = makeNotices(b);
+  await nb.stop("command", { saved: "/tmp/x.json" });
+  assert.equal(b.log.sent[1].content, savedText());
+  const logged = [];
+  const c = fakeDiscord(["send", "react", "nick"]);
+  const nc = makeNotices({ ...c, log: (m) => logged.push(m) });
+  assert.equal(await nc.start("Ann"), null);
+  await nc.stop("command", { url: "https://x" });
+  assert.ok(logged.length >= 3);
+});
+
+test("the single-channel guard: refuses when the member is in no channel or the bot is already in one", () => {
+  assert.match(startProblem({ channel: null, busy: null }), /not in a voice channel/);
+  assert.match(startProblem({ channel: { name: "dev" }, busy: { name: "other" } }), /already in #other[\s\S]*only one recording/);
+  assert.equal(startProblem({ channel: { name: "dev" }, busy: null }), null);
+});
+
+/** the pieces beginRecording drives, recording the order of what happens */
+function fakeStart({ failing = [], joinFails = false } = {}) {
+  const d = fakeDiscord(failing);
+  const events = [];
+  const discord = {
+    watchOptOut: () => () => events.push("unwatch-optout"),
+    watchPresence: () => () => events.push("unwatch-presence"),
+    join: async () => { events.push("join"); if (joinFails) throw new Error("timed out"); return { leave() {} }; },
+  };
+  const rec = { start: () => events.push("rec-start"), allowed: () => true, utterance() {}, optOut: async () => {}, present() {}, left() {} };
+  const notices = makeNotices({ channel: d.channel, me: d.me });
+  return { d, events, args: { notices, discord, channel: { ...d.channel, name: "dev" }, rec, humans: [], starter: "Ann" } };
+}
+
+test("starting: when the start notice cannot be posted the bot never joins and nothing is recorded", async () => {
+  const s = fakeStart({ failing: ["send"] });
+  await assert.rejects(beginRecording(s.args), /start notice could not be posted in #dev.*not recorded/);
+  assert.deepEqual(s.events, []); // no join, no recording, no watchers
+  assert.deepEqual(s.d.log.nick, []); // the nickname was never changed
+});
+
+test("starting: the notice is posted before the join, and a failed join says so and puts the nickname back", async () => {
+  const ok = fakeStart();
+  const { stops } = await beginRecording(ok.args);
+  assert.equal(stops.length, 2);
+  assert.deepEqual(ok.events, ["rec-start", "join"]);
+  assert.equal(ok.d.log.sent[0].content, startText("Ann"));
+
+  const bad = fakeStart({ joinFails: true });
+  await assert.rejects(beginRecording(bad.args), /could not join the voice channel: timed out/);
+  assert.deepEqual(bad.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
+  assert.deepEqual(bad.d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
+  assert.deepEqual(bad.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
+});

@@ -1,0 +1,141 @@
+// The Discord side: log the studio bot in with the token the hub handed out (kept in memory), find the member's voice channel,
+// join it, and hand every utterance to the recording. This file is the thin part that needs a real Discord to run; everything it
+// feeds is tested offline. It never writes to Discord (notices.mjs does, for the allowed notices).
+import { createRequire } from "node:module";
+import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
+import { OPTOUT_EMOJI } from "./notices.mjs";
+
+const require = createRequire(import.meta.url);
+/** an utterance ends after this much silence */
+const SILENCE_MS = 800;
+const BYTES_PER_MS = 48 * 4; // 48 kHz stereo s16le
+
+export async function connectDiscord({ token, guildId, log }) {
+  const { Client, Events, GatewayIntentBits } = require("discord.js");
+  // no privileged intents: voice states and reactions only
+  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessageReactions] });
+  await client.login(token);
+  if (!client.isReady()) await new Promise((r) => client.once(Events.ClientReady, r));
+  const guild = await client.guilds.fetch(guildId);
+  const me = await guild.members.fetchMe();
+  const nameOf = (m, id) => m?.displayName ?? m?.user?.username ?? `speaker ${String(id).slice(-4)}`;
+
+  return {
+    client,
+    me,
+    guild,
+    /** the voice channel `userId` is in right now, or null */
+    channelOf: (userId) => guild.voiceStates.cache.get(userId)?.channel ?? null,
+    /** the channel the bot is already in on this server (another recorder), or null: a bot is in only one per server */
+    botChannel: () => guild.voiceStates.cache.get(client.user.id)?.channel ?? null,
+    humans: (channel) => [...channel.members.values()].filter((m) => !m.user.bot).map((m) => ({ id: m.id, name: nameOf(m, m.id) })),
+
+    /** people arriving at and leaving the channel: cb({joined|left, id, name}); returns a function that stops watching */
+    watchPresence(channel, cb) {
+      const onState = (before, after) => {
+        const m = after.member ?? before.member;
+        if (!m || m.user.bot) return;
+        const was = before.channelId === channel.id;
+        const is = after.channelId === channel.id;
+        if (is && !was) cb({ joined: true, id: m.id, name: nameOf(m, m.id) });
+        else if (was && !is) cb({ left: true, id: m.id, name: nameOf(m, m.id) });
+      };
+      client.on(Events.VoiceStateUpdate, onState);
+      return () => client.off(Events.VoiceStateUpdate, onState);
+    },
+
+    /** a 🚫 on the notice (never the bot's own): cb(userId); returns a function that stops watching */
+    watchOptOut(messageId, cb) {
+      const onReact = (reaction, user) => {
+        if (user.bot || reaction.message.id !== messageId || reaction.emoji.name !== OPTOUT_EMOJI) return;
+        cb(user.id);
+      };
+      client.on(Events.MessageReactionAdd, onReact);
+      return () => client.off(Events.MessageReactionAdd, onReact);
+    },
+
+    /**
+     * join the channel and call onUtterance({userId, name, startAt, samples}) for each stretch of speech (800 ms of silence ends
+     * one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
+     * Returns { leave(), onLost(cb) }.
+     */
+    async join(channel, { allowed, onUtterance }) {
+      const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
+      const OpusScript = require("opusscript");
+      const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: true });
+      await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
+      const active = new Set();
+      let decodeFails = 0;
+
+      const onSpeak = (userId) => {
+        if (active.has(userId) || userId === client.user.id || !allowed(userId)) return;
+        const member = channel.members.get(userId) ?? guild.members.cache.get(userId);
+        if (member?.user?.bot) return;
+        active.add(userId);
+        const name = nameOf(member, userId);
+        const decoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
+        const stream = connection.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS } });
+        let chunks = [];
+        let bytes = 0;
+        let startAt = Date.now();
+        const flush = () => {
+          if (!bytes) return;
+          const pcm = Buffer.concat(chunks, bytes);
+          chunks = [];
+          bytes = 0;
+          const at = startAt;
+          startAt = Date.now();
+          onUtterance({ userId, name, startAt: at, samples: toMono16k(pcm) });
+        };
+        stream.on("data", (packet) => {
+          if (!allowed(userId)) return; // they reacted 🚫 mid-speech: nothing more is kept
+          try {
+            const pcm = decoder.decode(packet);
+            chunks.push(pcm);
+            bytes += pcm.length;
+            if (bytes / BYTES_PER_MS >= MAX_UTTERANCE_MS) flush();
+          } catch (e) {
+            if (decodeFails++ === 0) log(`could not decode a voice packet (${e instanceof Error ? e.message : e}); more of these are not logged`);
+          }
+        });
+        const done = () => {
+          flush();
+          active.delete(userId);
+          try {
+            decoder.delete();
+          } catch {
+            /* already freed */
+          }
+        };
+        stream.once("end", done);
+        stream.once("error", (e) => {
+          log(`voice stream for ${name} failed: ${e instanceof Error ? e.message : e}`);
+          done();
+        });
+      };
+      connection.receiver.speaking.on("start", onSpeak);
+
+      let lost = () => {};
+      connection.on(VoiceConnectionStatus.Disconnected, async () => {
+        try {
+          // moved to another channel or reconnecting by itself: wait a moment before calling it lost
+          await Promise.race([entersState(connection, VoiceConnectionStatus.Signalling, 5_000), entersState(connection, VoiceConnectionStatus.Connecting, 5_000)]);
+        } catch {
+          lost();
+        }
+      });
+      return {
+        onLost: (cb) => (lost = cb),
+        leave: () => {
+          try {
+            connection.destroy();
+          } catch {
+            /* already gone */
+          }
+        },
+      };
+    },
+
+    close: () => client.destroy(),
+  };
+}
