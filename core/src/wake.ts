@@ -143,8 +143,9 @@ export function workFor(i: WakeInput): Wake {
     }
     if (!tm) continue;
     for (const is of issues) {
-      // never an epic or a human decision on an account (#458); and an absent account's ticket is the triagemaster's to take
-      if (is.assignees.length > 0 && (isEpicLabel(is) || is.labels.includes("ready-for-human"))) {
+      // never an epic or a human decision on an account (#458); and an absent account's ticket is the triagemaster's to take.
+      // A claimed ticket's `ready-for-human` is the quiet clock's Decision for its claimant (#494), not a decision parked on an account
+      if (is.assignees.length > 0 && (isEpicLabel(is) || (is.labels.includes("ready-for-human") && !humanClaimed(is.labels)))) {
         keys.push({ key: `unassign:${p.repo}#${is.number}`, why: `${p.repo}#${is.number} is ${isEpicLabel(is) ? "an epic" : "a human decision"} held by ${is.assignees.join(", ")}: unassign it` });
         continue;
       }

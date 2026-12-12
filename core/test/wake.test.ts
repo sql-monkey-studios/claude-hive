@@ -131,6 +131,14 @@ describe("wake gate (#373)", () => {
       expect(tmWake([epic, claimed()], full).keys).toEqual([`epics:${REPO}`]);
     });
 
+    it("#506: the quiet clock's Decision (ready-for-human beside claimed-by-human) gives no unassign key; an epic or an unclaimed decision still does", () => {
+      const tmWake = (issues: Issue[]) => wake({ role: "triagemaster", tracker: snap({ issues }), last: null });
+      const decision = claimed({ number: 506, labels: [READY, HUMAN_CLAIM_LABEL, "ready-for-human"], assignees: ["bob"], updatedAt: iso(NOW - 60_000) });
+      expect(tmWake([decision])).toMatchObject({ work: false, keys: [] });
+      expect(tmWake([{ ...decision, labels: [READY, "ready-for-human"] }]).keys).toEqual([`unassign:${REPO}#506`]);
+      expect(tmWake([{ ...decision, labels: [READY, HUMAN_CLAIM_LABEL, "ready-for-human", "epic"] }]).keys).toEqual([`unassign:${REPO}#506`]);
+    });
+
     it("the triagemaster does not take it back from an absent account, though it takes an unclaimed one", () => {
       const absence = { bob: { kind: "silent", hours: 20 } } as const;
       const tmAbsent = (labels: string[]) => wake({ role: "triagemaster", tracker: snap({ issues: [issue({ number: 5, labels, assignees: ["bob"], updatedAt: iso(NOW - 60_000) })] }), absence });
