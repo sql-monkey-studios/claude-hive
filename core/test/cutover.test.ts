@@ -89,4 +89,15 @@ describe("hive cutover", () => {
   it("reading claude-hive's own source is not the old system running", () => {
     expect(oldProcesses([{ pid: 1, ppid: 0, command: "cat /x/claude-hive/template/tools/agents/hive-env.sh" }])).toEqual([]);
   });
+
+  it("a template test's copy of the old scripts is not the old system running (#518)", () => {
+    const test = [
+      { pid: 1, ppid: 0, command: "bash /var/folders/9f/dh97/T/hive-allrun.MFBp8a/hive-wake-test.1yRxlX/repo/tools/agents/hive-msg.sh listen" },
+      { pid: 2, ppid: 0, command: '"C:\\Program Files\\Git\\usr\\bin\\bash.exe" /tmp/hive-allrun.A2j6uk/control-panel-test.Qg21Nx/repo/tools/agents/hive-pace.sh start' },
+      { pid: 3, ppid: 0, command: "bash C:\\Users\\a\\AppData\\Local\\Temp\\hive-allrun.Zz9\\x\\repo\\tools\\agents\\hive-msg.sh listen" },
+    ];
+    expect(oldProcesses(test)).toEqual([]);
+    const real = { pid: 4, ppid: 0, command: "bash /Users/me/code/game/tools/agents/hive-msg.sh listen" };
+    expect(oldProcesses([...test, real])).toEqual([real]);
+  });
 });

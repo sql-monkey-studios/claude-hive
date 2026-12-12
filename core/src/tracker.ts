@@ -118,6 +118,23 @@ export interface MergedPr {
   labels: string[];
 }
 
+/** a merge into the default branch is checked for review this long (P09) */
+export const UNREVIEWED_MERGE_MS = 24 * 3600_000;
+
+/**
+ * the PRs merged into the default branch in the last UNREVIEWED_MERGE_MS without passing review (P09, #417): a person's
+ * or a bot-less session's merge with no `review-passed`, or with `review-blocked`. The TM reviews them after the fact (#519).
+ */
+export function unreviewedMerges(p: Pick<ProjectSnapshot, "defaultBranch" | "merged">, now: number): MergedPr[] {
+  return (p.merged ?? []).filter(
+    (m) =>
+      m.baseRef === p.defaultBranch &&
+      !m.author.endsWith("[bot]") &&
+      now - Date.parse(m.mergedAt) < UNREVIEWED_MERGE_MS &&
+      (!m.labels.includes("review-passed") || m.labels.includes("review-blocked")),
+  );
+}
+
 export const MERGED_READ = 20;
 
 export interface TrackerSnapshot {
