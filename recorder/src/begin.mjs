@@ -1,0 +1,23 @@
+// The start of a recording, in the order the consent rule needs: the start notice must be posted BEFORE the bot joins the voice
+// channel (a call is never recorded without telling the channel), and a join that fails must not leave a "recording" notice and
+// nickname behind. A failure throws; the caller closes Discord and exits.
+
+/**
+ * @returns {Promise<{link, stops: Function[]}>} the voice link, and the watchers to stop when the recording ends
+ */
+export async function beginRecording({ notices, discord, channel, rec, humans, starter, log = () => {} }) {
+  const noticeId = await notices.start(starter);
+  if (!noticeId) throw new Error(`the start notice could not be posted in #${channel.name} (does the bot have Send Messages there?), so the call was not recorded`);
+  rec.start(humans);
+  const stops = [];
+  stops.push(discord.watchOptOut(noticeId, (id) => void rec.optOut(id).then(() => log("someone opted out; what was recorded from them is dropped"))));
+  stops.push(discord.watchPresence(channel, (e) => (e.joined ? rec.present(e.id, e.name) : rec.left(e.id))));
+  try {
+    const link = await discord.join(channel, { allowed: (id) => rec.allowed(id), onUtterance: (u) => rec.utterance(u) });
+    return { link, stops };
+  } catch (e) {
+    for (const s of stops) s();
+    await notices.stop("failed", {}); // says the recording did not start, and puts the nickname back
+    throw new Error(`could not join the voice channel: ${e instanceof Error ? e.message : e}`);
+  }
+}

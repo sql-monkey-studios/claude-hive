@@ -45,7 +45,10 @@ minutes, or after 3 hours. On stop it reads what is left, sends the call to the 
 in the channel, and leaves.
 
 - **Opt out:** anyone reacting 🚫 to the notice is dropped at once (what was already recorded from them is thrown away), and
-  the hub remembers it for every member's recorder.
+  the hub remembers it for every member's recorder. The reaction counts only on the one start notice: someone who joins later
+  does not see it (their voice is recorded unless they react to it or the starter stops).
+- **No notice, no recording:** the recorder posts the start notice before it joins. If the notice cannot be posted (the bot lacks
+  Send Messages) it exits without joining; if the join fails it posts a stop notice and puts the nickname back.
 - **One recording per server:** the bot can be in only one voice channel per server, so a second recorder refuses to start.
 - **Hub down at the end:** the transcript is saved in `~/.claude-hive/recorder/pending/` and sent the next time you start the recorder.
 - **Bot permissions** (Discord Developer Portal, once, by the owner): View Channel, Connect, Send Messages, Add Reactions,

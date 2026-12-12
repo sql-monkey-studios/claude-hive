@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
 import { ghToken, makeHub, retryable } from "./hub.mjs";
+import { beginRecording } from "./begin.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
 import { callId, Recording, startProblem } from "./session.mjs";
@@ -58,13 +59,8 @@ async function main() {
   });
 
   const notices = makeNotices({ channel, me: discord.me, log });
-  const noticeId = await notices.start(starter);
-  rec.start(humans);
-  const stops = [];
-  if (noticeId) stops.push(discord.watchOptOut(noticeId, (id) => void rec.optOut(id).then(() => log("someone opted out; what was recorded from them is dropped"))));
-  stops.push(discord.watchPresence(channel, (e) => (e.joined ? rec.present(e.id, e.name) : rec.left(e.id))));
-
-  const link = await discord.join(channel, { allowed: (id) => rec.allowed(id), onUtterance: (u) => rec.utterance(u) }).catch((e) => closeAndDie(`could not join the voice channel: ${e.message}`));
+  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, log }).catch((e) => closeAndDie(e.message));
+  const { link, stops } = begun;
   link.onLost(() => void finish("error"));
   log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
 

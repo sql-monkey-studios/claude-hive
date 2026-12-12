@@ -8,6 +8,7 @@ import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
 import { emptyText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
+import { beginRecording } from "../src/begin.mjs";
 import { startProblem } from "../src/session.mjs";
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -159,4 +160,39 @@ test("the single-channel guard: refuses when the member is in no channel or the 
   assert.match(startProblem({ channel: null, busy: null }), /not in a voice channel/);
   assert.match(startProblem({ channel: { name: "dev" }, busy: { name: "other" } }), /already in #other[\s\S]*only one recording/);
   assert.equal(startProblem({ channel: { name: "dev" }, busy: null }), null);
+});
+
+/** the pieces beginRecording drives, recording the order of what happens */
+function fakeStart({ failing = [], joinFails = false } = {}) {
+  const d = fakeDiscord(failing);
+  const events = [];
+  const discord = {
+    watchOptOut: () => () => events.push("unwatch-optout"),
+    watchPresence: () => () => events.push("unwatch-presence"),
+    join: async () => { events.push("join"); if (joinFails) throw new Error("timed out"); return { leave() {} }; },
+  };
+  const rec = { start: () => events.push("rec-start"), allowed: () => true, utterance() {}, optOut: async () => {}, present() {}, left() {} };
+  const notices = makeNotices({ channel: d.channel, me: d.me });
+  return { d, events, args: { notices, discord, channel: { ...d.channel, name: "dev" }, rec, humans: [], starter: "Ann" } };
+}
+
+test("starting: when the start notice cannot be posted the bot never joins and nothing is recorded", async () => {
+  const s = fakeStart({ failing: ["send"] });
+  await assert.rejects(beginRecording(s.args), /start notice could not be posted in #dev.*not recorded/);
+  assert.deepEqual(s.events, []); // no join, no recording, no watchers
+  assert.deepEqual(s.d.log.nick, []); // the nickname was never changed
+});
+
+test("starting: the notice is posted before the join, and a failed join says so and puts the nickname back", async () => {
+  const ok = fakeStart();
+  const { stops } = await beginRecording(ok.args);
+  assert.equal(stops.length, 2);
+  assert.deepEqual(ok.events, ["rec-start", "join"]);
+  assert.equal(ok.d.log.sent[0].content, startText("Ann"));
+
+  const bad = fakeStart({ joinFails: true });
+  await assert.rejects(beginRecording(bad.args), /could not join the voice channel: timed out/);
+  assert.deepEqual(bad.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
+  assert.deepEqual(bad.d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
+  assert.deepEqual(bad.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
 });

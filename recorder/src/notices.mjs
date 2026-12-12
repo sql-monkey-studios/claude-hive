@@ -9,7 +9,7 @@ export const OPTOUT_EMOJI = "🚫";
 export const startText = (who) =>
   `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).`;
 export const stopText = (reason) =>
-  `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)" }[reason] ?? ""}.`;
+  `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)", failed: " (the recorder could not join the call, so nothing was recorded)" }[reason] ?? ""}.`;
 export const linkText = (url) => `📝 Call notes: ${url}`;
 export const emptyText = () => "📝 Nothing was said that could be transcribed, so there are no call notes.";
 export const savedText = () => "📝 The hive could not be reached; the notes are kept on the recorder's computer and are sent the next time a recorder starts.";
@@ -29,15 +29,16 @@ export function makeNotices({ channel, me, log = () => {} }) {
   };
   let nickBefore;
   return {
-    /** posts the start notice with the opt-out reaction; returns its message id (null if it could not be posted) */
+    /** posts the start notice with the opt-out reaction; returns its message id (null if it could not be posted; the nickname is then left alone) */
     async start(who) {
       const msg = await tryTo("post the start notice", () => channel.send({ content: startText(who), allowedMentions: { parse: [] } }));
-      if (msg) await tryTo("add the opt-out reaction", () => msg.react(OPTOUT_EMOJI));
+      if (!msg) return null; // nothing was announced: the caller must not record
+      await tryTo("add the opt-out reaction", () => msg.react(OPTOUT_EMOJI));
       if (me) {
         nickBefore = me.nickname ?? null;
         await tryTo("set the nickname", () => me.setNickname(RECORDING_NICK, "call recording"));
       }
-      return msg?.id ?? null;
+      return msg.id ?? null;
     },
     /** the stop notice, then the one link (or why there is none), then the nickname back */
     async stop(reason, outcome) {
