@@ -256,8 +256,9 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep
       // "approved" is a report a member approved before the hub relabelled it itself: the triagemaster has it
       // a suggestion is a Discord report (intake, feedback) or an item the triagemaster filed from a recorded call (#483)
       const triage = has(i, "needs-triage") && !has(i, "approved") && !has(i, "ready-for-agent");
-      const id = triage ? DISCORD_ID.exec(body) : null;
-      const call = triage && !id ? CALL_NOTES.exec(body) : null;
+      // a call item is checked first: its body holds model-written text, which must never pass as a Discord report
+      const call = triage ? CALL_NOTES.exec(body) : null;
+      const id = triage && !call ? DISCORD_ID.exec(body) : null;
       if (!id && !call) return [];
       const src = SOURCE.exec(body);
       const firstPara = body

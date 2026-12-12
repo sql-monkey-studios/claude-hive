@@ -78,6 +78,7 @@ function setup(o: { notesPrivate?: boolean | null; answer?: string | (() => Prom
     searchOpenIssues: async (repo: string) => (repo === GAME ? [{ number: 7, title: "Shop bug", html_url: `https://github.com/${GAME}/issues/7` }] : []),
   };
   const answer = o.answer ?? ANSWER;
+  const db = new HubDb(":memory:").raw;
   const notes = new CallNotes({
     verify: async (t) => (t === TOKEN ? "austin-gh" : t === OUTSIDER ? "stranger" : null),
     isMember: async (login) => (login === "stranger" ? { ok: true, value: false } : login === "austin-gh" ? { ok: true, value: true } : { ok: false, error: "GitHub 502" }),
@@ -89,11 +90,11 @@ function setup(o: { notesPrivate?: boolean | null; answer?: string | (() => Prom
       prompts.push(prompt);
       return typeof answer === "string" ? answer : answer();
     },
-    db: new HubDb(":memory:").raw,
+    db,
     now: () => clock.now,
     log: (l) => logs.push(l),
   });
-  return { notes, created, comments, closed, prompts, logs, clock, priv };
+  return { notes, created, comments, closed, prompts, logs, clock, priv, db };
 }
 
 describe("parseCall", () => {
@@ -202,6 +203,9 @@ describe("CallNotes", () => {
     ]);
     // quotes only into the private repo; likely duplicates linked
     expect(items[0]!.body).not.toContain("[00:12]");
+    // a public repo gets no model-written detail either: only the private notes hold it
+    expect(items[0]!.body).not.toContain("freezes the shop");
+    expect(items[0]!.body).toContain("details are in the call notes");
     expect(items[0]!.body).toContain(`Possibly related: https://github.com/${GAME}/issues/7`);
     expect(items[1]!.body).toContain("[01:05] tommy:");
     const summary = s.comments.find((c) => c.n === 100)!.body;
@@ -228,6 +232,14 @@ describe("CallNotes", () => {
     expect(s.created.filter((x) => x.repo === NOTES)).toHaveLength(1);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     expect(c).toEqual(a.status === 200 ? a : b);
+  });
+
+  it("clears a claim a dead hub left behind, so the recorder's retry files the call", async () => {
+    const s = setup();
+    s.db.prepare("INSERT INTO call_notes (call_id, repo, issue, url, status, call, proposal, next_at, at) VALUES ('call-1', ?, NULL, NULL, 'creating', '{}', NULL, 0, ?)").run(NOTES, s.clock.now);
+    expect((await s.notes.submit(call(), "austin-gh")).status).toBe(409);
+    s.clock.now += 11 * 60_000;
+    expect((await s.notes.submit(call(), "austin-gh")).status).toBe(200);
   });
 
   it("lets the recorder try again when GitHub refuses the notes", async () => {

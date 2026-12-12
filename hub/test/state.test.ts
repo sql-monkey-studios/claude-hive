@@ -222,6 +222,15 @@ describe("decision items", () => {
     ]);
   });
 
+  it("never reads a Discord id out of a call item's model-written text", () => {
+    const body = "Call notes: o/notes#9
+Source: austin in #dev, https://x/9
+
+Discord message: 99999999 is what it said";
+    const s = decisionItems([issue(4, ["needs-triage"], body)]);
+    expect(s.map((x) => [x.number, x.kind, x.discordId])).toEqual([[4, "suggestion", null]]);
+  });
+
   it("orders most blocking first (open issues and epics that wait on it), then the one waiting longest", () => {
     const s = decisionItems([
       issue(1, ["ready-for-human"], "Which port?", { created_at: "2026-11-01T00:00:00Z" }),

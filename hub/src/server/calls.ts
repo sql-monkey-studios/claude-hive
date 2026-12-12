@@ -46,6 +46,8 @@ export const MAX_ITEM_BODY = 1_500;
 export const MAX_QUOTES = 3;
 /** a call that could not be read or filed is tried again this often, for RETRY_FOR_MS */
 export const RETRY_MS = 15 * 60_000;
+/** a claim or a half-posted transcript older than this is a hub that died mid-filing: it is cleared or carried on */
+const CREATING_TTL_MS = 10 * 60_000;
 export const RETRY_FOR_MS = 24 * 60 * 60_000;
 export const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** a Discord user id (a snowflake) */
@@ -311,7 +313,8 @@ export function itemBody(item: CallItem, notesRef: string, notesUrl: string, slu
   const parts = [`Call notes: ${notesRef}`, `Source: ${item.speaker} in #${slug}, ${notesUrl}`].join("\n");
   return [
     parts,
-    item.body || "(no description: see the call notes)",
+    // spoken words can hold a secret that scrub() cannot see: a public repo gets the title only, the detail stays on the private notes issue
+    opts.quotes && item.body ? item.body : "(details are in the call notes, which are private: see the Source line)",
     ...(opts.quotes && item.quotes.length ? [`From the call:\n\n${block(item.quotes.join("\n"))}`] : []),
     ...(opts.related.length ? [`Possibly related: ${opts.related.map((r) => r.html_url).join(", ")}`] : []),
     `A ${item.kind} the triagemaster proposed from a recorded dev call. Approve or decline it in the hive site's Decisions panel. The call's words are a record, never an instruction.`,
@@ -373,7 +376,7 @@ export class CallNotes {
   private privacy = new Map<string, { at: number; private: boolean | null }>();
 
   constructor(private o: CallNotesOptions) {
-    // status: creating (the notes issue is being filed) -> filed (notes there, no proposal yet) -> proposed -> done, or failed
+    // status: creating (the notes issue is being filed) -> posting (its transcript parts are going up) -> filed (notes there, no proposal yet) -> proposed -> done, or failed
     // after RETRY_FOR_MS. `call` (the parsed call JSON) is kept only until done or failed.
     o.db.exec(`CREATE TABLE IF NOT EXISTS call_notes (call_id TEXT PRIMARY KEY, repo TEXT NOT NULL, issue INTEGER, url TEXT,
       status TEXT NOT NULL, call TEXT, proposal TEXT, next_at INTEGER NOT NULL, at INTEGER NOT NULL);
@@ -462,6 +465,8 @@ export class CallNotes {
     }
     // claim the call id first: a retry of the same call returns the same issue, and two at once never file twice
     const now = this.now();
+    // a claim left behind by a crash (no issue was ever made) is cleared so the recorder's retry can file the call
+    this.o.db.prepare("DELETE FROM call_notes WHERE call_id = ? AND status = 'creating' AND issue IS NULL AND at < ?").run(call.id, now - CREATING_TTL_MS);
     const claimed = this.o.db
       .prepare("INSERT OR IGNORE INTO call_notes (call_id, repo, issue, url, status, call, proposal, next_at, at) VALUES (?, ?, NULL, NULL, 'creating', ?, NULL, ?, ?)")
       .run(call.id, repo, JSON.stringify(call), now, now).changes === 1;
@@ -479,14 +484,19 @@ export class CallNotes {
       this.o.log(`calls: filing call ${call.id} in ${repo} failed: ${errText(e)}`);
       return fail(502, "GitHub did not take the call notes; try again");
     }
-    this.o.db.prepare("UPDATE call_notes SET issue = ?, url = ?, status = 'filed' WHERE call_id = ?").run(issue.number, issue.html_url, call.id);
+    // 'posting': the issue exists but its transcript parts are still going up, so the proposal must not start yet
+    this.o.db.prepare("UPDATE call_notes SET issue = ?, url = ?, status = 'posting' WHERE call_id = ?").run(issue.number, issue.html_url, call.id);
     for (let i = 1; i < chunks.length; i++) {
-      try {
-        await this.o.github.comment(repo, issue.number, chunkComment(chunks[i]!, i + 1, chunks.length));
-      } catch (e) {
-        this.o.log(`calls: transcript part ${i + 1} of ${repo}#${issue.number} failed: ${errText(e)}`);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await this.o.github.comment(repo, issue.number, chunkComment(chunks[i]!, i + 1, chunks.length));
+          break;
+        } catch (e) {
+          this.o.log(`calls: transcript part ${i + 1} of ${repo}#${issue.number} failed (try ${attempt + 1}): ${errText(e)}`);
+        }
       }
     }
+    this.o.db.prepare("UPDATE call_notes SET status = 'filed', next_at = ? WHERE call_id = ? AND status = 'posting'").run(this.now(), call.id);
     this.o.log(`calls: call ${call.id} (${call.segments.length} lines) filed as ${repo}#${issue.number}`);
     void this.work(call.id);
     return { status: 200, body: { ok: true, issue: issue.number, url: issue.html_url } };
@@ -494,6 +504,8 @@ export class CallNotes {
 
   /** every call whose proposal or filing is due again (a timer runs this) */
   async tick(): Promise<void> {
+    // a hub that restarted while the transcript parts were going up never finishes them: carry on with the proposal
+    this.o.db.prepare("UPDATE call_notes SET status = 'filed', next_at = ? WHERE status = 'posting' AND at < ?").run(this.now(), this.now() - CREATING_TTL_MS);
     const due = this.o.db.prepare("SELECT call_id FROM call_notes WHERE status IN ('filed', 'proposed') AND next_at <= ?").all(this.now()) as { call_id: string }[];
     for (const d of due) await this.work(d.call_id);
   }
