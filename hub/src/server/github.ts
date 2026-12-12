@@ -182,14 +182,18 @@ export class GitHub {
   }
 
   /**
-   * The branch a human claim's ticket is built on (named `<ticket>-<slug>`, ADR 0005): its name and the time of its newest
-   * commit (epoch seconds, null when GitHub gave no date). The newest of several matching branches; null when there is none.
+   * The branch a human claim's ticket is built on, and the time of its newest commit (epoch seconds, null when GitHub gave no
+   * date). A human claim's branch is named `<ticket>-<slug>` (ADR 0005); after a take-over the member continues on the account's
+   * `<type>/issue-<ticket>-<slug>`, so both forms count. The newest of the matching branches; null when there is none.
    */
   async claimBranch(repo: string, n: number): Promise<{ name: string; pushedAt: number | null } | null> {
-    const res = await this.call(`/repos/${repo}/git/matching-refs/heads/${n}-`);
-    if (res.status === 404 || res.status === 410) return null;
-    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo} branches of #${n}`);
-    const refs = (await res.json()) as { ref: string; object: { sha: string } }[];
+    const refs: { ref: string; object: { sha: string } }[] = [];
+    for (const prefix of [`${n}-`, ...["feat", "fix", "docs", "chore", "test", "refactor"].map((t) => `${t}/issue-${n}-`)]) {
+      const res = await this.call(`/repos/${repo}/git/matching-refs/heads/${prefix}`);
+      if (res.status === 404 || res.status === 410) continue;
+      if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo} branches of #${n}`);
+      refs.push(...((await res.json()) as { ref: string; object: { sha: string } }[]));
+    }
     let best: { name: string; pushedAt: number | null } | null = null;
     for (const r of refs) {
       const c = await this.call(`/repos/${repo}/commits/${r.object.sha}`);
