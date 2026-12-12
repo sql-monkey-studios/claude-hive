@@ -5,6 +5,7 @@ import { usageCheck } from "../usage.js";
 import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
+import { memberPluginCheck } from "../memberplugin.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
 export { UNREVIEWED_MERGE_MS } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
@@ -318,7 +319,13 @@ const A08: MachineCheck = (f) => {
   return f.machine.value.accounts.map((a) => atlasCheck(a.login, a.claudeConfigDir, f.atlas[a.login]));
 };
 
-export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, M08, A03, A06, A07, A08];
+/** A09 (#527): the account's Claude Code has the member plugin of the release this daemon runs */
+const A09: MachineCheck = (f) => {
+  if (!f.machine.ok) return [];
+  return f.machine.value.accounts.map((a) => memberPluginCheck(a.login, a.claudeConfigDir, f.memberPlugin[a.login], f.release));
+};
+
+export const MACHINE_CHECKS: MachineCheck[] = [M01, M02, M03, M04, M05, M06, M07, M08, A03, A06, A07, A08, A09];
 export const HIVE_CHECKS: HiveCheck[] = [H01, H03, H04, A01, A04];
 export const PROJECT_CHECKS: ProjectCheck[] = [P01, P02, P03, P04, P05, A05, P06, P07, P08, P09];
 

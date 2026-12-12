@@ -84,6 +84,8 @@ export interface Facts {
   signIn: Record<string, Result<SignIn>>;
   /** per account on this machine: the folder of its loadable Atlas plugin, null when there is none (check A08, #397) */
   atlas: Record<string, Result<string | null>>;
+  /** per account on this machine: the version of the member plugin installed in its Claude Code, null when none (check A09, #527) */
+  memberPlugin: Record<string, Result<string | null>>;
   /** why the machine is throttled now (null when fine), or why that is not known (M07) */
   throttle: Result<string | null>;
 }

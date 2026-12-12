@@ -17,6 +17,7 @@ import { readSession, sessionFiles } from "../session.js";
 import { readUsage, signInEnds } from "../usage.js";
 import { findAtlas } from "../atlas.js";
 import { readAccess } from "../access.js";
+import { installedMemberPlugin } from "../memberplugin.js";
 import type { Facts, HiveFacts, ProjectFacts } from "./types.js";
 
 /** where Claude Hive releases are tagged */
@@ -103,6 +104,9 @@ export async function gatherFacts(
   const atlas: Facts["atlas"] = {};
   if (machine.ok) for (const a of machine.value.accounts) atlas[a.login] = findAtlas(io, a.claudeConfigDir, a.hives.map((h) => p.hive(h)));
 
+  const memberPlugin: Facts["memberPlugin"] = {};
+  if (machine.ok) for (const a of machine.value.accounts) memberPlugin[a.login] = installedMemberPlugin(io, a.claudeConfigDir);
+
   return {
     now: io.now(),
     machine,
@@ -122,5 +126,6 @@ export async function gatherFacts(
     usage: machine.ok ? Object.fromEntries(machine.value.accounts.map((a) => [a.login, readUsage(io, p, a.login)])) : {},
     signIn,
     atlas,
+    memberPlugin,
   };
 }
