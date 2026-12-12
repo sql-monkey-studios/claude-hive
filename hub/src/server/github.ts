@@ -183,8 +183,9 @@ export class GitHub {
 
   /**
    * The branch a human claim's ticket is built on, and the time of its newest commit (epoch seconds, null when GitHub gave no
-   * date). A human claim's branch is named `<ticket>-<slug>` (ADR 0005); after a take-over the member continues on the account's
-   * `<type>/issue-<ticket>-<slug>`, so both forms count. The newest of the matching branches; null when there is none.
+   * date). A human claim's branch is named `<type>/issue-<ticket>-<slug>` like every hive branch (ADR 0005, corrected by #504); the
+   * older bare `<ticket>-<slug>` form still counts, for claims made before that. The newest of the matching branches; null when
+   * there is none.
    */
   async claimBranch(repo: string, n: number): Promise<{ name: string; pushedAt: number | null } | null> {
     const refs: { ref: string; object: { sha: string } }[] = [];
@@ -204,6 +205,45 @@ export class GitHub {
       if (!best || (pushedAt ?? 0) > (best.pushedAt ?? 0)) best = { name: r.ref.replace(/^refs\/heads\//, ""), pushedAt };
     }
     return best;
+  }
+
+  /**
+   * When `login` acted on a PR (epoch seconds), read from the PR's timeline: a comment, a review, a label, a commit they made, any
+   * event whose actor is them. Only their own activity: events by the triagemaster or the merger do not count. Newest 300 events.
+   */
+  async prActivityBy(repo: string, n: number, login: string): Promise<number[]> {
+    const me = login.toLowerCase();
+    const out: number[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const res = await this.get(`/repos/${repo}/issues/${n}/timeline?per_page=100&page=${page}`);
+      const batch = (await res.json()) as {
+        event?: string;
+        created_at?: string;
+        submitted_at?: string;
+        actor?: { login?: string } | null;
+        user?: { login?: string } | null;
+        author?: { email?: string; date?: string } | null;
+      }[];
+      for (const e of batch) {
+        // a review carries its author as `user` and its time as `submitted_at`; every other event has an `actor`
+        const who = (e.actor?.login ?? e.user?.login ?? "").toLowerCase();
+        const at = Date.parse(e.submitted_at ?? e.created_at ?? "");
+        if (who === me && !Number.isNaN(at)) out.push(Math.floor(at / 1000));
+      }
+      if (batch.length < 100) break;
+    }
+    return out;
+  }
+
+  /** whether any check on a PR's head commit has not finished (a check run still queued or running, or a commit status pending) */
+  async checksPending(repo: string, n: number): Promise<boolean> {
+    const pull = (await (await this.get(`/repos/${repo}/pulls/${n}`)).json()) as { head?: { sha?: string } };
+    const sha = pull.head?.sha;
+    if (!sha) return false;
+    const runs = (await (await this.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`)).json()) as { check_runs?: { status?: string }[] };
+    if ((runs.check_runs ?? []).some((c) => c.status !== "completed")) return true;
+    const status = (await (await this.get(`/repos/${repo}/commits/${sha}/status`)).json()) as { state?: string; total_count?: number };
+    return (status.total_count ?? 0) > 0 && status.state === "pending";
   }
 
   /** the paths a PR changed (up to 300) */

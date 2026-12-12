@@ -13,19 +13,26 @@ const ticket = (labels: string[] = ["ready-for-agent", "claimed-by-human"], assi
   number: N, title: "the ticket", html_url: "", body: null, labels: labels.map((name) => ({ name })),
   assignees: assignee ? [{ login: assignee }] : [], user: null, state: "open",
 });
-const pr = (updatedAt: number, body: string = `Closes #${N}`): GhIssue => ({
-  number: 40, title: "pr", html_url: "", body, labels: [], assignees: [], user: null, state: "open", pull_request: {}, updated_at: iso(updatedAt),
+const pr = (updatedAt: number, body: string = `Closes #${N}`, labels: string[] = [], draft = false): GhIssue => ({
+  number: 40, title: "pr", html_url: "", body, labels: labels.map((name) => ({ name })), assignees: [], user: null, state: "open", pull_request: {},
+  updated_at: iso(updatedAt), draft,
 });
 const cmt = (login: string, body: string, at: number): GhComment => ({ body, user: { login }, created_at: iso(at) });
 
 /** a fake GitHub that remembers what the job wrote, and a clock the test moves */
-function rig(opts: { claimedAt?: number; prUpdated?: number; pushedAt?: number | null; assignee?: string | null; prBody?: string } = {}) {
+function rig(opts: { claimedAt?: number; prUpdated?: number; pushedAt?: number | null; assignee?: string | null; prBody?: string; prLabels?: string[]; prDraft?: boolean } = {}) {
   let now = START;
   const claimedAt = opts.claimedAt ?? START;
   let labels = ["ready-for-agent", "claimed-by-human"];
   let assignees: string[] = opts.assignee === null ? [] : [opts.assignee ?? "mia"];
   let prUpdated = opts.prUpdated;
   let pushedAt = opts.pushedAt ?? null;
+  // the PR is the claimant's move by default: blocked by review, so the clock runs
+  let prLabels = opts.prLabels ?? ["review-blocked"];
+  let prDraft = opts.prDraft ?? false;
+  let checksPending = false;
+  /** the times the claimant acted on the PR, as its timeline shows them */
+  const prEvents: number[] = [];
   const ticketComments: GhComment[] = [cmt("mia", "[CLAIM] mia (human)", claimedAt)];
   const prComments: GhComment[] = [];
   const posted: string[] = [];
@@ -36,10 +43,12 @@ function rig(opts: { claimedAt?: number; prUpdated?: number; pushedAt?: number |
     github: {
       openIssues: async () => [
         { ...ticket(labels, null), assignees: assignees.map((login) => ({ login })) },
-        ...(prUpdated !== undefined ? [pr(prUpdated, opts.prBody)] : []),
+        ...(prUpdated !== undefined ? [pr(prUpdated, opts.prBody, prLabels, prDraft)] : []),
       ],
       issueComments: async (_r, n) => (n === N ? [...ticketComments] : [...prComments]),
-      claimBranch: async () => (pushedAt === null ? null : { name: `${N}-the-ticket`, pushedAt }),
+      claimBranch: async () => (pushedAt === null ? null : { name: `feat/issue-${N}-the-ticket`, pushedAt }),
+      prActivityBy: async () => [...prEvents],
+      checksPending: async () => checksPending,
       comment: async (_r, n, body) => void (calls.push(`comment #${n}`), posted.push(body), ticketComments.push(cmt("hub", body, now))),
       setLabels: async (_r, n, l) => void (calls.push(`labels #${n} ${l.join(",")}`), (labels = l)),
       unassign: async (_r, n, l) => void (calls.push(`unassign #${n} ${l.join(",")}`), (assignees = assignees.filter((a) => !l.includes(a)))),
@@ -53,7 +62,12 @@ function rig(opts: { claimedAt?: number; prUpdated?: number; pushedAt?: number |
     /** the claimant (or anyone) acts */
     comment: (login: string, body: string, on: "ticket" | "pr" = "ticket") => void (on === "ticket" ? ticketComments : prComments).push(cmt(login, body, now)),
     push: () => void (pushedAt = now),
-    updatePr: () => void (prUpdated = now),
+    /** the hive acts on the PR (the triagemaster's label, the merger's comment): moves its updated_at, is not the claimant's */
+    hiveTouchesPr: () => void (prUpdated = now),
+    /** the claimant acts on the PR: a review, a label, a comment, as its timeline shows */
+    claimantActsOnPr: () => void (prEvents.push(now), (prUpdated = now)),
+    setPr: (labels: string[], draft = false) => void ((prLabels = labels), (prDraft = draft)),
+    setChecksPending: (v: boolean) => void (checksPending = v),
     /** the Decisions panel's answer: a comment, and the label swap it makes */
     answer: (text: string, by = "mia") => {
       ticketComments.push(cmt("hub", `Decision (via site, ${by}): ${text}`, now));
@@ -144,7 +158,7 @@ describe("QuietClock", () => {
     expect(last).toEqual(["unassign #12 mia", "comment #12", "labels #12 ready-for-agent"]);
     const body = r.posted[1]!;
     expect(body).toContain("no activity for 48 hours");
-    expect(body).toContain("`12-the-ticket` (last push " + iso(START - 2 * H) + ")");
+    expect(body).toContain("`feat/issue-12-the-ticket` (last push " + iso(START - 2 * H) + ")");
     expect(body).toContain("PR: #40");
     expect(body).toContain("Last activity: " + iso(START));
     expect(r.labels).toEqual(["ready-for-agent"]);
@@ -174,14 +188,26 @@ describe("QuietClock", () => {
       expect(r.assignees).toEqual(["mia"]);
     });
 
-    it("an update to its PR", async () => {
+    it("an event by the claimant on its PR (read from the PR's timeline)", async () => {
       const r = rig({ prUpdated: START });
       await r.at(20);
-      r.updatePr();
+      r.claimantActsOnPr();
       await r.at(43);
       expect(r.calls).toEqual([]);
       await r.at(44);
       expect(r.calls).toHaveLength(2);
+    });
+
+    it("not an update to the PR the hive made: a triagemaster label or a merger comment does not reset the clock", async () => {
+      const r = rig({ prUpdated: START });
+      await r.at(20);
+      r.hiveTouchesPr();
+      r.comment("tm", "[INTEGRATOR] please rebase", "pr");
+      await r.at(24);
+      expect(r.calls).toHaveLength(2); // the Decision is raised: 24 hours since the claim
+      r.hiveTouchesPr();
+      await r.at(48);
+      expect(r.assignees).toEqual([]); // and released at 48
     });
 
     it("a comment from the claimant on the ticket", async () => {
@@ -222,6 +248,78 @@ describe("QuietClock", () => {
     });
   });
 
+  describe("the clock is paused while the next move is the hive's", () => {
+    const cases: [string, { prLabels?: string[]; prDraft?: boolean }, boolean][] = [
+      ["the PR is ready with neither review-passed nor review-blocked", { prLabels: [] }, false],
+      ["the PR is review-passed", { prLabels: ["review-passed"] }, false],
+      ["the PR's checks are pending", { prLabels: ["review-blocked"] }, true],
+    ];
+    for (const [name, opts, pending] of cases) {
+      it(`${name}: no Decision, no release, however long`, async () => {
+        const r = rig({ prUpdated: START, ...opts });
+        r.setChecksPending(pending);
+        await r.at(30);
+        await r.at(60);
+        await r.at(200);
+        expect(r.calls).toEqual([]);
+        expect(r.assignees).toEqual(["mia"]);
+        expect(r.clock.status.get(`${REPO}#${N}`)).toMatch(/^paused:/);
+      });
+
+      it(`${name}: an open Decision is withdrawn, and quiet time counts from the end of the pause`, async () => {
+        const r = rig({ prUpdated: START, prLabels: ["review-blocked"] });
+        await r.at(24); // running: the Decision is raised
+        expect(r.labels).toContain("ready-for-human");
+        r.setPr(opts.prLabels ?? ["review-blocked"], opts.prDraft ?? false);
+        r.setChecksPending(pending);
+        await r.at(30); // paused: the Decision is taken off the panel
+        expect(r.labels).not.toContain("ready-for-human");
+        await r.at(100);
+        expect(r.assignees).toEqual(["mia"]); // 100 hours in, nothing released
+        r.setPr(["review-blocked"]);
+        r.setChecksPending(false);
+        await r.at(101); // the pause ends here
+        expect(r.assignees).toEqual(["mia"]);
+        const before = r.calls.length;
+        await r.at(124); // 23 hours after the pause ended
+        expect(r.calls).toHaveLength(before);
+        await r.at(125); // 24 hours after: a new Decision
+        expect(r.calls.slice(before)).toEqual(["comment #12", "labels #12 ready-for-agent,claimed-by-human,ready-for-human"]);
+        await r.at(149); // 48 hours after the pause ended
+        expect(r.assignees).toEqual([]);
+      });
+    }
+
+    it("a draft PR with no review labels is the claimant's move: the clock runs", async () => {
+      const r = rig({ prUpdated: START, prLabels: [], prDraft: true });
+      await r.at(24);
+      expect(r.calls).toHaveLength(2);
+    });
+
+    it("a release answer is still honoured during a pause", async () => {
+      const r = rig({ prUpdated: START, prLabels: ["review-blocked"] });
+      await r.at(24);
+      r.setPr(["review-passed"]);
+      r.answer(RELEASE_OPTION);
+      await r.at(25);
+      expect(r.assignees).toEqual([]);
+    });
+
+    it("a claimant's own activity before a pause still counts after it", async () => {
+      const r = rig({ prUpdated: START, prLabels: ["review-blocked"] });
+      await r.at(20);
+      r.claimantActsOnPr(); // at 20 hours
+      r.setPr(["review-passed"]);
+      await r.at(21);
+      r.setPr(["review-blocked"]);
+      await r.at(22); // the pause ended at 22; the later moment wins
+      await r.at(45);
+      expect(r.calls).toEqual([]);
+      await r.at(46);
+      expect(r.calls).toHaveLength(2);
+    });
+  });
+
   it("a PR that names another ticket is not this claim's PR", async () => {
     const r = rig({ prUpdated: START + 20 * H, prBody: "Closes #99" });
     await r.at(24);
@@ -245,6 +343,8 @@ describe("QuietClock", () => {
         openIssues: async () => (fail ? Promise.reject(new Error("502")) : [ticket()]),
         issueComments: async () => [cmt("mia", "[CLAIM] mia (human)", START)],
         claimBranch: async () => null,
+        prActivityBy: async () => [],
+        checksPending: async () => false,
         comment: async (_r, _n, b) => void posted.push(b),
         setLabels: async () => undefined,
         unassign: async () => undefined,
