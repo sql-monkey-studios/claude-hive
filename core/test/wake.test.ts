@@ -156,6 +156,14 @@ describe("wake gate (#373)", () => {
       // a PR of nobody's ticket stays its author's
       expect(wake({ tracker: snap({ issues: [held()], prs: [member({ ...blocked, headRef: "8-other" })] }), last: null }).keys).toEqual([`ticket:${REPO}#7`]);
     });
+    it("a fork's PR is tied to no ticket, and a PR on the author's own ticket is not also the holder of a ticket it names", () => {
+      const blocked = { labels: ["review-blocked"] };
+      expect(wake({ tracker: snap({ issues: [held()], prs: [member({ ...blocked, fork: true, closes: [7] })] }), last: null }).keys).toEqual([`ticket:${REPO}#7`]);
+      const carols = pr({ number: 72, author: "carol", headRef: "12-x", closes: [7], labels: ["review-blocked"] });
+      const issues = [held(), issue({ number: 12, labels: [READY], assignees: ["carol"] })];
+      expect(wake({ tracker: snap({ issues, prs: [carols] }), last: null }).keys.some((k) => k.startsWith("pr:"))).toBe(false);
+      expect(wake({ login: "carol", tracker: snap({ issues, prs: [carols] }), last: null }).keys.some((k) => k.startsWith("pr:"))).toBe(true);
+    });
     it("a ready member's PR is the ticket's work in review; a member's draft is work to continue", () => {
       expect(wake({ tracker: snap({ issues: [held()], prs: [member()] }), last: null }).keys).toEqual([]);
       expect(wake({ tracker: snap({ issues: [held()], prs: [member({ isDraft: true })] }), last: null }).keys).toEqual([`ticket:${REPO}#7`]);
@@ -166,10 +174,14 @@ describe("wake gate (#373)", () => {
       expect(wake({ tracker: snap({ issues: [taken], prs: [own] }), last: null })).toMatchObject({ work: true, keys: [`handover:${REPO}#7`] });
       // held through a standing ticket key of the last pass, no PR yet
       expect(wake({ tracker: snap({ issues: [taken] }), last: lastPass([`ticket:${REPO}#7`]) }).keys).toEqual([`handover:${REPO}#7`]);
-      // the account that never held it, the member itself, and an account that handed over (its comment is newest) get nothing
+      // the account that never held it, and the member itself, get nothing
       expect(wake({ tracker: snap({ issues: [taken] }), last: lastPass([]) }).work).toBe(false);
       expect(wake({ login: "bob", tracker: snap({ issues: [taken], prs: [own] }), last: null }).keys).toEqual([]);
-      expect(wake({ tracker: snap({ issues: [{ ...taken, lastComment: { author: "Alice", updatedAt: LONG_AGO } }], prs: [own] }), last: null }).keys).toEqual([]);
+      // its `[HANDOVER]` comment ends it for good, whoever comments on the ticket after
+      for (const lastComment of [{ author: "Alice", updatedAt: LONG_AGO }, { author: "bob", updatedAt: iso(NOW - 60_000) }])
+        expect(wake({ tracker: snap({ issues: [{ ...taken, handedOver: ["alice"], lastComment }], prs: [own] }), last: null }).keys).toEqual([]);
+      // a member added beside the account, not in its place, is a take-over too
+      expect(wake({ tracker: snap({ issues: [{ ...taken, assignees: ["alice", "bob"] }], prs: [own] }), last: null }).keys).toEqual([`handover:${REPO}#7`]);
       // the PR is under the claim: nobody is woken for its block
       expect(wake({ tracker: snap({ issues: [taken], prs: [{ ...own, labels: ["review-blocked"] }] }), last: null }).keys).toEqual([`handover:${REPO}#7`]);
     });

@@ -64,6 +64,7 @@ export function world(files: Record<string, string> = {}): FakeIo {
 export interface FakePr {
   number: number;
   closes?: number[];
+  fork?: boolean;
   createdAt?: string;
   labels?: string[];
   isDraft?: boolean;
@@ -85,10 +86,11 @@ export interface FakeMerged {
 }
 
 /** a GitHub GraphQL answer for one repository page */
-export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string } }[]; morePrs?: boolean; merged?: FakeMerged[] } = {}) {
+export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string }; handovers?: { author: string; body: string }[] }[]; morePrs?: boolean; merged?: FakeMerged[] } = {}) {
   return {
     data: {
       repository: {
+        nameWithOwner: "acme/game-renamed",
         defaultBranchRef: { name: "main", target: { oid: "abc1234def", statusCheckRollup: o.mainState === null ? null : { state: o.mainState ?? "SUCCESS" } } },
         pullRequests: {
           pageInfo: { hasNextPage: !!o.morePrs, endCursor: o.morePrs ? "c1" : null },
@@ -104,7 +106,8 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             reviewDecision: null,
             author: { login: p.author ?? "alice" },
             labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
-            closingIssuesReferences: { nodes: (p.closes ?? []).map((c) => ({ number: c, repository: { nameWithOwner: "acme/game" } })) },
+            isCrossRepository: !!p.fork,
+            closingIssuesReferences: { nodes: (p.closes ?? []).map((c) => ({ number: c, repository: { nameWithOwner: "acme/game-renamed" } })) },
             comments: { nodes: p.lastComment ? [{ author: { login: p.lastComment.author }, updatedAt: p.lastComment.updatedAt }] : [] },
             commits: {
               nodes: [
@@ -136,6 +139,7 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
             assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) },
             comments: { nodes: i.lastComment ? [{ author: { login: i.lastComment.author }, updatedAt: i.lastComment.updatedAt }] : [] },
+            handovers: { nodes: (i.handovers ?? []).map((h) => ({ author: { login: h.author }, body: h.body })) },
           })),
         },
         merged: {

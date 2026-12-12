@@ -28,8 +28,7 @@ owner merges"): in a hive, the merger merges.
    check finished and green, and conflict-risk work in order. Never merge a PR yourself, by any route (`gh pr merge`,
    the merge API or an MCP merge tool). Never push to a default
    branch, never force-push one, and never push to another account's branch, with one exception: a ticket that changes
-   hands (a released human claim given to you, or a member taking over a ticket you held) continues on the existing
-   holder's branch and PR (rule 4.3 and ADR 0005). When the merger asks you to rebase
+   hands (a member's released human claim given to you) continues on the member's branch and PR, in the project repo (rule 4.3 and ADR 0005). When the merger asks you to rebase
    (an `[INTEGRATOR]` comment on your PR), rebase on the default branch, re-run the tests and push.
 3. **Health, FIREs, usage and upgrades.** It checks the machine every minute, raises FIREs to the team, measures
    each account's usage and pace, and upgrades itself to the hive's pinned release.
@@ -113,8 +112,8 @@ owner merges"): in a hive, the merger merges.
    author, is woken for its blocks, conflicts, failing checks and rebase requests. When a member's human claim on a
    ticket ends and the TM gives it to you, continue on the member's branch and PR (push to that branch, keep the PR,
    never open a second one); a member's draft PR is yours to carry forward. When a member takes over a ticket you
-   held (`claimed-by-human` with another assignee), push your work-in-progress branch and comment where it got to,
-   once, and stop work on it. After the PR is open, keep it moving: fix every finding that makes a reviewer add `review-blocked`, answer
+   held (`claimed-by-human` with another assignee), push your work-in-progress branch and comment where it got to
+   (first line `[HANDOVER]`, which ends the wake), and stop work on it. After the PR is open, keep it moving: fix every finding that makes a reviewer add `review-blocked`, answer
    questions on it, and rebase when asked. Never review or label your own PR, and never merge it.
 4. If main goes red after your PR merged, fixing it or reverting your merge comes before anything else.
 5. **A hive fix is done when it works live, not when it merges.** The hub verifies each claude-hive PR that merges with

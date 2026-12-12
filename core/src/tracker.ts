@@ -45,6 +45,8 @@ export interface Pr {
   lastComment?: LastComment | null;
   /** the open issues of the same repo that merging this PR closes (its closing links, #492); absent in a snapshot written before it */
   closes?: number[];
+  /** from a fork (isCrossRepository): its author has no write access, so it is tied to no ticket (#492) */
+  fork?: boolean;
 }
 
 export interface LastComment {
@@ -60,6 +62,8 @@ export interface Issue {
   createdAt: string;
   updatedAt: string;
   lastComment?: LastComment | null;
+  /** the logins (lower case) that commented `[HANDOVER]` on it: an account that handed its work over when a member took it (#492) */
+  handedOver?: string[];
 }
 
 export interface ProjectSnapshot {
@@ -130,6 +134,8 @@ export const READ_RETRY_MS = 3_000;
 const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
 
 /** the issues a PR closes (#492): the PR is tied to its ticket by this link as well as by its branch name */
+const HANDOVER = `handovers: comments(last: 30) { nodes { author { login } body } }`;
+
 const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }`;
 
 const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
@@ -138,12 +144,13 @@ const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { stat
 export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
   const s = (v: string) => JSON.stringify(v);
   return `query { repository(owner: ${s(owner)}, name: ${s(name)}) {
+  nameWithOwner
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
-      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${CHECKS} } }
+      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} isCrossRepository ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
-    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} } }${
+    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} ${HANDOVER} } }${
     prAfter === null && issueAfter === null
       ? `
   merged: pullRequests(states: MERGED, first: ${MERGED_READ}, orderBy: { field: UPDATED_AT, direction: DESC }) {
@@ -185,7 +192,9 @@ function parsePr(n: any, repo: string): Result<Pr> {
     reviewDecision: n.reviewDecision ?? null,
     checks,
     lastComment: parseLastComment(n),
-    closes: (n.closingIssuesReferences?.nodes ?? [])
+    fork: n.isCrossRepository === true,
+    // the repo as GitHub names it (a transferred repo no longer matches the configured name)
+    closes: n.isCrossRepository === true ? [] : (n.closingIssuesReferences?.nodes ?? [])
       .filter((c: any) => String(c.repository?.nameWithOwner ?? repo).toLowerCase() === repo.toLowerCase())
       .map((c: any) => Number(c.number)),
   });
@@ -228,7 +237,7 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
     }
     if (morePrs) {
       for (const n of repoData.pullRequests.nodes) {
-        const pr = parsePr(n, repo);
+        const pr = parsePr(n, String(repoData.nameWithOwner ?? repo));
         if (!pr.ok) return err(`${repo}: ${pr.error}`);
         snap.prs.push(pr.value);
       }
@@ -245,6 +254,7 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
           createdAt: n.createdAt,
           updatedAt: n.updatedAt,
           lastComment: parseLastComment(n),
+          handedOver: (n.handovers?.nodes ?? []).filter((c: any) => /^\s*\[HANDOVER\]/.test(String(c.body ?? ""))).map((c: any) => String(c.author?.login ?? "").toLowerCase()),
         });
       moreIssues = repoData.issues.pageInfo.hasNextPage;
       issueAfter = repoData.issues.pageInfo.endCursor;
