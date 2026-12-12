@@ -302,6 +302,18 @@ describe("wake gate (#373)", () => {
       expect(tm({ tracker: t })).toMatchObject({ work: false, why: "idle: nothing to triage, review, assign or chase" });
     });
 
+    it("a ready epic nobody holds is not a ticket to assign, and a stale one is no stall (it woke the TM hourly for nothing)", () => {
+      const fresh = iso(NOW - 60_000);
+      expect(tm({ tracker: snap({ issues: [issue({ number: 488, labels: ["epic", READY, "critical"], updatedAt: fresh })] }), last: null })).toMatchObject({
+        work: false,
+        why: "idle: nothing to triage, review, assign or chase",
+      });
+      // an epic someone holds is still the unassign work it was, not a stall
+      const held = tm({ tracker: snap({ issues: [issue({ number: 488, labels: ["epic", READY], assignees: ["bob"], updatedAt: iso(NOW - STALL_MS - 60_000) })] }), last: null });
+      expect(held.keys).toEqual([`unassign:${REPO}#488`]);
+      expect(held.why).toContain("an epic");
+    });
+
     it("wakes for an untriaged or unlabelled issue, a PR without a review label, and a ready ticket nobody holds", () => {
       const fresh = iso(NOW - 60_000);
       expect(tm({ tracker: snap({ issues: [issue({ number: 1, labels: ["needs-triage"], updatedAt: fresh })] }) })).toMatchObject({ work: true, why: `new untriaged ${REPO}#1` });

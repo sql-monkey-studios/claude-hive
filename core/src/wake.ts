@@ -161,11 +161,12 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });
         if (since(is.updatedAt)) events.push(`new untriaged ${p.repo}#${is.number}`);
       }
-      if (!p.paused && agentWork(is.labels) && is.assignees.length === 0) {
+      // an epic is never handed out (rules: never put an epic on an account): it is not a ticket to assign or chase
+      if (!p.paused && agentWork(is.labels) && !isEpicLabel(is) && is.assignees.length === 0) {
         keys.push({ key: `assign:${p.repo}#${is.number}`, why: `ready ticket ${p.repo}#${is.number} to assign` });
         if (since(is.updatedAt)) events.push(`new ready ticket ${p.repo}#${is.number} to assign`);
       }
-      if (agentWork(is.labels) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
+      if (agentWork(is.labels) && !isEpicLabel(is) && is.assignees.length > 0 && stalled(is.updatedAt)) events.push(`stall on ${p.repo}#${is.number}`);
     }
     // the queue ran dry (#386): a full ticket-maker project with open epics and no open ready ticket (a verifying ticket
     // or a human-claimed one is not one: it is not work to start, hive rule 4.6 and ADR 0004). One stable key per
