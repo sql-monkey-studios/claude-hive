@@ -213,6 +213,11 @@ export function issueRef(i: GhIssue): IssueRef {
 const DISCORD_ID = /Discord message:\s*(\d{5,})/i;
 const SOURCE = /Source:\s*([^,\n]+?)\s+in\s+#([\w-]+)/i;
 const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
+/**
+ * the FIRST line of an issue the hub filed from a recorded call's notes (#483, calls.ts). Anchored to the start of the
+ * body, so a quote or a pasted line further down never makes an issue look like one
+ */
+export const CALL_NOTES = /^\s*Call notes:\s*([\w.-]+\/[\w.-]+)#(\d+)/i;
 
 /**
  * How many open issues and epics wait on each issue: a dependency named in their title or body, or a GitHub blocked-by
@@ -228,7 +233,8 @@ export function waitingOn(issues: GhIssue[], links: Map<number, Dep[]> = new Map
 }
 
 /**
- * What waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report. Most blocking
+ * What waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report or a recorded
+ * call's notes. Most blocking
  * first (waitingOn), then the one waiting longest, then by number.
  */
 export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep[]>; reads?: Map<number, DecisionRead>; repo?: string; foreignWaiting?: Map<number, number> } = {}): DecisionItem[] {
@@ -248,15 +254,18 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep
         return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null, block: read?.block ?? null, waitingSince: read?.at ?? opened }];
       }
       // "approved" is a report a member approved before the hub relabelled it itself: the triagemaster has it
-      const id = has(i, "needs-triage") && !has(i, "approved") && !has(i, "ready-for-agent") ? DISCORD_ID.exec(body) : null;
-      if (!id) return [];
+      // a suggestion is a Discord report (intake, feedback) or an item the triagemaster filed from a recorded call (#483)
+      const triage = has(i, "needs-triage") && !has(i, "approved") && !has(i, "ready-for-agent");
+      const id = triage ? DISCORD_ID.exec(body) : null;
+      const call = triage && !id ? CALL_NOTES.exec(body) : null;
+      if (!id && !call) return [];
       const src = SOURCE.exec(body);
       const firstPara = body
         .split(/\n\s*\n/)
         .map((p) => p.trim())
-        .find((p) => p && !DISCORD_ID.test(p) && !/^source:/i.test(p));
+        .find((p) => p && !DISCORD_ID.test(p) && !CALL_NOTES.test(p) && !/^source:/i.test(p));
       const quote = (QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
-      return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id[1], block: null, waitingSince: opened }];
+      return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id?.[1] ?? null, block: null, waitingSince: opened }];
     })
     .sort((a, b) => b.blocking - a.blocking || (a.waitingSince ?? Number.MAX_SAFE_INTEGER) - (b.waitingSince ?? Number.MAX_SAFE_INTEGER) || a.number - b.number);
 }

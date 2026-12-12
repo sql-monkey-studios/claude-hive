@@ -577,7 +577,7 @@ export interface DecisionBlock {
 
 /** one thing waiting on a human in a project's repo: a ready-for-human issue, or a Discord report labelled needs-triage */
 export interface DecisionItem {
-  /** "question": an open ready-for-human issue; "suggestion": a needs-triage report filed from Discord intake */
+  /** "question": an open ready-for-human issue; "suggestion": a needs-triage report filed from Discord intake or a recorded call's notes */
   kind: "question" | "suggestion";
   number: number;
   /** the ticket title (for a suggestion, the hive's reading of the report) */

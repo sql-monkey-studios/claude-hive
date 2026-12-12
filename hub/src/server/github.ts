@@ -208,6 +208,21 @@ export class GitHub {
     await this.write(`/repos/${repo}/issues/${n}`, "PATCH", { state: "closed", state_reason: "not_planned" });
   }
 
+  /** whether a repo is private: true or false as GitHub says, null when the token cannot see it */
+  async repoPrivate(repo: string): Promise<boolean | null> {
+    const res = await this.call(`/repos/${repo}`);
+    if (res.status === 404 || res.status === 403) return null;
+    if (!res.ok) throw new GitHubError(res.status, `GitHub ${res.status} for ${repo}`);
+    return ((await res.json()) as { private?: boolean }).private === true;
+  }
+
+  /** up to `n` open issues in `repo` that match `words` (GitHub's issue search, best match first) */
+  async searchOpenIssues(repo: string, words: string, n = 3): Promise<{ number: number; title: string; html_url: string }[]> {
+    const q = `repo:${repo} is:issue is:open ${words.replace(/["\\:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)}`;
+    const res = await this.get(`/search/issues?q=${encodeURIComponent(q)}&per_page=${n}`);
+    return ((await res.json()) as { items?: { number: number; title: string; html_url: string }[] }).items?.slice(0, n) ?? [];
+  }
+
   /** one issue, or null when it does not exist */
   async issue(repo: string, n: number): Promise<GhIssue | null> {
     const res = await this.call(`/repos/${repo}/issues/${n}`);

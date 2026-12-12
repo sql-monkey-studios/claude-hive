@@ -28,6 +28,12 @@ export interface HubConfig {
    * tabs and its machine reports give the live account data. Must be one of `hives`; missing: the first of `hives`.
    */
   hive?: string;
+  /**
+   * recorded Discord calls (#483, calls.ts): `repo` (owner/name, one of the site hive's projects) gets one call-notes issue
+   * per call, and the triagemaster is asked in chat tab `tab` (default "studio") to file what the call decided. Missing,
+   * or without HUB_RECORDER_TOKEN: POST /calls answers 404.
+   */
+  calls?: { repo: string; tab?: string };
 }
 
 /** the hive the site at / shows, or null when the hub serves none */
@@ -53,6 +59,8 @@ export interface HubEnv {
   discordToken: string | null;
   /** the Discord server (guild) id the bug channels are in, with DISCORD_BOT_TOKEN; null turns the intake off */
   discordGuildId: string | null;
+  /** shared secret the call recorder sends as a Bearer token on POST /calls (#483); null or missing turns /calls off */
+  recorderToken?: string | null;
 }
 
 export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): HubConfig {
@@ -81,6 +89,11 @@ export function loadConfig(path = process.env.HUB_CONFIG ?? "hub.config.json"): 
   }
   if (c.hive !== undefined && !(c.hives ?? []).some((h) => h.toLowerCase() === String(c.hive).toLowerCase()))
     throw new Error(`${path}: hive "${String(c.hive)}" must be one of hives`);
+  if (c.calls !== undefined) {
+    const k = c.calls as unknown as Record<string, unknown> | null;
+    if (typeof k !== "object" || k === null || typeof k.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(k.repo)) throw new Error(`${path}: calls.repo must be owner/name`);
+    if (k.tab !== undefined && (typeof k.tab !== "string" || !/^[a-z0-9-]+$/.test(k.tab))) throw new Error(`${path}: calls.tab must be a tab id (lowercase letters, digits and dashes)`);
+  }
   return c;
 }
 
@@ -106,5 +119,6 @@ export function loadEnv(env = process.env): HubEnv {
     voiceToken: env.HUB_VOICE_TOKEN || null,
     discordToken: env.DISCORD_BOT_TOKEN || null,
     discordGuildId: env.DISCORD_GUILD_ID || null,
+    recorderToken: env.HUB_RECORDER_TOKEN || null,
   };
 }

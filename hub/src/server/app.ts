@@ -20,6 +20,7 @@ import {
 } from "./auth.js";
 import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
+import { MAX_CALL_BODY_BYTES, type CallNotes } from "./calls.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -107,6 +108,8 @@ export interface AppDeps {
   siteHive?: string | null;
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
+  /** recorded Discord calls (calls.ts): POST /calls with the recorder's bearer token; missing or not enabled: 404 */
+  calls?: Pick<CallNotes, "enabled" | "authorized" | "submit">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -181,6 +184,29 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       const client = c.req.header("fly-client-ip") ?? "unknown";
       const r = await deps.feedback.submit(c.req.param("project"), body, client);
       return c.json(r.body, r.status as 200, { ...cors, ...("retryAfter" in r && r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
+    },
+  );
+
+  // a recorded Discord call (#483, calls.ts): the recorder's bearer token, checked before the body is read; no session
+  app.post(
+    "/calls",
+    async (c, next) => {
+      if (!deps.calls?.enabled) return c.json({ error: "not found" }, 404);
+      if (!deps.calls.authorized(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      await next();
+    },
+    bodyLimit({ maxSize: MAX_CALL_BODY_BYTES, onError: (c) => c.json({ error: "the call is too large" }, 413) }),
+    async (c) => {
+      let body: unknown;
+      try {
+        body = await c.req.json();
+      } catch (e) {
+        // a body sent without Content-Length is cut off while it is read: bodyLimit answers that one with its 413
+        if (e instanceof Error && e.name === "BodyLimitError") throw e;
+        return c.json({ error: "the body must be JSON" }, 400);
+      }
+      const r = await deps.calls!.submit(body);
+      return c.json(r.body, r.status as 200);
     },
   );
 

@@ -17,6 +17,7 @@ import { VoiceHub, type VoiceOptions } from "./voice.js";
 import { isoToEpoch } from "./parse.js";
 import { Followups } from "./followups.js";
 import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
+import { CallNotes } from "./calls.js";
 import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
 import { FixVerifier } from "./verify.js";
@@ -366,8 +367,21 @@ if (hiveProtocol)
       .then(readSite)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
+// recorded Discord calls (#483): the recorder POSTs a finished call, the hub files its notes in a private repo, the
+// triagemaster's machine reads them with no tools, and the hub files what it proposes as needs-triage issues
+const calls = new CallNotes({
+  token: env.recorderToken ?? null,
+  repo: config.calls?.repo ?? null,
+  tab: config.calls?.tab ?? "studio",
+  projects: () => store.projects(),
+  github,
+  summarize: (tab, prompt, timeoutMs) => voice.summarize(tab, prompt, timeoutMs),
+  db: db.raw,
+  log: (line) => console.log(`hub: ${line}`),
+});
+if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => console.log(`hub: calls: tick failed: ${e instanceof Error ? e.message : String(e)}`)), 60_000).unref();
 const app = createApp({
-  config, env, store, voice, feedback, followups, transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });
