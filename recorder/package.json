@@ -1,0 +1,20 @@
+{
+  "name": "hive-call-recorder",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Records a dev Discord voice call on a member's own machine, transcribes it locally with Whisper and sends the text to the hub (issue #483, docs/hub/call-recorder.md)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "record": "node src/main.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@discordjs/voice": "0.19.2",
+    "@snazzah/davey": "0.2.0",
+    "discord.js": "14.28.1",
+    "opusscript": "0.1.1"
+  }
+}

@@ -103,6 +103,19 @@ machines later removed the shared recorder secret altogether. Left for PR 2: ext
 - Tests: utterance windowing, opt-out filtering (list and 🚫), auto-stop timers, the single-channel guard and the payload
   shape, with Discord, Whisper and the hub faked. `discord-post-guard.sh` scans `recorder/` with an allowlist.
 
+### PR 2 as built
+
+`recorder/` (see its `README.md` for setup): `src/session.mjs` (a recording: presence, opt-outs, the 2-minute and 3-hour timers, the
+payload, saving a call the hub could not take), `src/audio.mjs` (48 kHz stereo to 16 kHz mono, WAV, cutting at 30 s, dropping
+sounds under 400 ms), `src/whisper.mjs` (`whisper-cli` with an argument list, temp WAV deleted at once), `src/hub.mjs` (sign-in
+with `gh auth token`, the bot, opt-outs, `POST /calls`), `src/pending.mjs`, `src/config.mjs`, `src/discord.mjs` (the only part
+that needs a live Discord: login, the member's channel, voice receive with `AfterSilence` 800 ms, no privileged intents) and
+`src/notices.mjs` (every Discord write: the start notice with its 🚫 reaction and nickname, the stop notice, one link).
+`discord-post-guard.sh` fails if another recorder file writes to Discord and pins notices.mjs to exactly those writes. CI runs
+`node --test` in `recorder/`. A 🚫 mid-call also throws away what was already recorded from that person. A call with nothing
+transcribed is not sent (the channel is told). The recorder was not run against a live Discord in this PR (it needs the bot
+re-invited and a model file); the first real call is the live check.
+
 ## Human prerequisites
 
 - On ClaudeChat's application page (Discord Developer Portal, OAuth2), re-invite it with the `bot` scope and the View

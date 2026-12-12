@@ -23,6 +23,20 @@ for f in $(cd "$ROOT" && find template install.sh tests hub/src .github -type f 
   if grep -nEi 'discord(app)?\.com|discord\.gg|/api/webhooks|hooks\.slack|(^|[^a-zA-Z_])(curl|wget|fetch|axios|Invoke-RestMethod|Invoke-WebRequest|iwr|irm)[^a-zA-Z_].*discord' "$ROOT/$f" >/dev/null 2>&1; then hits="$hits $f"; fi
 done
 check "no script reaches Discord outside $ALLOWED (found:$hits)" "$hits" ""
+# the call recorder (#483, recorder/src, only in claude-hive's own repo) is the ONE documented exception to "never posts": its Discord writes
+# (a message, a reaction, its own nickname) live in notices.mjs, which only posts the start notice, the stop notice and one call-notes
+# link. No other recorder file may write, and none may talk to the Discord API or a webhook by hand.
+REPO=$ROOT; [ -d "$REPO/recorder/src" ] || REPO=$(cd "$ROOT/.." && pwd)
+if [ -d "$REPO/recorder/src" ]; then
+  rw=""
+  for f in $(cd "$REPO" && find recorder/src -type f -name '*.mjs' ! -name notices.mjs); do
+    if grep -vE '^\s*(//|\*)' "$REPO/$f" | grep -nE '\.(send|react|reply|edit|setNickname|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|(message|msg|channel|guild|member|reaction|client)\.delete\(|discord(app)?\.com|/api/webhooks' >/dev/null; then rw="$rw $f"; fi
+  done
+  check "no recorder file but notices.mjs writes to Discord or calls its API (found:$rw)" "$rw" ""
+  N=$REPO/recorder/src/notices.mjs
+  check "notices.mjs makes exactly the allowed writes (send x3, react x1, setNickname x2)" "$(grep -cE '\.send\(' "$N") $(grep -cE '\.react\(' "$N") $(grep -cE '\.setNickname\(' "$N")" "3 1 2"
+  check "notices.mjs has no other Discord write or API call" "$(grep -vE '^\s*(//|\*)' "$N" | grep -cE '\.(reply|edit|delete|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|discord(app)?\.com|/api/webhooks|fetch\(')" 0
+fi
 # the only curl in the Discord scripts is dcurl: no bare curl in the other Discord scripts
 bare=""
 for f in hive-discord.sh hive-discord-bugs.sh hive-failover.sh hive-dev-idle-alert.sh hive-succession.sh hive-notify.sh; do

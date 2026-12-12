@@ -1,0 +1,60 @@
+# Call recorder (issue #483)
+
+Records a dev Discord voice call **on your own computer**, turns each person's voice into text with Whisper, and sends the text
+to the hive when you stop. The hive's triagemaster then proposes the tickets and decisions the call produced, and members
+approve them on the site. Design and decisions: `docs/hub/call-recorder.md`; the hub's side: `hub/README.md` ("Call notes").
+
+Audio never leaves your computer and never stays on it: each utterance is written to a temp file, transcribed, and deleted at once.
+
+## Set up (once)
+
+1. **Node 20+** and the **GitHub CLI** signed in as yourself (`gh auth login`). You must be a member of the hive: the recorder
+   signs in to the hub with `gh auth token`.
+2. **whisper.cpp** with `whisper-cli` on your PATH: `brew install whisper-cpp` (macOS), or unzip a release from
+   <https://github.com/ggml-org/whisper.cpp/releases> (Windows, Linux) and put it on the PATH. Download a model, for example
+   `ggml-base.en.bin` (fast) or `ggml-small.en.bin` (more accurate; fine on a laptop), from
+   <https://huggingface.co/ggerganov/whisper.cpp>.
+3. `cd recorder && npm install`.
+4. Create `~/.claude-hive/recorder/config.json` (on Windows `C:\Users\<you>\.claude-hive\recorder\config.json`):
+
+   ```json
+   {
+     "hubUrl": "https://<your hub>.fly.dev",
+     "discordUserId": "<your Discord user id>",
+     "whisperModel": "/path/to/ggml-base.en.bin"
+   }
+   ```
+
+   Your Discord user id: Discord > Settings > Advanced > turn on Developer Mode, then right-click yourself > Copy User ID.
+   Optional: `"whisperBin"` if `whisper-cli` is not on the PATH. The environment can override `hubUrl` and `whisperModel`
+   (`HIVE_HUB_URL`, `HIVE_WHISPER_MODEL`); `HIVE_RECORDER_DIR` moves the folder.
+
+There is **no secret to put in the file**: the studio bot's token comes from the hub at each start and stays in memory.
+
+## Record a call
+
+Join the voice channel, then in `recorder/`:
+
+```
+npm run record
+```
+
+The bot (ClaudeChat) joins your channel, posts a notice in its chat ("react 🚫 to be left out", adds the 🚫 itself) and renames
+itself "🔴 Recording". Press **Ctrl+C** to stop. It also stops by itself when nobody but bots has been in the channel for 2
+minutes, or after 3 hours. On stop it reads what is left, sends the call to the hub, posts one link to the call-notes issue
+in the channel, and leaves.
+
+- **Opt out:** anyone reacting 🚫 to the notice is dropped at once (what was already recorded from them is thrown away), and
+  the hub remembers it for every member's recorder.
+- **One recording per server:** the bot can be in only one voice channel per server, so a second recorder refuses to start.
+- **Hub down at the end:** the transcript is saved in `~/.claude-hive/recorder/pending/` and sent the next time you start the recorder.
+- **Bot permissions** (Discord Developer Portal, once, by the owner): View Channel, Connect, Send Messages, Add Reactions,
+  Read Message History, Change Nickname. No privileged intents.
+
+## Develop
+
+`npm test` runs the offline tests (`node --test`, no Discord, no Whisper, no hub; the fakes are in `test/`). The Discord
+connection (`src/discord.mjs`) is the only part that needs a real server to run.
+
+Every write the recorder makes on Discord is in `src/notices.mjs`; `template/tools/agents/tests/discord-post-guard.sh` fails
+if any other recorder file writes to Discord.
