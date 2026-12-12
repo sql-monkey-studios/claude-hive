@@ -179,6 +179,7 @@ scope) and drives the health light from them.
 | A06 | account | at most one hive in `hives` until multi-hive is on |
 | A07 | account | the Claude sign-in ends more than 3 days ahead (the login's refresh-token expiry), or, when `hive token` stored a long-lived token (#426: `claude setup-token`, kept in the macOS Keychain / a 0600 file / Windows DPAPI, handed to sessions and chat as CLAUDE_CODE_OAUTH_TOKEN), more than 14 days ahead of its estimated end (a year after it was made); a login that records no end passes; an unreadable one, or a recorded token gone from its store, is UNKNOWN. Every fix line is `hive token <login>`. The token is inference-only and the normal login is no longer refreshed by sessions, so usage (A03) is read from the normal login's endpoint while it works and otherwise from the rate-limit headers of a one-token message sent with the long-lived token |
 | A08 | account | the account's Claude Code can load Atlas (`atlas-implement` skill in an org-synced `plugins/synced/<org>/atlas*` folder, or an enabled `atlas@…` plugin in `installed_plugins.json`); an unreadable `installed_plugins.json` is UNKNOWN. Atlas is an org marketplace, so `hive install`/`upgrade` verify and print the fix rather than install (#397) |
+| A09 | account | the account's Claude Code has the member plugin (`hive-member@hive-members` at user scope in `plugins/installed_plugins.json`) at the running release's version (any version on a development build); an unreadable file is UNKNOWN (#527) |
 | P01 | project | main checkout exists, on the default branch, clean, at the remote head (± 1 tick) |
 | P02 | project | (TM machine) exactly one merger child for it |
 | P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`, `verifying`, `claimed-by-human`) |
@@ -242,7 +243,9 @@ Claude Code session. It carries only the `hive-claim` skill (what is available, 
 claimed PR) and a SessionStart hook, and no guard hook and none of the skills above. `hive install` copies it into a local
 marketplace at `~/.claude-hive/member-marketplace/` (its version is the release tag) and registers it at user level for each
 account's Claude config dir (`claude plugin marketplace add`, `claude plugin install hive-member@hive-members --scope user`);
-every upgrade replaces the copy and updates it, so it moves with the release. A `claude` that cannot register it is a line
+every upgrade replaces the copy and updates it, so it moves with the release. An upgrade is run by the old release's daemon, which
+cannot register a plugin the new release adds, so the daemon also does it at startup for the release it runs, for each account
+that lacks it or has an older version (nothing runs when all are current; check A09 shows a machine that still has none, #527). A `claude` that cannot register it is a line
 with the command to run, never a failed install or upgrade. The hook runs `hive member-hook`: inside a repo that is a project
 of a served hive it prints at most 10 lines (the member's own PRs needing action first, then tickets in development and their
 holders, from `hive board --brief`), cached 5 minutes, and says "hub unreachable" rather than nothing; it is silent outside a

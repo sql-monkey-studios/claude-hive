@@ -45,6 +45,8 @@ export interface TickOptions {
   fireClear?: (f: FireRecord) => Promise<Result<void>>;
   /** the weekly recovery drill (drill.ts); absent in tests that do not cover it */
   drill?: DrillDeps;
+  /** once at startup: put this release's member plugin in place where it is missing (#527); returns lines to log, never throws */
+  startup?: () => Promise<string[]>;
   /** move to the hives' pinned release when it differs (release.ts); absent in tests that do not cover it */
   upgrade?: (configs: Map<string, Result<HiveConfig>>) => Promise<UpgradeOutcome>;
 }
@@ -201,6 +203,14 @@ export async function runDaemon(io: Io, p: Paths, o: TickOptions & { once: boole
   if (!lock.ok) {
     o.log(lock.error);
     return 1;
+  }
+  // an upgrade is run by the old release's daemon, which cannot register what this release adds (#527): this one does
+  if (o.startup) {
+    try {
+      for (const l of await o.startup()) o.log(l);
+    } catch (e) {
+      o.log(`startup: ${errorText(e)}`);
+    }
   }
   let stopping = false;
   const stop = () => {

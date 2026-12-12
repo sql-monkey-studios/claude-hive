@@ -48,6 +48,7 @@ import { memberHook } from "./memberhook.js";
 import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
 import { atlasReport } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
+import { ensureMemberPlugin } from "./memberplugin.js";
 import { readChildren } from "./supervise.js";
 import { writeLogLine } from "./daemonlog.js";
 import { loadHive, syncConfig } from "./config/load.js";
@@ -321,6 +322,7 @@ async function main(argv: string[]): Promise<number> {
         report: async (s) => link.report(s),
         fire: async (f) => link.fire(f),
         fireClear: async (f) => link.fire(f, true),
+        startup: async () => ensureMemberPlugin(io, p, dirname(dirname(cli)), await release()),
         upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
       });
       clearInterval(flush);

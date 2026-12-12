@@ -5,8 +5,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { out } from "../src/io/fake.js";
-import { MEMBER_PLUGIN_DIR, memberMarketDir, refreshMemberPlugin, writeMemberMarketplace } from "../src/memberplugin.js";
-import { P, world } from "./helpers.js";
+import { gatherFacts } from "../src/checks/gather.js";
+import { runChecks } from "../src/checks/rules.js";
+import { loadMachine } from "../src/config/load.js";
+import { RESTART_CODE, runDaemon } from "../src/daemon.js";
+import { ensureMemberPlugin, installedMemberPlugin, MEMBER_PLUGIN_DIR, memberMarketDir, refreshMemberPlugin, writeMemberMarketplace } from "../src/memberplugin.js";
+import { MEMBER_PLUGIN_FILE, P, memberPluginInstalled, world } from "./helpers.js";
 
 const REAL = join(dirname(fileURLToPath(import.meta.url)), "..", MEMBER_PLUGIN_DIR);
 const CORE = "/rel/v2.0.1/core";
@@ -104,5 +108,85 @@ describe("registering the member plugin", () => {
     const io = world();
     expect((await refreshMemberPlugin(io, P, CORE, "v1.0.0")).lines).toEqual(["release v1.0.0 has no member plugin: nothing to register"]);
     expect(writeMemberMarketplace(io, P, CORE, "v1.0.0").ok).toBe(false);
+  });
+});
+
+describe("the daemon registers the plugin of the release it runs (#527)", () => {
+  const A09 = async (io: ReturnType<typeof release>, tag: string) =>
+    runChecks(await gatherFacts(io, P, loadMachine(io, P), tag, { node: "n", cli: "c", logFile: "l" })).filter((r) => r.id === "A09");
+  /** the old release's upgrade switched the machine without registering the plugin: no marketplace, nothing installed */
+  const afterOldDaemonUpgrade = () => {
+    const io = release();
+    io.files.delete(MEMBER_PLUGIN_FILE);
+    // a working `claude`: installing records the plugin the way Claude Code does
+    io.on("claude plugin install", () => {
+      io.writeFile(MEMBER_PLUGIN_FILE, memberPluginInstalled("2.0.1"));
+      return out("");
+    });
+    io.on("claude ", out(""));
+    return io;
+  };
+
+  it("reproduces the incident: after the old daemon's upgrade nothing is registered, and A09 says so", async () => {
+    const io = afterOldDaemonUpgrade();
+    expect(io.files.has(join(memberMarketDir(P), ".claude-plugin", "marketplace.json"))).toBe(false);
+    expect(installedMemberPlugin(io, "~/.claude")).toEqual({ ok: true, value: null });
+    expect(await A09(io, "v2.0.1")).toMatchObject([{ status: "FAIL", scope: "account:alice", detail: expect.stringContaining("not registered") }]);
+  });
+
+  it("the new release's daemon registers it at startup, with no `hive install`, and A09 passes", async () => {
+    const io = afterOldDaemonUpgrade();
+    const lines = await ensureMemberPlugin(io, P, CORE, "v2.0.1");
+    expect(lines).toEqual(["member plugin hive-member@hive-members 2.0.1 registered for ~/.claude"]);
+    expect(io.calls).toContain("claude plugin install hive-member@hive-members --scope user");
+    expect(io.files.has(join(memberMarketDir(P), ".claude-plugin", "marketplace.json"))).toBe(true);
+    expect(installedMemberPlugin(io, "~/.claude")).toEqual({ ok: true, value: "2.0.1" });
+    expect(await A09(io, "v2.0.1")).toMatchObject([{ status: "PASS", detail: "hive-member@hive-members 2.0.1" }]);
+  });
+
+  it("runs nothing when every account already has this release's plugin (idempotent)", async () => {
+    const io = release({ [MEMBER_PLUGIN_FILE]: memberPluginInstalled("2.0.1") });
+    expect(await ensureMemberPlugin(io, P, CORE, "v2.0.1")).toEqual([]);
+    expect(io.calls.some((c) => c.startsWith("claude "))).toBe(false);
+  });
+
+  it("moves an older version to the running release, and leaves a development build alone", async () => {
+    const io = release({ [MEMBER_PLUGIN_FILE]: memberPluginInstalled("2.0.0") });
+    io.on("claude ", out(""));
+    expect((await ensureMemberPlugin(io, P, CORE, "v2.0.1"))[0]).toMatch(/registered/);
+    const dev = release();
+    expect(await ensureMemberPlugin(dev, P, CORE, "dev@abc123")).toEqual([]);
+    expect(dev.calls.some((c) => c.startsWith("claude "))).toBe(false);
+  });
+
+  it("never fails: a `claude` that cannot be reached is a line with the command to run, and A09 FAILs", async () => {
+    const io = release();
+    io.files.delete(MEMBER_PLUGIN_FILE);
+    io.on("claude ", out("", 1, "claude: command not found"));
+    const lines = await ensureMemberPlugin(io, P, CORE, "v2.0.1");
+    expect(lines[0]).toMatch(/not registered for ~\/\.claude .*Run: /);
+    expect(await A09(io, "v2.0.1")).toMatchObject([{ status: "FAIL" }]);
+  });
+
+  it("A09 FAILs on an older version than the release, passes any version on a development build, is UNKNOWN when the file is unreadable", async () => {
+    const io = release({ [MEMBER_PLUGIN_FILE]: memberPluginInstalled("2.0.0") });
+    expect(await A09(io, "v2.0.1")).toMatchObject([{ status: "FAIL", detail: expect.stringContaining("is at 2.0.0, the release is 2.0.1") }]);
+    expect(await A09(io, "dev@abc123")).toMatchObject([{ status: "PASS" }]);
+    io.files.set(MEMBER_PLUGIN_FILE, "{not json");
+    expect(await A09(io, "v2.0.1")).toMatchObject([{ status: "UNKNOWN" }]);
+  });
+
+  it("runDaemon runs the startup hook before its first tick, and a hook that throws does not stop it", async () => {
+    const io = release({ [MEMBER_PLUGIN_FILE]: memberPluginInstalled("2.0.1") });
+    const log: string[] = [];
+    const base = { release: "v2.0.1", bootTarget: { node: "n", cli: "c", logFile: "l" }, launchers: [], coexist: true, once: true, log: (l: string) => log.push(l) };
+    const code = await runDaemon(io, P, { ...base, startup: async () => ["member plugin: registered"] });
+    expect(code).toBe(0);
+    expect(log[0]).toBe("member plugin: registered");
+    expect(log.some((l) => l.startsWith("tick:"))).toBe(true);
+    log.length = 0;
+    expect(await runDaemon(io, P, { ...base, startup: async () => { throw new Error("boom"); } })).not.toBe(RESTART_CODE);
+    expect(log[0]).toBe("startup: boom");
+    expect(log.some((l) => l.startsWith("tick:"))).toBe(true);
   });
 });

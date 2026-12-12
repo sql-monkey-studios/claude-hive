@@ -51,7 +51,7 @@ describe("checks", () => {
     const io = await healthy();
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
     expect(rs.filter((r) => r.status !== "PASS")).toEqual([]);
-    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07", "P08", "P09", "A07", "A08"]));
+    expect(new Set(rs.map((r) => r.id))).toEqual(new Set(["M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "A03", "A06", "H01", "H03", "H04", "A01", "A04", "P01", "P02", "P03", "P04", "P05", "A05", "P06", "P07", "P08", "P09", "A07", "A08", "A09"]));
   });
 
   it("A07 shows the sign-in end, FAILs within 3 days of it, and is UNKNOWN only when the login cannot be read", async () => {
