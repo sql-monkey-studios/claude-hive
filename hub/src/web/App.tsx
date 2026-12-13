@@ -536,6 +536,35 @@ export function waitingFor(since: number | null, now: number = Date.now() / 1000
   return "waiting under 1 h";
 }
 
+/** an item filed from a recorded call (#537): who raised it, the transcript lines it came from, and the call notes */
+function CallSource({ d }: { d: DecisionItem }) {
+  if (!d.call) return null;
+  const { quotes, notesUrl } = d.call;
+  return (
+    <div className="call-source">
+      <p className="muted small">
+        From a recorded call{d.author ? <>, raised by <b>{d.author}</b></> : null}
+        {d.channel ? ` in #${d.channel}` : ""}
+        {notesUrl && (
+          <>
+            {" · "}
+            <a href={notesUrl} target="_blank" rel="noreferrer">
+              call notes
+            </a>
+          </>
+        )}
+      </p>
+      {quotes.length > 0 && (
+        <blockquote className="sugg-quote call-quotes">
+          {quotes.map((q, i) => (
+            <div key={i}>{q}</div>
+          ))}
+        </blockquote>
+      )}
+    </div>
+  );
+}
+
 /** the ticket one click away, how long it has waited, and what it blocks */
 function ItemMeta({ d }: { d: DecisionItem }) {
   const waiting = waitingFor(d.waitingSince);
@@ -608,6 +637,7 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
         <span className="dec-label">Recommended: </span>
         {block.recommended}
       </p>
+      <CallSource d={d} />
       <ItemMeta d={d} />
       {writing ? (
         <form
@@ -682,6 +712,7 @@ function SuggestionCard({ project, d }: { project: string; d: DecisionItem }) {
   return (
     <motion.li className="sugg" {...item}>
       <blockquote className="sugg-quote">“{d.quote || d.title}”</blockquote>
+      <CallSource d={d} />
       <div className="sugg-meta">
         <span className="sugg-who">{d.author ?? "someone"}</span>
         {d.channel && <span className="muted small"> in #{d.channel}</span>}

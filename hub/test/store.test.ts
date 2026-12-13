@@ -521,3 +521,45 @@ describe("HubStore.codeFacts (hive code version)", () => {
     expect(s.healthFor("pf")).not.toBeNull();
   });
 });
+
+describe("call decisions (#537)", () => {
+  const callBody = [
+    "Call notes: o/notes#100",
+    "Source: tommy in #dev-call, https://github.com/o/notes/issues/100",
+    "Weighted toward 1 hit.",
+    "From the call:\n\n~~~text\n[01:05] tommy: We decided the stone joker rolls toughness at random.\n~~~",
+    "A decision the triagemaster proposed from a recorded dev call. Answer it in the hive site's Decisions panel.",
+    "<!-- hive-decision -->\n**Question:** Should the stone joker roll toughness at random?\n**Context:**\nThe call settled it.\n**Options:**\n- Yes, at random\n- No, keep it fixed\n**Recommended:** Yes, at random.",
+  ].join("\n\n");
+
+  async function run(verdict: "approve" | "deny", option: number | null, expect_: string | null) {
+    const db = new HubDb(":memory:");
+    const issue: GhIssue = { number: 30, title: "Decision: stone joker", html_url: "u30", body: callBody, labels: [{ name: "needs-triage" }], assignees: [], user: { login: "hub-bot" }, state: "open" };
+    const writes: string[] = [];
+    const gh = {
+      ...fakeGitHub,
+      openIssues: async () => [issue],
+      issue: async () => issue,
+      setLabels: async (_r: string, n: number, labels: string[]) => void writes.push(`labels #${n} ${labels.join(",")}`),
+      comment: async (_r: string, n: number, text: string) => void writes.push(`comment #${n} ${text}`),
+      closeNotPlanned: async (_r: string, n: number) => void writes.push(`close #${n}`),
+    } as unknown as GitHub;
+    const store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] }, db, github: gh, topics: {} });
+    stores.push(store);
+    await store.refreshGitHub("a", true);
+    const [item] = store.state("a")!.decisions;
+    await store.decide("tk", "a", 30, verdict, null, option, expect_);
+    return { item, writes };
+  }
+
+  it("answers a call decision with Yes, an option, or a decline, as for any other decision", async () => {
+    const yes = await run("approve", null, "Yes, at random.");
+    expect(yes.item).toMatchObject({ kind: "question", call: { notesUrl: "https://github.com/o/notes/issues/100" } });
+    expect(yes.writes).toEqual(["comment #30 Decision (via site, tk): yes, go with the recommendation: Yes, at random.", "labels #30 ready-for-agent"]);
+    const pick = await run("approve", 1, "No, keep it fixed");
+    expect(pick.writes[0]).toBe("comment #30 Decision (via site, tk): No, keep it fixed");
+    await expect(run("approve", 1, "Yes, at random")).rejects.toMatchObject({ status: 409 });
+    const no = await run("deny", null, null);
+    expect(no.writes[0]).toContain("**Declined** by @tk");
+  });
+});

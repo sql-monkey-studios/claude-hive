@@ -137,6 +137,9 @@ details.stream[open] > summary { margin-bottom: 10px; }
 .sugg-list { display: flex; flex-direction: column; gap: 12px; }
 .sugg { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .sugg-quote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--honey); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.call-source { margin: 0 0 8px; }
+.call-source p { margin: 0 0 4px; }
+.call-quotes { font-size: 14px; color: var(--muted, inherit); }
 .sugg-meta { margin-bottom: 10px; overflow-wrap: anywhere; }
 .sugg-who { font-weight: 700; color: var(--honey); }
 .sugg-actions, .sugg-deny { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

@@ -98,3 +98,29 @@ describe("Decisions panel (web)", () => {
     expect(html).not.toContain("Approving…");
   });
 });
+
+describe("call items on the Decisions panel (#537)", () => {
+  const call = { quotes: ["[01:05] tommy: We decided the stone joker rolls toughness at random."], notesUrl: "https://github.com/o/notes/issues/100" };
+
+  it("shows a call decision like any other, with who raised it, the transcript lines and the call notes", () => {
+    const html = render([item({ number: 9, author: "tommy", channel: "dev-call", block, call })]);
+    expect(html).toContain("Which port should the dev server use?");
+    expect(html).toContain("✓ Yes");
+    expect(html).toContain("Keep 8080 and move the CI service");
+    expect(html).toContain("raised by <b>tommy</b>");
+    expect(html).toContain("in #dev-call");
+    expect(html).toContain("[01:05] tommy: We decided the stone joker rolls toughness at random.");
+    expect(html).toContain('href="https://github.com/o/notes/issues/100"');
+    expect(html).not.toContain("Source line");
+  });
+
+  it("shows a call ticket's transcript lines on its approve / decline card", () => {
+    const html = render([item({ kind: "suggestion", number: 10, author: "austin", channel: "dev-call", quote: "Shop freezes", call })]);
+    expect(html).toContain("✓ Approve");
+    expect(html).toContain("[01:05] tommy:");
+  });
+
+  it("shows no call block on an ordinary item", () => {
+    expect(render([item({ number: 7, block })])).not.toContain("From a recorded call");
+  });
+});

@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
 import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionBlock, DecisionItem, Usage, Verdict } from "../shared/types.js";
-import { newestDecision, type DecisionRead, type DecisionSource } from "./decision-block.js";
+import { newestDecision, parseDecisionBlock, type DecisionRead, type DecisionSource } from "./decision-block.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
 import type { MachineActivityRow } from "./hives/machine-activity.js";
@@ -19,7 +19,7 @@ import { NO_EPISODE, nextEpisode, rollup, type Episode, type Health, type Health
 import { tmHolder, tmSkips } from "../shared/tmliveness.js";
 import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { board, available, lanes, type BoardEntry, type AvailableEntry, type WorkProject } from "./work.js";
-import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, progressOf, decisionItems, toEpics } from "./state.js";
+import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, progressOf, decisionItems, toEpics, CALL_NOTES } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
 import { absentHoursOf, hiveModels } from "../shared/core/config.js";
 import { stopLimits } from "../shared/core/stops.js";
@@ -740,7 +740,9 @@ export class HubStore {
   private async freshBlock(d: ProjectData, issue: GhIssue): Promise<DecisionBlock | null> {
     const comments = await this.deps.github.issueComments(d.cfg.repo, issue.number).catch(() => undefined);
     if (!comments) throw new StudioError(502, "could not read the issue's comments from GitHub");
-    return newestDecision(this.decisionSources(issue, comments), this.memberLogins(d)).block;
+    const read = newestDecision(this.decisionSources(issue, comments), this.memberLogins(d)).block;
+    // a decision the call settled (#537) has its block in the issue body, written by the hub, not by a member
+    return read ?? (CALL_NOTES.test(issue.body ?? "") ? parseDecisionBlock(issue.body ?? "") : null);
   }
 
   /** the logins whose decision blocks count: the hive's accounts (anyone else may comment, and must not reach the panel) */
