@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Records a dev Discord voice call on a member's own machine, transcribes it locally with Whisper and sends the text to the hub (issue #483, docs/hub/call-recorder.md)",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
     "record": "node src/main.mjs",

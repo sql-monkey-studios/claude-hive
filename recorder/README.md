@@ -8,7 +8,7 @@ Audio never leaves your computer and never stays on it: each utterance is writte
 
 ## Set up (once)
 
-1. **Node 20+** and the **GitHub CLI** signed in as yourself (`gh auth login`). You must be a member of the hive: the recorder
+1. **Node 22.12+** (the voice library, `@discordjs/voice`, needs it; on Node 20 it does not run) and the **GitHub CLI** signed in as yourself (`gh auth login`). You must be a member of the hive: the recorder
    signs in to the hub with `gh auth token`.
 2. **whisper.cpp** with `whisper-cli` on your PATH: `brew install whisper-cpp` (macOS), or unzip a release from
    <https://github.com/ggml-org/whisper.cpp/releases> (Windows, Linux) and put it on the PATH. Download a model, for example

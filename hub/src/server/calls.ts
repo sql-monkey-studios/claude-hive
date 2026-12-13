@@ -176,7 +176,7 @@ export function stamp(ms: number): string {
 }
 
 const STOPPED: Record<StopReason, string> = {
-  command: "stopped with /record stop",
+  command: "stopped by the member recording it",
   empty: "stopped when everyone left",
   cap: "stopped at the 3-hour limit",
   error: "stopped by a recorder error",
