@@ -27,6 +27,7 @@ primary_region = "ord"
     interval = "30s"
     timeout = "5s"
 
+# 2 shared CPUs / 512 MB: one CPU stalled under four reporting machines (2026-12-13); the owner approved ~$3.89/month
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "256mb"
+  size = "shared-cpu-2x"
+  memory = "512mb"
