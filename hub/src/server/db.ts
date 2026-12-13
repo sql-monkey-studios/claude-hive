@@ -17,6 +17,8 @@ export class HubDb {
       sender TEXT NOT NULL, type TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (project, id));
     CREATE INDEX IF NOT EXISTS messages_time ON messages (project, time);
+    -- latestPerSenderType (each sender's newest message per type) seeks this instead of scanning the project twice
+    CREATE INDEX IF NOT EXISTS messages_latest ON messages (project, sender, type, time);
     -- the machine channel (issue #135): hub-origin rows have ids "hv-..." and each one is claimed by at most one ntfy twin;
     -- machine_capable = accounts whose listener has said it reads the hub channel (so beacons may go hub-only)
     CREATE TABLE IF NOT EXISTS machine_twin (project TEXT NOT NULL, hv_id TEXT NOT NULL, ntfy_id TEXT, ntfy_time INTEGER, PRIMARY KEY (project, hv_id));
