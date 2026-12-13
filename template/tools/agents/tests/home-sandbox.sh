@@ -8,7 +8,6 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/hive-homesbx-test.XXXXXX") || exit 1
 hive_test_guard
 fails=0
 ok() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
-REAL=$HOME   # hive_test_guard already moved HOME into $T: compare against that
 
 # 1 hive_test_guard and hive_fixture keep HOME inside the scratch dir, empty
 case $HOME in "$T"/*) ok "hive_test_guard puts HOME in the scratch dir" 0;; *) ok "hive_test_guard puts HOME in the scratch dir" 1;; esac
@@ -25,16 +24,16 @@ case $HOME in "$T"/*) ok "hive_test_guard puts HOME in the scratch dir" 0;; *) o
 R=$T/runner; mkdir -p "$R" "$T/realhome"; cp "$(dirname "$0")/all.sh" "$(dirname "$0")/lib.sh" "$R/"
 printf '#!/bin/bash\nmkdir -p "$HOME/.claude/hive/_account/bob"\necho "all passed"\n' > "$R/aleak.sh"
 printf '#!/bin/bash\necho "all passed"\n' > "$R/zclean.sh"
-out=$(HOME=$T/realhome bash "$R/all.sh" 2>&1); rc=$?
+out=$(env -u HIVE_REAL_HOME HOME=$T/realhome bash "$R/all.sh" 2>&1); rc=$?
 [ "$rc" != 0 ]; ok "runner exits non-zero when a test creates ~/.claude/hive" $?
 case $out in *"FAIL aleak.sh"*) ok "runner names the offending test" 0;; *) ok "runner names the offending test" 1;; esac
 case $out in *"PASS zclean.sh"*) ok "runner does not blame the next test" 0;; *) ok "runner does not blame the next test" 1;; esac
 rm -rf "$T/realhome/.claude/hive"
 rm "$R/aleak.sh"
-out=$(HOME=$T/realhome bash "$R/all.sh" 2>&1); rc=$?
+out=$(env -u HIVE_REAL_HOME HOME=$T/realhome bash "$R/all.sh" 2>&1); rc=$?
 [ "$rc" = 0 ]; ok "runner passes when no test creates it" $?
 # a folder that was already there before the run is not blamed
 mkdir -p "$T/realhome/.claude/hive"
-out=$(HOME=$T/realhome bash "$R/all.sh" 2>&1); rc=$?
+out=$(env -u HIVE_REAL_HOME HOME=$T/realhome bash "$R/all.sh" 2>&1); rc=$?
 [ "$rc" = 0 ]; ok "runner ignores a ~/.claude/hive that existed before the run" $?
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

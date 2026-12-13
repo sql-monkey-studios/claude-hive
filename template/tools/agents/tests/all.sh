@@ -14,7 +14,7 @@ export HIVE_OFF_REMOTE=$RUN/no-claude-hive.git
 # Home guard (issue #517): no test may create the old system's state folder ~/.claude/hive on the machine running the tests (the
 # daemon refuses to run beside it, D01). lib.sh gives every test a scratch HOME; this fails a test that still reaches the real one.
 # Only a folder that was absent before the run counts, and it is reported once (the first test to see it).
-real_home=${HOME:-}; had_hive=0; [ -n "$real_home" ] && [ -e "$real_home/.claude/hive" ] && had_hive=1
+real_home=${HIVE_REAL_HOME:-${HOME:-}}; had_hive=0; [ -n "$real_home" ] && [ -e "$real_home/.claude/hive" ] && had_hive=1
 for t in "$d"/*.sh; do
   case ${t##*/} in all.sh|lib.sh) continue;; esac
   if out=$(bash "$t" 2>&1); then ok=1; else ok=0; fi
