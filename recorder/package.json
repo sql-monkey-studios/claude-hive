@@ -9,7 +9,7 @@
   },
   "scripts": {
     "record": "node src/main.mjs",
-    "test": "node --test test/"
+    "test": "node --test"
   },
   "dependencies": {
     "@discordjs/voice": "0.19.2",
