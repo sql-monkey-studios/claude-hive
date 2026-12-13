@@ -31,7 +31,7 @@ esac
 exit 0
 EOS
 chmod +x "$T/bin/launchctl" "$T/bin/open" "$T/bin/screen"
-REAL_LOG="$HOME/.claude/hive/login-start.log"; REAL_LOG_N=$(wc -l < "$REAL_LOG" 2>/dev/null | tr -d ' ')
+REAL_LOG="${HIVE_REAL_HOME:-$HOME}/.claude/hive/login-start.log"; REAL_LOG_N=$(wc -l < "$REAL_LOG" 2>/dev/null | tr -d ' ')
 mkdir -p "$T/home/.claude/hive"
 export PATH="$T/bin:$PATH" STUB_LOG="$T/stub.log" SCREEN_LIST="$T/screens" HIVE_LAUNCHAGENTS_DIR="$T/LA" HIVE_WATCHDOG_DIR="$T/hive" HIVE_INSTALL_OS=Darwin HIVE_WATCHDOG_OS=Darwin HIVE_UID=501 HOME="$T/home"   # HOME: the generated .command/.sh append to $HOME/.claude/hive/login-start.log (wrote the real log, 2026-12-02). # HIVE_WATCHDOG_OS: on Git Bash hive-install-watchdog.sh would register REAL Task Scheduler tasks (#243)
 hive_require_stub "$T/bin" launchctl open screen

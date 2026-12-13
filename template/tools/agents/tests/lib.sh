@@ -13,8 +13,17 @@ HIVE_TEST_SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HIVE_FIX_GUILD=3000000000000000000; HIVE_FIX_BUGS=3000000000000000001; HIVE_FIX_DEV=3000000000000000002
 # a test never scans the real machine for leftover hive processes (hive_orphans_stop); tests/orphans-stop.sh sets its own
 export HIVE_ORPHAN_PPIDS=none HIVE_HOME_GAME=1
+# hive_sandbox_home [dir]: HOME becomes an empty $T/home ($T is the test's scratch dir; <dir> stands in when a test has no $T), so no test can reach the real home, whatever scratch
+# variables it forgets to set (issue #517: screen-stop.sh and orphans-stop.sh left ~/.claude/hive on a real machine, and the
+# daemon then refused to run, D01). A test that already points HOME inside its scratch dir keeps its own.
+hive_sandbox_home() {
+  local base=${T:-${1:-}}; [ -n "$base" ] || return 0
+  case ${HOME:-} in "$base"/*) return 0;; esac
+  HIVE_REAL_HOME=${HIVE_REAL_HOME:-${HOME:-}}   # the machine's own home, for the few tests that check it stays untouched
+  mkdir -p "$base/home" && export HOME=$base/home HIVE_REAL_HOME; return 0; }
 hive_fixture() {
   local d=$1/repo extra=${2:-} h r n res
+  hive_sandbox_home "$1"
   mkdir -p "$d/tools/agents/accounts" || return 1
   cp "$HIVE_TEST_SRC"/*.sh "$HIVE_TEST_SRC"/*.md "$d/tools/agents/" 2>/dev/null
   [ -d "$HIVE_TEST_SRC/windows" ] && cp -R "$HIVE_TEST_SRC/windows" "$d/tools/agents/"
@@ -134,6 +143,7 @@ hive_test_cleanup() { local p
 hive_test_guard() {  # hive_test_guard [seconds]: arm the watchdog and the traps
   # default 240 s; 900 s on Git Bash (spawns are ~10x slower, hive-failover.sh alone takes 245-270 s on a loaded box, issue #412)
   local parent=$$ max=${1:-${HIVE_TEST_MAX:-$([ "$HIVE_TEST_WIN" = 1 ] && echo 900 || echo 240)}}
+  hive_sandbox_home
   trap 'hive_test_cleanup' EXIT; trap 'exit 143' INT TERM
   ( i=0; while [ "$i" -lt "$max" ] && kill -0 "$parent" 2>/dev/null; do sleep 1; i=$((i+1)); done
     if kill -0 "$parent" 2>/dev/null; then echo "FAIL watchdog: ${0##*/} still running after ${max}s, killed" >&2; for k in $(hive_kids "$parent"); do [ "$k" = "$BASHPID" ] || hive_kill_tree "$k"; done   # a trap does not run under a foreground child: kill the children first
