@@ -99,11 +99,16 @@ export function closedBy(body: string | null): number[] {
   return [...new Set([...(body ?? "").matchAll(CLOSES)].map((m) => Number(m[1])))];
 }
 
-/** the check id (lower-cased) a `Live check: <id>` line names, or null */
+/** words that say a ticket has no live check ("Live check: none (verified when ...)"): not a check id */
+const NO_CHECK = new Set(["none", "n/a", "na", "no", "nothing"]);
+
+/** the check id (lower-cased) a `Live check: <id>` line names, or null; `Live check: none` names no check */
 export function liveKeyOf(...bodies: (string | null)[]): string | null {
   for (const b of bodies) {
     const m = LIVE.exec(b ?? "");
-    if (m) return m[1].toLowerCase();
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    return NO_CHECK.has(key) ? null : key;
   }
   return null;
 }
