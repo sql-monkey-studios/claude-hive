@@ -12,6 +12,7 @@ import type { SessionState } from "../session.js";
 import type { UsageRead } from "../pace.js";
 import type { SignIn } from "../usage.js";
 import type { AccessFile } from "../access.js";
+import type { UpgradeState } from "../release.js";
 
 export type Status = "PASS" | "FAIL" | "UNKNOWN";
 
@@ -86,6 +87,8 @@ export interface Facts {
   atlas: Record<string, Result<string | null>>;
   /** per account on this machine: the version of the member plugin installed in its Claude Code, null when none (check A09, #527) */
   memberPlugin: Record<string, Result<string | null>>;
+  /** the upgrade in progress or last tried here (cache/upgrade.json), null when none: M05 says why a machine is behind the pin (#531) */
+  upgrade: UpgradeState | null;
   /** why the machine is throttled now (null when fine), or why that is not known (M07) */
   throttle: Result<string | null>;
 }

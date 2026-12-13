@@ -3,6 +3,7 @@ import { inspectBoot, type BootTarget } from "../boot.js";
 import { loadHive, readConfigSync } from "../config/load.js";
 import type { HiveConfig, MachineConfig } from "../shared/config.js";
 import { checkoutState, git, type CheckoutState } from "../io/git.js";
+import { readUpgradeState } from "../release.js";
 import { readThrottle } from "../throttle.js";
 import { readJson, type Io } from "../io/types.js";
 import type { Paths } from "../paths.js";
@@ -122,6 +123,7 @@ export async function gatherFacts(
     machineId: machine.ok ? machine.value.machineId : null,
     hives,
     awake,
+    upgrade: readUpgradeState(io, p),
     throttle: readThrottle(io, p),
     usage: machine.ok ? Object.fromEntries(machine.value.accounts.map((a) => [a.login, readUsage(io, p, a.login)])) : {},
     signIn,

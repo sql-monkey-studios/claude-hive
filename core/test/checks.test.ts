@@ -185,6 +185,14 @@ describe("checks", () => {
     expect(byId(rs, "M05")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("pinned to v2.0.0") });
   });
 
+  it("M05 says why the machine is behind the pin: the upgrade's last error, or that none was tried (#531)", async () => {
+    const io = await healthy();
+    const run = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v1.9.0", target)), "M05")[0]!;
+    expect((await run()).detail).toMatch(/pinned to v2.0.0; no upgrade has been tried yet/);
+    io.writeFile(P.upgrade, JSON.stringify({ target: "v2.0.0", since: 0, attemptedAt: 1, lastError: "git clone v2.0.0 exited 128" }));
+    expect((await run()).detail).toMatch(/pinned to v2.0.0; the last upgrade try failed: git clone v2.0.0 exited 128/);
+  });
+
   it("H01 fails when the config repo has not been fetched for over 5 minutes", async () => {
     const io = await healthy();
     io.setNow(io.now() + 6 * 60_000);
@@ -226,6 +234,19 @@ describe("daemon tick", () => {
     const s = await tick(io, P, opts);
     expect(s.actions).toContain(`cloned ${PROJ}`);
     expect(byId(s.results, "P01")[0]!.status).toBe("PASS");
+  });
+
+  it("a step that throws does not stop the upgrade or the report (#531)", async () => {
+    const io = await healthy();
+    const upgrade = async () => ({ action: "switched to release v2.0.1; restarting", problem: null, restart: true });
+    io.remove(P.project(HIVE, PROJ));
+    const s = await tick(io, P, { ...opts, upgrade, live: async () => { throw new Error("live exploded"); } });
+    expect(s.restart).toBe(true);
+    expect(s.actions).toContain("switched to release v2.0.1; restarting");
+    expect(byId(s.results, "D00")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("live exploded") });
+    const crashed = await tick(io, P, { ...opts, upgrade: async () => { throw new Error("upgrade exploded"); } });
+    expect(crashed.restart).toBeFalsy();
+    expect(byId(crashed.results, "D06")[0]).toMatchObject({ status: "FAIL", detail: expect.stringContaining("upgrade exploded") });
   });
 
   it("does nothing while the old system is on the machine, and says why", async () => {

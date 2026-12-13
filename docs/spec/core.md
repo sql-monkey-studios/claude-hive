@@ -163,7 +163,7 @@ scope) and drives the health light from them.
 | M02 | machine | exactly one daemon process, and it is the boot entry's |
 | M03 | machine | no old-system remnant (section 11 list), checked every tick for good |
 | M04 | machine | `gh auth status` ok for every account on the machine |
-| M05 | machine | the daemon's release equals every served hive's pin (or the upgrade is in progress < 10 min) |
+| M05 | machine | the daemon's release equals every served hive's pin (or the upgrade is in progress < 10 min); a FAIL says why the machine is behind: the last upgrade error, the wait for passes, or that none was tried (#531) |
 | M06 | machine | no child restarted ≥ 5 times in 30 min |
 | M07 | machine | load, memory and disk under thresholds from the hive settings (round 7 item 1) |
 | M08 | machine | sleep is prevented while the hive runs: a `caffeinate -is` child holding PreventUserIdleSystemSleep (macOS), a `systemd-inhibit` child (Linux), AC standby and hibernate off (Windows; the daemon sets them back, D08 if it cannot) (#375) |
@@ -266,14 +266,16 @@ moves). The boot entry starts `~/.claude-hive/current/core/dist/cli.js`, and `cu
 Windows) to `releases/<tag>/`, so an upgrade never rewrites the boot entry.
 
 The daemon, every tick, compares its own release with the pin. If they differ it waits for running session passes to
-end (at most 2 h, a pass's own cap), then clones the tag into `releases/<tag>.partial/`, runs `npm ci` and
+end (at most 2 h, a pass's own cap, counted from when the machine first fell behind a pin: a pin that moves again does
+not restart the wait, #531), then clones the tag into `releases/<tag>.partial/`, runs `npm ci` and
 `npm run build`, checks the build has `dist/cli.js`, the plugin rules and the guard, and that `hive version` runs, then
 moves it to `releases/<tag>/` and switches `current` in one rename. It then stops its children and exits with code 75:
 launchd and systemd start it again on the new release; on Windows the old daemon starts the new one with
 `daemon --after <pid>`. On any failure the link stays on the old release, D06 FAILs with the reason (M05 keeps
 failing) and the upgrade is retried after 30 min. A development build (`dev@…`) is never upgraded by itself:
 `hive upgrade [<tag>]` does it by hand. Auto-upgrade (a hive setting) makes the hub bump the pin when a new tag
-appears.
+appears. A step of the tick that throws (D00) never skips the upgrade or the report: the configs are loaded first, the
+other steps run guarded, and an upgrade that throws is a D06 FAIL.
 
 ## 11. Cutover
 
