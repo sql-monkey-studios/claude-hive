@@ -35,6 +35,7 @@ import { AUTO_UPGRADE_MS, RELEASE_REPO, autoUpgradeTick } from "./hives/autoupgr
 import { SiteHive, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
 import { entryOf } from "../shared/build.js";
+import { ttlMemo } from "./memo.js";
 
 const config = loadConfig();
 const env = loadEnv();
@@ -121,6 +122,11 @@ const hiveWriter: ConfigWriter | null = hiveProtocol
       },
     })
   : null;
+// the voice host re-picks every tab's speaker on each machine report: these reads are memoized so a pick never recomputes the
+// whole studio state or the usage table (that kept the hub's one CPU busy until Fly's health check failed)
+const PICK_MEMO_MS = 10_000;
+const pickTriagemasters = ttlMemo(() => store.studioState().triagemasters, PICK_MEMO_MS);
+const pickUsage = ttlMemo(() => store.latestUsage(), PICK_MEMO_MS);
 const voice: VoiceHub = new VoiceHub({
   ...(hiveProtocol
     ? {
@@ -169,11 +175,11 @@ const voice: VoiceHub = new VoiceHub({
   replay: (handle) => store.recentMachine(handle).map((m) => ({ type: "msg" as const, ...m })),
   ticks: () => store.ticks(),
   verdicts: () => store.verdicts(),
-  weekly: () => new Map([...store.latestUsage()].map(([handle, u]) => [handle, u.weekly])),
+  weekly: () => new Map([...pickUsage()].map(([handle, u]) => [handle, u.weekly])),
   tabs: () => ["studio", ...store.projects().map((p) => p.id)],
   preferred: (tab) => {
     // a game's tab: its triagemaster. The studio: the triagemasters, the one holding the most games first (ties: the first game's)
-    const tms = store.studioState().triagemasters;
+    const tms = pickTriagemasters();
     if (tab !== "studio") {
       const h = tms.find((t) => t.projectId === tab)?.handle;
       return h ? [h.toLowerCase()] : [];
@@ -185,7 +191,7 @@ const voice: VoiceHub = new VoiceHub({
   spent: () => {
     const now = Math.floor(Date.now() / 1000);
     const out = (pct: number | null, reset: string | null) => pct !== null && pct >= 100 && (isoToEpoch(reset ?? undefined) ?? Infinity) > now;
-    return new Set([...store.latestUsage()].filter(([, u]) => out(u.fiveHour, u.fiveHourReset) || out(u.weekly, u.weeklyReset)).map(([h]) => h));
+    return new Set([...pickUsage()].filter(([, u]) => out(u.fiveHour, u.fiveHourReset) || out(u.weekly, u.weeklyReset)).map(([h]) => h));
   },
   context: (tab, replyId) => chatContext(tab, replyId),
   // the chat is answered on the site hive's TM machine (#376), which gets everything the hub knows
