@@ -14,6 +14,12 @@ describe("closedBy / liveKeyOf", () => {
     expect(liveKeyOf("Fixes #1", "- Live check: d06")).toBe("d06");
     expect(liveKeyOf("no line", null)).toBeNull();
   });
+  it("reads `Live check: none` as no live check, not a check named none", () => {
+    expect(liveKeyOf("Live check: none (verified when the next `verifying` ticket closes without a human)")).toBeNull();
+    expect(liveKeyOf("Live check: `None`", "Live check: d06")).toBeNull();
+    expect(liveKeyOf("- Live check: n/a")).toBeNull();
+    expect(liveKeyOf("Live check: nonesuch")).toBe("nonesuch");
+  });
 });
 
 const REPO = "o/claude-hive";
