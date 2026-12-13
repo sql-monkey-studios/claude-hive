@@ -124,7 +124,7 @@ re-invited and a model file); the first real call is the live check.
 - `"calls": {"repo": "sql-monkey-studios/sqlmonkey-hive"}` in the hub's `HUB_CONFIG_JSON`. The hub's `GITHUB_TOKEN` must
   be able to create issues there and in every project repo.
 - Each member who will run the recorder: whisper.cpp installed (`brew install whisper-cpp` on a Mac, the release zip on
-  Windows) plus a model file, Node 20+ and `gh` signed in. Nothing secret: the bot token comes from the hub.
+  Windows) plus a model file, Node 22.12+ (`@discordjs/voice` needs it) and `gh` signed in. Nothing secret: the bot token comes from the hub.
 - Post a recording notice in the server (for example in the rules channel): calls may be recorded on request, how the
   bot announces it, and that reacting 🚫 keeps you out.
 

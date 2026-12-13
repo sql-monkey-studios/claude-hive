@@ -53,8 +53,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - run: node --test test/
+          node-version: 22
+      - run: node --test
   scripts:
     runs-on: ubuntu-latest
     # the old scripts are tested as they were; the old-system-off tag on claude-hive (set 2026-12-07) would stop them here
