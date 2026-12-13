@@ -121,6 +121,20 @@ export interface UpgradeState {
   lastError: string | null;
 }
 
+/** the upgrade in progress or last tried here (cache/upgrade.json); null when there is none or it cannot be read */
+export function readUpgradeState(io: Io, p: Paths): UpgradeState | null {
+  const r = readJson<UpgradeState>(io, p.upgrade);
+  return r.ok && r.value && typeof r.value === "object" && typeof r.value.target === "string" ? r.value : null;
+}
+
+/** why this machine is not yet on the pinned release, for check M05's detail; empty when nothing is known (#531) */
+export function upgradeWhy(st: UpgradeState | null, pin: string, now: number): string {
+  if (!st || st.target !== pin) return "no upgrade has been tried yet (the daemon tries on every tick; see D06)";
+  if (st.lastError) return `the last upgrade try failed: ${st.lastError}`;
+  if (st.attemptedAt === null) return `waiting for running session passes since ${Math.round((now - st.since) / 60_000)} min ago (it goes ahead after ${WAIT_FOR_PASSES_MS / 3600_000} h)`;
+  return "the upgrade was switched but the daemon has not restarted on it yet";
+}
+
 export interface UpgradeOutcome {
   /** what was done this tick, for the tick's actions */
   action: string | null;
@@ -150,7 +164,11 @@ export async function maybeUpgrade(
   if (!TAG_RE.test(o.release)) return { ...none, problem: `this machine runs a development build (${o.release}), so it does not move to ${pin.value} by itself; run \`hive upgrade\`` };
   const now = io.now();
   const prev = readJson<UpgradeState>(io, p.upgrade);
-  let st: UpgradeState = prev.ok && prev.value && prev.value.target === pin.value ? prev.value : { target: pin.value, since: now, attemptedAt: null, lastError: null };
+  // `since` is when this machine first fell behind the pin, not when the pin last moved: a pin that moves again while the
+  // machine waits for passes (alpha.15, then alpha.16) must not restart the wait, or a machine whose passes never stop
+  // would never reach the cap and stay on the old release (#531)
+  const old = prev.ok && prev.value && typeof prev.value.since === "number" ? prev.value : null;
+  let st: UpgradeState = old && old.target === pin.value ? old : { target: pin.value, since: old ? old.since : now, attemptedAt: null, lastError: null };
   if (st.lastError && st.attemptedAt !== null && now - st.attemptedAt < RETRY_MS) return { ...none, problem: `upgrade to ${st.target} failed; retrying after ${Math.round((st.attemptedAt + RETRY_MS - now) / 60_000)} min: ${st.lastError}` };
   if (o.passesRunning() && now - st.since < WAIT_FOR_PASSES_MS) {
     writeJson(io, p.upgrade, st);

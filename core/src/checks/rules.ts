@@ -6,6 +6,7 @@ import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
 import { memberPluginCheck } from "../memberplugin.js";
+import { upgradeWhy } from "../release.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
 export { UNREVIEWED_MERGE_MS } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
@@ -65,7 +66,7 @@ const M05: MachineCheck = (f) =>
     const scope = `hive:${h.id}`;
     if (!h.config.ok) return r("M05", scope, "UNKNOWN", "config unreadable (see H03)");
     const pin = h.config.value.settings.release;
-    return pin === f.release ? r("M05", scope, "PASS", pin) : r("M05", scope, "FAIL", `this machine runs ${f.release}; the hive is pinned to ${pin}`);
+    return pin === f.release ? r("M05", scope, "PASS", pin) : r("M05", scope, "FAIL", `this machine runs ${f.release}; the hive is pinned to ${pin}; ${upgradeWhy(f.upgrade, pin, f.now)}`);
   });
 
 const M06: MachineCheck = (f) => {

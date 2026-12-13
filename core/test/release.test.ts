@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fakeIo, out, type FakeIo } from "../src/io/fake.js";
 import { paths } from "../src/paths.js";
-import { currentRelease, installRelease, maybeUpgrade, npmCli, pinOf, RETRY_MS, switchTo, WAIT_FOR_PASSES_MS } from "../src/release.js";
+import { currentRelease, installRelease, maybeUpgrade, npmCli, pinOf, RETRY_MS, switchTo, upgradeWhy, WAIT_FOR_PASSES_MS } from "../src/release.js";
 import type { HiveConfig } from "../src/shared/config.js";
 import { ok, type Result } from "../src/result.js";
 
@@ -124,6 +124,27 @@ describe("upgrading to the pin", () => {
     // the member plugin moves in step with the release (#496)
     expect(io.calls).toContain("claude plugin update hive-member@hive-members");
     expect(JSON.parse(io.files.get("/home/me/.claude-hive/member-marketplace/hive-member/.claude-plugin/plugin.json")!).version).toBe("2.0.1");
+  });
+
+  it("a pin that moves again while the machine waits does not restart the wait for passes (#531)", async () => {
+    const io = machine();
+    const busy = { release: "v2.0.0", node: NODE, passesRunning: () => true };
+    await maybeUpgrade(io, P, { ...busy, configs: configs("v2.0.1") });
+    // 1 h 50 min later the pin moves on to v2.0.2: the machine has been behind for 1 h 50 min, not for 0
+    io.setNow(io.now() + WAIT_FOR_PASSES_MS - 10 * 60_000);
+    const moved = await maybeUpgrade(io, P, { ...busy, configs: configs("v2.0.2") });
+    expect(moved.action).toMatch(/upgrade to v2.0.2 waits/);
+    io.setNow(io.now() + 10 * 60_000);
+    const u = await maybeUpgrade(io, P, { ...busy, configs: configs("v2.0.2") });
+    expect(u).toMatchObject({ restart: true, action: expect.stringMatching(/switched to release v2.0.2/) });
+  });
+
+  it("upgradeWhy says why a machine is still behind the pin", () => {
+    const st = { target: "v2.0.1", since: 0, attemptedAt: null, lastError: null };
+    expect(upgradeWhy(null, "v2.0.1", 0)).toMatch(/no upgrade has been tried yet/);
+    expect(upgradeWhy({ ...st, target: "v2.0.0" }, "v2.0.1", 0)).toMatch(/no upgrade has been tried yet/);
+    expect(upgradeWhy(st, "v2.0.1", 30 * 60_000)).toMatch(/waiting for running session passes since 30 min ago/);
+    expect(upgradeWhy({ ...st, attemptedAt: 1, lastError: "npm ci exited 1" }, "v2.0.1", 0)).toBe("the last upgrade try failed: npm ci exited 1");
   });
 
   it("a member plugin that cannot be registered never holds the upgrade back, and the action says so", async () => {

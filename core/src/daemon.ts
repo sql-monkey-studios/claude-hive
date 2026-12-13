@@ -83,83 +83,98 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
     });
 
   if (machine.ok && !blocked) {
-    // usage snapshots and the machine throttle (#333): the daemon is their only producer; A03 and pace read them
-    for (const a of machine.value.accounts) {
-      const u = await refreshUsage(io, p, a);
-      if (!u.ok) extra.push({ id: "D05", scope: `account:${a.login}`, status: "FAIL", detail: u.error });
-      // a failed read keeps the last good numbers; A03 FAILs once they are 30 min old
-      else if (u.value.error && u.value.attempted) actions.push(`usage ${a.login}: ${u.value.error}`);
-    }
-    // Windows keeps the machine awake through a setting, not a child (#375): put it back if someone changed it
-    if (io.platform === "win32") {
-      const k = await keepWindowsAwake(io);
-      if (k.ok) actions.push(...k.value);
-      else extra.push({ id: "D08", scope: "machine", status: "FAIL", detail: `could not keep the machine awake: ${k.error}` });
-    }
-    const thr = await tickThrottle(io, p);
-    if (!thr.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: thr.error });
-    else if (thr.value.error) actions.push(`throttle: ${thr.value.error}`);
-    const live = new Map<string, Live | null>();
-    for (const id of servedHives(machine.value).keys()) {
-      await syncConfig(io, p, id);
-      configs.set(id, loadHive(io, p, id));
-    }
-    if (o.hub) await o.hub.sync(machine.value, configs);
-    for (const id of servedHives(machine.value).keys()) {
-      const l = o.live ? await o.live(id) : null;
-      live.set(id, l);
-      if (l) {
-        const w = writeJson(io, p.live(id), l);
-        if (!w.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: `could not cache live state: ${w.error}` });
-        const pu = writePeerUsage(io, p, l.usage, machine.value.accounts.map((a) => a.login));
-        if (!pu.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: pu.error });
+    // the configs come first and outside the guarded steps: the upgrade below needs them, and a step that throws must
+    // never keep a machine on an old release (#531)
+    try {
+      for (const id of servedHives(machine.value).keys()) {
+        await syncConfig(io, p, id);
+        configs.set(id, loadHive(io, p, id));
       }
+    } catch (e) {
+      extra.push({ id: "D00", scope: "machine", status: "FAIL", detail: `tick step failed (config sync): ${errorText(e)}` });
     }
-    // access sync (#334): only the TM's machine keeps each project's collaborators equal to the config repo's members
-    const gh = new GhAs(io);
-    for (const [id, accounts] of servedHives(machine.value)) {
-      const cfg = configs.get(id);
-      const tm = live.get(id)?.tm;
-      if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accessDue(io, p, id)) continue;
-      const order = [...accounts.filter((a) => a === tm.login), ...accounts.filter((a) => a !== tm.login)];
-      const s = await syncAccess(io, p, gh, id, cfg.value, order);
-      for (const x of s.projects) if (x.invited.length || x.removed.length || x.withdrawn.length) actions.push(`access ${x.repo}: ${x.detail}`);
-    }
-    // #461: a red main that never got going (a runner or registry blip) is re-run once, by the TM's machine only
-    for (const [id, accounts] of servedHives(machine.value)) {
-      const cfg = configs.get(id);
-      const tm = live.get(id)?.tm;
-      if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accounts.includes(tm.login)) continue;
-      const snap = await trackerFor(io, p, id, cfg.value.projects.map((x) => x.repo), tm.login, undefined, o.log);
-      const projects = Object.values(snap.projects).flatMap((x) => (x.ok ? [x.value] : []));
-      actions.push(...(await rerunMainSetupFailures(io, p, gh, tm.login, projects)));
-    }
-    const desired = resolve(machine.value, configs, live, o.launchers, p);
-    const rec = await reconcileCheckouts(io, desired);
-    actions.push(...rec.actions);
-    for (const x of rec.problems) extra.push({ id: "D02", scope: `project:${x.scope}`, status: "FAIL", detail: x.error });
-    // a hive whose config cannot be read keeps the children it had: a bad commit must not stop its merger and sessions
-    // (spec section 4: the core keeps running on the last valid config); H03 FAILs meanwhile
-    const frozen = new Set(desired.hives.filter((h) => !h.configOk).map((h) => h.id));
-    // a machine-wide child (keep-awake) a served hive still wants is not kept twice (#375 review)
-    const want = new Set(desired.children.map((c) => c.id));
-    const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive) && !want.has(c.id)).map((c) => c.spec!);
-    const sup = supervise(io, p, [...desired.children, ...kept]);
-    actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
-    for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });
-    if (o.drill) {
-      const dr = await drillStep(io, p, o.drill, { machine: machine.value, configs, live }, o.release);
-      actions.push(...dr.actions);
-      extra.push(...dr.results);
+    try {
+      // usage snapshots and the machine throttle (#333): the daemon is their only producer; A03 and pace read them
+      for (const a of machine.value.accounts) {
+        const u = await refreshUsage(io, p, a);
+        if (!u.ok) extra.push({ id: "D05", scope: `account:${a.login}`, status: "FAIL", detail: u.error });
+        // a failed read keeps the last good numbers; A03 FAILs once they are 30 min old
+        else if (u.value.error && u.value.attempted) actions.push(`usage ${a.login}: ${u.value.error}`);
+      }
+      // Windows keeps the machine awake through a setting, not a child (#375): put it back if someone changed it
+      if (io.platform === "win32") {
+        const k = await keepWindowsAwake(io);
+        if (k.ok) actions.push(...k.value);
+        else extra.push({ id: "D08", scope: "machine", status: "FAIL", detail: `could not keep the machine awake: ${k.error}` });
+      }
+      const thr = await tickThrottle(io, p);
+      if (!thr.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: thr.error });
+      else if (thr.value.error) actions.push(`throttle: ${thr.value.error}`);
+      const live = new Map<string, Live | null>();
+      if (o.hub) await o.hub.sync(machine.value, configs);
+      for (const id of servedHives(machine.value).keys()) {
+        const l = o.live ? await o.live(id) : null;
+        live.set(id, l);
+        if (l) {
+          const w = writeJson(io, p.live(id), l);
+          if (!w.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: `could not cache live state: ${w.error}` });
+          const pu = writePeerUsage(io, p, l.usage, machine.value.accounts.map((a) => a.login));
+          if (!pu.ok) extra.push({ id: "D05", scope: `hive:${id}`, status: "FAIL", detail: pu.error });
+        }
+      }
+      // access sync (#334): only the TM's machine keeps each project's collaborators equal to the config repo's members
+      const gh = new GhAs(io);
+      for (const [id, accounts] of servedHives(machine.value)) {
+        const cfg = configs.get(id);
+        const tm = live.get(id)?.tm;
+        if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accessDue(io, p, id)) continue;
+        const order = [...accounts.filter((a) => a === tm.login), ...accounts.filter((a) => a !== tm.login)];
+        const s = await syncAccess(io, p, gh, id, cfg.value, order);
+        for (const x of s.projects) if (x.invited.length || x.removed.length || x.withdrawn.length) actions.push(`access ${x.repo}: ${x.detail}`);
+      }
+      // #461: a red main that never got going (a runner or registry blip) is re-run once, by the TM's machine only
+      for (const [id, accounts] of servedHives(machine.value)) {
+        const cfg = configs.get(id);
+        const tm = live.get(id)?.tm;
+        if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accounts.includes(tm.login)) continue;
+        const snap = await trackerFor(io, p, id, cfg.value.projects.map((x) => x.repo), tm.login, undefined, o.log);
+        const projects = Object.values(snap.projects).flatMap((x) => (x.ok ? [x.value] : []));
+        actions.push(...(await rerunMainSetupFailures(io, p, gh, tm.login, projects)));
+      }
+      const desired = resolve(machine.value, configs, live, o.launchers, p);
+      const rec = await reconcileCheckouts(io, desired);
+      actions.push(...rec.actions);
+      for (const x of rec.problems) extra.push({ id: "D02", scope: `project:${x.scope}`, status: "FAIL", detail: x.error });
+      // a hive whose config cannot be read keeps the children it had: a bad commit must not stop its merger and sessions
+      // (spec section 4: the core keeps running on the last valid config); H03 FAILs meanwhile
+      const frozen = new Set(desired.hives.filter((h) => !h.configOk).map((h) => h.id));
+      // a machine-wide child (keep-awake) a served hive still wants is not kept twice (#375 review)
+      const want = new Set(desired.children.map((c) => c.id));
+      const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive) && !want.has(c.id)).map((c) => c.spec!);
+      const sup = supervise(io, p, [...desired.children, ...kept]);
+      actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
+      for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });
+      if (o.drill) {
+        const dr = await drillStep(io, p, o.drill, { machine: machine.value, configs, live }, o.release);
+        actions.push(...dr.actions);
+        extra.push(...dr.results);
+      }
+  
+    } catch (e) {
+      extra.push({ id: "D00", scope: "machine", status: "FAIL", detail: `tick step failed: ${errorText(e)}` });
     }
   }
 
   let restart = false;
   if (o.upgrade && machine.ok && !blocked && configs.size) {
-    const u = await o.upgrade(configs);
-    if (u.action) actions.push(u.action);
-    if (u.problem) extra.push({ id: "D06", scope: "machine", status: "FAIL", detail: u.problem });
-    restart = u.restart;
+    try {
+      const u = await o.upgrade(configs);
+      if (u.action) actions.push(u.action);
+      if (u.problem) extra.push({ id: "D06", scope: "machine", status: "FAIL", detail: u.problem });
+      restart = u.restart;
+    } catch (e) {
+      extra.push({ id: "D06", scope: "machine", status: "FAIL", detail: `upgrade crashed: ${errorText(e)}` });
+    }
   }
 
   const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined, o.log);
