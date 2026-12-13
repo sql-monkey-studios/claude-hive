@@ -40,6 +40,12 @@ the recorder costs nothing to run.
 7. The Decisions panel lists those issues (it reads the `Call notes:` first line, as it reads `Discord message:` for
    intake). A member's Approve makes one `ready-for-agent`; Deny closes it. The triagemaster leaves them alone until then
    (`hive-triage` skill, `hive.md` rule 18).
+   A `decision` item (#537) also carries a decision block (the model's question, context, options and recommendation; a
+   plain "record this decision" block when it gave none), written as the LAST thing in the issue body. The panel shows it
+   as a normal decision card: Yes accepts the recommendation, each option is a button, Something else is free text; the
+   answer is a `Decision (via site, <login>)` comment and the issue becomes `ready-for-agent`. A `ticket` item stays an
+   Approve / Decline card. Both cards show who raised the item, the transcript lines it came from and a call-notes link.
+   A public repo gets no block and no quotes (spoken words can hold a secret): its card shows the title only.
 
 ## PR 1: hub side (as built)
 
@@ -68,7 +74,8 @@ the recorder costs nothing to run.
 - **Filed items.** At most 10; the rest, and items with no matching project, are listed on the call-notes issue. Quotes
   go only into private repos; a public repo's issue gets the description and the link. `@` is split in model text.
 - **Decisions panel.** `decisionItems` treats an open `needs-triage` issue (not approved, not ready-for-agent) whose body
-  *starts* with `Call notes: <owner/repo>#<n>` as a suggestion; author and channel come from its `Source:` line.
+  *starts* with `Call notes: <owner/repo>#<n>` as a suggestion; author and channel come from its `Source:` line. When the body
+  also holds a decision block it is a `question` with that block (#537); `callSource` reads the quoted lines and notes link.
 - **Docs.** `hub/README.md` (setup and the API), `template/docs/agents/hive.md` rule 18 and the core's `hive-triage` skill
   (call items wait for a member).
 - **Tests** (`hub/test/calls.test.ts`): sign-in (none, bad, outsider, oversize unauthenticated, member; 503; off when

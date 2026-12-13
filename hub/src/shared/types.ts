@@ -631,6 +631,8 @@ export interface DecisionItem {
   waitingSince: number | null;
   /** how many open issues and epics wait on this one (a Depends on line or a blocked-by link); the list is most blocking first */
   blocking: number;
+  /** an item filed from a recorded call (#537): the transcript lines it came from and the call-notes link; absent for other items */
+  call?: { quotes: string[]; notesUrl: string | null };
 }
 
 /** the Discord intake of one project's public bug channel (issue #377) */

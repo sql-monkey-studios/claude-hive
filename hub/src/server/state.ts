@@ -5,7 +5,7 @@
 import { PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type StudioSettings } from "../shared/types.js";
 import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, ProjectProgress, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
-import type { DecisionRead } from "./decision-block.js";
+import { parseDecisionBlock, type DecisionRead } from "./decision-block.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
 
@@ -223,6 +223,17 @@ const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
  * body, so a quote or a pasted line further down never makes an issue look like one
  */
 export const CALL_NOTES = /^\s*Call notes:\s*([\w.-]+\/[\w.-]+)#(\d+)/i;
+/** the placeholder line a call item holds when its repo is public and the detail stays on the private notes (calls.ts itemBody) */
+const NO_DETAIL = /^(?:\(details are in the (?:private )?call notes|A (?:ticket|decision) the triagemaster proposed from a recorded dev call|Possibly related:)/i;
+const FROM_CALL = /From the call:\s*\n+~~~text\n([\s\S]*?)\n~~~/;
+const NOTES_URL = /Source:[^\n]*?,\s*(https:\/\/github\.com\/\S+)/i;
+
+/** the transcript lines and call-notes link a call item's body carries (calls.ts itemBody) */
+export function callSource(body: string): { quotes: string[]; notesUrl: string | null } {
+  const text = body.replace(/\r\n/g, "\n");
+  const quotes = (FROM_CALL.exec(text)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return { quotes, notesUrl: NOTES_URL.exec(text)?.[1] ?? null };
+}
 
 /**
  * How many open issues and epics wait on each issue: a dependency named in their title or body, or a GitHub blocked-by
@@ -269,8 +280,15 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep
       const firstPara = body
         .split(/\n\s*\n/)
         .map((p) => p.trim())
-        .find((p) => p && !DISCORD_ID.test(p) && !CALL_NOTES.test(p) && !/^source:/i.test(p));
+        .find((p) => p && !DISCORD_ID.test(p) && !CALL_NOTES.test(p) && !/^source:/i.test(p) && !NO_DETAIL.test(p));
       const quote = (QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+      if (call) {
+        // a decision the call settled carries a decision block (#537): it shows like any other decision, with its options and
+        // recommendation. A ticket stays an approve / decline suggestion. Both show the transcript lines they came from.
+        const block = parseDecisionBlock(body);
+        const from = { author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: null, waitingSince: opened, call: callSource(body) };
+        return [block ? { ...base, ...from, kind: "question", block } : { ...base, ...from, kind: "suggestion", block: null }];
+      }
       return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id?.[1] ?? null, block: null, waitingSince: opened }];
     })
     .sort((a, b) => b.blocking - a.blocking || (a.waitingSince ?? Number.MAX_SAFE_INTEGER) - (b.waitingSince ?? Number.MAX_SAFE_INTEGER) || a.number - b.number);
