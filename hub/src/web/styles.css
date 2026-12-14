@@ -597,3 +597,20 @@ body.dragging { cursor: ns-resize; user-select: none; }
   .who-btn img { width: 28px; height: 28px; }
   .acct-controls { margin-left: 0; width: 100%; justify-content: space-between; }
 }
+
+/* the guided tour (#542): a dimmed page with a hole over the step's target, and a card beside it */
+[data-tour] { scroll-margin-top: calc(var(--top-h, 64px) + 12px); }
+.tour { position: fixed; inset: 0; z-index: 100; pointer-events: none; }
+.tour-hole { position: absolute; border-radius: var(--radius); box-shadow: 0 0 0 9999px rgba(12, 12, 16, .55); outline: 2px solid var(--honey); }
+.tour-card { position: absolute; pointer-events: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: 0 16px 40px rgba(0, 0, 0, .3); }
+.tour-head { display: flex; align-items: center; justify-content: space-between; margin: -4px -6px 0 0; }
+.tour-card h3 { margin: 2px 0 4px; font-size: 16px; }
+.tour-card p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); }
+.tour-foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.tour-dots { flex: 1; display: flex; gap: 4px; align-items: center; }
+.tour-dots span { width: 6px; height: 6px; border-radius: 999px; background: var(--line); transition: width .2s, background .2s; }
+.tour-dots span.on { width: 16px; background: var(--honey); }
+.tour-next { border: 0; background: var(--honey); color: #1d1e22; font-weight: 650; border-radius: 999px; padding: 7px 16px; cursor: pointer; font: inherit; font-weight: 650; }
+.tour-next:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.tour-offer { position: fixed; z-index: 100; top: calc(var(--top-h, 64px) + 10px); right: 16px; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 10px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 8px 8px 14px; font-size: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
+@media (prefers-reduced-motion: reduce) { .tour-dots span { transition: none; } }
