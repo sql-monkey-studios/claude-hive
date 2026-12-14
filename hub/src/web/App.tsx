@@ -14,6 +14,8 @@ import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refres
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
 import { Cell, EpicTree } from "./Tree";
+import { Tour } from "./Tour";
+import { TOUR_EVENT } from "./tour-logic";
 
 /** the Overview tab's key: "studio" keeps the hive-wide chat history and health scope it always had (#469) */
 const STUDIO_TAB = "studio";
@@ -84,8 +86,8 @@ export function App() {
   if (!me) return <div className="center muted">Waking the hive…</div>;
 
   const settings = active === SETTINGS_TAB;
-  const tab = (key: string, label: ReactNode, extra?: { title?: string; className?: string }) => (
-    <button key={key} className={`tab${key === active ? " on" : ""}${extra?.className ? ` ${extra.className}` : ""}`} onClick={() => setActive(key)} title={extra?.title}>
+  const tab = (key: string, label: ReactNode, extra?: { title?: string; className?: string; tour?: string }) => (
+    <button key={key} data-tour={extra?.tour} className={`tab${key === active ? " on" : ""}${extra?.className ? ` ${extra.className}` : ""}`} onClick={() => setActive(key)} title={extra?.title}>
       {key === active && <motion.span layoutId="tab-on" className="tab-on" transition={t} />}
       <span className="tab-label">{label}</span>
     </button>
@@ -119,7 +121,7 @@ export function App() {
                 { title: p.paused ? `${p.name} is paused: the hive starts no new work there` : undefined },
               ),
             )}
-            {tab(SETTINGS_TAB, "Settings", { className: "tab-settings" })}
+            {tab(SETTINGS_TAB, "Settings", { className: "tab-settings", tour: "settings" })}
           </nav>
           <HealthLight scope={settings ? STUDIO_TAB : active} />
           <RefreshButton />
@@ -133,6 +135,7 @@ export function App() {
           </AnimatePresence>
           {!settings && <Chat me={me} tab={active} projects={projects} />}
         </div>
+        <Tour projects={projects} active={active} overviewTab={STUDIO_TAB} settingsTab={SETTINGS_TAB} setActive={setActive} />
       </div>
     </MotionConfig>
   );
@@ -163,7 +166,18 @@ function AvatarMenu({ login }: { login: string }) {
         {open && (
           <motion.div className="who-menu" role="menu" initial={{ opacity: 0, y: -6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.97 }} transition={t}>
             <div className="who-name">{login}</div>
-            <button role="menuitem" className="who-item" autoFocus onClick={() => fetch("/auth/logout", { method: "POST" }).then(() => location.reload())}>
+            <button
+              role="menuitem"
+              className="who-item"
+              autoFocus
+              onClick={() => {
+                setOpen(false);
+                window.dispatchEvent(new Event(TOUR_EVENT));
+              }}
+            >
+              Take the tour
+            </button>
+            <button role="menuitem" className="who-item" onClick={() => fetch("/auth/logout", { method: "POST" }).then(() => location.reload())}>
               Log out
             </button>
           </motion.div>
@@ -217,18 +231,18 @@ function Project({ id }: { id: string }) {
           )}
         </AnimatePresence>
       </div>
-      <section className="panel decisions">
+      <section className="panel decisions" data-tour="decisions">
         <h2>
           Decisions <span className="count"><Num value={state.decisions.length} /></span>
         </h2>
         {state.decisions.length === 0 ? <p className="calm">Nothing to decide.</p> : <DecisionList project={state.id} items={state.decisions} />}
         {state.intake && state.intake.state !== "on" && <p className="muted small">Discord intake off: {state.intake.reason}</p>}
       </section>
-      <section className="panel map">
+      <section className="panel map" data-tour="roadmap">
         <h2>Roadmap</h2>
         <EpicTree epics={state.epics} gates={state.gates} repo={state.repo} scope={state.id} />
       </section>
-      <section className="panel tickets">
+      <section className="panel tickets" data-tour="tickets">
         <h2>
           Tickets <span className="count"><Num value={state.tickets.length} /></span>
         </h2>
@@ -1230,16 +1244,16 @@ function Overview() {
           Reconnecting to the hub…
         </div>
       )}
-      <section className="panel wide">
+      <section className="panel wide" data-tour="budget">
         <HiveBudget state={state} now={now} />
       </section>
       {state.lanes && (
-        <section className="panel wide">
+        <section className="panel wide" data-tour="lanes">
           <h2>In development</h2>
           <HiveLanes lanes={state.lanes} now={now} />
         </section>
       )}
-      <section className="panel wide map">
+      <section className="panel wide map" data-tour="projects">
         <h2>Projects</h2>
         <StudioMap state={state} />
       </section>
@@ -1352,7 +1366,7 @@ function HealthLight({ scope }: { scope: string }) {
   const word = health.level === "green" ? "Healthy" : health.level === "amber" ? "Needs a look" : "Needs attention";
   return (
     <div className={`health ${health.level}`}>
-      <button className="health-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Hive health: ${word}${health.line ? `. ${health.line}` : ""}`} title={health.line ?? "Healthy"}>
+      <button className="health-btn" data-tour="health" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Hive health: ${word}${health.line ? `. ${health.line}` : ""}`} title={health.line ?? "Healthy"}>
         <span className="health-dot" />
         {health.line && <span className="health-line">{health.line}</span>}
       </button>
