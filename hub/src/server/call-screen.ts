@@ -121,6 +121,8 @@ interface Row {
   expires: number | null;
 }
 
+class Refusal extends Error {}
+
 const fileOf = (r: { id: string; type: string }) => `${r.id}.${EXT[r.type as Type] ?? "webm"}`;
 
 export class CallScreen implements ScreenJoiner {
@@ -203,25 +205,32 @@ export class CallScreen implements ScreenJoiner {
   /** the quotas and the reservation, in one transaction: two uploads cannot both pass the last room */
   private reserve(callId: string, q: { player: string; session: string; seq: number; dur: number }, hubTime: number, declared: number, now: number): Ticket | string {
     const db = this.o.db;
-    return db.transaction((): Ticket | string => {
-      // an upload still in flight for the same key is replaced by this one (its own write will find its row gone)
+    const run = db.transaction((): Ticket | string => {
+      // an upload still in flight for the same key is replaced by this one (its own write will find its row gone). A refusal
+      // below throws, so this delete is rolled back with it: a refused retry never cancels the upload already in flight
       db.prepare("DELETE FROM call_screen WHERE call_id = ? AND session = ? AND seq = ? AND state = 'pending'").run(callId, q.session, q.seq);
       const same = db.prepare("SELECT id, type FROM call_screen WHERE call_id = ? AND session = ? AND seq = ?").get(callId, q.session, q.seq) as { id: string; type: string } | undefined;
       const skip = same?.id ?? "";
       const n = (sql: string, ...args: (string | number)[]) => (db.prepare(sql).get(...args) as { n: number }).n;
       const mine = n("SELECT COUNT(*) AS n FROM call_screen WHERE call_id = ? AND session = ?", callId, q.session) > 0;
-      if (!mine && n("SELECT COUNT(DISTINCT session) AS n FROM call_screen WHERE call_id = ?", callId) >= MAX_SESSIONS) return `this call has ${MAX_SESSIONS} recordings already`;
+      if (!mine && n("SELECT COUNT(DISTINCT session) AS n FROM call_screen WHERE call_id = ?", callId) >= MAX_SESSIONS) throw new Refusal(`this call has ${MAX_SESSIONS} recordings already`);
       const active = n("SELECT COUNT(DISTINCT session) AS n FROM call_screen WHERE call_id = ? AND session != ? AND created > ?", callId, q.session, now - ACTIVE_MS);
-      if (active >= MAX_ACTIVE_SESSIONS) return `this call has ${MAX_ACTIVE_SESSIONS} recordings going already`;
-      if (n("SELECT COUNT(*) AS n FROM call_screen WHERE call_id = ? AND session = ? AND id != ?", callId, q.session, skip) >= this.limits.perSession) return "this recording has reached its segment limit";
-      if (n("SELECT COALESCE(SUM(bytes), 0) AS n FROM call_screen WHERE call_id = ? AND id != ?", callId, skip) + declared > this.limits.callBytes) return "the call's limit was reached";
-      if (n("SELECT COALESCE(SUM(bytes), 0) AS n FROM call_screen WHERE id != ?", skip) + declared > this.limits.storeBytes) return "the hub's screen store is full";
+      if (active >= MAX_ACTIVE_SESSIONS) throw new Refusal(`this call has ${MAX_ACTIVE_SESSIONS} recordings going already`);
+      if (n("SELECT COUNT(*) AS n FROM call_screen WHERE call_id = ? AND session = ? AND id != ?", callId, q.session, skip) >= this.limits.perSession) throw new Refusal("this recording has reached its segment limit");
+      if (n("SELECT COALESCE(SUM(bytes), 0) AS n FROM call_screen WHERE call_id = ? AND id != ?", callId, skip) + declared > this.limits.callBytes) throw new Refusal("the call's limit was reached");
+      if (n("SELECT COALESCE(SUM(bytes), 0) AS n FROM call_screen WHERE id != ?", skip) + declared > this.limits.storeBytes) throw new Refusal("the hub's screen store is full");
       const id = randomBytes(16).toString("hex");
       db.prepare("INSERT INTO call_screen (id, call_id, session, player, seq, hub_time, call_at, dur, bytes, type, state, created, expires) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?, NULL)").run(
         id, callId, q.session, q.player, q.seq, hubTime, q.dur, declared, now,
       );
       return { id, callId, session: q.session, declared, dur: q.dur, hubTime, replaces: same ? { id: same.id, file: fileOf(same) } : null };
-    })();
+    });
+    try {
+      return run();
+    } catch (e) {
+      if (e instanceof Refusal) return e.message;
+      throw e;
+    }
   }
 
   /** the upload failed or was refused after begin: its reservation is released */
@@ -402,10 +411,11 @@ export class CallScreen implements ScreenJoiner {
     const db = this.o.db;
     const gone = db.transaction((): Row[] => {
       const rows = (session
-        ? db.prepare("SELECT * FROM call_screen WHERE call_id = ? AND session = ? AND state = 'stored'").all(callId, session)
-        : db.prepare("SELECT * FROM call_screen WHERE call_id = ? AND state = 'stored'").all(callId)) as Row[];
+        ? db.prepare("SELECT * FROM call_screen WHERE call_id = ? AND session = ?").all(callId, session)
+        : db.prepare("SELECT * FROM call_screen WHERE call_id = ?").all(callId)) as Row[];
       for (const r of rows) db.prepare("DELETE FROM call_screen WHERE id = ?").run(r.id);
-      return rows;
+      // a `pending` row goes too: its upload's finish() then finds no row and discards its file, so deleted footage does not come back
+      return rows.filter((r) => r.state === "stored");
     })();
     for (const r of gone) this.unlink(fileOf(r));
     if (gone.length) this.o.log(`calls: ${login} deleted ${gone.length} screen segment${gone.length === 1 ? "" : "s"} of call ${callId}${session ? ` (session ${session.slice(0, 4)})` : ""}`);

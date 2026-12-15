@@ -275,6 +275,23 @@ describe("quotas are reserved before the body is read (#536, V-S1)", () => {
   });
 });
 
+describe("a refused retry (#536 part II)", () => {
+  it("leaves the upload already in flight for that segment alone", async () => {
+    const s = setup({ limits: { callBytes: 1000 } });
+    const code = await s.open();
+    const first = s.begin(code, { contentLength: "500" });
+    expect(first.ok).toBe(true);
+    // the same (call, session, seq) again, now too large for the call's limit: refused, and the first upload is not cancelled
+    const retry = s.begin(code, { contentLength: "2000", client: "2.2.2.2" });
+    expect(retry.ok).toBe(false);
+    if (retry.ok) return;
+    expect(retry.result.status).toBe(507);
+    expect(s.rows().map((r) => r.state)).toEqual(["pending"]);
+    if (first.ok) expect(s.screen.finish(first.ticket, webm(500)).status).toBe(200);
+    expect(s.rows().map((r) => r.state)).toEqual(["stored"]);
+  });
+});
+
 describe("POST /calls/screen/:code (#536, V-S1)", () => {
   it("answers the CORS preflight and every answer with CORS and Retry-After exposed", async () => {
     const s = setup();
@@ -624,6 +641,20 @@ describe("the member-only routes (#536 part II, V-S3)", () => {
     }
     expect(s.rows().some((x) => x.seq === 9)).toBe(false);
     expect(s.stored()).toHaveLength(4);
+  });
+
+  it("a delete during an upload wins: the finished upload is discarded and the footage does not come back", async () => {
+    const s = setup();
+    const code = await s.open();
+    record(s, code, { session: S1, seq: 0, start: 0, dur: 60_000 });
+    record(s, code, { session: S1, seq: 1, start: 60_000, dur: 60_000 });
+    s.clock.now = T0 + 130_000;
+    const b = s.screen.begin({ code, query: { player: "Tester", session: S1, seq: "2", at: String(T0 + 120_000), dur: "10000", sentAt: String(s.clock.now) }, contentLength: "100", client: "mid" });
+    expect(b.ok, JSON.stringify(b)).toBe(true);
+    expect(s.screen.remove("call-1", S1, "austin-gh")).toBe(2);
+    if (b.ok) expect(s.screen.finish(b.ticket, webm(100)).status).toBe(409);
+    expect(s.rows()).toHaveLength(0);
+    expect(s.stored()).toEqual([]);
   });
 
   it("deletes from the manage page's form too, and answers it with a page", async () => {

@@ -144,7 +144,8 @@ windows. While it records the game shows `● REC` with a Stop button. The start
     whole call, and a body with neither is a 400; a form from the manage page works too): delete at once, logged with the member's login.
 - The hub's own sweep deletes footage 30 days after the notes are filed and 7 days after the code opened for a call that
   never arrived, and any half-written upload or file with no row an hour after it appeared. A full store refuses new video (507); it never
-  deletes old video by itself.
+  deletes old video by itself. A segment accepted after the notes were filed (the 3-minute grace) is kept and watchable, but its `[screen]` line is not
+  added to the filed transcript.
 
 **Who can watch.** Signed-in hub members: the people the hive's config repo lets in. That is not exactly the set of people
 with access to the private notes repo; in this studio both are the studio members.
