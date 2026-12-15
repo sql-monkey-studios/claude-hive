@@ -128,6 +128,15 @@ describe("the plugin as shipped", () => {
     for (const s of ["hive-triage", "hive-review"]) expect(readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8")).toMatch(/decision\s+block/);
   });
 
+  // #547: the absent-author note on an absent account's open PR is posted once, found again by a fixed marker.
+  it("hive-triage posts the absent-author note once per PR, behind a fixed marker checked before commenting", () => {
+    const md = readFileSync(join(plugin, "skills/hive-triage/SKILL.md"), "utf8").replace(/\s+/g, " ");
+    expect(md).toContain("once per PR");
+    expect(md).toContain("`[ABSENT AUTHOR]`");
+    expect(md).toMatch(/Before commenting, read the PR's comments \(`gh pr view <n> -R <owner>\/<repo> --json comments`\)/);
+    expect(md).toMatch(/Skip the PR when any comment from any account of the hive already contains `\[ABSENT AUTHOR\]`/);
+  });
+
   it("every skill the rules name exists", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8");
     const named = [...rules.matchAll(/claude-hive:([a-z-]+)/g)].map((m) => m[1]!);
