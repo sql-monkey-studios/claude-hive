@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -612,5 +612,81 @@ describe("the member-only routes (#536 part II, V-S3)", () => {
     expect(r.headers.get("content-type")).toContain("text/html");
     expect(await r.text()).toContain("Deleted 1 segment");
     expect(s.rows().map((x) => x.session)).toEqual([S1, S1, S1]);
+  });
+});
+
+// ---- retention (#536 part II, V-S4) ----------------------------------------------------------------------------------------
+
+describe("the sweep (#536 part II, V-S4)", () => {
+  const DAY = 24 * 60 * MIN;
+  it("deletes footage 30 days after the call's notes were filed, rows and files together", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.put(code);
+    s.game.takeFor("call-1", "austin-gh", T0, T0 + 5 * MIN);
+    s.clock.now += 30 * DAY - 1;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(1);
+    s.clock.now += 1;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(0);
+    expect(s.stored()).toEqual([]);
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM call_screen_join").get()).toEqual({ n: 0 });
+  });
+
+  it("deletes footage of a call that never filed 7 days after its code opened", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.put(code);
+    // the code opened at T0 (the clock moved 20 s for the upload)
+    s.clock.now = T0 + 7 * DAY - 1;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(1);
+    s.clock.now += 1;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(0);
+    expect(s.stored()).toEqual([]);
+  });
+
+  it("deletes a pending row and a file with no row once they are an hour old, and not before", async () => {
+    const s = setup();
+    const code = await s.open();
+    const b = s.begin(code);
+    expect(b.ok).toBe(true);
+    mkdirSync(s.files, { recursive: true });
+    const orphan = join(s.files, `${"c".repeat(32)}.webm`);
+    writeFileSync(orphan, webm());
+    s.clock.now += 59 * MIN;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(1);
+    // the orphan's age is its modified time on the real clock: make it old
+    const old = new Date(s.clock.now - 2 * 60 * MIN);
+    utimesSync(orphan, old, old);
+    s.clock.now += 2 * MIN;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(0);
+    expect(existsSync(orphan)).toBe(false);
+  });
+
+  it("keeps a stored segment's file and ignores names that are not segment files", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.put(code);
+    writeFileSync(join(s.files, "notes.txt"), "keep");
+    const old = new Date(0);
+    utimesSync(join(s.files, "notes.txt"), old, old);
+    s.clock.now += 3 * 60 * MIN;
+    s.screen.sweep();
+    expect(s.rows()).toHaveLength(1);
+    expect(s.stored()).toHaveLength(2);
+  });
+
+  it("runs from the game state's sweep, which the notes timer calls", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.put(code);
+    s.clock.now += 8 * DAY;
+    s.game.sweep();
+    expect(s.rows()).toHaveLength(0);
   });
 });

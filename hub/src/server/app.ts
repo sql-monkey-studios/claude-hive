@@ -20,9 +20,9 @@ import {
 } from "./auth.js";
 import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
-import { MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, type CallNotes } from "./calls.js";
+import { CALL_ID, MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, etDate, type CallNotes } from "./calls.js";
 import { MAX_GAME_BODY_BYTES, MAX_LIVE_BODY_BYTES, type CallGame } from "./call-game.js";
-import type { CallScreen } from "./call-screen.js";
+import { SEGMENT_ID, parseRange, parseTime, renderDeleted, renderManage, type CallScreen } from "./call-screen.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -140,7 +140,7 @@ export interface AppDeps {
   /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
   callGame?: Pick<CallGame, "open" | "close" | "ingest">;
   /** the tester's recorded game screen beside a call (call-screen.ts, #536 part II): the public POST /calls/screen/:code; needs `calls` enabled */
-  callScreen?: Pick<CallScreen, "begin" | "finish" | "abort">;
+  callScreen?: Pick<CallScreen, "begin" | "finish" | "abort" | "find" | "file" | "manage" | "remove">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -683,6 +683,52 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox",
     });
+  });
+
+  // ---- the tester's recorded game screen (#536 part II): members only, under /api/* so the session check above covers them ----
+  const screenHeaders = { "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'" };
+  /** one segment's bytes, with Range so a browser can seek; `Content-Security-Policy: sandbox` keeps a hostile file from running anything */
+  app.get("/api/calls/screen/:id", (c) => {
+    const f = deps.callScreen && deps.calls?.enabled && SEGMENT_ID.test(c.req.param("id")) ? deps.callScreen.file(c.req.param("id")) : null;
+    if (!f) return c.json({ error: "no such recording" }, 404);
+    const size = f.bytes.length;
+    const base = { "Content-Type": f.type, "Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff", "Cache-Control": "private", "Accept-Ranges": "bytes" };
+    const range = parseRange(c.req.header("range"), size);
+    if (range === "unsatisfiable") return c.body(null, 416, { ...base, "Content-Range": `bytes */${size}` });
+    if (!range) return c.body(f.bytes, 200, { ...base, "Content-Length": String(size) });
+    const part = f.bytes.subarray(range.start, range.end + 1);
+    return c.body(part, 206, { ...base, "Content-Range": `bytes ${range.start}-${range.end}/${size}`, "Content-Length": String(part.length) });
+  });
+  /** a transcript time to the recording at that moment: 302 to the segment with `#t=<seconds into it>` */
+  app.get("/api/calls/:callId/screen", (c) => {
+    if (!deps.callScreen || !deps.calls?.enabled) return c.json({ error: "not found" }, 404);
+    const session = c.req.query("session") ?? "";
+    const t = parseTime(c.req.query("t") ?? "");
+    if (!SEGMENT_ID.test(session)) return c.json({ error: "session must be 32 hex characters" }, 400);
+    if (t === null) return c.json({ error: "t must be h:mm:ss, mm:ss or seconds" }, 400);
+    const callId = c.req.param("callId");
+    const hit = CALL_ID.test(callId) ? deps.callScreen.find(callId, session, t) : null;
+    if (!hit) return c.json({ error: "no recording at that time" }, 404);
+    return c.redirect(`/api/calls/screen/${hit.id}#t=${hit.offsetMs / 1000}`, 302);
+  });
+  app.get("/api/calls/:callId/screen/manage", (c) => {
+    const callId = c.req.param("callId");
+    const v = deps.callScreen && deps.calls?.enabled && CALL_ID.test(callId) ? deps.callScreen.manage(callId) : null;
+    if (!v) return c.json({ error: "no recordings for that call" }, 404);
+    return c.html(renderManage(callId, v, etDate(v.keptUntil)), 200, screenHeaders);
+  });
+  /** deletes one session's footage ({session}) or the whole call's (no session), at once: a tester who withdraws, or room in the store */
+  app.post("/api/calls/:callId/screen/delete", async (c) => {
+    if (!deps.callScreen || !deps.calls?.enabled) return c.json({ error: "not found" }, 404);
+    const callId = c.req.param("callId");
+    if (!CALL_ID.test(callId)) return c.json({ error: "not found" }, 404);
+    const form = (c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded");
+    const body = (form ? await c.req.parseBody().catch(() => null) : await c.req.json().catch(() => null)) as { session?: unknown } | null;
+    const session = body && typeof body.session === "string" && body.session !== "" ? body.session : null;
+    if ((body?.session !== undefined && body.session !== "" && session === null) || (session !== null && !SEGMENT_ID.test(session))) return c.json({ error: "session must be 32 hex characters" }, 400);
+    const n = deps.callScreen.remove(callId, session, c.get("login"));
+    if (n === 0) return c.json({ error: "no recordings to delete" }, 404);
+    return form ? c.html(renderDeleted(callId, n), 200, screenHeaders) : c.json({ ok: true, deleted: n });
   });
 
   app.post("/api/chat", async (c) => {

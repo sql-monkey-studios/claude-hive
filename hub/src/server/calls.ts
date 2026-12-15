@@ -247,7 +247,7 @@ export function callBody(c: CallReport, first: string | undefined, parts: number
 }
 
 /** "Jan 10, 2027" */
-const etDate = (ms: number) => ET(ms, { month: "short", day: "numeric", year: "numeric" });
+export const etDate = (ms: number) => ET(ms, { month: "short", day: "numeric", year: "numeric" });
 
 /**
  * the Screen recordings section of the notes issue (outside the transcript's code block): each session's span and a link a

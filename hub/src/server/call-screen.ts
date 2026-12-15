@@ -8,11 +8,11 @@
 // store quotas with this segment's size reserved in one SQLite transaction, and a 1 GB free-space floor. Only then does the
 // route read the body (at most what it declared), and finish() types it from its bytes and stores it under a random name:
 // nothing from the request ever becomes part of a path.
-import { mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { MAX_NAME, cleanName } from "./calls.js";
+import { MAX_NAME, cleanName, stamp } from "./calls.js";
 import type { CallGame, GameResult, ScreenJoiner, ScreenSummary } from "./call-game.js";
 import { GRACE_MS } from "./call-game.js";
 
@@ -338,8 +338,118 @@ export class CallScreen implements ScreenJoiner {
     return sessions.length ? { sessions: sessions.sort((a, b) => a.start - b.start), keptUntil: j.expires } : null;
   }
 
-  /** (the sweep: written with its tests) */
-  sweep(): void {}
+  // ---- watching, serving and deleting (member-only routes in app.ts) --------------------------------------------------------
+
+  /**
+   * where to open a session's recording at transcript time `t` (ms into the call): the segment with `at <= t < at + dur` and the
+   * offset into it, or, when `t` is in a gap, the next segment's start. null when there is none (the session is unknown, past its
+   * last segment, or its footage has expired). Uses only what is stored with each segment, so it works after the notes row and the
+   * call's code are gone
+   */
+  find(callId: string, session: string, t: number): { id: string; offsetMs: number } | null {
+    const rows = this.o.db
+      .prepare("SELECT id, call_at, dur FROM call_screen WHERE call_id = ? AND session = ? AND state = 'stored' AND call_at IS NOT NULL AND expires > ? ORDER BY call_at, seq")
+      .all(callId, session, this.now()) as { id: string; call_at: number; dur: number }[];
+    const inside = rows.find((r) => r.call_at <= t && t < r.call_at + r.dur);
+    if (inside) return { id: inside.id, offsetMs: t - inside.call_at };
+    const next = rows.find((r) => r.call_at > t);
+    return next ? { id: next.id, offsetMs: 0 } : null;
+  }
+
+  /** one stored segment's bytes and type, or null for an unknown, malformed or expired id (or a file that is gone) */
+  file(id: string): { bytes: Buffer; type: string } | null {
+    if (!ID_RE.test(id)) return null;
+    const r = this.o.db.prepare("SELECT id, type FROM call_screen WHERE id = ? AND state = 'stored' AND expires > ?").get(id, this.now()) as { id: string; type: string } | undefined;
+    if (!r) return null;
+    try {
+      return { bytes: readFileSync(join(this.o.dir, fileOf(r))), type: r.type };
+    } catch {
+      return null;
+    }
+  }
+
+  /** the call's joined, unexpired sessions with their spans, segment counts and sizes: the manage page */
+  manage(callId: string): ManageView | null {
+    const rows = this.o.db
+      .prepare("SELECT session, player, call_at, dur, bytes, expires FROM call_screen WHERE call_id = ? AND state = 'stored' AND call_at IS NOT NULL AND expires > ? ORDER BY call_at, seq")
+      .all(callId, this.now()) as { session: string; player: string; call_at: number; dur: number; bytes: number; expires: number }[];
+    if (!rows.length) return null;
+    const by = new Map<string, ManageView["sessions"][number]>();
+    for (const r of rows) {
+      const s = by.get(r.session) ?? { label: `${r.player}·${r.session.slice(0, 4)}`, session: r.session, start: r.call_at, end: r.call_at + r.dur, segments: 0, bytes: 0 };
+      s.start = Math.min(s.start, r.call_at);
+      s.end = Math.max(s.end, r.call_at + r.dur);
+      s.segments += 1;
+      s.bytes += r.bytes;
+      by.set(r.session, s);
+    }
+    return { sessions: [...by.values()].sort((a, b) => a.start - b.start), keptUntil: Math.min(...rows.map((r) => r.expires)) };
+  }
+
+  /** deletes one session's segments (or the whole call's) now, rows and files together, and answers how many went */
+  remove(callId: string, session: string | null, login: string): number {
+    const db = this.o.db;
+    const gone = db.transaction((): Row[] => {
+      const rows = (session
+        ? db.prepare("SELECT * FROM call_screen WHERE call_id = ? AND session = ? AND state = 'stored'").all(callId, session)
+        : db.prepare("SELECT * FROM call_screen WHERE call_id = ? AND state = 'stored'").all(callId)) as Row[];
+      for (const r of rows) db.prepare("DELETE FROM call_screen WHERE id = ?").run(r.id);
+      return rows;
+    })();
+    for (const r of gone) this.unlink(fileOf(r));
+    if (gone.length) this.o.log(`calls: ${login} deleted ${gone.length} screen segment${gone.length === 1 ? "" : "s"} of call ${callId}${session ? ` (session ${session.slice(0, 4)})` : ""}`);
+    return gone.length;
+  }
+
+  /**
+   * a timer runs this (with the game state's sweep): footage past its 30 days, footage of a call that never filed 7 days after its
+   * code opened, a `pending` row older than an hour (a crash mid-upload) and a file with no row older than an hour all go
+   */
+  sweep(): void {
+    const db = this.o.db;
+    const now = this.now();
+    const doomed: Row[] = [];
+    db.transaction(() => {
+      const old = db
+        .prepare(
+          `SELECT s.* FROM call_screen s LEFT JOIN call_live l ON l.call_id = s.call_id
+           WHERE (s.state = 'stored' AND s.expires IS NOT NULL AND s.expires <= ?)
+              OR (s.state = 'stored' AND s.expires IS NULL AND COALESCE(l.opened, s.created) <= ?)
+              OR (s.state = 'pending' AND s.created <= ?)`,
+        )
+        .all(now, now - RETAIN_MS, now - PENDING_MS) as Row[];
+      for (const r of old) db.prepare("DELETE FROM call_screen WHERE id = ?").run(r.id);
+      doomed.push(...old);
+      db.prepare("DELETE FROM call_screen_join WHERE expires <= ?").run(now);
+    })();
+    for (const r of doomed) this.unlink(fileOf(r));
+    if (doomed.length) this.o.log(`calls: swept ${doomed.length} screen segment${doomed.length === 1 ? "" : "s"} past their retention`);
+    // a file with no row (a crash between the write and the row, or a row deleted by hand) is deleted once it is an hour old
+    let files: string[] = [];
+    try {
+      files = readdirSync(this.o.dir);
+    } catch {
+      return;
+    }
+    const known = new Set((db.prepare("SELECT id FROM call_screen").all() as { id: string }[]).map((r) => r.id));
+    let orphans = 0;
+    for (const f of files) {
+      const m = FILE_RE.exec(f);
+      if (!m || known.has(m[1]!)) continue;
+      try {
+        if (now - statSync(join(this.o.dir, f)).mtimeMs < PENDING_MS) continue;
+      } catch {
+        continue;
+      }
+      this.unlink(f);
+      orphans += 1;
+    }
+    if (orphans) this.o.log(`calls: deleted ${orphans} screen file${orphans === 1 ? "" : "s"} that had no segment`);
+    if (this.refused.size) {
+      this.o.log(`calls: refused screen segments: ${[...this.refused].map(([r, n]) => `${r} ${n}`).join(", ")}`);
+      this.refused.clear();
+    }
+  }
 
   private unlink(file: string): void {
     if (!FILE_RE.test(file)) return;
@@ -349,4 +459,61 @@ export class CallScreen implements ScreenJoiner {
       // already gone
     }
   }
+}
+
+export interface ManageView {
+  sessions: { label: string; session: string; start: number; end: number; segments: number; bytes: number }[];
+  keptUntil: number;
+}
+
+/** `t` as `h:mm:ss`, `mm:ss` (minutes may pass 59) or seconds (decimals allowed), in ms; null for anything else */
+export function parseTime(raw: string): number | null {
+  let m = /^(\d{1,7})(?:\.(\d{1,3}))?$/.exec(raw);
+  if (m) return Math.round(Number(raw) * 1000);
+  m = /^(\d{1,6}):([0-5]?\d)$/.exec(raw);
+  if (m) return (Number(m[1]) * 60 + Number(m[2])) * 1000;
+  m = /^(\d{1,5}):([0-5]?\d):([0-5]?\d)$/.exec(raw);
+  if (m) return ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000;
+  return null;
+}
+
+/** a `Range` header against a file of `size` bytes: the bytes to send, "unsatisfiable" (416), or null (absent or unreadable: send it all) */
+export function parseRange(header: string | undefined, size: number): { start: number; end: number } | "unsatisfiable" | null {
+  const m = header ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (m[1] === "") {
+    const n = Number(m[2]);
+    return n === 0 ? "unsatisfiable" : { start: Math.max(0, size - n), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  const end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+  if (m[2] !== "" && Number(m[2]) < start) return null;
+  return start >= size ? "unsatisfiable" : { start, end };
+}
+
+const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const size = (n: number) => (n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`);
+const page = (title: string, body: string) =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:16px system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem}li{margin:.75rem 0}form{display:inline}</style></head><body>${body}</body></html>`;
+
+/** the manage page: each session with a Watch link and a Delete button, and one button for the whole call (all escaped) */
+export function renderManage(callId: string, v: ManageView, dateText: string): string {
+  const base = `/api/calls/${esc(callId)}/screen`;
+  const items = v.sessions
+    .map(
+      (s) =>
+        `<li><strong>${esc(s.label)}</strong>: ${esc(stamp(s.start))} to ${esc(stamp(s.end))}, ${s.segments} segment${s.segments === 1 ? "" : "s"}, ${size(s.bytes)}. ` +
+        `<a href="${base}?session=${esc(s.session)}&amp;t=${esc(stamp(s.start).slice(1, -1))}">Watch</a> ` +
+        `<form method="post" action="${base}/delete"><input type="hidden" name="session" value="${esc(s.session)}"><button type="submit">Delete this recording</button></form></li>`,
+    )
+    .join("");
+  return page(
+    "Screen recordings",
+    `<h1>Screen recordings of call ${esc(callId)}</h1><p>Only the tester's game screen, no sound. Kept until ${esc(dateText)}. Delete a recording when its tester asks.</p><ul>${items}</ul>` +
+      `<form method="post" action="${base}/delete"><button type="submit">Delete every recording of this call</button></form>`,
+  );
+}
+
+export function renderDeleted(callId: string, n: number): string {
+  return page("Deleted", `<p>Deleted ${n} segment${n === 1 ? "" : "s"}.</p><p><a href="/api/calls/${esc(callId)}/screen/manage">Back to the recordings</a></p>`);
 }
