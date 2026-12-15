@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HubError, makeHub, retryable, settleLive } from "../src/hub.mjs";
+import { HubError, makeHub, closeThenStop, retryable } from "../src/hub.mjs";
 import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
@@ -227,21 +227,26 @@ test("hub client: live() gives null on a 404, any other error, a missing code, o
   await assert.doesNotReject(silent.closeLive("c"));
 });
 
-test("a stop that did not end in an accepted POST /calls closes the code; an accepted one does not", async () => {
-  const closed = [];
-  const hub = { closeLive: async (id) => void closed.push(id) };
-  await settleLive(hub, "a", { empty: true });
-  await settleLive(hub, "b", { error: "the hub said 400", payload: {} });
-  await settleLive(hub, "c", { error: "down", saved: "/tmp/c.json" });
-  await settleLive(hub, "d", { url: "https://x/1", issue: "o/r#1" });
-  assert.deepEqual(closed, ["a", "b", "c"]);
+test("stopping closes the code first, before the recording is stopped and transcribed, and only when the hub gave a code", async () => {
+  const order = [];
+  const hub = { closeLive: async (id) => void order.push(`close ${id}`) };
+  const out = await closeThenStop(hub, "a", true, async () => (order.push("stop"), { url: "https://x/1" }));
+  assert.deepEqual(out, { url: "https://x/1" });
+  assert.deepEqual(order, ["close a", "stop"]);
+  order.length = 0;
+  await closeThenStop(hub, "b", false, async () => order.push("stop"));
+  assert.deepEqual(order, ["stop"]);
+  // a stop that throws still had its code closed
+  order.length = 0;
+  await assert.rejects(closeThenStop(hub, "c", true, async () => { throw new Error("boom"); }), /boom/);
+  assert.deepEqual(order, ["close c"]);
 });
 
 test("notices: the call code is in the start notice only when there is one, and the Discord writes stay at three", async () => {
   assert.equal(startText("Ann"), startText("Ann", null));
   assert.doesNotMatch(startText("Ann"), /call code/i);
   const t = startText("Ann", "K7M2XQ");
-  assert.match(t, /Testing a game\? Enter call code `K7M2XQ` in the game's Feedback panel to add its game state \(not your voice or screen\) to these notes\./);
+  assert.match(t, /Testing a game\? Enter call code `K7M2XQ` in the game's Feedback panel to add its game state, and tick the box to add a recording of the game screen \(never your voice or other windows\) to these notes\. Members can watch it for 30 days\./);
   assert.ok(t.startsWith(startText("Ann").slice(0, 40)));
   const d = fakeDiscord();
   const n = makeNotices(d);

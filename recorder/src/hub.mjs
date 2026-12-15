@@ -91,7 +91,12 @@ export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeo
 /** whether a failed send is worth keeping the transcript for: the hub was unreachable or had a bad moment, not "your call is invalid" */
 export const retryable = (e) => !(e instanceof HubError) || e.status === 0 || e.status === 409 || e.status === 429 || e.status >= 500;
 
-/** closes the call's code after every stop that did not end in an accepted POST /calls (nothing transcribed, refused, or saved as pending) */
-export async function settleLive(hub, id, outcome) {
-  if (!outcome.url) await hub.closeLive(id);
+/**
+ * stops the recording with the call's code closed FIRST (#536 part II): transcription takes minutes, and a tester's game must not
+ * keep recording meanwhile. The hub still takes a segment that started before the close for 3 minutes, and joins from a closed code
+ * (call-game.ts takeFor), so nothing recorded during the call is lost. `registered` is false when the hub gave no code
+ */
+export async function closeThenStop(hub, id, registered, stop) {
+  if (registered) await hub.closeLive(id);
+  return stop();
 }

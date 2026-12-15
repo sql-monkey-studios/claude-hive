@@ -37,6 +37,11 @@ export class HubDb {
     return this.path === ":memory:" ? null : join(dirname(this.path), "chat-attachments");
   }
 
+  /** where a tester's recorded game screen is stored (#536): next to the database, on the /data volume; null for an in-memory database */
+  get screenDir(): string | null {
+    return this.path === ":memory:" ? null : join(dirname(this.path), "screen");
+  }
+
   /** the connection, for modules that keep their own tables (relay.ts) */
   get raw(): Database.Database {
     return this.db;

@@ -54,8 +54,8 @@ the recorder costs nothing to run.
 
 A tester who plays a public build of a studio game (match3 on itch.io) can add the game's own state to the call notes, so
 the triagemaster's summary reads what the player was looking at next to what was said. Issue #536 first asked for the
-Discord screen share; the technical plan is `docs/plans/536-call-telemetry.md`. Screen recording outside Discord is
-planned separately (Part II of that plan) and is not part of this section.
+Discord screen share; the technical plan is `docs/plans/536-call-telemetry.md`. Recording the tester's screen outside
+Discord is "Screen recording (#536)" below.
 
 **Flow.**
 
@@ -69,9 +69,10 @@ planned separately (Part II of that plan) and is not part of this section.
    the speech, as `[mm:ss] [game] <player>: <state>` lines. The recorder's call id and clock are the only link between the
    two: the hub stores the difference between its clock and the recorder's when the code is opened, and the game's own
    clock is corrected from the time it sent each batch.
-4. If the stop does not end in an accepted `POST /calls` (nothing was transcribed, the hub refused the call, or the call
-   was saved on the recorder's disk to send later), the recorder closes the code at once
-   (`POST /calls/live/<id>/close`, best effort). A pending call that is resent within 7 days still gets its game lines.
+4. At stop, before transcription starts, the recorder closes the code (`POST /calls/live/<id>/close`, best effort), so a
+   tester's game stops sending state and video while the notes are made. The hub still takes a segment that started before
+   the close for 3 minutes, and joins from a closed code. A pending call that is resent within 7 days still gets its game
+   lines.
 
 **Decisions (owner, #536).**
 
@@ -109,6 +110,53 @@ call-notes issue is created the joined lines are kept in that private notes issu
 call), and also in the hub's database copy of the call until the notes proposal is done. Rows for a call that never arrives are deleted 7 days after the code opened. A call resent after
 more than 7 days is filed without game lines. No game line is posted to Discord or to a public repo. An older recorder
 against this hub, or this recorder against an older hub, records exactly as before.
+
+## Screen recording (#536)
+
+The owner asked for telemetry **and** the tester's screen. The game records its own picture, outside Discord, and the hub
+keeps it for members. Plan: `docs/plans/536-call-telemetry.md`, Part II (decisions SD1 to SD6, all accepted by the owner).
+
+**What a tester agrees to (SD1, SD4).** Beside the call code the game shows a separate, unticked box, "Also record the game
+screen (only the game, no sound)". Only the game's own canvas is recorded: nothing else on the screen, no sound, no other
+windows. While it records the game shows `● REC` with a Stop button. The start notice says the same (members can watch it for
+30 days). A member deletes a tester's footage on request, at once.
+
+**What the hub does.**
+
+- `POST /calls/screen/<code>` is **public** like `/calls/game/<code>` (CORS, the code is the gate). One segment of video
+  per request, at most 6 MB, with `Content-Length` required and the query `session` (32 hex, made by the game when the box is
+  ticked), `seq` (0 to 999), `at` and `sentAt` (the game's `Date.now()`), `dur` (ms, at most 180000) and `player`. Everything that
+  can be refused is refused before the body is read; the file is typed from its bytes (WebM or MP4), stored under a random
+  name in `/data/screen`, and its size was reserved first. A retry of the same `(call, session, seq)` replaces the earlier
+  upload. Limits (SD5): at most 4 recording at once per call and 12 sessions, 2 GB per call, 8 GB in all, 1,000 segments per
+  session, 1 segment every 20 seconds per client (burst 4), and the volume keeps 1 GB free whatever the sums say. Answers:
+  200, 400, 404, 410, 411, 413, 429 with `Retry-After`, 507 (a limit or full disk: the game stops the video).
+- At `POST /calls` each segment gets its place on the call's clock and its expiry, 30 days after the notes are filed (SD3). A
+  segment outside the call is deleted. The transcript gets `[mm:ss] [screen] <player·abcd>: recording` where a session's
+  recording starts and `... stopped` where it ends or a gap of more than 90 seconds begins; these are marks, not what was on screen. The
+  notes issue gets a **Screen recordings** section with, per player, the span and a link that opens the video at any
+  transcript time (change `t`) and a link to the manage page.
+- **Members only**, under `/api/calls/...`: the same hub sign-in as the chat attachments (signed out or not a member: 401).
+  - `GET /api/calls/<callId>/screen?session=<32 hex>&t=<time>`: `t` is `h:mm:ss`, `mm:ss` (minutes may pass 59) or seconds. It
+    answers 302 to the segment holding that moment, with `#t=<seconds into it>`; in a gap it goes to the next segment's start.
+  - `GET /api/calls/screen/<id>`: the video, with `Range` (206) so a browser can seek, `Content-Security-Policy: sandbox` and `nosniff`.
+  - `GET /api/calls/<callId>/screen/manage` and `POST /api/calls/<callId>/screen/delete` (`{session}`, or `{all: true}` for the
+    whole call, and a body with neither is a 400; a form from the manage page works too): delete at once, logged with the member's login.
+- The hub's own sweep deletes footage 30 days after the notes are filed and 7 days after the code opened for a call that
+  never arrived, and any half-written upload or file with no row an hour after it appeared. A full store refuses new video (507); it never
+  deletes old video by itself. A segment accepted after the notes were filed (the 3-minute grace) is kept and watchable, but its `[screen]` line is not
+  added to the filed transcript.
+
+**Who can watch.** Signed-in hub members: the people the hive's config repo lets in. That is not exactly the set of people
+with access to the private notes repo; in this studio both are the studio members.
+
+**Volume.** The video lives on the hub's Fly volume, grown from 1 GB to 10 GB before this deploys (about $1.35 a month more):
+`fly volumes extend vol_40oyqnwoqnm7wmn4 -a hive-hub -s 10`, then `fly ssh console -a hive-hub -C "df -h /data"` shows about
+9.8G. A volume can grow but not shrink, and the extend may restart the hub's machine. Rollback: `DROP TABLE call_screen;` and
+`rm -rf /data/screen` on the hub.
+
+**The game side** is a separate ticket in the game's repo (the capture, the box, `● REC`, the retries); its reference for the
+wire format is this section and `hub/test/fixtures/screen-clock.html`.
 
 ## PR 1: hub side (as built)
 

@@ -7,7 +7,7 @@ export const RECORDING_NICK = "🔴 Recording";
 export const OPTOUT_EMOJI = "🚫";
 
 export const startText = (who, code = null) =>
-  `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).${code ? ` Testing a game? Enter call code \`${code}\` in the game's Feedback panel to add its game state (not your voice or screen) to these notes.` : ""}`;
+  `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).${code ? ` Testing a game? Enter call code \`${code}\` in the game's Feedback panel to add its game state, and tick the box to add a recording of the game screen (never your voice or other windows) to these notes. Members can watch it for 30 days.` : ""}`;
 export const stopText = (reason) =>
   `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)", failed: " (the recorder could not join the call, so nothing was recorded)" }[reason] ?? ""}.`;
 export const linkText = (url) => `📝 Call notes: ${url}`;

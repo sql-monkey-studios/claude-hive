@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { callId, CAP_MS, EMPTY_MS, Recording } from "../src/session.mjs";
-import { HubError, retryable, settleLive } from "../src/hub.mjs";
+import { HubError, closeThenStop, retryable } from "../src/hub.mjs";
 
 /** a clock and timers the test drives by hand */
 function fakeTime(start = Date.parse("2026-12-11T20:00:00Z")) {
@@ -244,17 +244,24 @@ test("call ids fit the hub's pattern and differ between starts", () => {
   assert.notEqual(a, b);
 });
 
-test("the registered call is closed after an empty, refused or saved stop, and left to the hub after an accepted post", async () => {
+test("the registered call is closed before transcription starts, whatever the stop ends in", async () => {
   const run = async (extra, hear = true) => {
     const s = setup(extra);
     s.rec.start([{ id: "1", name: "Ann" }]);
     if (hear) s.rec.utterance({ userId: "1", name: "Ann", startAt: s.t.now(), samples: speech(1000) });
-    await settleLive(s.rec.o.hub, s.rec.o.id, await s.rec.stop("command"));
+    await closeThenStop(s.rec.o.hub, s.rec.o.id, true, () => s.rec.stop("command"));
     return s.calls.closed;
   };
-  assert.deepEqual(await run({ transcribe: async () => "" }), ["call-1"]); // nothing transcribed
-  assert.deepEqual(await run({}, false), ["call-1"]); // nothing said
-  assert.deepEqual(await run({ postError: new HubError("the hub said 400: bad", 400) }), ["call-1"]); // refused
-  assert.deepEqual(await run({ postError: new HubError("the hub could not be reached", 0) }), ["call-1"]); // saved as pending
-  assert.deepEqual(await run({}), []); // accepted
+  assert.deepEqual(await run({ transcribe: async () => "" }), ["call-1"]);
+  assert.deepEqual(await run({}, false), ["call-1"]);
+  assert.deepEqual(await run({ postError: new HubError("the hub said 400: bad", 400) }), ["call-1"]);
+  assert.deepEqual(await run({ postError: new HubError("the hub could not be reached", 0) }), ["call-1"]);
+  assert.deepEqual(await run({}), ["call-1"]); // accepted: closed at stop, not by the post
+  // the code is already closed when whisper is called
+  const s = setup({ transcribe: async () => { seen.push([...s.calls.closed]); return "hello"; } });
+  const seen = [];
+  s.rec.start([{ id: "1", name: "Ann" }]);
+  s.rec.utterance({ userId: "1", name: "Ann", startAt: s.t.now(), samples: speech(1000) });
+  await closeThenStop(s.rec.o.hub, s.rec.o.id, true, () => s.rec.stop("command"));
+  assert.deepEqual(seen, [["call-1"]]);
 });

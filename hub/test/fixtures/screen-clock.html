@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- The V-S6 test page and the reference for the game's capture (#536 part II, docs/plans/536-call-telemetry.md, TD8 and TD9).
+     Open it from any web server, enter the hub's address and a call code, press Start, and it records a canvas that draws a clock,
+     one minute at a time, and uploads each segment to POST /calls/screen/<code>. No sound, nothing but the canvas. Say a marker
+     aloud in the call while it runs, then open the notes link at the marker's time: the clock on screen must be within 2 s of it.
+     It is a test aid only: it is not served by the hub and no test imports it. -->
+<meta charset="utf-8">
+<title>screen clock</title>
+<p>Hub <input id="hub" value="https://hive-hub.fly.dev" size="30"> Code <input id="code" size="8"> Name <input id="name" value="Tester">
+<button id="go">Start</button> <button id="stop" disabled>Stop</button> <span id="log"></span></p>
+<canvas id="c" width="480" height="160"></canvas>
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (t) => ($("log").textContent = t);
+const canvas = $("c");
+const g = canvas.getContext("2d");
+setInterval(() => {
+  g.fillStyle = "#fff"; g.fillRect(0, 0, 480, 160);
+  g.fillStyle = "#000"; g.font = "64px monospace";
+  g.fillText(new Date().toISOString().slice(11, 23), 20, 100);
+}, 33);
+
+const SEGMENT_MS = 60_000;
+const hex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join("");
+const TYPES = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/mp4"];
+let running = false;
+
+async function upload(base, code, name, session, seq, at, dur, blob) {
+  const q = new URLSearchParams({ player: name, session, seq: String(seq), at: String(at), dur: String(dur), sentAt: String(Date.now()) });
+  const url = `${base}/calls/screen/${encodeURIComponent(code)}?${q}`;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const r = await fetch(url, { method: "POST", body: blob, headers: { "Content-Type": blob.type } });
+      if (r.ok) return log(`segment ${seq} stored`);
+      if (r.status === 404 || r.status === 410 || r.status === 507) { running = false; return log(`stopped: ${r.status}`); }
+      if (r.status === 413) return log(`segment ${seq} too large, dropped`);
+      if (r.status === 429) await new Promise((ok) => setTimeout(ok, 1000 * Number(r.headers.get("Retry-After") || 10)));
+    } catch { await new Promise((ok) => setTimeout(ok, 2000 * (attempt + 1))); }
+  }
+  log(`segment ${seq} not sent`);
+}
+
+$("go").onclick = async () => {
+  const type = TYPES.find((t) => MediaRecorder.isTypeSupported(t));
+  if (!type) return log("this browser cannot record a canvas");
+  const base = $("hub").value.replace(/\/$/, ""), code = $("code").value.trim().toUpperCase(), name = $("name").value;
+  const session = hex(16), stream = canvas.captureStream(15);
+  running = true; $("go").disabled = true; $("stop").disabled = false;
+  for (let seq = 0; running; seq++) {
+    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 500000 });
+    const parts = [], at = Date.now();
+    rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    const ended = new Promise((ok) => (rec.onstop = ok));
+    rec.start();
+    await new Promise((ok) => { const t = setTimeout(ok, SEGMENT_MS); $("stop").onclick = () => { running = false; clearTimeout(t); ok(); }; });
+    rec.stop(); await ended;
+    const dur = Date.now() - at;
+    // a WebM from MediaRecorder has no duration or seek index: the game must add them before upload (the ts-ebml approach); this page does not
+    if (dur > 1000) void upload(base, code, name, session, seq, at, dur, new Blob(parts, { type }));
+  }
+  $("go").disabled = false; $("stop").disabled = true;
+};
+</script>

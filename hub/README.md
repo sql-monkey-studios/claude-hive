@@ -117,6 +117,19 @@ A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-
   private call-notes issue, and also in the hub's database copy of the call until the notes proposal is done; events for
   a call that never arrives are deleted after 7 days.
 
+The same call code lets a tester's game record **its own picture** (no sound, nothing else on the screen) when the tester ticks
+a separate box; design and consent: `docs/hub/call-recorder.md`, "Screen recording (#536)".
+
+- `POST /calls/screen/:code` is **public** (CORS, the code is the gate). One segment of WebM or MP4 per request, at most 6 MB,
+  `Content-Length` required, query `session` (32 hex), `seq` (0 to 999), `at` and `sentAt` (the game's `Date.now()`), `dur`
+  (ms, at most 180000) and `player`. Refused before the body is read: 411, 413, 429 `Retry-After`, 404 and 410 for a code, 400, and
+  507 for a quota (4 recording at once and 12 sessions per call, 2 GB per call, 8 GB in all) or a disk with under 1 GB free.
+  A retry of the same `(session, seq)` replaces the first upload. Stored under a random name in `/data/screen`.
+- Members only (hub sign-in; 401 otherwise): `GET /api/calls/:callId/screen?session=&t=` (`t` as `h:mm:ss`, `mm:ss` or seconds;
+  302 to the segment with `#t=`), `GET /api/calls/screen/:id` (the video, `Range` supported, sandboxed),
+  `GET /api/calls/:callId/screen/manage` (a page listing the recordings) and `POST /api/calls/:callId/screen/delete`
+  (`{session}`, or `{all: true}` for the whole call). Footage is deleted 30 days after the notes are filed.
+
 ## The board and the available tickets (human claims, #493)
 
 `GET /hives/<owner>/<repo>/board` and `GET /hives/<owner>/<repo>/available[?project=<owner/name>]`, where `<owner>/<repo>` is the
