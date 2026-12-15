@@ -119,6 +119,16 @@ describe("the plugin as shipped", () => {
     }
   });
 
+  // #547: the absence sweep runs every pass, and an absent account's PR stays open, so its note was posted every pass.
+  it("hive-triage posts an absent author's PR note once, under a fixed marker it checks for first", () => {
+    const md = readFileSync(join(plugin, "skills/hive-triage/SKILL.md"), "utf8");
+    const sweep = md.slice(md.indexOf("## Absence sweep"), md.indexOf("## Assigning"));
+    const bullet = sweep.slice(sweep.indexOf("- **An account's open PR**"));
+    expect(bullet).toContain("gh pr view <n> -R <owner>/<repo> --json comments");
+    expect(bullet).toMatch(/skip the PR when one already starts `\[ABSENT AUTHOR\]`/);
+    expect(bullet).toMatch(/comment once, starting `\[ABSENT AUTHOR\]`/);
+  });
+
   it("the hand-off rule carries the decision block the hub reads: its marker, its labels and a recommendation", () => {
     // the template sits inside item 9 of section 2, indented under its number
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/^ {3}/gm, "");

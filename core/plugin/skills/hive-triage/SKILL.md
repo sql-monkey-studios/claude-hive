@@ -104,7 +104,11 @@ in every project (a paused project too), and the account's open PRs (`gh pr list
 - **An epic or a `ready-for-human` ticket held by an account** is never taken to someone else: unassign it
   (`--remove-assignee`) and say so in a comment. An epic is worked through its sub-issues; a decision lives in the
   site's Decisions panel.
-- An account's open PR stays open: comment on it that its author is absent, so the ticket's next owner links it.
+- **An account's open PR** stays open, with one note on it, ever. The sweep runs every pass, so check before you
+  write (#547): read its comments (`gh pr view <n> -R <owner>/<repo> --json comments --jq '.comments[].body'`) and
+  skip the PR when one already starts `[ABSENT AUTHOR]`, or is an older note that says its author is absent or
+  paused, whoever wrote it. Otherwise comment once, starting `[ABSENT AUTHOR]`: its author is absent, so the
+  ticket's next owner links it and continues from its branch.
 
 ## Assigning
 
