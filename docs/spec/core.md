@@ -76,7 +76,7 @@ commit it has and says which commit that is.
 
 ```
 hive.json            { "name": "SQL Monkey Studios", "hubUrl": "https://…", "release": "v2.0.0", "autoUpgrade": true,
-                       "ntfyTopic": null, "drill": true }
+                       "ntfyTopic": null, "drill": true, "atlas": true }
 projects.json        [ { "repo": "tkneeland/derelict", "paused": false, "ticketMaker": "suggestions", "rules": {} }, … ]  # order = priority
 accounts/<login>.json { "succession": 1, "paused": false, "limits": { … }, "maxWorkers": 2 }
 decisions/           free-form markdown the team keeps (grill logs and the like); the core never reads it
@@ -84,6 +84,10 @@ decisions/           free-form markdown the team keeps (grill logs and the like)
 
 Membership is collaborator access on the config repo (round 8 item 8). The core reads the collaborator list through
 `gh`; there is no roster file. A member with no `accounts/<login>.json` gets the defaults in `hive.json`.
+
+`atlas` (#550, absent = off) makes the hive build tickets with Atlas, which only accounts in Jahnel Group's Claude
+organization have; off, sessions build with plain Claude Code and checks A08 and P04 pass. `hive create` sets it from
+the creator's Atlas detection, and hub Settings switches it.
 
 All writes go through the hub (it commits as the signed-in member). The core never pushes to the config repo.
 

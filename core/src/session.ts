@@ -16,7 +16,7 @@
 //    pass the tick work appears; what it cannot tell (no fresh tracker snapshot) counts as work.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import type { HiveConfig } from "./shared/config.js";
+import { atlasOn, type HiveConfig, type HiveSettings } from "./shared/config.js";
 import type { GhAs } from "./io/ghas.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
@@ -208,6 +208,7 @@ export function buildPrompt(i: PromptInput): string {
     "# This pass",
     `You are the Claude Hive session for account ${i.login} in the hive "${i.hive.settings.name}" (config repo ${i.hive.id}). Your role this pass: ${role}.`,
     `You run headless and unattended: never use AskUserQuestion.`,
+    buildModeLine(i.hive.settings),
     ...(i.handover
       ? [
           `This pass is your HAND-OVER (rules, section 4, item 7): the hive's owner turned your account off on the site. Start no ticket, no worker and no review. The start message lists what you still hold. For each ticket and PR: push every work-in-progress branch (never to a default branch); comment on it with where it got to (the branch, the PR if any, the last push) and what is next, so whoever takes it continues from the existing branch or PR; for a ticket, remove yourself as assignee (\`gh issue edit <n> -R <repo> --remove-assignee ${i.login}\`) and send \`${i.msgCmd ?? "hive msg"} send RELEASE "#<n>"\`; leave your own open PRs open. Check each unassign took. Then run the done command.`,
@@ -226,6 +227,13 @@ export function buildPrompt(i: PromptInput): string {
       ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
       : []),
   ].join("\n\n");
+}
+
+/** the pass's build mode (#550): Atlas only when the hive turned it on */
+export function buildModeLine(settings: HiveSettings): string {
+  return atlasOn(settings)
+    ? "Build mode: Atlas (rules, section 2, item 3): build every ticket with /atlas-implement."
+    : "Build mode: plain (rules, section 2, item 3): Atlas is off for this hive, so never run an /atlas-* command.";
 }
 
 export const PLUGIN_RULES = "rules/hive.md";

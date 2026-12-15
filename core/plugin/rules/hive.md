@@ -45,10 +45,16 @@ owner merges"): in a hive, the merger merges.
    the prompt says you are paused or at a stop. Every worker uses the cheapest model that can do its ticket:
    Haiku for mechanical work (test fixes, renames, config), Sonnet by default, Opus only for a genuinely hard design
    ticket. Running workers always finish.
-3. **Atlas, sized to the ticket.** Every ticket is built with `/atlas-implement`, so Atlas review and verification
-   always run. Run `/atlas-plan` first only for an epic or a ticket labelled `needs-plan`. Run `/atlas-red-team` on
-   epics and on any ticket that touches player saves or persistence, networking or online play, logins, tokens or
-   secrets, or automation that handles git or merges.
+3. **Build, sized to the ticket.** The pass section names the hive's build mode.
+   - **Atlas**: every ticket is built with `/atlas-implement`, so Atlas review and verification always run. Run
+     `/atlas-plan` first only for an epic or a ticket labelled `needs-plan`. Run `/atlas-red-team` on the risky work
+     below.
+   - **Plain** (Atlas is off for this hive): never run an `/atlas-*` command. For an epic or a `needs-plan` ticket,
+     write a short plan on the ticket first. Build test-first, then review your own diff in a fresh-context subagent
+     given only the ticket and the diff, fix what it finds, and run the project's tests and checks before the PR. On
+     the risky work below, add a second subagent told to attack the change: how it breaks, loses data or leaks.
+   - Risky work: epics, and any ticket that touches player saves or persistence, networking or online play, logins,
+     tokens or secrets, or automation that handles git or merges.
 4. **Ask or decide.** Decide alone anything inside a ticket's scope: naming, refactors, test coverage, tooling,
    choosing between equivalent implementations, and anything the project's docs, glossary, ADRs or earlier
    decisions already answer. Stop and ask only for a product, design or priority call only a person can make; a
@@ -106,7 +112,7 @@ owner merges"): in a hive, the merger merges.
 
 1. Work only `ready-for-agent` tickets assigned to you, in the order of section 3. Never start an unassigned ticket,
    even one that looks free, and never one labelled `claimed-by-human`, even assigned to you. With nothing assigned, end the pass: the TM sees who has room and assigns.
-2. Build each ticket with the `claude-hive:hive-ticket` skill: claim, worktree, Atlas, PR.
+2. Build each ticket with the `claude-hive:hive-ticket` skill: claim, worktree, build, PR.
 3. Whoever holds a ticket holds its PR: a PR is tied to its ticket by its branch name (`<ticket>-<slug>`, also
    `<type>/<ticket>-<slug>` and `<type>/issue-<ticket>-<slug>`) and its closing link, and the holder, not the PR's
    author, is woken for its blocks, conflicts, failing checks and rebase requests. When a member's human claim on a

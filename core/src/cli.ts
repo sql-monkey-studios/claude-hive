@@ -46,7 +46,7 @@ import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
 import { claimCommand } from "./claim.js";
 import { memberHook } from "./memberhook.js";
 import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
-import { atlasReport } from "./atlas.js";
+import { atlasReport, findAtlas } from "./atlas.js";
 import { maybeUpgrade, pinOf, upgradeNow } from "./release.js";
 import { ensureMemberPlugin } from "./memberplugin.js";
 import { readChildren } from "./supervise.js";
@@ -229,6 +229,11 @@ async function main(argv: string[]): Promise<number> {
         dryRun: rest.includes("--dry-run"),
         repoRoot: resolvePath(dirname(realCli), "..", ".."),
         release: flag(rest, "--release"),
+        // the new hive builds with Atlas only when its creator's Claude Code has it (#550)
+        atlas: (() => {
+          const a = findAtlas(io, flag(rest, "--claude-config-dir") ?? "~/.claude");
+          return a.ok && a.value !== null;
+        })(),
         say: (l) => console.log(l),
       });
       if (!r.ok) {

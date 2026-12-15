@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { HiveRelease } from "../src/web/App";
 import { DEFAULT_MODELS } from "../src/shared/core/config";
 
-const hive = { id: "acme/acme-hive", release: "v2.0.0", autoUpgrade: true, absentHours: 16, models: { ...DEFAULT_MODELS }, projects: [] };
+const hive = { id: "acme/acme-hive", release: "v2.0.0", autoUpgrade: true, atlas: false, absentHours: 16, models: { ...DEFAULT_MODELS }, projects: [] };
 const render = (editable: boolean) => renderToStaticMarkup(createElement(HiveRelease, { hive, editable, busy: false, disabled: false, onSave: () => {} }));
 
 describe("Hive settings: absent after N hours (#458)", () => {
@@ -23,5 +23,22 @@ describe("Hive settings: absent after N hours (#458)", () => {
     expect(html).toContain("absent after");
     expect(html).toContain("<b>16</b>");
     expect(html).not.toContain("<input");
+  });
+});
+
+describe("Hive settings: build with Atlas (#550)", () => {
+  it("members get a switch, off by default, explaining that Atlas comes through Jahnel Group", () => {
+    const html = render(true);
+    expect(html).toContain('aria-label="Build with Atlas"');
+    expect(html).not.toMatch(/aria-label="Build with Atlas" checked=""/);
+    expect(html).toContain("through Jahnel Group");
+    expect(html).toContain("plain Claude Code");
+    const on = renderToStaticMarkup(createElement(HiveRelease, { hive: { ...hive, atlas: true }, editable: true, busy: false, disabled: false, onSave: () => {} }));
+    expect(on).toMatch(/aria-label="Build with Atlas" checked=""/);
+  });
+
+  it("everyone else reads which way the hive builds", () => {
+    expect(render(false)).toContain("builds with plain Claude Code");
+    expect(renderToStaticMarkup(createElement(HiveRelease, { hive: { ...hive, atlas: true }, editable: false, busy: false, disabled: false, onSave: () => {} }))).toContain("builds with Atlas");
   });
 });
