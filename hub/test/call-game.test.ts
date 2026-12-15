@@ -16,11 +16,11 @@ const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{6}$`);
 const config: HubConfig = { hiveName: "h", studioName: "s", projects: [] };
 const env: HubEnv = { port: 0, baseUrl: "https://hub.example", dbPath: ":memory:", githubToken: "t", githubClientId: "c", githubClientSecret: "s", sessionSecret: "k", devUser: null, production: true, voiceToken: null, discordToken: null, discordGuildId: null };
 
-function setup(o: { callsOff?: boolean; random?: (max: number) => number } = {}) {
+function setup(o: { callsOff?: boolean; random?: (max: number) => number; maxClients?: number } = {}) {
   const clock = { now: T0 };
   const logs: string[] = [];
   const db = new HubDb(":memory:").raw;
-  const game = new CallGame({ db, projects: () => [{ id: "match3" }], now: () => clock.now, ...(o.random ? { random: o.random } : {}), log: (l) => logs.push(l) });
+  const game = new CallGame({ db, projects: () => [{ id: "match3" }], now: () => clock.now, ...(o.random ? { random: o.random } : {}), ...(o.maxClients ? { maxClients: o.maxClients } : {}), log: (l) => logs.push(l) });
   const notes = new CallNotes({
     repo: o.callsOff ? null : NOTES,
     tab: "studio",
@@ -62,7 +62,7 @@ function setup(o: { callsOff?: boolean; random?: (max: number) => number } = {})
   return { clock, logs, db, game, notes, app, live, close, send, rows, open, batch };
 }
 
-describe("POST /calls/live and /calls/live/:id/close (V1)", () => {
+describe("POST /calls/live and /calls/live/:id/close (#536, V1)", () => {
   it("is 404 when calls are off, and 401, 403 as for /calls", async () => {
     expect((await setup({ callsOff: true }).live("c1", T0, "gho_a")).status).toBe(404);
     const s = setup();
@@ -124,6 +124,14 @@ describe("POST /calls/live and /calls/live/:id/close (V1)", () => {
     expect((await s.live("call-1", T0, "gho_a")).status).toBe(409);
   });
 
+  it("answers 503 when no call code is free", async () => {
+    const s = setup({ random: () => 0 });
+    expect((await s.live("call-1", T0, "gho_a")).status).toBe(200);
+    const none = await s.live("call-2", T0, "gho_a");
+    expect(none.status).toBe(503);
+    expect(await none.json()).toEqual({ error: "no call code is free; try again" });
+  });
+
   it("stops a code after 4 hours, frees it for reuse, and prefers the open row", async () => {
     const queue = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const s = setup({ random: () => queue.shift() ?? 0 });
@@ -138,7 +146,7 @@ describe("POST /calls/live and /calls/live/:id/close (V1)", () => {
   });
 });
 
-describe("POST /calls/game/:code (V2)", () => {
+describe("POST /calls/game/:code (#536, V2)", () => {
   it("answers the CORS preflight and sets CORS, with Retry-After exposed, on every answer", async () => {
     const s = setup();
     const pre = await s.app.request("/calls/game/ZZZZZZ", { method: "OPTIONS", headers: { Origin: "https://x.itch.zone", "Access-Control-Request-Method": "POST" } });
@@ -291,11 +299,70 @@ describe("POST /calls/game/:code (V2)", () => {
     for (let p = 0; p < 10; p++) expect(post(`P${p}`, 1)).toMatchObject({ status: 200, body: { accepted: 1 } });
     expect(post("P10", 1)).toEqual({ status: 200, body: { ok: true, accepted: 0 } });
     expect(new Set(s.rows().map((r) => r.player)).size).toBe(10);
-    while (s.rows().length < 2990) post("P0", 50);
-    post("P0", 50);
+    for (let p = 0; p < 10; p++) {
+      for (let i = 0; i < 5; i++) post(`P${p}`, 50);
+      post(`P${p}`, 49);
+    }
     expect(s.rows()).toHaveLength(3000);
     expect(post("P0", 5)).toEqual({ status: 200, body: { ok: true, accepted: 0 } });
     expect(s.rows()).toHaveLength(3000);
+  });
+
+  it("stores at most 1,000 events from one player, so another tester's later batch still lands", async () => {
+    const s = setup();
+    const code = await s.open();
+    let n = 0;
+    const post = (player: string, count: number) =>
+      s.game.ingest(code, s.batch(Array.from({ length: count }, () => ({ at: s.clock.now - SEC, kind: "snapshot", state: { n: n++ } })), { player }), `ip-${n}`);
+    for (let i = 0; i < 20; i++) post("Flood", 50);
+    expect(s.rows().filter((r) => r.player === "Flood")).toHaveLength(1000);
+    expect(post("Flood", 5)).toEqual({ status: 200, body: { ok: true, accepted: 0 } });
+    expect(post("Other", 3)).toEqual({ status: 200, body: { ok: true, accepted: 3 } });
+    expect(s.rows().filter((r) => r.player === "Other")).toHaveLength(3);
+  });
+
+  it("answers 404 for a code closed more than 7 days ago, as for one that never was open", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.game.close("call-1", "austin-gh");
+    s.clock.now = T0 + 7 * 24 * 60 * MIN - 1;
+    expect((await s.send(code, s.batch([]), "1.1.1.1")).status).toBe(410);
+    s.clock.now = T0 + 7 * 24 * 60 * MIN;
+    expect((await s.send(code, s.batch([]), "2.2.2.2")).status).toBe(404);
+  });
+
+  it("does not write to the database to answer a request for a code left open past 4 hours", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.clock.now = T0 + 4 * 60 * MIN + 1;
+    const changes = () => (s.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const before = changes();
+    expect((await s.send(code, s.batch([]))).status).toBe(410);
+    expect((await s.send("ZZZZZZ", s.batch([]), "2.2.2.2")).status).toBe(404);
+    expect(changes()).toBe(before);
+  });
+
+  it("remembers a bounded number of client addresses, forgetting the one untouched longest", async () => {
+    const s = setup({ maxClients: 2 });
+    const code = await s.open();
+    let n = 0;
+    const go = (ip: string) => s.send(code, s.batch([{ at: s.clock.now - SEC, kind: "scene", state: { n: n++ } }]), ip);
+    for (let i = 0; i < 5; i++) expect((await go("a")).status).toBe(200);
+    expect((await go("a")).status).toBe(429);
+    await go("b");
+    await go("c");
+    // "a" was forgotten to make room, so it starts with a fresh burst
+    expect((await go("a")).status).toBe(200);
+  });
+
+  it("limits an IPv6 client by its /64, however the address is written", async () => {
+    const s = setup();
+    const code = await s.open();
+    let n = 0;
+    const go = (ip: string) => s.send(code, s.batch([{ at: s.clock.now - SEC, kind: "scene", state: { n: n++ } }]), ip);
+    for (let i = 0; i < 5; i++) expect((await go("2001:db8:1:2::1")).status).toBe(200);
+    expect((await go("2001:0DB8:0001:0002:ffff:0:0:9")).status).toBe(429);
+    expect((await go("2001:db8:1:3::1")).status).toBe(200);
   });
 });
 
@@ -372,7 +439,7 @@ function session(testers: number, minutes: number): { events: Ev[]; truth: Map<s
 
 const LEFT_OUT = /^\[game\] \(\d+ game lines left out to keep the notes short\)$/m;
 
-describe("the join and the game-text budget (V3b)", () => {
+describe("the join and the game-text budget (#536, V3b)", () => {
   it("prints a line as `kind key=value`, full on the first line and the changes after it", async () => {
     const s = setup();
     const { report } = await play(
@@ -453,6 +520,28 @@ describe("the join and the game-text budget (V3b)", () => {
     const asks = transcriptChunks(report, PROMPT_TRANSCRIPT).length;
     const speechChars = speech.reduce((n, g) => n + g.text.length + 10 + "tommy".length + 2, 0);
     expect(asks).toBeLessThanOrEqual(Math.floor((speechChars + 12_000) / (26_000 - 2_100)) + 1);
+  });
+
+  it("keeps as many lines as fit when a player's events share one timestamp, not just one", async () => {
+    const s = setup();
+    const events: Ev[] = Array.from({ length: 100 }, (_, i) => ({ player: "Tester", t: 10 * SEC, kind: "snapshot", state: { n: i, filler: "f".repeat(60) } }));
+    const { report, lines } = await play(s, events, 5 * MIN);
+    // each line costs about 105 characters, so about 56 fit in the 6,000 a 5-minute call gets
+    expect(lines.filter((l) => l.player !== "").length).toBeGreaterThanOrEqual(50);
+    expect(printed(report).length).toBeLessThanOrEqual(6_000);
+    expect(printed(report)).toMatch(LEFT_OUT);
+  });
+
+  it("a player who filled their share of the call's events early does not keep the others out, and the text stays in budget", async () => {
+    const s = setup();
+    const events: Ev[] = [];
+    for (let i = 0; i < 3000; i++) events.push({ player: "Flood", t: Math.floor((i * 5 * MIN) / 3000), kind: "snapshot", state: { n: i, filler: "f".repeat(40) } });
+    for (const p of ["Ann", "Bo"]) for (let i = 0; i < 40; i++) events.push({ player: p, t: 6 * MIN + i * 20 * SEC + (p === "Bo" ? 1000 : 0), kind: "scene", state: { scene: i % 2 ? "Shop" : "Main", n: i } });
+    const { report, lines } = await play(s, events, 20 * MIN);
+    expect(s.rows().filter((r) => r.player === "Flood")).toHaveLength(1000);
+    expect(printed(report).length).toBeLessThanOrEqual(12_000);
+    expect(printed(report)).toMatch(LEFT_OUT);
+    for (const p of ["Ann", "Bo"]) expect(lines.filter((l) => l.player === p)).toHaveLength(40);
   });
 
   it("normal session: 3 testers for an hour get game lines for each in every 10 minutes, within budget", async () => {

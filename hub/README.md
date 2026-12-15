@@ -106,15 +106,16 @@ A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-
   (nothing transcribed, refused, or saved to send later). A pending call resent within 7 days still gets its game lines.
 - `POST /calls/game/:code` is **public** (no sign-in, CORS like `/feedback/:project`; the code is the gate). Body at most 16 KB:
   `{"game": "<a site hive project id>", "version", "player", "sentAt": <epoch ms>, "events": [{"at": <epoch ms>, "kind", "state": {...}}]}`.
-  At most 50 events; `kind` matches `^[a-z_]{1,24}$`; `state` has at most 16 keys (`^[a-z][a-z0-9_]{0,23}$`) whose values are a
+  At most 50 events; `kind` is any lowercase word of 1-24 letters or `_` (match3 sends `join`, `scene`, `round_start`, `round_end`, `buy`, `boss`, `snapshot`, `leave`; any other kind is stored and shown as the lowest priority); `state` has at most 16 keys (`^[a-z][a-z0-9_]{0,23}$`) whose values are a
   finite number, a boolean, a string of at most 80 characters or a list of at most 10 of those (anything else is dropped);
   `player` is cleaned and at most 40 characters. `sentAt` more than 12 hours from the hub's clock gets 400; events outside
-  `sentAt - 10 min .. sentAt` are dropped. Answers: 200 `{ok, accepted}`, 404 a code never open, 410 a call that has
+  `sentAt - 10 min .. sentAt` are dropped. Answers: 200 `{ok, accepted}`, 404 a code not open now and not used in the last 7 days, 410 a call that has
   closed (the game should stop), 413, 429 `Retry-After` (the game keeps its queue). Limits: per IP 1 batch every 2 s (burst 5)
-  and 20 wrong codes per 10 minutes; per call 10 players and 3,000 events.
+  and 20 wrong codes per 10 minutes; per call 10 players and 3,000 events, and at most 1,000 events from one player name.
 - At `POST /calls` the events are put on the call's clock and merged into the transcript as `[mm:ss] [game] <player>: ...`
-  lines (at most 6,000 characters per started 10 minutes of call, thinned evenly). Events sit only in the hub's database
-  until the call-notes issue exists, then are deleted; those for a call that never arrives are deleted after 7 days.
+  lines (at most 6,000 characters per started 10 minutes of call, thinned evenly). The joined lines are kept in the
+  private call-notes issue, and also in the hub's database copy of the call until the notes proposal is done; events for
+  a call that never arrives are deleted after 7 days.
 
 ## The board and the available tickets (human claims, #493)
 

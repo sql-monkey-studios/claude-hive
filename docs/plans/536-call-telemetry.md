@@ -363,7 +363,7 @@ needs cleanup.
     - The call then gets at most `G_max` of junk `[game]` lines in its private notes: 6,000 characters per 10 minutes of
       call, the same bound a genuine call has. By TD5's formula, a one-hour call has at most `floor((S + 36_000) / 23_900) + 1`
       summary asks in total (each a no-tools ask of up to 5.5 minutes): the junk adds about 2 to 3 to an hour's speech.
-    - Their events crowd out the real testers' lines only to the extent of an equal per-player share.
+    - One name is capped at 1,000 of the call's 3,000 events (10 names can still fill it); the join thins evenly per player, so the other testers' lines keep an equal share.
     - The lines are marked `[game]`, the prompt treats the transcript as data, and they can't pose as speech (TD5, V3b).
     - The rows stay in the hub's database until the join, or at most 7 days.
   - **No tokens are involved on the game side.** The recorder's call uses the member's own GitHub token, as `/calls`

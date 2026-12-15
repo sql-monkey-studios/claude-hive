@@ -21,7 +21,7 @@ import {
 import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
 import { MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, type CallNotes } from "./calls.js";
-import { MAX_GAME_BODY_BYTES, type CallGame } from "./call-game.js";
+import { MAX_GAME_BODY_BYTES, MAX_LIVE_BODY_BYTES, type CallGame } from "./call-game.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -221,7 +221,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     return c.json(r.body, r.status as 200);
   });
   // game state beside the call (#536): the recorder registers the call it is recording and gets a code to show testers...
-  app.post("/calls/live", recorder, bodyLimit({ maxSize: MAX_OPTOUT_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {
+  app.post("/calls/live", recorder, bodyLimit({ maxSize: MAX_LIVE_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {
     if (!deps.callGame) return c.json({ error: "not found" }, 404);
     const b = await jsonBody(c);
     if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
@@ -242,15 +242,10 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     bodyLimit({ maxSize: MAX_GAME_BODY_BYTES, onError: (c) => c.json({ error: "the batch is too large" }, 413, gameCors) }),
     async (c) => {
       if (!deps.callGame || !deps.calls?.enabled) return c.json({ error: "not found" }, 404, gameCors);
-      let body: unknown;
-      try {
-        body = await c.req.json();
-      } catch (e) {
-        if (e instanceof Error && e.name === "BodyLimitError") throw e;
-        body = undefined;
-      }
+      // a body that is not JSON reaches ingest() as undefined; ingest() checks the code before it looks at the body
+      const b = await jsonBody(c);
       // Fly sets fly-client-ip itself; without it (not behind Fly) every sender shares one bucket
-      const r = deps.callGame.ingest(c.req.param("code"), body, c.req.header("fly-client-ip") ?? "unknown");
+      const r = deps.callGame.ingest(c.req.param("code"), b.ok ? b.body : undefined, c.req.header("fly-client-ip") ?? "unknown");
       return c.json(r.body, r.status as 200, { ...gameCors, ...(r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
     },
   );

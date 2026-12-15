@@ -493,7 +493,7 @@ describe("call decisions on the Decisions panel (#537)", () => {
 const GAME_SENTENCE = "Lines marked [game] are the game's own state report from a player's build at that moment, not speech; use them to tell what the player was looking at.";
 const MIN = 60_000;
 
-describe("a call with no game state prints exactly as before (V3)", () => {
+describe("a call with no game state prints exactly as before (#536, V3)", () => {
   const withSpeech = () => {
     const p = parseCall(call());
     if (!p.ok) throw new Error(p.error);
@@ -529,16 +529,15 @@ describe("a call with no game state prints exactly as before (V3)", () => {
   });
 });
 
-describe("the join of game state and speech (V3)", () => {
-  const MIN_ = MIN;
+describe("the join of game state and speech (#536, V3)", () => {
   /** a call whose recorder's clock runs 90 s ahead of the hub's and whose game's clock runs 3 hours behind it */
   const RECORDER_AHEAD = 90_000;
-  const GAME_BEHIND = 3 * 60 * MIN_;
+  const GAME_BEHIND = 3 * 60 * MIN;
 
   it("prints a game event and a speech segment made at the same real instant on the same [mm:ss], speech first", async () => {
     const s = setup();
     s.clock.now = T0;
-    const opened = await s.game.open({ id: "call-1", clientNow: T0 + RECORDER_AHEAD }, "austin-gh");
+    const opened = s.game.open({ id: "call-1", clientNow: T0 + RECORDER_AHEAD }, "austin-gh");
     const code = (opened.body as { code: string }).code;
     // real instant T0 + 65 s: the game batch reaches the hub 5 s later, on a game clock 3 h behind
     s.clock.now = T0 + 70_000;
@@ -548,9 +547,9 @@ describe("the join of game state and speech (V3)", () => {
       "1.1.1.1",
     );
     expect(sent).toEqual({ status: 200, body: { ok: true, accepted: 1 } });
-    s.clock.now = T0 + 43 * MIN_;
+    s.clock.now = T0 + 43 * MIN;
     const startedAt = new Date(T0 + RECORDER_AHEAD).toISOString();
-    const r = await s.notes.submit(call({ startedAt, endedAt: new Date(T0 + RECORDER_AHEAD + 42 * MIN_).toISOString() }), "austin-gh");
+    const r = await s.notes.submit(call({ startedAt, endedAt: new Date(T0 + RECORDER_AHEAD + 42 * MIN).toISOString() }), "austin-gh");
     expect(r.status).toBe(200);
     const body = s.created[0]!.body;
     expect(body).toContain(
@@ -565,7 +564,25 @@ describe("the join of game state and speech (V3)", () => {
   });
 });
 
-describe("game state retention and retries (V4)", () => {
+describe("the join of game state and speech with a slow request (#536, V3)", () => {
+  it("is late by the request's own latency: a batch that took 800 ms to arrive prints that much later", async () => {
+    const s = setup();
+    s.clock.now = T0;
+    const code = (s.game.open({ id: "call-1", clientNow: T0 }, "austin-gh").body as { code: string }).code;
+    // an event at 65.5 s into the call, sent on a game clock 3 h behind and received by the hub 800 ms later (at 70 s)
+    const BEHIND = 3 * 60 * MIN;
+    s.clock.now = T0 + 70_000;
+    s.game.ingest(code, { game: "match3", version: "t", player: "Tester", sentAt: s.clock.now - 800 - BEHIND, events: [{ at: T0 + 65_500 - BEHIND, kind: "scene", state: { scene: "Shop" } }] }, "1.1.1.1");
+    s.clock.now = T0 + 43 * MIN;
+    await s.notes.submit(call({ startedAt: new Date(T0).toISOString(), endedAt: new Date(T0 + 42 * MIN).toISOString() }), "austin-gh");
+    const body = s.created[0]!.body;
+    // 65.5 s + 0.8 s = 66.3 s: the one-way latency is the bias the join accepts (under 1 s)
+    expect(body).toContain("[01:06] [game] Tester: scene scene=Shop");
+    expect(body).not.toContain("[01:05] [game]");
+  });
+});
+
+describe("game state retention and retries (#536, V4)", () => {
   const events = (s: ReturnType<typeof setup>) => (s.db.prepare("SELECT COUNT(*) AS n FROM call_game_events").get() as { n: number }).n;
   const opened = (s: ReturnType<typeof setup>) => {
     s.clock.now = T0;

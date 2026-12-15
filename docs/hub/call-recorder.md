@@ -92,20 +92,21 @@ planned separately (Part II of that plan) and is not part of this section.
   16 KB: `{game, version, player, sentAt, events: [{at, kind, state}]}`, at most 50 events per batch.
   - `sentAt` and `at` are epoch ms on the game's clock. An event older than 10 minutes before `sentAt`, or after it, is
     dropped. A batch whose `sentAt` is more than 12 hours from the hub's clock gets 400.
-  - `kind` is one of `join`, `scene`, `round_start`, `round_end`, `buy`, `boss`, `snapshot`, `leave` (lowercase letters
-    and `_`, at most 24).
+  - `kind` is any lowercase word of 1-24 letters or `_`. The kinds match3 sends are `join`, `scene`, `round_start`,
+    `round_end`, `buy`, `boss`, `snapshot` and `leave`; any other kind is stored and shown, as the lowest priority.
   - `state` has at most 16 keys (lowercase, at most 24 characters); each value is a number, a boolean, a string of at
     most 80 characters or a list of at most 10 such strings. Anything else is dropped. The fields match the game's run
     snapshot: `build scene ante round gold moves score target win boss jokers`.
-  - Answers: 200 `{ok, accepted}`, 404 a code that is not open and never was, 410 a call that has ended (the game stops),
+  - Answers: 200 `{ok, accepted}`, 404 a code that is not open now and was not used in the last 7 days, 410 a call that has ended (the game stops),
     413 too large, 429 with `Retry-After` (the game keeps its queue). Limits: per IP 1 batch every 2 seconds (burst 5)
-    and 20 wrong codes in 10 minutes; per call 10 players and 3,000 events.
+    and 20 wrong codes in 10 minutes; per call 10 players and 3,000 events, and at most 1,000 events from one player
+    name (so one name flooding cannot starve the other testers).
 - The game text added to a call is limited (6,000 characters per started 10 minutes of call) and thinned evenly over the
   call and between players, so a flood cannot bury the speech.
 
 **Retention.** Until the call ends, game events sit only in the hub's SQLite database on its Fly volume. When the
-call-notes issue is created they are deleted, and the joined lines live only in the private notes repo, whose privacy is
-checked on every call. Rows for a call that never arrives are deleted 7 days after the code opened. A call resent after
+call-notes issue is created the joined lines are kept in that private notes issue (the repo's privacy is checked on every
+call), and also in the hub's database copy of the call until the notes proposal is done. Rows for a call that never arrives are deleted 7 days after the code opened. A call resent after
 more than 7 days is filed without game lines. No game line is posted to Discord or to a public repo. An older recorder
 against this hub, or this recorder against an older hub, records exactly as before.
 
