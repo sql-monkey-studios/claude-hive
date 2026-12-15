@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CallGame } from "../src/server/call-game.js";
-import { CallScreen, GRACE_MS, MAX_SEGMENT_BYTES, type BeginRequest } from "../src/server/call-screen.js";
+import { CallScreen, GRACE_MS, KEEP_MS, MAX_SEGMENT_BYTES, parseTime, type BeginRequest } from "../src/server/call-screen.js";
 import { CallNotes } from "../src/server/calls.js";
 import { createApp, type StoreView } from "../src/server/app.js";
 import { signSession } from "../src/server/auth.js";
@@ -428,5 +428,189 @@ describe("POST /calls/screen/:code (#536, V-S1)", () => {
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^[0-9a-f]{32}\.webm$/);
     expect(existsSync(join(s.files, "..", "evil"))).toBe(false);
+  });
+});
+
+// ---- watching, serving and deleting (#536 part II, V-S3) --------------------------------------------------------------------
+
+describe("the member-only routes (#536 part II, V-S3)", () => {
+  const SIZE = 2000;
+  /** a segment that started at `start` (ms into a call that began at T0), sent when it ended; the bytes tell the segments apart */
+  const record = (s: ReturnType<typeof setup>, code: string, o: { session: string; player?: string; seq: number; start: number; dur: number }) => {
+    s.clock.now = Math.max(s.clock.now, T0 + o.start + o.dur);
+    const b = s.screen.begin({ code, query: { player: o.player ?? "Tester", session: o.session, seq: String(o.seq), at: String(T0 + o.start), dur: String(o.dur), sentAt: String(s.clock.now) }, contentLength: String(SIZE), client: `ip-${o.session.slice(0, 2)}-${o.seq}` });
+    if (!b.ok) throw new Error(JSON.stringify(b.result));
+    expect(s.screen.finish(b.ticket, webm(SIZE, o.seq * 10)).status).toBe(200);
+    return (s.rows().find((r) => r.session === o.session && r.seq === o.seq)!).id;
+  };
+  /** Tester: 0:00-1:00, 1:00-2:00, then 5:00-5:30 (a gap), and Zed 75:10-76:10 */
+  const recorded = async () => {
+    const s = setup();
+    const code = await s.open();
+    const ids = [
+      record(s, code, { session: S1, seq: 0, start: 0, dur: 60_000 }),
+      record(s, code, { session: S1, seq: 1, start: 60_000, dur: 60_000 }),
+      record(s, code, { session: S1, seq: 2, start: 300_000, dur: 30_000 }),
+      record(s, code, { session: S2, player: "O'Neil <b>", seq: 0, start: 4_510_000, dur: 60_000 }),
+    ];
+    s.game.takeFor("call-1", "austin-gh", T0, T0 + 90 * MIN);
+    return { s, code, ids };
+  };
+  const get = (s: ReturnType<typeof setup>, path: string, headers: Record<string, string> = s.cookie("austin-gh")) => s.app.request(path, { headers });
+  const watch = (s: ReturnType<typeof setup>, session: string, t: string) => get(s, `/api/calls/call-1/screen?session=${session}&t=${t}`);
+
+  it("answers 401 to a signed-out request and to a non-member, on all four routes", async () => {
+    const { s, ids } = await recorded();
+    const paths = [`/api/calls/screen/${ids[0]}`, `/api/calls/call-1/screen?session=${S1}&t=00:10`, "/api/calls/call-1/screen/manage"];
+    for (const path of paths) {
+      expect((await s.app.request(path)).status, path).toBe(401);
+      expect((await s.app.request(path, { headers: s.cookie("mallory") })).status, path).toBe(401);
+    }
+    const del = (headers: Record<string, string>) => s.app.request("/api/calls/call-1/screen/delete", { method: "POST", body: JSON.stringify({ session: S1 }), headers: { "Content-Type": "application/json", ...headers } });
+    expect((await del({})).status).toBe(401);
+    expect((await del(s.cookie("mallory"))).status).toBe(401);
+    expect(s.rows()).toHaveLength(4);
+  });
+
+  it("reads t as h:mm:ss, mm:ss (minutes past 59) or seconds", () => {
+    expect(parseTime("00:42")).toBe(42_000);
+    expect(parseTime("1:05:30")).toBe(3_930_000);
+    expect(parseTime("75:10")).toBe(4_510_000);
+    expect(parseTime("65")).toBe(65_000);
+    expect(parseTime("42.5")).toBe(42_500);
+    for (const bad of ["", "x", "1:2:3:4", "-5", "1:-2", "12:60", "1e3", "0x10", "::"]) expect(parseTime(bad), bad).toBeNull();
+  });
+
+  it("sends a t inside a segment to that segment at the offset into it", async () => {
+    const { s, ids } = await recorded();
+    const r = await watch(s, S1, "00:30");
+    expect(r.status).toBe(302);
+    expect(r.headers.get("location")).toBe(`/api/calls/screen/${ids[0]}#t=30`);
+    expect((await watch(s, S1, "01:15")).headers.get("location")).toBe(`/api/calls/screen/${ids[1]}#t=15`);
+    // a segment owns its start and not its end
+    expect((await watch(s, S1, "01:00")).headers.get("location")).toBe(`/api/calls/screen/${ids[1]}#t=0`);
+    // minutes may pass 59, and h:mm:ss reads the same; seconds too
+    expect((await watch(s, S2, "75:10")).headers.get("location")).toBe(`/api/calls/screen/${ids[3]}#t=0`);
+    expect((await watch(s, S2, "1:15:30")).headers.get("location")).toBe(`/api/calls/screen/${ids[3]}#t=20`);
+    expect((await watch(s, S1, "310")).headers.get("location")).toBe(`/api/calls/screen/${ids[2]}#t=10`);
+  });
+
+  it("sends a t in a gap to the start of the next segment, and 404 past the last one", async () => {
+    const { s, ids } = await recorded();
+    expect((await watch(s, S1, "03:00")).headers.get("location")).toBe(`/api/calls/screen/${ids[2]}#t=0`);
+    expect((await watch(s, S1, "06:00")).status).toBe(404);
+    expect((await watch(s, "9".repeat(32), "00:10")).status).toBe(404);
+    expect((await get(s, `/api/calls/other/screen?session=${S1}&t=00:10`)).status).toBe(404);
+  });
+
+  it("refuses a missing or bad session or t with 400", async () => {
+    const { s } = await recorded();
+    expect((await get(s, "/api/calls/call-1/screen?t=00:10")).status).toBe(400);
+    expect((await get(s, `/api/calls/call-1/screen?session=nope&t=00:10`)).status).toBe(400);
+    expect((await get(s, `/api/calls/call-1/screen?session=${S1}`)).status).toBe(400);
+    expect((await get(s, `/api/calls/call-1/screen?session=${S1}&t=soon`)).status).toBe(400);
+  });
+
+  it("serves the file with the stored type, sandbox, nosniff and private caching", async () => {
+    const { s, ids } = await recorded();
+    const r = await get(s, `/api/calls/screen/${ids[1]}`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toBe("video/webm");
+    expect(r.headers.get("content-security-policy")).toBe("sandbox");
+    expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(r.headers.get("cache-control")).toBe("private");
+    expect(r.headers.get("accept-ranges")).toBe("bytes");
+    expect(r.headers.get("content-length")).toBe(String(SIZE));
+    expect(Buffer.from(await r.arrayBuffer())).toEqual(Buffer.from(webm(SIZE, 10)));
+  });
+
+  it("serves a byte range with 206 and the right bytes and Content-Range", async () => {
+    const { s, ids } = await recorded();
+    const whole = Buffer.from(webm(SIZE, 10));
+    const range = (h: string) => get(s, `/api/calls/screen/${ids[1]}`, { ...s.cookie("austin-gh"), Range: h });
+    const from = await range("bytes=1000-");
+    expect(from.status).toBe(206);
+    expect(from.headers.get("content-range")).toBe(`bytes 1000-${SIZE - 1}/${SIZE}`);
+    expect(from.headers.get("content-length")).toBe("1000");
+    expect(Buffer.from(await from.arrayBuffer())).toEqual(whole.subarray(1000));
+    const mid = await range("bytes=10-19");
+    expect(mid.headers.get("content-range")).toBe(`bytes 10-19/${SIZE}`);
+    expect(Buffer.from(await mid.arrayBuffer())).toEqual(whole.subarray(10, 20));
+    const tail = await range("bytes=-50");
+    expect(tail.status).toBe(206);
+    expect(Buffer.from(await tail.arrayBuffer())).toEqual(whole.subarray(SIZE - 50));
+    const past = await range("bytes=1990-99999");
+    expect(past.headers.get("content-range")).toBe(`bytes 1990-${SIZE - 1}/${SIZE}`);
+    const none = await range(`bytes=${SIZE}-`);
+    expect(none.status).toBe(416);
+    expect(none.headers.get("content-range")).toBe(`bytes */${SIZE}`);
+    // a header it cannot read is ignored: the whole file
+    expect((await range("lines=1-2")).status).toBe(200);
+    expect(mid.headers.get("content-security-policy")).toBe("sandbox");
+  });
+
+  it("finds a segment after the call's notes row and the call's code are gone: the place on the call's clock is stored with it", async () => {
+    const { s, ids } = await recorded();
+    s.db.prepare("DELETE FROM call_live").run();
+    s.db.exec("DELETE FROM call_game_events");
+    expect((await watch(s, S1, "01:15")).headers.get("location")).toBe(`/api/calls/screen/${ids[1]}#t=15`);
+  });
+
+  it("answers 404 for an unknown id, a malformed one and an expired one, and an expired one is not found by time either", async () => {
+    const { s, ids } = await recorded();
+    expect((await get(s, `/api/calls/screen/${"0".repeat(32)}`)).status).toBe(404);
+    expect((await get(s, "/api/calls/screen/not-an-id")).status).toBe(404);
+    s.clock.now += KEEP_MS - 1;
+    expect((await get(s, `/api/calls/screen/${ids[0]}`)).status).toBe(200);
+    s.clock.now += 1;
+    expect((await get(s, `/api/calls/screen/${ids[0]}`)).status).toBe(404);
+    expect((await watch(s, S1, "00:30")).status).toBe(404);
+  });
+
+  it("lists the sessions on a manage page, with a Watch link and a Delete button each and one for the whole call", async () => {
+    const { s } = await recorded();
+    const r = await get(s, "/api/calls/call-1/screen/manage");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toContain("text/html");
+    expect(r.headers.get("content-security-policy")).toContain("default-src 'none'");
+    const html = await r.text();
+    expect(html).toContain("Tester·a3f9");
+    expect(html).toContain("[00:00] to [05:30]");
+    expect(html).toContain("3 segments");
+    expect(html).toContain(`href="/api/calls/call-1/screen?session=${S1}&amp;t=00:00"`);
+    expect(html).toContain(`<input type="hidden" name="session" value="${S1}">`);
+    expect(html).toContain('action="/api/calls/call-1/screen/delete"');
+    // a typed name is escaped
+    expect(html).toContain("O&#39;Neil");
+    expect(html).not.toContain("<b>");
+    expect((html.match(/<form /g) ?? []).length).toBe(3);
+    expect((await get(s, "/api/calls/nothing/screen/manage")).status).toBe(404);
+  });
+
+  it("deletes one session or the whole call, rows and files together, and frees the store", async () => {
+    const { s } = await recorded();
+    const del = (body: unknown, cookie = s.cookie("austin-gh")) => s.app.request("/api/calls/call-1/screen/delete", { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...cookie } });
+    expect((await del({ session: "nope" })).status).toBe(400);
+    const one = await del({ session: S1 });
+    expect(one.status).toBe(200);
+    expect(await one.json()).toEqual({ ok: true, deleted: 3 });
+    expect(s.rows().map((r) => r.session)).toEqual([S2]);
+    expect(s.stored()).toHaveLength(1);
+    expect(s.logs.join("\n")).toContain("austin-gh deleted 3 screen segments of call call-1");
+    const all = await del({});
+    expect(await all.json()).toEqual({ ok: true, deleted: 1 });
+    expect(s.rows()).toHaveLength(0);
+    expect(s.stored()).toEqual([]);
+    expect(s.db.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM call_screen").get()).toEqual({ n: 0 });
+    expect((await del({})).status).toBe(404);
+  });
+
+  it("deletes from the manage page's form too, and answers it with a page", async () => {
+    const { s } = await recorded();
+    const r = await s.app.request("/api/calls/call-1/screen/delete", { method: "POST", body: new URLSearchParams({ session: S2 }), headers: { "Content-Type": "application/x-www-form-urlencoded", ...s.cookie("austin-gh") } });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toContain("text/html");
+    expect(await r.text()).toContain("Deleted 1 segment");
+    expect(s.rows().map((x) => x.session)).toEqual([S1, S1, S1]);
   });
 });
