@@ -181,6 +181,3 @@ bash template/tools/agents/tests/all.sh   # offline tests of the hive scripts (s
 bash tests/private-mode.sh                # private client mode leaves no footprint
 ```
 
-## License
-
-Internal use, Jahnel Group. All rights reserved.
