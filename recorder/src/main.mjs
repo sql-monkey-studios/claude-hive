@@ -6,7 +6,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
-import { ghToken, makeHub, retryable } from "./hub.mjs";
+import { ghToken, makeHub, retryable, settleLive } from "./hub.mjs";
 import { beginRecording } from "./begin.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
@@ -22,7 +22,7 @@ const die = (m) => {
 async function main() {
   const cfg = await loadConfig().catch((e) => die(e.message));
   const pendingDir = join(dataDir(), "pending");
-  const hub = makeHub({ url: cfg.hubUrl, token: ghToken });
+  const hub = makeHub({ url: cfg.hubUrl, token: ghToken, log });
   // a missing model found after an hour of call is too late
   await access(cfg.whisperModel).catch(() => die(`the Whisper model file ${cfg.whisperModel} does not exist`));
   const transcribe = makeTranscriber({ bin: cfg.whisperBin, model: cfg.whisperModel });
@@ -58,8 +58,16 @@ async function main() {
     onAutoStop: (reason) => void finish(reason),
   });
 
+  // game state (#536): register the call only now, so a refused start opens no code. It never throws and answers within 5 s;
+  // without a code the recording goes ahead and the notice just has no code line.
+  const live = await hub.live(rec.o.id, Date.now());
+  if (live) log(`call code ${live.code}`);
+
   const notices = makeNotices({ channel, me: discord.me, log });
-  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, log }).catch((e) => closeAndDie(e.message));
+  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, log }).catch(async (e) => {
+    if (live) await hub.closeLive(rec.o.id); // the call never started: free the code at once
+    closeAndDie(e.message);
+  });
   const { link, stops } = begun;
   link.onLost(() => void finish("error"));
   log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
@@ -71,6 +79,7 @@ async function main() {
       for (const s of stops) s();
       const outcome = await rec.stop(reason);
       link.leave();
+      if (live) await settleLive(hub, rec.o.id, outcome); // an accepted post closes the code itself
       await notices.stop(reason, outcome);
       discord.close();
       if (outcome.url) log(`call notes: ${outcome.url}`);

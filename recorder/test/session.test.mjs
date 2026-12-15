@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { callId, CAP_MS, EMPTY_MS, Recording } from "../src/session.mjs";
-import { HubError, retryable } from "../src/hub.mjs";
+import { HubError, retryable, settleLive } from "../src/hub.mjs";
 
 /** a clock and timers the test drives by hand */
 function fakeTime(start = Date.parse("2026-12-11T20:00:00Z")) {
@@ -37,13 +37,14 @@ const speech = (ms) => new Int16Array((16000 * ms) / 1000).fill(100);
 
 function setup(extra = {}) {
   const t = fakeTime();
-  const calls = { hub: [], optouts: [], saved: [], auto: [] };
+  const calls = { hub: [], optouts: [], saved: [], auto: [], closed: [] };
   const hub = {
     postCall: async (p) => {
       calls.hub.push(p);
       if (extra.postError) throw extra.postError;
       return { issue: "o/r#9", url: "https://github.com/o/r/issues/9" };
     },
+    closeLive: async (id) => void calls.closed.push(id),
     setOptout: async (u, out) => {
       calls.optouts.push([u, out]);
       if (extra.optoutError) throw extra.optoutError;
@@ -241,4 +242,19 @@ test("call ids fit the hub's pattern and differ between starts", () => {
   const b = callId(Date.parse("2026-12-11T20:00:00Z"), () => 0.9);
   assert.match(a, /^[A-Za-z0-9_-]{1,64}$/);
   assert.notEqual(a, b);
+});
+
+test("the registered call is closed after an empty, refused or saved stop, and left to the hub after an accepted post", async () => {
+  const run = async (extra, hear = true) => {
+    const s = setup(extra);
+    s.rec.start([{ id: "1", name: "Ann" }]);
+    if (hear) s.rec.utterance({ userId: "1", name: "Ann", startAt: s.t.now(), samples: speech(1000) });
+    await settleLive(s.rec.o.hub, s.rec.o.id, await s.rec.stop("command"));
+    return s.calls.closed;
+  };
+  assert.deepEqual(await run({ transcribe: async () => "" }), ["call-1"]); // nothing transcribed
+  assert.deepEqual(await run({}, false), ["call-1"]); // nothing said
+  assert.deepEqual(await run({ postError: new HubError("the hub said 400: bad", 400) }), ["call-1"]); // refused
+  assert.deepEqual(await run({ postError: new HubError("the hub could not be reached", 0) }), ["call-1"]); // saved as pending
+  assert.deepEqual(await run({}), []); // accepted
 });

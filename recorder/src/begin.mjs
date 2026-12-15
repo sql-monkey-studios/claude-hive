@@ -5,8 +5,8 @@
 /**
  * @returns {Promise<{link, stops: Function[]}>} the voice link, and the watchers to stop when the recording ends
  */
-export async function beginRecording({ notices, discord, channel, rec, humans, starter, log = () => {} }) {
-  const noticeId = await notices.start(starter);
+export async function beginRecording({ notices, discord, channel, rec, humans, starter, code = null, log = () => {} }) {
+  const noticeId = await notices.start(starter, code);
   if (!noticeId) throw new Error(`the start notice could not be posted in #${channel.name} (does the bot have Send Messages there?), so the call was not recorded`);
   rec.start(humans);
   const stops = [];

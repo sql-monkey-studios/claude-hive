@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HubError, makeHub, retryable } from "../src/hub.mjs";
+import { HubError, makeHub, retryable, settleLive } from "../src/hub.mjs";
 import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
@@ -195,4 +195,70 @@ test("starting: the notice is posted before the join, and a failed join says so 
   assert.deepEqual(bad.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
   assert.deepEqual(bad.d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
   assert.deepEqual(bad.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
+});
+
+test("hub client: live() registers the call with its id and clock, and closeLive() closes it, both signed in", async () => {
+  const seen = [];
+  const fetchFn = async (url, init) => {
+    seen.push({ url, method: init.method, auth: init.headers.Authorization, body: init.body });
+    if (url.endsWith("/calls/live")) return res(200, { code: "K7M2XQ", expiresAt: "2026-12-11T00:00:00.000Z" });
+    return res(200, { ok: true });
+  };
+  const hub = makeHub({ url: "https://hub.example/", token: async () => "gho_member", fetchFn });
+  assert.deepEqual(await hub.live("call-1", 1234), { code: "K7M2XQ", expiresAt: "2026-12-11T00:00:00.000Z" });
+  await hub.closeLive("call-1");
+  assert.deepEqual(seen.map((s) => `${s.method} ${s.url}`), ["POST https://hub.example/calls/live", "POST https://hub.example/calls/live/call-1/close"]);
+  assert.ok(seen.every((s) => s.auth === "GitHub gho_member"));
+  assert.equal(seen[0].body, JSON.stringify({ id: "call-1", clientNow: 1234 }));
+});
+
+test("hub client: live() gives null on a 404, any other error, a missing code, or a hub that does not answer in time; closeLive() never throws", async () => {
+  const logged = [];
+  const mk = (fetchFn, extra = {}) => makeHub({ url: "https://h", token: async () => "t", fetchFn, log: (m) => logged.push(m), ...extra });
+  assert.equal(await mk(async () => res(404, { error: "not found" })).live("c", 1), null);
+  assert.equal(await mk(async () => res(409, { error: "taken" })).live("c", 1), null);
+  assert.equal(await mk(async () => { throw new Error("ECONNREFUSED"); }).live("c", 1), null);
+  assert.equal(await mk(async () => res(200, {})).live("c", 1), null);
+  assert.ok(logged.length >= 3);
+  const silent = mk(() => new Promise(() => {}), { liveTimeoutMs: 20 }); // never answers, ignores the abort signal
+  assert.equal(await silent.live("c", 1), null);
+  await assert.doesNotReject(mk(async () => res(500, {})).closeLive("c"));
+  await assert.doesNotReject(mk(async () => { throw new Error("down"); }).closeLive("c"));
+  await assert.doesNotReject(silent.closeLive("c"));
+});
+
+test("a stop that did not end in an accepted POST /calls closes the code; an accepted one does not", async () => {
+  const closed = [];
+  const hub = { closeLive: async (id) => void closed.push(id) };
+  await settleLive(hub, "a", { empty: true });
+  await settleLive(hub, "b", { error: "the hub said 400", payload: {} });
+  await settleLive(hub, "c", { error: "down", saved: "/tmp/c.json" });
+  await settleLive(hub, "d", { url: "https://x/1", issue: "o/r#1" });
+  assert.deepEqual(closed, ["a", "b", "c"]);
+});
+
+test("notices: the call code is in the start notice only when there is one, and the Discord writes stay at three", async () => {
+  assert.equal(startText("Ann"), startText("Ann", null));
+  assert.doesNotMatch(startText("Ann"), /call code/i);
+  const t = startText("Ann", "K7M2XQ");
+  assert.match(t, /Testing a game\? Enter call code `K7M2XQ` in the game's Feedback panel to add its game state \(not your voice or screen\) to these notes\./);
+  assert.ok(t.startsWith(startText("Ann").slice(0, 40)));
+  const d = fakeDiscord();
+  const n = makeNotices(d);
+  await n.start("Ann", "K7M2XQ");
+  await n.stop("command", { url: "https://x/1" });
+  assert.equal(d.log.sent[0].content, t);
+  assert.equal(d.log.sent.length, 3);
+  assert.equal(d.log.reacted.length, 1);
+  assert.equal(d.log.nick.length, 2);
+});
+
+test("starting: the call code reaches the start notice, and a start without one posts the same notice as before", async () => {
+  const withCode = fakeStart();
+  await beginRecording({ ...withCode.args, code: "K7M2XQ" });
+  assert.equal(withCode.d.log.sent[0].content, startText("Ann", "K7M2XQ"));
+  assert.match(withCode.d.log.sent[0].content, /K7M2XQ/);
+  const without = fakeStart();
+  await beginRecording({ ...without.args, code: null });
+  assert.equal(without.d.log.sent[0].content, startText("Ann"));
 });
