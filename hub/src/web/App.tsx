@@ -1106,7 +1106,7 @@ function Settings({ login }: { login: string }) {
           {problems.join(" · ")}
         </div>
       )}
-      <section className="panel wide">
+      <section className="panel wide" data-tour="accounts">
         <h2>Accounts</h2>
         <ol className="list accts">
           {state.accounts.map((a, i) => (
@@ -1144,7 +1144,7 @@ function Settings({ login }: { login: string }) {
           ))}
         </ol>
       </section>
-      <section className="panel">
+      <section className="panel" data-tour="hive-settings">
         <h2>Hive settings</h2>
         {readOnly}
         {state.hive ? (
@@ -1160,7 +1160,7 @@ function Settings({ login }: { login: string }) {
         )}
       </section>
       {state.hive && (
-        <section className="panel">
+        <section className="panel" data-tour="models">
           <h2>Models</h2>
           {readOnly}
           <HiveModels
@@ -1171,7 +1171,7 @@ function Settings({ login }: { login: string }) {
           />
         </section>
       )}
-      <section className="panel">
+      <section className="panel" data-tour="ticket-maker">
         <h2>Ticket-maker</h2>
         {readOnly}
         <ul className="list tmaker">
@@ -1198,7 +1198,7 @@ function Settings({ login }: { login: string }) {
           ))}
         </ul>
       </section>
-      <section className="panel">
+      <section className="panel" data-tour="priority">
         <h2>Project priority</h2>
         <ol className="list stack">
           {state.stack.map((p, i) => (

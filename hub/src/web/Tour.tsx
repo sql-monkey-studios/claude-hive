@@ -7,6 +7,9 @@ import { TOUR_EVENT, TOUR_SEEN_KEY, TOUR_STEPS, TOUR_WAIT_MS, clipRect, placeCar
 
 const PAD = 6;
 
+/** a step with no target: its card sits in the middle of the dimmed page */
+const CENTER: Rect = { top: 0, left: 0, width: 0, height: 0 };
+
 /** the first element for the target that is on screen (the chat is a docked panel on wide screens, a button on phones) */
 function findTarget(id: string): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(`[data-tour="${id}"]`)) if (el.getClientRects().length && el.offsetWidth > 0) return el;
@@ -77,10 +80,16 @@ export function Tour({ projects, active, overviewTab, settingsTab, setActive }: 
   useEffect(() => {
     if (step === null || want === undefined) return;
     const s = TOUR_STEPS[step]!;
+    if (s.target === null) {
+      // wait for the tab switch, then show the card in the middle
+      const t = setTimeout(() => setRect(CENTER), 250);
+      return () => clearTimeout(t);
+    }
+    const target = s.target;
     let scrolled = false;
     let waited = 0;
     const t = setInterval(() => {
-      const el = findTarget(s.target);
+      const el = findTarget(target);
       if (!el) {
         waited += 150;
         if (waited > TOUR_WAIT_MS) {
@@ -117,7 +126,7 @@ export function Tour({ projects, active, overviewTab, settingsTab, setActive }: 
       <AnimatePresence>
         {offer && step === null && (
           <motion.div key="offer" className="tour-offer" role="status" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
-            <span>New here? A one-minute tour.</span>
+            <span>New here? A short tour of how the hive works.</span>
             <button className="tour-next" onClick={start}>
               Start
             </button>
@@ -143,6 +152,7 @@ export function Tour({ projects, active, overviewTab, settingsTab, setActive }: 
 function wantedTab(s: TourStep, active: string, projects: { id: string; decisions?: number }[], overview: string, settings: string): string | undefined {
   if (s.tab === "overview") return overview;
   if (s.tab === "project") return tourProject(projects) ?? undefined;
+  if (s.tab === "settings") return settings;
   // Settings hides the chat; every "any" step shows on the other tabs
   return active === settings ? overview : active;
 }
@@ -150,15 +160,16 @@ function wantedTab(s: TourStep, active: string, projects: { id: string; decision
 function Spotlight({ rect, step, s, go, finish }: { rect: Rect; step: number; s: TourStep; go: (n: number | null, d?: 1 | -1) => void; finish: () => void }) {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const w = Math.min(340, vw - 24);
-  const hole = { top: rect.top - PAD, left: rect.left - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 };
-  const pos = placeCard(hole, vw, vh, w);
+  const centered = s.target === null;
+  const w = Math.min(centered ? 440 : 360, vw - 24);
+  const hole = centered ? { top: vh / 2, left: vw / 2, width: 0, height: 0 } : { top: rect.top - PAD, left: rect.left - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 };
+  const pos = centered ? { top: Math.max(12, vh / 2 - 140), left: (vw - w) / 2 } : placeCard(hole, vw, vh, w, 250);
   const last = step === TOUR_STEPS.length - 1;
   const next = useRef<HTMLButtonElement>(null);
   useEffect(() => next.current?.focus({ preventScroll: true }), [step]);
   return (
     <motion.div className="tour" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-      <motion.div className="tour-hole" initial={false} animate={hole} transition={{ type: "spring", stiffness: 260, damping: 32 }} />
+      <motion.div className={`tour-hole${centered ? " none" : ""}`} initial={false} animate={hole} transition={{ type: "spring", stiffness: 260, damping: 32 }} />
       <motion.div
         key={step}
         className="tour-card"
@@ -172,7 +183,7 @@ function Spotlight({ rect, step, s, go, finish }: { rect: Rect; step: number; s:
       >
         <div className="tour-head">
           <span className="muted small">
-            {step + 1} of {TOUR_STEPS.length}
+            <span className="tour-chapter">{s.chapter}</span> · {step + 1} of {TOUR_STEPS.length}
           </span>
           <button className="icon" aria-label="End the tour" onClick={() => go(null)}>
             ×
