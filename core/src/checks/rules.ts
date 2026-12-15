@@ -5,6 +5,7 @@ import { usageCheck } from "../usage.js";
 import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
+import { atlasOn } from "../shared/config.js";
 import { memberPluginCheck } from "../memberplugin.js";
 import { upgradeWhy } from "../release.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
@@ -155,6 +156,8 @@ export const GATE_DONE_LABELS = ["review-passed", "review-blocked", "hold"];
 /** P04 (#387): the default branch carries the hive's Atlas setup: guardrails off, `ready-for-human` and `closed` human-only */
 const P04: ProjectCheck = (_f, h, p) => {
   const scope = `project:${h.id}:${p.repo}`;
+  // a hive that builds with plain Claude Code needs no Atlas setup in its projects (#550)
+  if (h.config.ok && !atlasOn(h.config.value.settings)) return [r("P04", scope, "PASS", "Atlas is off for this hive: no Atlas setup needed")];
   if (!p.atlas.ok) return [unknown("P04", scope, p.atlas)];
   if (p.atlas.value === null) return [r("P04", scope, "FAIL", ".atlas/manifest.json is missing on the default branch: Atlas is not set up")];
   let m: { guardrails_mode?: unknown; human_only_states?: unknown };
@@ -317,7 +320,8 @@ const A07: MachineCheck = (f) => {
 /** A08 (#397): the account's Claude Code can load Atlas, which every ticket is built with */
 const A08: MachineCheck = (f) => {
   if (!f.machine.ok) return [];
-  return f.machine.value.accounts.map((a) => atlasCheck(a.login, a.claudeConfigDir, f.atlas[a.login]));
+  const on = new Set(f.hives.filter((h) => h.config.ok && atlasOn(h.config.value.settings)).map((h) => h.id));
+  return f.machine.value.accounts.map((a) => atlasCheck(a.login, a.claudeConfigDir, f.atlas[a.login], a.hives.some((h) => on.has(h))));
 };
 
 /** A09 (#527): the account's Claude Code has the member plugin of the release this daemon runs */

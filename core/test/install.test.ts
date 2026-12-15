@@ -14,7 +14,7 @@ const NODE = "/usr/local/bin/node";
 const NPM = "/usr/local/lib/node_modules/npm/bin/npm-cli.js";
 /** the member plugin files a built release must hold (#496) */
 const MEMBER_FILES = ["plugin-member/.claude-plugin/plugin.json", "plugin-member/hooks/hooks.json"];
-const SETTINGS = { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.1", autoUpgrade: false };
+const SETTINGS = { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.1", autoUpgrade: false, atlas: true };
 
 /** a machine with no machine.json yet, where releases build and alice can see the Acme hive */
 function fresh(): FakeIo {
@@ -91,6 +91,19 @@ describe("hive install", () => {
     const o2 = opts();
     expect(await install(io2, P, new GhAs(io2), o2)).toEqual(ok(undefined));
     expect(o2.said.find((l) => l.includes("Atlas is missing (A08)"))).toContain("CLAUDE_CONFIG_DIR=~/.claude");
+  });
+
+  // #550: a hive with Atlas off (the default) needs no Atlas, so install says so and never prints the fix
+  it("says Atlas is off and prints no fix when the hive builds with plain Claude Code", async () => {
+    for (const settings of [{ ...SETTINGS, atlas: false }, { name: "Acme", hubUrl: "https://hub.example", release: "v2.0.1", autoUpgrade: false }]) {
+      const io = fresh();
+      io.files.delete(SYNCED_ATLAS_SKILL);
+      io.on(`gh api repos/${HIVE}/contents/hive.json`, out(JSON.stringify(settings)));
+      const o = opts();
+      expect(await install(io, P, new GhAs(io), o)).toEqual(ok(undefined));
+      expect(o.said).toContain("alice: Atlas is off for this account's hives: tickets are built with plain Claude Code");
+      expect(o.said.join("\n")).not.toContain("Atlas is missing");
+    }
   });
 
   // #426: a browser sign-in once makes the account's Claude sign-in last a year; it never fails the install

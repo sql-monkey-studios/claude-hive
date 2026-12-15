@@ -167,6 +167,16 @@ describe("config-repo writes", () => {
     }
   });
 
+  it("#550: turns Atlas on and off, keeping every other hive.json field, and refuses anything but true or false", async () => {
+    expect((await writer.updateSettings(HIVE, "ann", { atlas: true })).ok).toBe(true);
+    expect(gh.json("hive.json")).toMatchObject({ atlas: true, release: "v2.0.0", extra: "kept" });
+    expect((await writer.updateSettings(HIVE, "ann", { atlas: false })).ok).toBe(true);
+    expect(gh.json("hive.json")).toMatchObject({ atlas: false, extra: "kept" });
+    const before = gh.commits.length;
+    for (const bad of ["on", 1, null]) expect(await writer.updateSettings(HIVE, "ann", { atlas: bad }), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
+    expect(gh.commits).toHaveLength(before);
+  });
+
   it("#458: sets the absence hours, keeping every other hive.json field, and refuses anything but a whole 1 to 168", async () => {
     expect((await writer.updateSettings(HIVE, "ann", { absentHours: 8 })).ok).toBe(true);
     expect(gh.json("hive.json")).toMatchObject({ absentHours: 8, release: "v2.0.0", extra: "kept" });

@@ -48,6 +48,8 @@ export interface AccountUpdate {
 export interface SettingsUpdate {
   release?: string;
   autoUpgrade?: boolean;
+  /** build tickets with Atlas (#550); only for a hive whose accounts get Atlas through Jahnel Group */
+  atlas?: boolean;
   ntfyTopic?: string | null;
   drill?: boolean;
   /** hours with no machine report after which an account is absent and the triagemaster takes its tickets (#458) */
@@ -146,15 +148,16 @@ export const modelsChangeOk = (v: unknown): boolean =>
   isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([job, change]) => (MODEL_JOBS as readonly string[]).includes(job) && jobChangeOk(change));
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, ntfyTopic?, drill?, absentHours?, models?}");
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, atlas?, ntfyTopic?, drill?, absentHours?, models?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["release", "autoUpgrade", "ntfyTopic", "drill", "absentHours", "models"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  for (const k of keys) if (!["release", "autoUpgrade", "atlas", "ntfyTopic", "drill", "absentHours", "models"].includes(k)) return bad(`${k} cannot be changed from the hub`);
   if (update.models !== undefined && !modelsChangeOk(update.models))
     return bad(`models must name jobs (${MODEL_JOBS.join(", ")}), each with a model (haiku, sonnet, opus or a claude-* id), an effort (${EFFORTS.join(", ")}) or both`);
   if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
   if (update.autoUpgrade !== undefined && typeof update.autoUpgrade !== "boolean") return bad("autoUpgrade must be true or false");
   if (update.drill !== undefined && typeof update.drill !== "boolean") return bad("drill must be true or false");
+  if (update.atlas !== undefined && typeof update.atlas !== "boolean") return bad("atlas must be true or false");
   if (update.absentHours !== undefined && (typeof update.absentHours !== "number" || !Number.isInteger(update.absentHours) || update.absentHours < 1 || update.absentHours > MAX_ABSENT_HOURS))
     return bad(`absentHours must be a whole number of hours from 1 to ${MAX_ABSENT_HOURS}`);
   if (update.ntfyTopic !== undefined && update.ntfyTopic !== null && (typeof update.ntfyTopic !== "string" || !NTFY_TOPIC_RE.test(update.ntfyTopic)))

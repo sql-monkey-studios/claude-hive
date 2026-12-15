@@ -3,7 +3,7 @@
 // when one is named and starts the daemon at login. Join finds the config repos this gh login can see by their
 // `claude-hive-config` topic (set by `hive create`), checks the repo's hive.json and adds it to the account's hives.
 import { join } from "node:path";
-import { atlasReport } from "./atlas.js";
+import { atlasReport, localAtlasOn } from "./atlas.js";
 import { cutover } from "./cutover.js";
 import type { GhAs } from "./io/ghas.js";
 import { tokenCommand, tokenMeta } from "./io/tokenstore.js";
@@ -11,7 +11,7 @@ import { readJson, runOk, stripBom, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { refreshMemberPlugin } from "./memberplugin.js";
 import { installRelease, npmCli, releaseGit, switchTo, TAG_RE } from "./release.js";
-import { parseHiveSettings, parseMachine, REPO_RE, type HiveSettings, type MachineConfig } from "./shared/config.js";
+import { atlasOn, parseHiveSettings, parseMachine, REPO_RE, type HiveSettings, type MachineConfig } from "./shared/config.js";
 import { err, ok, type Result } from "./result.js";
 
 /** the GitHub topic every hive config repo carries, so `hive join` can list them */
@@ -166,7 +166,9 @@ export async function install(io: Io, p: Paths, gh: GhAs, o: InstallOptions): Pr
 
   // 4b. Atlas (#397): every ticket is built with /atlas-implement. Its marketplace is an org marketplace GitHub logins
   // cannot clone, so this verifies and says the fix; it never fails the install
-  for (const l of atlasReport(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login))) o.say(l);
+  // only for a hive that builds with Atlas (#550): the one being joined says so in the settings read above
+  const hiveAtlas = (h: string) => (h === o.hive && settings ? atlasOn(settings) : localAtlasOn(io, p, h));
+  for (const l of atlasReport(io, p, withAccount(m.value, o.login, o.claudeConfigDir, o.hive).accounts.filter((a) => a.login === o.login), hiveAtlas)) o.say(l);
 
   // 4b2. the member plugin (#496): the claim skill and session-start board for the member's own Claude Code sessions, at user
   // level for each account; never fails the install

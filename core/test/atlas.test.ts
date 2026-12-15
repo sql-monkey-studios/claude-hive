@@ -115,9 +115,20 @@ describe("atlasCheck / atlasReport", () => {
 
   it("reports one line per account, with the fix for a missing Atlas", () => {
     const io = fakeIo({ home: H, files: { [SKILL(`${H}/.claude/plugins/synced/o/atlas`)]: "" } });
-    const lines = atlasReport(io, P, [{ login: "alice", claudeConfigDir: DIR, hives: [] }, { login: "bob", claudeConfigDir: "/b/.claude", hives: [] }]);
+    const lines = atlasReport(io, P, [{ login: "alice", claudeConfigDir: DIR, hives: ["o/h"] }, { login: "bob", claudeConfigDir: "/b/.claude", hives: ["o/h"] }], () => true);
     expect(lines[0]).toContain("alice: Atlas at ");
     expect(lines[1]).toContain("bob: Atlas is missing (A08)");
     expect(lines[1]).toContain("CLAUDE_CONFIG_DIR=/b/.claude");
+  });
+
+  // #550: Atlas is needed only by an account one of whose hives builds with it
+  it("passes an account whose hives all have Atlas off, and checks one that has a hive with it on", () => {
+    expect(atlasCheck("alice", DIR, ok(null), false)).toMatchObject({ status: "PASS", detail: expect.stringContaining("Atlas is off") });
+    const io = fakeIo({ home: H, files: {} });
+    const lines = atlasReport(io, P, [{ login: "alice", claudeConfigDir: DIR, hives: ["o/off"] }, { login: "bob", claudeConfigDir: DIR, hives: ["o/off", "o/on"] }], (h) => h === "o/on");
+    expect(lines[0]).toBe("alice: Atlas is off for this account's hives: tickets are built with plain Claude Code");
+    expect(lines[1]).toContain("bob: Atlas is missing (A08)");
+    // no local copy of the hive's config: not known to be on, so not needed
+    expect(atlasReport(io, P, [{ login: "carol", claudeConfigDir: DIR, hives: ["o/unsynced"] }])[0]).toContain("Atlas is off");
   });
 });

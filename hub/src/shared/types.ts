@@ -298,7 +298,7 @@ export interface StudioState {
    * the new hive the site shows (#379): when set, every control on the page writes to its config repo (accounts in/out,
    * stops, order, ticket-maker, project priority, projects, release). Absent from an older hub.
    */
-  hive?: { id: string; release: string; autoUpgrade: boolean; /** hours with no machine report after which an account is absent (#458) */ absentHours: number; models: Record<ModelJob, JobModel>; projects: { repo: string; name: string; paused: boolean }[] };
+  hive?: { id: string; release: string; autoUpgrade: boolean; /** tickets are built with Atlas (#550); false: plain Claude Code */ atlas: boolean; /** hours with no machine report after which an account is absent (#458) */ absentHours: number; models: Record<ModelJob, JobModel>; projects: { repo: string; name: string; paused: boolean }[] };
   /** who is building what (#493): one lane per switched-in account, then Humans; absent from an older hub and the old hive */
   lanes?: Lane[];
   /** each game's ticket-maker mode, in stack order ("full" when the file names none) */

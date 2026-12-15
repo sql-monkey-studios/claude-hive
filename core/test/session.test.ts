@@ -197,6 +197,15 @@ describe("session runner", () => {
     expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES })).toContain("Your role this pass: developer");
   });
 
+  // #550: the pass names the hive's build mode; Atlas only when hive.json turns it on
+  it("#550: says the build mode, plain unless the hive turned Atlas on", () => {
+    const plain = { ...hive, settings: { ...hive.settings, atlas: undefined } };
+    const on = { ...hive, settings: { ...hive.settings, atlas: true } };
+    expect(buildPrompt({ login: "alice", hive: plain, live, doneCmd: "d", rules: RULES })).toContain("Build mode: plain");
+    expect(buildPrompt({ login: "alice", hive: { ...hive, settings: { ...hive.settings, atlas: false } }, live, doneCmd: "d", rules: RULES })).toContain("never run an /atlas-* command");
+    expect(buildPrompt({ login: "alice", hive: on, live, doneCmd: "d", rules: RULES })).toContain("Build mode: Atlas");
+  });
+
   it("#333: the max workers is pace's for this account, and each account line carries its usage words", () => {
     const withAccounts: HiveConfig = { ...hive, accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} }, carol: { succession: 2, paused: false, maxWorkers: null, limits: {} } } };
     const now = Date.UTC(2026, 11, 4, 12);

@@ -16,7 +16,7 @@ export function hiveFiles(over: Record<string, string> = {}): Record<string, str
   const dir = P.config(HIVE);
   return {
     [join(dir, ".git", "HEAD")]: "ref: refs/heads/main",
-    [join(dir, "hive.json")]: JSON.stringify({ name: "Acme", hubUrl: "https://hub.example", release: "v2.0.0", autoUpgrade: false }),
+    [join(dir, "hive.json")]: JSON.stringify({ name: "Acme", hubUrl: "https://hub.example", release: "v2.0.0", autoUpgrade: false, atlas: true }),
     [join(dir, "projects.json")]: JSON.stringify([{ repo: PROJ }]),
     [join(dir, "accounts", "alice.json")]: JSON.stringify({ succession: 1 }),
     ...over,

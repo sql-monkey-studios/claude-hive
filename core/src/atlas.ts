@@ -13,6 +13,8 @@ import { expandHome, readJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 import type { CheckResult } from "./checks/types.js";
+import { loadHive } from "./config/load.js";
+import { atlasOn } from "./shared/config.js";
 
 /** the skill a session must be able to load */
 export const ATLAS_SKILL = join("skills", "atlas-implement", "SKILL.md");
@@ -94,9 +96,13 @@ export const atlasFix = (claudeConfigDir: string) =>
   `sign this Claude login in to the organization that shares the Atlas plugin and start \`CLAUDE_CONFIG_DIR=${claudeConfigDir} claude\` once so it syncs, ` +
   "or install Atlas there with `claude plugin install atlas@<marketplace>`";
 
-/** A08 (#397): the account's Claude Code can load the Atlas skills */
-export function atlasCheck(login: string, claudeConfigDir: string, found: Result<string | null> | undefined): CheckResult {
+/** the line A08 and install give an account none of whose hives builds with Atlas (#550) */
+export const ATLAS_OFF = "Atlas is off for this account's hives: tickets are built with plain Claude Code";
+
+/** A08 (#397): the account's Claude Code can load the Atlas skills; only needed when one of its hives builds with Atlas (#550) */
+export function atlasCheck(login: string, claudeConfigDir: string, found: Result<string | null> | undefined, needed = true): CheckResult {
   const scope = `account:${login}`;
+  if (!needed) return { id: "A08", scope, status: "PASS", detail: ATLAS_OFF };
   if (!found) return { id: "A08", scope, status: "UNKNOWN", detail: "Atlas plugin not looked for" };
   if (!found.ok) return { id: "A08", scope, status: "UNKNOWN", detail: found.error };
   if (found.value === null)
@@ -105,9 +111,16 @@ export function atlasCheck(login: string, claudeConfigDir: string, found: Result
 }
 
 /** lines for `hive install` / `hive upgrade`: Atlas per account, with the fix where it is missing (nothing is installed: see the top) */
-export function atlasReport(io: Io, p: Paths, accounts: { login: string; claudeConfigDir: string; hives: string[] }[]): string[] {
+export function atlasReport(io: Io, p: Paths, accounts: { login: string; claudeConfigDir: string; hives: string[] }[], hiveAtlas: (hive: string) => boolean = (h) => localAtlasOn(io, p, h)): string[] {
   return accounts.map((a) => {
+    if (!a.hives.some(hiveAtlas)) return `${a.login}: ${ATLAS_OFF}`;
     const c = atlasCheck(a.login, a.claudeConfigDir, findAtlas(io, a.claudeConfigDir, a.hives.map((h) => p.hive(h))));
     return c.status === "PASS" ? `${a.login}: ${c.detail}` : `${a.login}: Atlas ${c.status === "FAIL" ? "is missing" : "could not be checked"} (A08): ${c.detail}`;
   });
+}
+
+/** the hive builds with Atlas, as this machine's copy of its config says (#550); false when that copy cannot be read */
+export function localAtlasOn(io: Io, p: Paths, hive: string): boolean {
+  const c = loadHive(io, p, hive);
+  return c.ok && atlasOn(c.value.settings);
 }

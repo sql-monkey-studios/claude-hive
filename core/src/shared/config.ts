@@ -38,7 +38,15 @@ export interface HiveSettings {
   models?: Partial<HiveModels>;
   /** hours with no fresh machine report after which an account counts as absent and the triagemaster takes its tickets (#458); absent = DEFAULT_ABSENT_HOURS */
   absentHours?: number;
+  /**
+   * build tickets with Atlas (#550); absent = off. Atlas reaches an account only through Jahnel Group's Claude organization,
+   * so a hive outside JG builds with plain Claude Code. On, every account must have Atlas (check A08).
+   */
+  atlas?: boolean;
 }
+
+/** the hive builds with Atlas (#550): only when hive.json says so */
+export const atlasOn = (s: Pick<HiveSettings, "atlas"> | null | undefined): boolean => s?.atlas === true;
 
 /** an account with no fresh machine report for this many hours is absent (#458), unless hive.json sets another number */
 export const DEFAULT_ABSENT_HOURS = 16;
@@ -262,13 +270,14 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
     else ntfyTopic = raw.ntfyTopic;
   }
   const drill = c.bool(raw, "drill", "", true);
+  const atlas = c.bool(raw, "atlas", "", false);
   const models = c.models(raw);
   let absentHours: number | undefined;
   if (raw.absentHours !== undefined) {
     if (typeof raw.absentHours !== "number" || !Number.isFinite(raw.absentHours) || raw.absentHours < 1 || raw.absentHours > MAX_ABSENT_HOURS) c.bad("absentHours", `a number of hours from 1 to ${MAX_ABSENT_HOURS}`, raw.absentHours);
     else absentHours = raw.absentHours;
   }
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }) });
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(raw.atlas === undefined ? {} : { atlas }) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {

@@ -55,8 +55,8 @@ what Settings in the hub allows, and they can switch the account out there at an
      `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sql-monkey-studios/claude-hive/main/core/bootstrap/install.ps1))) <config-repo>`
 2. When they say it finished, check it: `node ~/.claude-hive/current/core/dist/cli.js status`. It should show a
    recent `last tick` and `PASS` lines for their login. On Windows the path is `%USERPROFILE%\.claude-hive\current\core\dist\cli.js`.
-3. If the installer printed a FAIL or a fix (for example about Atlas, the plugin the hive builds tickets with), read it
-   to them in plain words and help with it.
+3. If the installer printed a FAIL or a fix, read it to them in plain words and help with it. A line saying Atlas is
+   missing matters only when the hive's "Build with Atlas" setting is on (see below); most hives leave it off.
 4. Tell them that in the hub's Settings they can switch their account in or out of the hive and set how much of its
    weekly budget the hive may use.
 
@@ -76,6 +76,13 @@ can make: a GitHub token and a GitHub OAuth app's client id and secret. Walk the
 setting them with `! fly secrets set ...`, then run the same `create` command again; it picks up where it stopped. Then
 continue with section 4 to put their own computer in the hive, and section 3 to invite teammates (they add each one as a
 collaborator on the new config repo).
+
+## About Atlas
+
+Atlas is Jahnel Group's Claude Code plugin for planning, building and reviewing work, and only accounts in Jahnel Group's
+Claude organization have it. A hive builds tickets with plain Claude Code unless its "Build with Atlas" setting (hub
+Settings) is on. `hive create` turns it on only when the creator's Claude Code already has Atlas. Nobody outside Jahnel
+Group needs it or should turn it on.
 
 ## When something fails
 

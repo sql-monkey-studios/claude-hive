@@ -69,6 +69,8 @@ export interface CreateOptions {
   repoRoot: string;
   /** release tag for hive.json; default the newest tag */
   release: string | null;
+  /** the creator's Claude Code can load Atlas (#550): the new hive builds with it only then; absent = off */
+  atlas?: boolean;
   say: (line: string) => void;
   /** test seams */
   newSecret?: () => string;
@@ -101,7 +103,7 @@ export function hubConfig(hive: string, name: string): string {
   return json({ hiveName: name, studioName: name, projects: [], hives: [hive] });
 }
 
-export function planSteps(o: { hive: string; app: string; org: string | null }): string[] {
+export function planSteps(o: { hive: string; app: string; org: string | null; atlas?: boolean }): string[] {
   return [
     `check \`flyctl auth whoami\` (your own Fly login; nothing is stored)`,
     `refuse if ${o.hive} exists (unless it is a half-made hive of an earlier \`hive create\`) or Fly app ${o.app} exists`,
@@ -110,7 +112,7 @@ export function planSteps(o: { hive: string; app: string; org: string | null }):
     `generate SESSION_SECRET and HUB_BASE_URL and stage them with \`flyctl secrets import --stage\` (the value goes to Fly only)`,
     `PAUSE until you have set ${USER_SECRETS.join(", ")} on the app yourself with \`flyctl secrets set --stage -a ${o.app} ...\` (the hub will not start without them); run the same command again`,
     `copy hub/ to a temp dir, write its hub.config.json (no secrets) there, \`flyctl deploy\` from it, delete the copy`,
-    `write hive.json with hubUrl https://${o.app}.fly.dev, add the ${CONFIG_TOPIC} topic, remove ${PENDING_MARKER}`,
+    `write hive.json with hubUrl https://${o.app}.fly.dev and Atlas ${o.atlas ? "on (your Claude Code has it)" : "off (tickets are built with plain Claude Code)"}, add the ${CONFIG_TOPIC} topic, remove ${PENDING_MARKER}`,
     `next: \`hive install ${o.hive}\``,
   ];
 }
@@ -134,7 +136,7 @@ export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Create
   if (o.dryRun) {
     const app = o.flyApp ?? defaultApp(o.hive);
     o.say("dry run: nothing is done");
-    planSteps({ hive: o.hive, app, org: o.flyOrg }).forEach((s, i) => o.say(`  ${i + 1}. ${s}`));
+    planSteps({ hive: o.hive, app, org: o.flyOrg, atlas: o.atlas }).forEach((s, i) => o.say(`  ${i + 1}. ${s}`));
     return ok(undefined);
   }
 
@@ -298,7 +300,7 @@ export async function create(io: Io, gh: GhAs, o: CreateOptions): Promise<Create
     }
     if (url !== hubUrl) return fail(`${o.hive}/hive.json says hubUrl ${String(url)}, not ${hubUrl}; fix or delete it`);
   } else if (/HTTP 404|Not Found/i.test(cur.error)) {
-    const hj = await gh.api(o.login, "-X", "PUT", `repos/${o.hive}/contents/hive.json`, "-f", "message=hive create: hive.json", "-f", `content=${b64(json({ name, hubUrl, release, autoUpgrade: false, ntfyTopic: null }))}`);
+    const hj = await gh.api(o.login, "-X", "PUT", `repos/${o.hive}/contents/hive.json`, "-f", "message=hive create: hive.json", "-f", `content=${b64(json({ name, hubUrl, release, autoUpgrade: false, ntfyTopic: null, atlas: o.atlas === true }))}`);
     if (!hj.ok) return fail(`could not write hive.json: ${hj.error}`);
   } else return fail(`could not read hive.json: ${cur.error}`);
   const top = await gh.api(o.login, "-X", "PUT", `repos/${o.hive}/topics`, "-H", "Accept: application/vnd.github+json", "-f", `names[]=${CONFIG_TOPIC}`);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { join } from "node:path";
 import { gatherFacts, ghLoginsFrom, isDaemonCommand } from "../src/checks/gather.js";
 import { runChecks } from "../src/checks/rules.js";
 import type { CheckResult } from "../src/checks/types.js";
@@ -87,6 +88,16 @@ describe("checks", () => {
     expect(await a08()).toMatchObject({ status: "PASS", scope: "account:alice" });
     io.files.delete(SYNCED_ATLAS_SKILL);
     expect(await a08()).toMatchObject({ status: "FAIL", detail: expect.stringContaining("/atlas-implement") });
+  });
+
+  // #550: a hive with Atlas off (the default) needs neither Atlas on its accounts (A08) nor Atlas setup in its projects (P04)
+  it("A08 and P04 pass when the hive has Atlas off, even with no Atlas anywhere", async () => {
+    const io = await healthy();
+    io.files.delete(SYNCED_ATLAS_SKILL);
+    io.writeFile(join(P.config(HIVE), "hive.json"), JSON.stringify({ name: "Acme", hubUrl: "https://hub.example", release: "v2.0.0", autoUpgrade: false }));
+    const res = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
+    expect(byId(res, "A08")[0]).toMatchObject({ status: "PASS", detail: expect.stringContaining("Atlas is off") });
+    for (const r of byId(res, "P04")) expect(r).toMatchObject({ status: "PASS", detail: expect.stringContaining("Atlas is off") });
   });
 
   it("M02 counts node running cli.js daemon, not a shell or a grep that mentions it", () => {

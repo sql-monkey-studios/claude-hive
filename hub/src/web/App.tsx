@@ -890,7 +890,7 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (u: { release?: string; autoUpgrade?: boolean; absentHours?: number }) => void;
+  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number }) => void;
 }) {
   const [release, setRelease] = useState(hive.release);
   useEffect(() => setRelease(hive.release), [hive.release]);
@@ -902,7 +902,7 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   if (!editable)
     return (
       <p className="small">
-        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"} · absent after <b>{hive.absentHours}</b> h
+        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"} · builds with {hive.atlas ? "Atlas" : "plain Claude Code"} · absent after <b>{hive.absentHours}</b> h
       </p>
     );
   return (
@@ -931,6 +931,20 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
             <span className="switch-label">{hive.autoUpgrade ? "On" : "Off"}</span>
           </label>
         </div>
+      </div>
+      <div className="setting">
+        <div className="setting-row">
+          <span className="setting-label">Build with Atlas</span>
+          <label className="switch">
+            <input type="checkbox" role="switch" checked={hive.atlas} disabled={disabled} onChange={(e) => onSave({ atlas: e.target.checked })} aria-label="Build with Atlas" />
+            <span className="slider" />
+            <span className="switch-label">{hive.atlas ? "On" : "Off"}</span>
+          </label>
+        </div>
+        <p className="setting-help muted small">
+          Atlas is Jahnel Group's Claude Code plugin for planning, building and reviewing work. Turn this on only if every account in the hive gets Atlas through
+          Jahnel Group's Claude organization. Off, the hive builds tickets with plain Claude Code: test-first, with its own review.
+        </p>
       </div>
       <form
         className="setting"
