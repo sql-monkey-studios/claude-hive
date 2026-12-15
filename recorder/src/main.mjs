@@ -6,7 +6,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
-import { ghToken, makeHub, retryable, settleLive } from "./hub.mjs";
+import { closeThenStop, ghToken, makeHub, retryable } from "./hub.mjs";
 import { beginRecording } from "./begin.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
@@ -77,9 +77,9 @@ async function main() {
     finishing ??= (async () => {
       log(`stopping (${reason}); reading what is left...`);
       for (const s of stops) s();
-      const outcome = await rec.stop(reason);
+      // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
+      const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), () => rec.stop(reason));
       link.leave();
-      if (live) await settleLive(hub, rec.o.id, outcome); // an accepted post closes the code itself
       await notices.stop(reason, outcome);
       discord.close();
       if (outcome.url) log(`call notes: ${outcome.url}`);
