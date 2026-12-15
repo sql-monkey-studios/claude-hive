@@ -21,6 +21,7 @@ import {
 import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
 import { MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, type CallNotes } from "./calls.js";
+import { MAX_GAME_BODY_BYTES, type CallGame } from "./call-game.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -116,6 +117,8 @@ export interface AppDeps {
   feedback?: Pick<Feedback, "submit">;
   /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
   calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor">;
+  /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
+  callGame?: Pick<CallGame, "open" | "close" | "ingest">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -217,6 +220,40 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const r = await deps.calls!.submit(b.body, c.get("login"));
     return c.json(r.body, r.status as 200);
   });
+  // game state beside the call (#536): the recorder registers the call it is recording and gets a code to show testers...
+  app.post("/calls/live", recorder, bodyLimit({ maxSize: MAX_OPTOUT_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {
+    if (!deps.callGame) return c.json({ error: "not found" }, 404);
+    const b = await jsonBody(c);
+    if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
+    const r = deps.callGame.open(b.body, c.get("login"));
+    return c.json(r.body, r.status as 200);
+  });
+  app.post("/calls/live/:id/close", recorder, (c) => {
+    if (!deps.callGame) return c.json({ error: "not found" }, 404);
+    const r = deps.callGame.close(c.req.param("id"), c.get("login"));
+    return c.json(r.body, r.status as 200);
+  });
+  // ...and a tester's game posts its state to that code: public like /feedback (the code is the only gate), so CORS, and
+  // Retry-After exposed so a web build's fetch can read it on a 429
+  const gameCors = { ...cors, "Access-Control-Expose-Headers": "Retry-After" };
+  app.options("/calls/game/:code", (c) => c.body(null, 204, gameCors));
+  app.post(
+    "/calls/game/:code",
+    bodyLimit({ maxSize: MAX_GAME_BODY_BYTES, onError: (c) => c.json({ error: "the batch is too large" }, 413, gameCors) }),
+    async (c) => {
+      if (!deps.callGame || !deps.calls?.enabled) return c.json({ error: "not found" }, 404, gameCors);
+      let body: unknown;
+      try {
+        body = await c.req.json();
+      } catch (e) {
+        if (e instanceof Error && e.name === "BodyLimitError") throw e;
+        body = undefined;
+      }
+      // Fly sets fly-client-ip itself; without it (not behind Fly) every sender shares one bucket
+      const r = deps.callGame.ingest(c.req.param("code"), body, c.req.header("fly-client-ip") ?? "unknown");
+      return c.json(r.body, r.status as 200, { ...gameCors, ...(r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
+    },
+  );
   app.get("/calls/optouts", recorder, (c) => c.json({ users: deps.calls!.optouts() }));
   // the bot's token for a member's recorder (it logs the bot in for the call); kept in memory there, never cached here
   app.get("/calls/bot", recorder, (c) => {

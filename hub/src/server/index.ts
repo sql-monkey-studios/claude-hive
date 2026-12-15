@@ -18,6 +18,7 @@ import { isoToEpoch } from "./parse.js";
 import { Followups } from "./followups.js";
 import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
 import { CallNotes } from "./calls.js";
+import { CallGame } from "./call-game.js";
 import { CallerAuth } from "./hives/caller.js";
 import { attachmentLink } from "./attachments.js";
 import { TmStore } from "./tmstate.js";
@@ -400,6 +401,8 @@ if (hiveWriter && siteName) {
 }
 // recorded Discord calls (#483): the recorder POSTs a finished call, the hub files its notes in a private repo, the
 // triagemaster's machine reads them with no tools, and the hub files what it proposes as needs-triage issues
+// game state beside a call (#536): the recorder's call code, and the state a tester's game sends to it; joined into the notes at POST /calls
+const callGame = new CallGame({ db: db.raw, projects: () => store.projects(), log: (line) => console.log(`hub: ${line}`) });
 const calls = new CallNotes({
   repo: config.calls?.repo ?? null,
   // a recorder signs in as a member of the site's hive, with the member's own GitHub token (like a hive machine)
@@ -411,13 +414,14 @@ const calls = new CallNotes({
   summarize: (tab, prompt, timeoutMs) => voice.summarize(tab, prompt, timeoutMs),
   db: db.raw,
   bot: { token: env.discordToken, guildId: env.discordGuildId },
+  game: callGame,
   log: (line) => console.log(`hub: ${line}`),
 });
 if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => console.log(`hub: calls: tick failed: ${e instanceof Error ? e.message : String(e)}`)), 60_000).unref();
 // the `hive` CLI's board and available routes (#493): the same caller check as the recorder's, a member's own GitHub token
 const hiveCaller = hiveProtocol && siteName ? new CallerAuth({ verify: (t) => GitHub.loginOf(t), isMember: (login) => hiveMembership.isMember(siteName, login) }) : undefined;
 const app = createApp({
-  config, env, store, voice, feedback, followups, calls, hiveCaller, transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, callGame, hiveCaller, transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });
