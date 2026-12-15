@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { MAX_NAME, cleanName } from "./calls.js";
-import type { CallGame, GameResult } from "./call-game.js";
+import type { CallGame, GameResult, ScreenJoiner, ScreenSummary } from "./call-game.js";
 import { GRACE_MS } from "./call-game.js";
 
 export { GRACE_MS };
@@ -122,7 +122,7 @@ interface Row {
 
 const fileOf = (r: { id: string; type: string }) => `${r.id}.${EXT[r.type as Type] ?? "webm"}`;
 
-export class CallScreen {
+export class CallScreen implements ScreenJoiner {
   private refused = new Map<string, number>();
   private limits: Limits;
 
@@ -266,6 +266,80 @@ export class CallScreen {
     this.o.log(`calls: stored a screen segment of call ${t.callId} (session ${t.session.slice(0, 4)}, ${bytes.length} bytes)`);
     return { status: 200, body: { ok: true } };
   }
+
+  // ---- the join --------------------------------------------------------------------------------------------------------
+
+  /**
+   * the call has arrived (call-game.ts takeFor): `base` is the hub time the call began at (its startedAt on the recorder's clock,
+   * corrected by the recorder's skew). Each stored segment gets its place on the call's clock and its 30-day expiry (the
+   * expiry is fixed by the first join, so a retry changes nothing); one that ends before the call began or starts more than 5 s
+   * after it ended is deleted, row and file. Answers the "recording" and "stopped" events the transcript prints, per session
+   */
+  join(callId: string, base: number, lengthMs: number): { player: string; start: number; kind: "recording" | "stopped" }[] {
+    const db = this.o.db;
+    const now = this.now();
+    const doomed: string[] = [];
+    db.transaction(() => {
+      const had = db.prepare("SELECT expires FROM call_screen_join WHERE call_id = ?").get(callId) as { expires: number } | undefined;
+      const expires = had?.expires ?? now + KEEP_MS;
+      db.prepare("INSERT OR REPLACE INTO call_screen_join (call_id, base, length, expires) VALUES (?, ?, ?, ?)").run(callId, base, lengthMs, expires);
+      for (const r of db.prepare("SELECT * FROM call_screen WHERE call_id = ? AND state = 'stored'").all(callId) as Row[]) {
+        const at = r.hub_time - base;
+        if (at + r.dur < 0 || at > lengthMs + AFTER_END_MS) {
+          db.prepare("DELETE FROM call_screen WHERE id = ?").run(r.id);
+          doomed.push(fileOf(r));
+        } else db.prepare("UPDATE call_screen SET call_at = ?, expires = ? WHERE id = ?").run(at, expires, r.id);
+      }
+    })();
+    for (const f of doomed) this.unlink(f);
+    if (doomed.length) this.o.log(`calls: deleted ${doomed.length} screen segment${doomed.length === 1 ? "" : "s"} of call ${callId} that were outside the call`);
+    const events: { player: string; start: number; kind: "recording" | "stopped" }[] = [];
+    const clamp = (ms: number) => Math.min(lengthMs + AFTER_END_MS, Math.max(0, ms));
+    for (const s of this.sessions(callId)) {
+      let run: { start: number; end: number } | null = null;
+      const stop = () => {
+        if (run) events.push({ player: s.label, start: clamp(run.end), kind: "stopped" });
+      };
+      for (const seg of s.segments) {
+        if (run && seg.at - run.end <= GAP_MS) run.end = Math.max(run.end, seg.at + seg.dur);
+        else {
+          stop();
+          run = { start: seg.at, end: seg.at + seg.dur };
+          events.push({ player: s.label, start: clamp(seg.at), kind: "recording" });
+        }
+      }
+      stop();
+    }
+    return events;
+  }
+
+  /** the call's joined sessions, each with its segments in time order; the label is the name and the session's first 4 characters */
+  private sessions(callId: string): { session: string; label: string; segments: { at: number; dur: number }[] }[] {
+    const rows = this.o.db.prepare("SELECT session, player, call_at, dur FROM call_screen WHERE call_id = ? AND state = 'stored' AND call_at IS NOT NULL ORDER BY call_at, seq").all(callId) as Pick<Row, "session" | "player" | "call_at" | "dur">[];
+    const by = new Map<string, { session: string; label: string; segments: { at: number; dur: number }[] }>();
+    for (const r of rows) {
+      const s = by.get(r.session) ?? { session: r.session, label: `${r.player}·${r.session.slice(0, 4)}`, segments: [] };
+      s.segments.push({ at: r.call_at!, dur: r.dur });
+      by.set(r.session, s);
+    }
+    return [...by.values()];
+  }
+
+  /** the call's sessions for the notes issue's Screen recordings section: name, span on the call's clock, and when it is deleted */
+  summary(callId: string): ScreenSummary | null {
+    const j = this.o.db.prepare("SELECT length, expires FROM call_screen_join WHERE call_id = ?").get(callId) as { length: number; expires: number } | undefined;
+    if (!j) return null;
+    const sessions = this.sessions(callId).map((s) => ({
+      player: s.label,
+      session: s.session,
+      start: Math.max(0, Math.min(...s.segments.map((x) => x.at))),
+      end: Math.min(j.length + AFTER_END_MS, Math.max(...s.segments.map((x) => x.at + x.dur))),
+    }));
+    return sessions.length ? { sessions: sessions.sort((a, b) => a.start - b.start), keptUntil: j.expires } : null;
+  }
+
+  /** (the sweep: written with its tests) */
+  sweep(): void {}
 
   private unlink(file: string): void {
     if (!FILE_RE.test(file)) return;

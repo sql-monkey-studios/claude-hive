@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   BODY_BUDGET,
   CallNotes,
@@ -19,6 +22,7 @@ import {
   type CallReport,
 } from "../src/server/calls.js";
 import { CallGame } from "../src/server/call-game.js";
+import { CallScreen } from "../src/server/call-screen.js";
 import { createApp, type StoreView } from "../src/server/app.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
 import { HubDb } from "../src/server/db.js";
@@ -57,7 +61,12 @@ const ANSWER = JSON.stringify({
   ],
 });
 
-function setup(o: { game?: boolean; notesPrivate?: boolean | null; answer?: string | (() => Promise<string>); failCreate?: (repo: string, title: string) => boolean; bot?: { token: string | null; guildId: string | null } } = {}) {
+const screenDirs: string[] = [];
+afterEach(() => {
+  for (const d of screenDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function setup(o: { game?: boolean; screen?: boolean; notesPrivate?: boolean | null; answer?: string | (() => Promise<string>); failCreate?: (repo: string, title: string) => boolean; bot?: { token: string | null; guildId: string | null } } = {}) {
   const clock = { now: T0 + 60 * 60_000 };
   const created: { repo: string; title: string; body: string; labels: string[]; number: number }[] = [];
   const comments: { repo: string; n: number; body: string }[] = [];
@@ -81,7 +90,12 @@ function setup(o: { game?: boolean; notesPrivate?: boolean | null; answer?: stri
   const answer = o.answer ?? ANSWER;
   const db = new HubDb(":memory:").raw;
   const game = new CallGame({ db, projects: () => [{ id: "match3" }], now: () => clock.now, log: (l) => logs.push(l) });
+  const screenDir = mkdtempSync(join(tmpdir(), "calls-screen-"));
+  screenDirs.push(screenDir);
+  const screen = new CallScreen({ db, dir: join(screenDir, "screen"), game, now: () => clock.now, log: (l) => logs.push(l) });
+  if (o.screen) game.attachScreen(screen);
   const notes = new CallNotes({
+    baseUrl: "https://hub.example",
     verify: async (t) => (t === TOKEN ? "austin-gh" : t === OUTSIDER ? "stranger" : null),
     isMember: async (login) => (login === "stranger" ? { ok: true, value: false } : login === "austin-gh" ? { ok: true, value: true } : { ok: false, error: "GitHub 502" }),
     repo: NOTES,
@@ -98,7 +112,7 @@ function setup(o: { game?: boolean; notesPrivate?: boolean | null; answer?: stri
     now: () => clock.now,
     log: (l) => logs.push(l),
   });
-  return { notes, created, comments, closed, prompts, logs, clock, priv, db, game };
+  return { notes, created, comments, closed, prompts, logs, clock, priv, db, game, screen, screenDir: join(screenDir, "screen") };
 }
 
 describe("parseCall", () => {
@@ -662,5 +676,165 @@ describe("game state retention and retries (#536, V4)", () => {
     await s.notes.submit(call(), "someone-else");
     expect(s.created[0]!.body).not.toContain("[game]");
     expect(events(s)).toBe(1);
+  });
+});
+
+// ---- screen recordings beside the transcript (#536, part II) -------------------------------------------------------------
+
+const SCREEN_SENTENCE = "Lines marked [screen] only say when a player's screen recording started or stopped; they are not speech and not what was on the screen.";
+
+describe("the join of screen recordings and speech (#536 part II, V-S2)", () => {
+  /** the recorder's clock runs 90 s ahead of the hub's and the game's clock 3 hours behind it, as in the game-state join */
+  const RECORDER_AHEAD = 90_000;
+  const GAME_BEHIND = 3 * 60 * MIN;
+  const TESTER = "a3f9".padEnd(32, "0");
+  const ZED = "c0de".padEnd(32, "2");
+  const LOST = "d00d".padEnd(32, "3");
+
+  /** a segment that STARTED at hub time `start` (real time), lasted `dur` and was sent at hub time `sent`, from a game on the slow clock */
+  const upload = (s: ReturnType<typeof setup>, code: string, o: { session: string; player: string; seq: number; start: number; dur: number; sent: number }) => {
+    s.clock.now = o.sent;
+    const b = s.screen.begin({
+      code,
+      query: { player: o.player, session: o.session, seq: String(o.seq), at: String(o.start - GAME_BEHIND), dur: String(o.dur), sentAt: String(o.sent - GAME_BEHIND) },
+      contentLength: "100",
+      client: `ip-${o.session.slice(0, 4)}-${o.seq}`,
+    });
+    if (!b.ok) throw new Error(JSON.stringify(b.result));
+    const bytes = Uint8Array.from({ length: 100 }, (_, i) => [0x1a, 0x45, 0xdf, 0xa3][i] ?? i);
+    expect(s.screen.finish(b.ticket, bytes).status).toBe(200);
+  };
+
+  const recorded = async () => {
+    const s = setup({ screen: true });
+    s.clock.now = T0;
+    const code = (s.game.open({ id: "call-1", clientNow: T0 + RECORDER_AHEAD }, "austin-gh").body as { code: string }).code;
+    // Zed's first segment began 30 s before the call did and ends 30 s into it (kept whole)
+    upload(s, code, { session: ZED, player: "Zed", seq: 0, start: T0 - 30_000, dur: 60_000, sent: T0 + 40_000 });
+    // Tester: three segments; the first begins at the real instant tommy's speech does (65 s), the third after a gap of over 90 s
+    upload(s, code, { session: TESTER, player: "Tester", seq: 0, start: T0 + 65_000, dur: 60_000, sent: T0 + 125_000 });
+    upload(s, code, { session: TESTER, player: "Tester", seq: 1, start: T0 + 125_000, dur: 60_000, sent: T0 + 185_000 });
+    // a segment that ended before the call began, and one that began after it ended
+    upload(s, code, { session: LOST, player: "Lost", seq: 0, start: T0 - 120_000, dur: 60_000, sent: T0 + 250_000 });
+    upload(s, code, { session: TESTER, player: "Tester", seq: 2, start: T0 + 600_000, dur: 30_000, sent: T0 + 630_000 });
+    upload(s, code, { session: LOST, player: "Lost", seq: 1, start: T0 + 42 * MIN + 10_000, dur: 60_000, sent: T0 + 42 * MIN + 40_000 });
+    s.clock.now = T0 + 43 * MIN;
+    const startedAt = new Date(T0 + RECORDER_AHEAD).toISOString();
+    const r = await s.notes.submit(call({ startedAt, endedAt: new Date(T0 + RECORDER_AHEAD + 42 * MIN).toISOString() }), "austin-gh");
+    expect(r.status).toBe(200);
+    return { s, code };
+  };
+
+  it("puts a segment and a speech line made at the same real instant on the same [mm:ss], with [screen] lines where a recording starts and stops", async () => {
+    const { s } = await recorded();
+    expect(s.created[0]!.body).toContain(
+      [
+        "~~~text",
+        "[00:00] [screen] Zed·c0de: recording",
+        "[00:12] austin: Shop freezes when you reroll twice, let's fix that.",
+        "[00:30] [screen] Zed·c0de: stopped",
+        "[01:05] tommy: We decided the stone joker rolls toughness at random.",
+        "[01:05] [screen] Tester·a3f9: recording",
+        "[03:05] [screen] Tester·a3f9: stopped",
+        "[10:00] [screen] Tester·a3f9: recording",
+        "[10:30] [screen] Tester·a3f9: stopped",
+        "~~~",
+      ].join("\n"),
+    );
+    // a screen line is not game state
+    expect(s.created[0]!.body).not.toContain("Game state from");
+  });
+
+  it("writes each kept segment's place on the call's clock and its 30-day expiry, and deletes the ones outside the call, row and file", async () => {
+    const { s } = await recorded();
+    const rows = s.db.prepare("SELECT session, seq, call_at, expires FROM call_screen ORDER BY session, seq").all() as { session: string; seq: number; call_at: number; expires: number }[];
+    expect(rows.map((r) => [r.session.slice(0, 4), r.seq, r.call_at])).toEqual([
+      ["a3f9", 0, 65_000],
+      ["a3f9", 1, 125_000],
+      ["a3f9", 2, 600_000],
+      ["c0de", 0, -30_000],
+    ]);
+    // 30 days after the notes were filed (T0 + 43 min)
+    for (const r of rows) expect(r.expires).toBe(T0 + 43 * MIN + 30 * 24 * 60 * MIN);
+    expect(readdirSync(s.screenDir)).toHaveLength(4);
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM call_screen WHERE session LIKE 'd00d%'").get()).toEqual({ n: 0 });
+  });
+
+  it("lists each session's span and a hex-only link in the notes body, outside the transcript's code block", async () => {
+    const { s } = await recorded();
+    const body = s.created[0]!.body;
+    const section = body.slice(body.indexOf("**Screen recordings**"), body.indexOf("**Summary:**"));
+    expect(section).toContain("kept until Jan 10, 2027");
+    expect(section).toContain(`- Tester·a3f9: [01:05] to [10:30]: https://hub.example/api/calls/call-1/screen?session=${TESTER}&t=01:05`);
+    expect(section).toContain(`- Zed·c0de: [00:00] to [00:30]: https://hub.example/api/calls/call-1/screen?session=${ZED}&t=00:00`);
+    expect(section).toContain("Change `t` to any transcript time.");
+    expect(section).toContain("Hub members only");
+    expect(section).toContain("https://hub.example/api/calls/call-1/screen/manage");
+    expect(section).not.toContain("~~~");
+    // only hex and digits go into a link: no name needs encoding
+    for (const url of section.match(/https:\/\/\S+/g) ?? []) expect(url).toMatch(/^https:\/\/hub\.example\/api\/calls\/call-1\/screen(\/manage|\?session=[0-9a-f]{32}&t=[0-9:]+)$/);
+  });
+
+  it("tells the summary ask what a [screen] line is, and not otherwise", async () => {
+    const { s } = await recorded();
+    await s.notes.work("call-1");
+    expect(s.prompts[0]).toContain(SCREEN_SENTENCE);
+    expect(s.prompts[0]).toContain("[01:05] [screen] Tester·a3f9: recording");
+    const plain = setup({ screen: true });
+    await plain.notes.submit(call(), "austin-gh");
+    await plain.notes.work("call-1");
+    expect(plain.prompts[0]).not.toContain("[screen]");
+  });
+
+  it("prints a call with a code but no segments exactly as it printed with game state alone", async () => {
+    const s = setup({ screen: true });
+    s.clock.now = T0;
+    s.game.open({ id: "call-1", clientNow: T0 }, "austin-gh");
+    s.clock.now = T0 + 43 * MIN;
+    await s.notes.submit(call(), "austin-gh");
+    const body = s.created[0]!.body;
+    expect(body).not.toContain("Screen recordings");
+    expect(body).not.toContain("[screen]");
+    expect(body).toContain("Transcript (2 lines)");
+  });
+
+  it("joins nothing for another login's code, and leaves its segments alone", async () => {
+    const s = setup({ screen: true });
+    s.clock.now = T0;
+    const code = (s.game.open({ id: "call-1", clientNow: T0 }, "bella-gh").body as { code: string }).code;
+    upload(s, code, { session: TESTER, player: "Tester", seq: 0, start: T0 + 65_000, dur: 60_000, sent: T0 + 125_000 });
+    s.clock.now = T0 + 43 * MIN;
+    await s.notes.submit(call(), "austin-gh");
+    expect(s.created[0]!.body).not.toContain("[screen]");
+    expect(s.db.prepare("SELECT call_at, expires FROM call_screen").get()).toEqual({ call_at: null, expires: null });
+  });
+
+  it("takes a last segment that arrives in the grace after the join, and puts it on the call's clock at once", async () => {
+    const { s, code } = await recorded();
+    // the join closed the code at T0 + 43 min; the game's last minute began just before and arrives 20 s later
+    upload(s, code, { session: TESTER, player: "Tester", seq: 3, start: T0 + 42 * MIN + 20_000, dur: 30_000, sent: T0 + 43 * MIN + 20_000 });
+    const row = s.db.prepare("SELECT call_at, expires FROM call_screen WHERE session = ? AND seq = 3").get(TESTER) as { call_at: number; expires: number };
+    expect(row.call_at).toBe(42 * MIN + 20_000);
+    expect(row.expires).toBe(T0 + 43 * MIN + 30 * 24 * 60 * MIN);
+    expect(existsSync(s.screenDir)).toBe(true);
+  });
+
+  it("joins again on a retry after a 502, finding the same segments and the same expiry", async () => {
+    let down = true;
+    const s = setup({ screen: true, failCreate: () => down });
+    s.clock.now = T0;
+    const code = (s.game.open({ id: "call-1", clientNow: T0 }, "austin-gh").body as { code: string }).code;
+    upload(s, code, { session: TESTER, player: "Tester", seq: 0, start: T0 + 65_000, dur: 60_000, sent: T0 + 125_000 });
+    s.clock.now = T0 + 43 * MIN;
+    expect((await s.notes.submit(call(), "austin-gh")).status).toBe(502);
+    const firstExpiry = (s.db.prepare("SELECT expires FROM call_screen").get() as { expires: number }).expires;
+    down = false;
+    s.clock.now += 5 * MIN;
+    expect((await s.notes.submit(call(), "austin-gh")).status).toBe(200);
+    expect(s.created[0]!.body).toContain("[01:05] [screen] Tester·a3f9: recording");
+    expect((s.db.prepare("SELECT expires FROM call_screen").get() as { expires: number }).expires).toBe(firstExpiry);
+    // a filed call submitted again is the idempotent early return and leaves the segments alone
+    await s.notes.submit(call(), "austin-gh");
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM call_screen WHERE call_at IS NOT NULL").get()).toEqual({ n: 1 });
   });
 });

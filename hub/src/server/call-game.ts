@@ -156,7 +156,7 @@ const word = (s: string) => (s && /^[^\s"=,[\]]+$/.test(s) ? s : JSON.stringify(
 const valueText = (v: Val) => (Array.isArray(v) ? `[${v.map(word).join(",")}]` : typeof v === "string" ? word(v) : String(v));
 const pairs = (s: State, keys: string[]) => keys.map((k) => `${k}=${valueText(s[k]!)}`);
 const lineText = (kind: string, p: string[]) => [kind, ...p].join(" ").slice(0, LINE_MAX);
-const prefix = (player: string, start: number) => `${stamp(start)} [game] ${player}: `;
+const prefix = (player: string, start: number, tag: "game" | "screen" = "game") => `${stamp(start)} [${tag}] ${player}: `;
 
 interface Cand {
   player: string;
@@ -164,6 +164,7 @@ interface Cand {
   start: number;
   kind: string;
   state: State;
+  tag?: "screen";
   tier: 1 | 2 | 3;
   /** characters the line prints at full state, with its newline */
   cost: number;
@@ -230,7 +231,7 @@ function select(cands: Cand[], budget: number): Set<Cand> {
 }
 
 /** the call's game events (time in ms into the call) as the lines the transcript prints */
-function renderGame(events: { player: string; start: number; kind: string; state: State }[], lengthMs: number): GameLine[] {
+function renderGame(events: { player: string; start: number; kind: string; state: State; tag?: "screen" }[], lengthMs: number): GameLine[] {
   const prev = new Map<string, State>();
   const cands: Cand[] = [];
   for (const e of events) {
@@ -238,7 +239,8 @@ function renderGame(events: { player: string; start: number; kind: string; state
     prev.set(e.player, e.state);
     if (e.kind === "snapshot" && before && canon(before) === canon(e.state)) continue;
     const full = lineText(e.kind, pairs(e.state, Object.keys(e.state)));
-    cands.push({ ...e, tier: tierOf(e.kind), cost: prefix(e.player, e.start).length + full.length + 1 });
+    // a "[screen]" line is the hub's own (a recording began or stopped): tier 1, whatever a game names its events
+    cands.push({ ...e, tier: e.tag ? 1 : tierOf(e.kind), cost: prefix(e.player, e.start, e.tag).length + full.length + 1 });
   }
   const budget = Math.max(1, Math.ceil(lengthMs / BUDGET_WINDOW_MS)) * G_MAX;
   let kept = select(cands, budget);
@@ -250,7 +252,7 @@ function renderGame(events: { player: string; start: number; kind: string; state
     const was = last.get(c.player);
     const keys = !was || c.kind === "round_start" ? Object.keys(c.state) : Object.keys(c.state).filter((k) => JSON.stringify(was[k]) !== JSON.stringify(c.state[k]));
     last.set(c.player, c.state);
-    lines.push({ player: c.player, start: c.start, text: lineText(c.kind, pairs(c.state, keys)) });
+    lines.push({ player: c.player, start: c.start, text: lineText(c.kind, pairs(c.state, keys)), ...(c.tag ? { tag: c.tag } : {}) });
   }
   const out = cands.length - kept.size;
   if (out > 0) lines.push({ player: "", start: lengthMs + AFTER_END_MS, text: `(${out} game lines left out to keep the notes short)` });
@@ -497,10 +499,19 @@ export class CallGame {
     if (row.closed === null) this.o.db.prepare("UPDATE call_live SET closed = ? WHERE call_id = ?").run(now, callId);
     const length = endedAt - startedAt;
     const base = startedAt + row.skew_ms;
+    // the call's screen recordings join on the same clock: a "[screen] ... recording / stopped" line where each starts and stops
+    const screen = (this.screen?.join(callId, base, length) ?? []).map((e) => ({ player: e.player, start: e.start, kind: e.kind, state: {} as State, tag: "screen" as const }));
     const events = (this.o.db.prepare("SELECT player, hub_time, kind, state FROM call_game_events WHERE call_id = ? ORDER BY hub_time, id").all(callId) as { player: string; hub_time: number; kind: string; state: string }[])
       .map((e) => ({ player: e.player, start: e.hub_time - base, kind: e.kind, state: JSON.parse(e.state) as State }))
       .filter((e) => e.start >= 0 && e.start <= length + AFTER_END_MS);
-    return renderGame(events, length);
+    return renderGame([...events, ...screen].sort((a, b) => a.start - b.start), length);
+  }
+
+  /** the screen recordings that joined this call (after takeFor), for the notes issue; null for another login's code, or none */
+  screenFor(callId: string, login: string): ScreenSummary | null {
+    const row = this.o.db.prepare("SELECT login, opened FROM call_live WHERE call_id = ?").get(callId) as { login: string; opened: number } | undefined;
+    if (!row || row.login !== login || this.now() - row.opened >= RETAIN_MS) return null;
+    return this.screen?.summary(callId) ?? null;
   }
 
   /** the call's notes issue exists: its game events are no longer needed (only the login that holds the code can release them) */
@@ -513,6 +524,12 @@ export class CallGame {
     const now = this.now();
     this.expire();
     const db = this.o.db;
+    // before the code rows go: the screen sweep reads when each call's code opened
+    try {
+      this.screen?.sweep();
+    } catch (e) {
+      this.o.log(`calls: sweeping the screen recordings failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
     const old = (db.prepare("SELECT call_id FROM call_live WHERE opened <= ?").all(now - RETAIN_MS) as { call_id: string }[]).map((r) => r.call_id);
     for (const id of old) {
       db.prepare("DELETE FROM call_game_events WHERE call_id = ?").run(id);
