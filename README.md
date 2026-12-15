@@ -38,10 +38,6 @@ Joining someone's hive? First ask them to add your GitHub username to the hive. 
 
 Run the tests with `npm test` in `core/` and `hub/`.
 
-## License
-
-Internal use, Jahnel Group. All rights reserved.
-
 <!-- atlas-v3:readme:start -->
 ## Atlas
 
