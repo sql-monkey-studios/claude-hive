@@ -591,18 +591,39 @@ describe("the member-only routes (#536 part II, V-S3)", () => {
     const { s } = await recorded();
     const del = (body: unknown, cookie = s.cookie("austin-gh")) => s.app.request("/api/calls/call-1/screen/delete", { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", ...cookie } });
     expect((await del({ session: "nope" })).status).toBe(400);
+    // a body that says nothing, cannot be read, or mixes both never deletes the whole call
+    expect((await del({})).status).toBe(400);
+    expect((await s.app.request("/api/calls/call-1/screen/delete", { method: "POST", body: '{"session":"', headers: { "Content-Type": "application/json", ...s.cookie("austin-gh") } })).status).toBe(400);
+    expect((await s.app.request("/api/calls/call-1/screen/delete", { method: "POST", headers: s.cookie("austin-gh") })).status).toBe(400);
+    expect((await del({ session: S1, all: true })).status).toBe(400);
+    expect(s.rows()).toHaveLength(4);
     const one = await del({ session: S1 });
     expect(one.status).toBe(200);
     expect(await one.json()).toEqual({ ok: true, deleted: 3 });
     expect(s.rows().map((r) => r.session)).toEqual([S2]);
     expect(s.stored()).toHaveLength(1);
     expect(s.logs.join("\n")).toContain("austin-gh deleted 3 screen segments of call call-1");
-    const all = await del({});
+    const all = await del({ all: true });
     expect(await all.json()).toEqual({ ok: true, deleted: 1 });
     expect(s.rows()).toHaveLength(0);
     expect(s.stored()).toEqual([]);
     expect(s.db.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM call_screen").get()).toEqual({ n: 0 });
-    expect((await del({})).status).toBe(404);
+    expect((await del({ all: true })).status).toBe(404);
+  });
+
+  it("keeps a late segment that falls outside the call out of the store (grace after the join)", async () => {
+    const { s, code } = await recorded();
+    // the call joined with a 90-minute length; this segment started 3 hours into it
+    s.clock.now += 20_000;
+    const b = s.screen.begin({ code, query: { player: "Tester", session: S1, seq: "9", at: String(s.clock.now - 60_000), dur: "60000", sentAt: String(s.clock.now) }, contentLength: "100", client: "9.9.9.9" });
+    expect(b.ok).toBe(true);
+    if (b.ok) {
+      s.db.prepare("UPDATE call_screen_join SET length = ?").run(1000);
+      const r = s.screen.finish(b.ticket, webm(100));
+      expect(r.status).toBe(400);
+    }
+    expect(s.rows().some((x) => x.seq === 9)).toBe(false);
+    expect(s.stored()).toHaveLength(4);
   });
 
   it("deletes from the manage page's form too, and answers it with a page", async () => {

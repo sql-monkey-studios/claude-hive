@@ -95,6 +95,7 @@ export interface Ticket {
   callId: string;
   session: string;
   declared: number;
+  dur: number;
   hubTime: number;
   /** the stored segment this one replaces (same call, session and seq): its row and file go when this one is stored */
   replaces: { id: string; file: string } | null;
@@ -219,7 +220,7 @@ export class CallScreen implements ScreenJoiner {
       db.prepare("INSERT INTO call_screen (id, call_id, session, player, seq, hub_time, call_at, dur, bytes, type, state, created, expires) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?, NULL)").run(
         id, callId, q.session, q.player, q.seq, hubTime, q.dur, declared, now,
       );
-      return { id, callId, session: q.session, declared, hubTime, replaces: same ? { id: same.id, file: fileOf(same) } : null };
+      return { id, callId, session: q.session, declared, dur: q.dur, hubTime, replaces: same ? { id: same.id, file: fileOf(same) } : null };
     })();
   }
 
@@ -247,14 +248,24 @@ export class CallScreen implements ScreenJoiner {
       return gone(fail(500, "the hub could not store the segment"));
     }
     const db = this.o.db;
-    const done = db.transaction((): boolean => {
+    const done = db.transaction((): boolean | "outside" => {
       const r = db.prepare("UPDATE call_screen SET state = 'stored', bytes = ?, type = ? WHERE id = ? AND state = 'pending'").run(bytes.length, type, t.id);
       if (r.changes !== 1) return false;
       // a call that was joined already (a segment in the grace after the join) gets its place on the call's clock now
       const j = db.prepare("SELECT base, length, expires FROM call_screen_join WHERE call_id = ?").get(t.callId) as { base: number; length: number; expires: number } | undefined;
-      if (j) db.prepare("UPDATE call_screen SET call_at = ?, expires = ? WHERE id = ?").run(t.hubTime - j.base, j.expires, t.id);
+      if (j) {
+        const at = t.hubTime - j.base;
+        // the same range check the join applies: a segment outside the call is not kept
+        if (at + t.dur < 0 || at > j.length + AFTER_END_MS) return "outside";
+        db.prepare("UPDATE call_screen SET call_at = ?, expires = ? WHERE id = ?").run(at, j.expires, t.id);
+      }
       return true;
     })();
+    if (done === "outside") {
+      db.prepare("DELETE FROM call_screen WHERE id = ?").run(t.id);
+      this.unlink(file);
+      return this.refuse("outside call", fail(400, "this segment is outside the call"));
+    }
     if (!done) {
       this.unlink(file);
       return this.refuse("replaced", fail(409, "a newer upload replaced this one"));
@@ -510,7 +521,7 @@ export function renderManage(callId: string, v: ManageView, dateText: string): s
   return page(
     "Screen recordings",
     `<h1>Screen recordings of call ${esc(callId)}</h1><p>Only the tester's game screen, no sound. Kept until ${esc(dateText)}. Delete a recording when its tester asks.</p><ul>${items}</ul>` +
-      `<form method="post" action="${base}/delete"><button type="submit">Delete every recording of this call</button></form>`,
+      `<form method="post" action="${base}/delete"><input type="hidden" name="all" value="1"><button type="submit">Delete every recording of this call</button></form>`,
   );
 }
 

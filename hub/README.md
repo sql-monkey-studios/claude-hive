@@ -128,7 +128,7 @@ a separate box; design and consent: `docs/hub/call-recorder.md`, "Screen recordi
 - Members only (hub sign-in; 401 otherwise): `GET /api/calls/:callId/screen?session=&t=` (`t` as `h:mm:ss`, `mm:ss` or seconds;
   302 to the segment with `#t=`), `GET /api/calls/screen/:id` (the video, `Range` supported, sandboxed),
   `GET /api/calls/:callId/screen/manage` (a page listing the recordings) and `POST /api/calls/:callId/screen/delete`
-  (`{session}`, or nothing for the whole call). Footage is deleted 30 days after the notes are filed.
+  (`{session}`, or `{all: true}` for the whole call). Footage is deleted 30 days after the notes are filed.
 
 ## The board and the available tickets (human claims, #493)
 

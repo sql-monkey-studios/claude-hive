@@ -723,9 +723,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const callId = c.req.param("callId");
     if (!CALL_ID.test(callId)) return c.json({ error: "not found" }, 404);
     const form = (c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded");
-    const body = (form ? await c.req.parseBody().catch(() => null) : await c.req.json().catch(() => null)) as { session?: unknown } | null;
+    const body = (form ? await c.req.parseBody().catch(() => null) : await c.req.json().catch(() => null)) as { session?: unknown; all?: unknown } | null;
+    // one session, or the whole call only when the caller says so: a body that cannot be read never deletes everything
     const session = body && typeof body.session === "string" && body.session !== "" ? body.session : null;
-    if ((body?.session !== undefined && body.session !== "" && session === null) || (session !== null && !SEGMENT_ID.test(session))) return c.json({ error: "session must be 32 hex characters" }, 400);
+    const all = body !== null && (body.all === true || body.all === "1");
+    if (session === null && !all) return c.json({ error: 'send {"session": <32 hex>} or {"all": true}' }, 400);
+    if (session !== null && (!SEGMENT_ID.test(session) || all)) return c.json({ error: "session must be 32 hex characters, and not combined with all" }, 400);
     const n = deps.callScreen.remove(callId, session, c.get("login"));
     if (n === 0) return c.json({ error: "no recordings to delete" }, 404);
     return form ? c.html(renderDeleted(callId, n), 200, screenHeaders) : c.json({ ok: true, deleted: n });
