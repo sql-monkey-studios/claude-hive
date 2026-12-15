@@ -1,70 +1,132 @@
 // The guided tour (#542): the steps, and the pure parts of walking them. A spotlight moves from one part of the hub to
 // the next, switching tabs as it goes. Targets carry `data-tour="<id>"`, so the steps need no knowledge of the layout.
 
-/** where a step's target lives: the Overview, a project's tab (the one with the most decisions), or anywhere */
-export type TourTab = "overview" | "project" | "any";
+/** where a step's target lives: the Overview, a project's tab (the one with the most decisions), Settings, or anywhere */
+export type TourTab = "overview" | "project" | "settings" | "any";
 
 export interface TourStep {
   tab: TourTab;
-  target: string;
+  /** the `data-tour` id to spotlight; null: a card in the middle of the dimmed page, about the hive as a whole */
+  target: string | null;
+  /** the part of the tour it belongs to, shown above its title */
+  chapter: string;
   title: string;
   body: string;
 }
 
+const HOW = "How it works";
 export const TOUR_STEPS: TourStep[] = [
   {
     tab: "overview",
+    target: null,
+    chapter: HOW,
+    title: "One team made of Claude accounts",
+    body: "The hive runs several Claude Code accounts at once, on different computers, and makes them work as one: they share your GitHub tickets, build them, review the work and merge what passes.",
+  },
+  {
+    tab: "overview",
+    target: null,
+    chapter: HOW,
+    title: "From ticket to merge",
+    body: "A ticket is filed and assigned to an account. That account builds it and opens a pull request, the pull request is reviewed, and once every check is green the hive merges it. You step in only when it asks.",
+  },
+  {
+    tab: "overview",
+    target: null,
+    chapter: HOW,
+    title: "The triagemaster",
+    body: "One account at a time leads as triagemaster: it sorts new issues, assigns tickets, reviews every pull request and asks you when it's stuck. If it runs low on budget or goes quiet, the next account in line takes over.",
+  },
+  {
+    tab: "overview",
     target: "budget",
+    chapter: "Overview",
     title: "One shared budget",
-    body: "Claude accounts on several machines build the studio's tickets together. This bar is how much of their week is left.",
+    body: "Every account's Claude usage adds up to the hive's week. The hive paces itself so it doesn't run out before the week resets.",
   },
   {
     tab: "overview",
     target: "lanes",
+    chapter: "Overview",
     title: "Who is building what",
     body: "A lane per account, then Humans: tickets a member is building themselves.",
   },
   {
     tab: "overview",
     target: "projects",
+    chapter: "Overview",
     title: "Every project",
     body: "Each project has a tab up top. A number on a tab means it has decisions waiting for you; red means something broke.",
   },
   {
     tab: "project",
     target: "decisions",
+    chapter: "A project",
     title: "Where you come in",
     body: "When the hive needs a person, it asks here: a question, or an idea someone posted on Discord. Your answer goes on the ticket.",
   },
   {
     tab: "project",
     target: "roadmap",
+    chapter: "A project",
     title: "The plan",
     body: "Epics, how far along each one is, and what it waits on. Click one to see its tickets.",
   },
   {
     tab: "project",
     target: "tickets",
+    chapter: "A project",
     title: "The work",
-    body: "What's queued, being built and in review.",
+    body: "Tickets not started, in development and in acceptance, plus what merged lately.",
   },
   {
     tab: "any",
     target: "chat",
+    chapter: "Anywhere",
     title: "Ask the hive",
-    body: "It sees every machine. Ask what's going on, or ask it to file a ticket or message an agent.",
+    body: "It sees every computer. Ask what's going on, or ask it to file a ticket or message an account.",
   },
   {
     tab: "any",
     target: "health",
+    chapter: "Anywhere",
     title: "Is everything OK?",
     body: "A green dot means healthy. Otherwise it says what's wrong; click it for details.",
   },
   {
-    tab: "any",
-    target: "settings",
-    title: "Settings",
-    body: "Accounts, limits, models and which project comes first. You can take this tour again from your picture at the top right.",
+    tab: "settings",
+    target: "accounts",
+    chapter: "Settings",
+    title: "Accounts, and who leads",
+    body: "Each Claude account in the hive. Switch one in or out, set how much of its 5-hour and weekly limits the hive may use, and order them: the top account that's online and has budget is the triagemaster.",
+  },
+  {
+    tab: "settings",
+    target: "hive-settings",
+    chapter: "Settings",
+    title: "Hive settings",
+    body: "The version every computer runs and whether they upgrade on their own, whether to build with Atlas (Jahnel Group only), and how long a silent computer waits before its tickets go to others.",
+  },
+  {
+    tab: "settings",
+    target: "models",
+    chapter: "Settings",
+    title: "Models",
+    body: "Which Claude model and effort each kind of work uses. Lighter models on routine work save budget.",
+  },
+  {
+    tab: "settings",
+    target: "ticket-maker",
+    chapter: "Settings",
+    title: "Ticket-maker",
+    body: "Per project: Full also files the hive's own ideas and bug hunts, Suggestions only files what people report once approved, Off files nothing.",
+  },
+  {
+    tab: "settings",
+    target: "priority",
+    chapter: "Settings",
+    title: "Project priority",
+    body: "Accounts work the projects top to bottom. That's the tour: take it again any time from your picture at the top right.",
   },
 ];
 

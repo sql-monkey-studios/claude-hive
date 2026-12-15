@@ -615,3 +615,5 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .tour-offer { position: fixed; z-index: 100; top: calc(var(--top-h, 64px) + 10px); right: 16px; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 10px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 8px 8px 14px; font-size: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
 @media (prefers-reduced-motion: reduce) { .tour-dots span { transition: none; } }
 .settings .setting-help { margin: 2px 0 0; max-width: 62ch; line-height: 1.45; }
+.tour-hole.none { outline: none; }
+.tour-chapter { color: var(--honey); font-weight: 650; }
