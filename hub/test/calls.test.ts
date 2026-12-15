@@ -811,12 +811,18 @@ describe("the join of screen recordings and speech (#536 part II, V-S2)", () => 
 
   it("takes a last segment that arrives in the grace after the join, and puts it on the call's clock at once", async () => {
     const { s, code } = await recorded();
-    // the join closed the code at T0 + 43 min; the game's last minute began just before and arrives 20 s later
-    upload(s, code, { session: TESTER, player: "Tester", seq: 3, start: T0 + 42 * MIN + 20_000, dur: 30_000, sent: T0 + 43 * MIN + 20_000 });
+    // the call ended at 42:00 and the join closed the code at T0 + 43 min; the game's last segment began at 41:30 and arrives 20 s after the join
+    upload(s, code, { session: TESTER, player: "Tester", seq: 3, start: T0 + 41 * MIN + 30_000, dur: 30_000, sent: T0 + 43 * MIN + 20_000 });
     const row = s.db.prepare("SELECT call_at, expires FROM call_screen WHERE session = ? AND seq = 3").get(TESTER) as { call_at: number; expires: number };
-    expect(row.call_at).toBe(42 * MIN + 20_000);
+    expect(row.call_at).toBe(41 * MIN + 30_000);
     expect(row.expires).toBe(T0 + 43 * MIN + 30 * 24 * 60 * MIN);
     expect(existsSync(s.screenDir)).toBe(true);
+    // one that began after the call ended (more than 5 s) is refused, not kept for 30 days
+    s.clock.now = T0 + 43 * MIN + 30_000;
+    const late = s.screen.begin({ code, query: { player: "Tester", session: TESTER, seq: "4", at: String(T0 + 42 * MIN + 20_000 - GAME_BEHIND), dur: "30000", sentAt: String(T0 + 43 * MIN + 30_000 - GAME_BEHIND) }, contentLength: "100", client: "late" });
+    expect(late.ok).toBe(true);
+    if (late.ok) expect(s.screen.finish(late.ticket, Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3])).status).toBe(400);
+    expect(s.db.prepare("SELECT COUNT(*) AS n FROM call_screen WHERE seq = 4").get()).toEqual({ n: 0 });
   });
 
   it("joins again on a retry after a 502, finding the same segments and the same expiry", async () => {

@@ -140,8 +140,8 @@ windows. While it records the game shows `● REC` with a Stop button. The start
   - `GET /api/calls/<callId>/screen?session=<32 hex>&t=<time>`: `t` is `h:mm:ss`, `mm:ss` (minutes may pass 59) or seconds. It
     answers 302 to the segment holding that moment, with `#t=<seconds into it>`; in a gap it goes to the next segment's start.
   - `GET /api/calls/screen/<id>`: the video, with `Range` (206) so a browser can seek, `Content-Security-Policy: sandbox` and `nosniff`.
-  - `GET /api/calls/<callId>/screen/manage` and `POST /api/calls/<callId>/screen/delete` (`{session}`, or none for the
-    whole call; a form from the manage page works too): delete at once, logged with the member's login.
+  - `GET /api/calls/<callId>/screen/manage` and `POST /api/calls/<callId>/screen/delete` (`{session}`, or `{all: true}` for the
+    whole call, and a body with neither is a 400; a form from the manage page works too): delete at once, logged with the member's login.
 - The hub's own sweep deletes footage 30 days after the notes are filed and 7 days after the code opened for a call that
   never arrived, and any half-written upload or file with no row an hour after it appeared. A full store refuses new video (507); it never
   deletes old video by itself.
