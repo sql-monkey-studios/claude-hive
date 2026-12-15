@@ -109,7 +109,7 @@ describe("POST /calls/live and /calls/live/:id/close (#536, V1)", () => {
     expect(await s.open("call-2")).toBe("222223");
   });
 
-  it("closes idempotently, refuses another login, and the game gets 410 at once", async () => {
+  it("closes idempotently, refuses another login, and the game gets 410 for anything that starts after the close", async () => {
     const s = setup();
     const code = await s.open();
     expect((await s.send(code, s.batch([{ at: T0 - 1000, kind: "scene" }]))).status).toBe(200);
@@ -118,10 +118,34 @@ describe("POST /calls/live and /calls/live/:id/close (#536, V1)", () => {
     expect((await s.close("call-1", "gho_a")).status).toBe(200);
     expect((await s.close("call-1", "gho_a")).status).toBe(200);
     expect((await s.close("nope", "gho_a")).status).toBe(404);
-    const gone = await s.send(code, s.batch([{ at: T0 - 100, kind: "scene" }]), "3.3.3.3");
+    s.clock.now += 2 * SEC;
+    // an event after the close is told the call ended at once; an empty batch has nothing that started before it either
+    const gone = await s.send(code, s.batch([{ at: T0 + SEC, kind: "scene" }]), "3.3.3.3");
     expect(gone.status).toBe(410);
+    expect((await s.send(code, s.batch([]), "3.3.3.4")).status).toBe(410);
     // a retry of /calls/live for a closed call does not reopen it
     expect((await s.live("call-1", T0, "gho_a")).status).toBe(409);
+  });
+
+  it("takes the events that started before the close for 3 minutes (the game's last batch), and drops the rest of that batch", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.clock.now = T0 + 10 * MIN;
+    expect((await s.close("call-1", "gho_a")).status).toBe(200);
+    s.clock.now = T0 + 10 * MIN + 20 * SEC;
+    const late = await s.send(code, s.batch([{ at: T0 + 10 * MIN - 5 * SEC, kind: "leave" }, { at: T0 + 10 * MIN + 5 * SEC, kind: "scene" }]));
+    expect(late.status).toBe(200);
+    expect(await late.json()).toEqual({ ok: true, accepted: 1 });
+    expect(s.rows().map((r) => r.kind)).toEqual(["leave"]);
+    s.clock.now = T0 + 10 * MIN + 3 * MIN + SEC;
+    expect((await s.send(code, s.batch([{ at: T0 + 9 * MIN, kind: "scene" }]), "2.2.2.2")).status).toBe(410);
+  });
+
+  it("gives a code that ran out at 4 hours no grace", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.clock.now = T0 + 4 * 60 * MIN + 10 * SEC;
+    expect((await s.send(code, s.batch([{ at: T0 + 4 * 60 * MIN - 5 * SEC, kind: "scene" }]))).status).toBe(410);
   });
 
   it("answers 503 when no call code is free", async () => {

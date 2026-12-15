@@ -22,6 +22,7 @@ import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
 import { MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, type CallNotes } from "./calls.js";
 import { MAX_GAME_BODY_BYTES, MAX_LIVE_BODY_BYTES, type CallGame } from "./call-game.js";
+import type { CallScreen } from "./call-screen.js";
 import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
@@ -78,6 +79,25 @@ export interface VoiceView {
   queuedCount?(): number;
 }
 
+/** a request body's bytes, or null when it is longer than `max` (the rest is not read) */
+async function readUpTo(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts, size);
+}
+
 export const MAX_CHAT_CHARS = 8000;
 /**
  * every chat question runs a `claude -p` on the TM's machine (#376), so a member may ask at most ASKS_PER_WINDOW in
@@ -119,6 +139,8 @@ export interface AppDeps {
   calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor">;
   /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
   callGame?: Pick<CallGame, "open" | "close" | "ingest">;
+  /** the tester's recorded game screen beside a call (call-screen.ts, #536 part II): the public POST /calls/screen/:code; needs `calls` enabled */
+  callScreen?: Pick<CallScreen, "begin" | "finish" | "abort">;
 }
 
 type Vars = { Variables: { login: string; hive: string } };
@@ -249,6 +271,31 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json(r.body, r.status as 200, { ...gameCors, ...(r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
     },
   );
+  // ...and so does its recorded screen, a minute of video at a time. Everything that can be refused is refused before the body
+  // is read (CallScreen.begin), and the body is then read only up to the Content-Length it declared, so an upload costs at most
+  // 6 MB of memory and a made-up code or a full store costs none
+  app.options("/calls/screen/:code", (c) => c.body(null, 204, gameCors));
+  app.post("/calls/screen/:code", async (c) => {
+    if (!deps.callScreen || !deps.calls?.enabled) return c.json({ error: "not found" }, 404, gameCors);
+    const screen = deps.callScreen;
+    const answer = (r: { status: number; body: Record<string, unknown>; retryAfter?: number }) =>
+      c.json(r.body, r.status as 200, { ...gameCors, ...(r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {}) });
+    const begun = screen.begin({ code: c.req.param("code"), query: c.req.query(), contentLength: c.req.header("content-length"), client: c.req.header("fly-client-ip") ?? "unknown" });
+    if (!begun.ok) return answer(begun.result);
+    const { ticket } = begun;
+    let bytes: Uint8Array | null = null;
+    try {
+      bytes = await readUpTo(c.req.raw.body, ticket.declared);
+    } catch {
+      screen.abort(ticket);
+      return answer({ status: 400, body: { error: "the upload was cut off" } });
+    }
+    if (!bytes) {
+      screen.abort(ticket);
+      return answer({ status: 413, body: { error: "the body is longer than its Content-Length" } });
+    }
+    return answer(screen.finish(ticket, bytes));
+  });
   app.get("/calls/optouts", recorder, (c) => c.json({ users: deps.calls!.optouts() }));
   // the bot's token for a member's recorder (it logs the bot in for the call); kept in memory there, never cached here
   app.get("/calls/bot", recorder, (c) => {

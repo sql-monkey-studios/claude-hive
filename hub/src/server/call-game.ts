@@ -45,6 +45,11 @@ const AFTER_END_MS = 5_000;
 /** per client IP: a burst of this many batches, then one every REFILL_MS */
 const BURST = 5;
 const REFILL_MS = 2_000;
+/** the screen route's own bucket per client: a segment is a minute of video, so one every 20 s with a burst of 4 */
+const SCREEN_BURST = 4;
+const SCREEN_REFILL_MS = 20_000;
+/** after a code closes, a batch or a segment that STARTED before the close is still taken for this long (the game's last minute) */
+export const GRACE_MS = 3 * 60_000;
 /** this many wrong codes inside MISS_WINDOW_MS block the client for MISS_BLOCK_MS */
 const MISS_LIMIT = 20;
 const MISS_WINDOW_MS = 10 * 60_000;
@@ -64,6 +69,25 @@ export interface GameLine {
   player: string;
   start: number;
   text: string;
+  /** "screen" for a "[screen]" line (a recording started or stopped); absent for a "[game]" line */
+  tag?: "screen";
+}
+
+/** what a public route may do for a call code: the call it names, and when it closed (null: it is open) */
+export type Admission = { ok: true; callId: string; closedAt: number | null } | { ok: false; result: GameResult };
+
+/** the screen recording module (call-screen.ts) as the join and the sweep use it */
+export interface ScreenJoiner {
+  /** the call's segments on the call's clock (`base` is the hub time of the call's start): out-of-call ones deleted, the rest kept 30 days */
+  join(callId: string, base: number, lengthMs: number): { player: string; start: number; kind: "recording" | "stopped" }[];
+  /** the call's sessions for the notes issue, once joined */
+  summary(callId: string): ScreenSummary | null;
+  sweep(): void;
+}
+export interface ScreenSummary {
+  sessions: { player: string; session: string; start: number; end: number }[];
+  /** epoch ms: when the footage is deleted */
+  keptUntil: number;
 }
 
 export type GameResult = { status: number; body: Record<string, unknown>; retryAfter?: number };
@@ -92,6 +116,8 @@ interface LiveRow {
 
 interface Client {
   tokens: number;
+  /** the screen route's bucket (see SCREEN_BURST) */
+  screenTokens: number;
   at: number;
   misses: number[];
   blockedUntil: number;
@@ -236,6 +262,7 @@ function renderGame(events: { player: string; start: number; kind: string; state
 export class CallGame {
   private clients = new Map<string, Client>();
   private refused = new Map<string, number>();
+  private screen: ScreenJoiner | null = null;
 
   constructor(private o: CallGameOptions) {
     // a call's code (open from its registration until its call arrives, it is closed, or 4 hours pass), and the game events sent to it
@@ -249,6 +276,11 @@ export class CallGame {
 
   private now(): number {
     return (this.o.now ?? Date.now)();
+  }
+
+  /** the screen recording module: its segments join the call at takeFor, and its sweep runs with this one */
+  attachScreen(screen: ScreenJoiner): void {
+    this.screen = screen;
   }
 
   /** a code left open past the hub's call cap is closed (the hub's call cap is also how long a code works) */
@@ -333,10 +365,11 @@ export class CallGame {
     if (c) this.clients.delete(key);
     else {
       if (this.clients.size >= (this.o.maxClients ?? MAX_TRACKED_CLIENTS)) this.clients.delete(this.clients.keys().next().value!);
-      c = { tokens: BURST, at: now, misses: [], blockedUntil: 0 };
+      c = { tokens: BURST, screenTokens: SCREEN_BURST, at: now, misses: [], blockedUntil: 0 };
     }
     this.clients.set(key, c);
     c.tokens = Math.min(BURST, c.tokens + (now - c.at) / REFILL_MS);
+    c.screenTokens = Math.min(SCREEN_BURST, c.screenTokens + (now - c.at) / SCREEN_REFILL_MS);
     c.at = now;
     return c;
   }
@@ -345,8 +378,42 @@ export class CallGame {
     const now = this.now();
     for (const [k, c] of this.clients) {
       const tokens = Math.min(BURST, c.tokens + (now - c.at) / REFILL_MS);
-      if (tokens >= BURST && c.blockedUntil <= now && !c.misses.some((t) => now - t < MISS_WINDOW_MS)) this.clients.delete(k);
+      const screenTokens = Math.min(SCREEN_BURST, c.screenTokens + (now - c.at) / SCREEN_REFILL_MS);
+      if (tokens >= BURST && screenTokens >= SCREEN_BURST && c.blockedUntil <= now && !c.misses.some((t) => now - t < MISS_WINDOW_MS)) this.clients.delete(k);
     }
+  }
+
+  /**
+   * the gate every public route passes before it reads a body (the game's batch, a screen segment): the client's bucket, then
+   * the code. A wrong code counts as a miss. A closed code is 410, except that a request that STARTED before the close is still
+   * taken for GRACE_MS: then `closedAt` says when it closed and the caller drops what started after it. A code that ran out at
+   * the 4-hour cap gets no grace, and a public request never writes
+   */
+  admit(code: string, client: string, bucket: "game" | "screen"): Admission {
+    const now = this.now();
+    const c = this.client(client);
+    if (c.blockedUntil > now) return { ok: false, result: this.refuse("blocked", fail(429, "too many wrong codes; try again later", Math.ceil((c.blockedUntil - now) / 1000))) };
+    const tokens = bucket === "game" ? c.tokens : c.screenTokens;
+    if (tokens < 1) {
+      const wait = Math.max(1, Math.ceil(((1 - tokens) * (bucket === "game" ? REFILL_MS : SCREEN_REFILL_MS)) / 1000));
+      return { ok: false, result: this.refuse("rate", fail(429, "slow down", wait)) };
+    }
+    if (bucket === "game") c.tokens -= 1;
+    else c.screenTokens -= 1;
+    const live = this.lookup(code.toUpperCase());
+    if (!live) {
+      c.misses = [...c.misses.filter((t) => now - t < MISS_WINDOW_MS), now];
+      if (c.misses.length >= MISS_LIMIT) {
+        c.blockedUntil = now + MISS_BLOCK_MS;
+        c.misses = [];
+      }
+      return { ok: false, result: this.refuse("unknown code", fail(404, "call code not found")) };
+    }
+    if (live.open) return { ok: true, callId: live.row.call_id, closedAt: null };
+    const closedAt = live.row.closed;
+    if (closedAt === null || closedAt >= live.row.opened + MAX_CALL_MS || now - closedAt > GRACE_MS)
+      return { ok: false, result: this.refuse("closed code", fail(410, "this call has ended")) };
+    return { ok: true, callId: live.row.call_id, closedAt };
   }
 
   /**
@@ -355,23 +422,14 @@ export class CallGame {
    */
   ingest(code: string, body: unknown, client: string): GameResult {
     const now = this.now();
-    const c = this.client(client);
-    if (c.blockedUntil > now) return this.refuse("blocked", fail(429, "too many wrong codes; try again later", Math.ceil((c.blockedUntil - now) / 1000)));
-    if (c.tokens < 1) return this.refuse("rate", fail(429, "slow down", Math.max(1, Math.ceil(((1 - c.tokens) * REFILL_MS) / 1000))));
-    c.tokens -= 1;
-    const live = this.lookup(code.toUpperCase());
-    if (!live) {
-      c.misses = [...c.misses.filter((t) => now - t < MISS_WINDOW_MS), now];
-      if (c.misses.length >= MISS_LIMIT) {
-        c.blockedUntil = now + MISS_BLOCK_MS;
-        c.misses = [];
-      }
-      return this.refuse("unknown code", fail(404, "call code not found"));
-    }
-    if (!live.open) return this.refuse("closed code", fail(410, "this call has ended"));
+    const a = this.admit(code, client, "game");
+    if (!a.ok) return a.result;
     const parsed = this.parse(body, now);
     if (typeof parsed === "string") return this.refuse("bad batch", fail(400, parsed));
-    return { status: 200, body: { ok: true, accepted: this.store(live.row.call_id, parsed.player, parsed.events) } };
+    // within the grace after a close, only what started before the close is taken; a batch with nothing like that is told the call ended
+    const events = a.closedAt === null ? parsed.events : parsed.events.filter((e) => e.at < a.closedAt!);
+    if (a.closedAt !== null && !events.length) return this.refuse("closed code", fail(410, "this call has ended"));
+    return { status: 200, body: { ok: true, accepted: this.store(a.callId, parsed.player, events) } };
   }
 
   private parse(body: unknown, now: number): string | { player: string; events: { at: number; kind: string; state: State }[] } {
