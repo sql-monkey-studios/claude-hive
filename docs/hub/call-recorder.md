@@ -25,6 +25,9 @@ the recorder costs nothing to run.
 
 1. A member on the call runs the recorder. ClaudeChat logs in, joins that member's voice channel, posts the notice in the
    channel's text chat ("recording started by X; react 🚫 to be left out") and changes its nickname to "🔴 Recording".
+   When the hub has registered the call for game state (#536), the notice ends with "Testing a game? Enter call code
+   `ABC123` in the game's Feedback panel to add its game state (not your voice or screen) to these notes." Without a
+   code (an older hub, or no answer within 5 seconds) that sentence is left out and the recording goes ahead as before.
    People on the hub's opt-out list, and anyone who reacts 🚫, are never subscribed to.
 2. For each utterance (a speaker's audio up to 800 ms of silence) the recorder decodes Opus to 16 kHz mono WAV, runs
    whisper.cpp on it, keeps `{speaker, start, end, text}` and deletes the WAV.
@@ -46,6 +49,65 @@ the recorder costs nothing to run.
    answer is a `Decision (via site, <login>)` comment and the issue becomes `ready-for-agent`. A `ticket` item stays an
    Approve / Decline card. Both cards show who raised the item, the transcript lines it came from and a call-notes link.
    A public repo gets no block and no quotes (spoken words can hold a secret): its card shows the title only.
+
+## Game state (#536)
+
+A tester who plays a public build of a studio game (match3 on itch.io) can add the game's own state to the call notes, so
+the triagemaster's summary reads what the player was looking at next to what was said. Issue #536 first asked for the
+Discord screen share; the technical plan is `docs/plans/536-call-telemetry.md`. Screen recording outside Discord is
+planned separately (Part II of that plan) and is not part of this section.
+
+**Flow.**
+
+1. After the recorder's start checks pass and the recording exists, and before it posts the start notice, it asks the hub
+   to register the call (`POST /calls/live`, signed in like `/calls`) and gets a 6-character call code. It waits at most 5
+   seconds and carries on without a code on a 404, a timeout or any other error: game state never blocks a recording. A
+   refused start opens no code. The start notice shows the code. The number of Discord writes is unchanged.
+2. A tester types the code, and a name, into the game's Feedback panel. The game then sends its state to the hub
+   (`POST /calls/game/<code>`) every few seconds until the tester leaves or the call ends.
+3. When the call ends, the hub joins the game lines to the transcript by time and files them in the call-notes issue with
+   the speech, as `[mm:ss] [game] <player>: <state>` lines. The recorder's call id and clock are the only link between the
+   two: the hub stores the difference between its clock and the recorder's when the code is opened, and the game's own
+   clock is corrected from the time it sent each batch.
+4. If the stop does not end in an accepted `POST /calls` (nothing was transcribed, the hub refused the call, or the call
+   was saved on the recorder's disk to send later), the recorder closes the code at once
+   (`POST /calls/live/<id>/close`, best effort). A pending call that is resent within 7 days still gets its game lines.
+
+**Decisions (owner, #536).**
+
+| Question | Decision |
+| --- | --- |
+| OD1: screen share or telemetry | **Both.** A bot can't receive Discord Go Live video (no bot API; the only libraries are self-bots on a person's user token, which Discord forbids and the hive's no-personal-token rule rules out), so game telemetry is built first. Recording the tester's screen outside Discord is planned separately. |
+| OD2: which game session belongs to which call | **A call code** the recorder gets from the hub and shows in the start notice. Entering it in the game is the tester's consent, and only those testers' game state is recorded. A 🚫 on the notice (voice opt-out) does not stop game state: only the tester's Leave does. |
+| OD3: what is sent | **Game state only, nothing personal**: build, scene, run progress (ante, round), gold, moves, score and target, the win condition, the boss and the jokers, with an event kind. No free text, no device or browser data, no IP address stored. The player label is a name the tester types beside the code. |
+| OD4: where it appears | **Interleaved in the transcript**, in the same code block of the private call-notes issue, so the summary ask reads the game state next to what was said. |
+
+**Routes** (full detail in `hub/README.md`).
+
+- `POST /calls/live` (recorder sign-in) with `{id, clientNow}` answers `{code, expiresAt}`. It is idempotent on the call id
+  for the same login (a retry gets the same code; another login gets 409). The code is 6 characters from
+  `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, unique among open calls.
+- `POST /calls/live/<id>/close` (same login, idempotent) closes the code without a call. The game then gets 410.
+- `POST /calls/game/<code>` is **public** (like `/feedback/<project>`, with CORS); the code is the only gate. Body, at most
+  16 KB: `{game, version, player, sentAt, events: [{at, kind, state}]}`, at most 50 events per batch.
+  - `sentAt` and `at` are epoch ms on the game's clock. An event older than 10 minutes before `sentAt`, or after it, is
+    dropped. A batch whose `sentAt` is more than 12 hours from the hub's clock gets 400.
+  - `kind` is one of `join`, `scene`, `round_start`, `round_end`, `buy`, `boss`, `snapshot`, `leave` (lowercase letters
+    and `_`, at most 24).
+  - `state` has at most 16 keys (lowercase, at most 24 characters); each value is a number, a boolean, a string of at
+    most 80 characters or a list of at most 10 such strings. Anything else is dropped. The fields match the game's run
+    snapshot: `build scene ante round gold moves score target win boss jokers`.
+  - Answers: 200 `{ok, accepted}`, 404 a code that is not open and never was, 410 a call that has ended (the game stops),
+    413 too large, 429 with `Retry-After` (the game keeps its queue). Limits: per IP 1 batch every 2 seconds (burst 5)
+    and 20 wrong codes in 10 minutes; per call 10 players and 3,000 events.
+- The game text added to a call is limited (6,000 characters per started 10 minutes of call) and thinned evenly over the
+  call and between players, so a flood cannot bury the speech.
+
+**Retention.** Until the call ends, game events sit only in the hub's SQLite database on its Fly volume. When the
+call-notes issue is created they are deleted, and the joined lines live only in the private notes repo, whose privacy is
+checked on every call. Rows for a call that never arrives are deleted 7 days after the code opened. A call resent after
+more than 7 days is filed without game lines. No game line is posted to Discord or to a public repo. An older recorder
+against this hub, or this recorder against an older hub, records exactly as before.
 
 ## PR 1: hub side (as built)
 

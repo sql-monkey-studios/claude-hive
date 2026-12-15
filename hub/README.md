@@ -93,6 +93,29 @@ recorder logs the bot in with for the call. Same sign-in, so exactly the hive's 
 each hand-out is logged with the member's login (never the token); 503 when the hub has no bot secrets. The token is never
 committed or stored on a member's machine, and changing the Fly secret rotates it for every recorder at its next start.
 
+### Game state beside the call (#536)
+
+A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-telemetry.md`; design:
+`docs/hub/call-recorder.md`, "Game state (#536)". Routes exist only when `/calls` is on (else 404).
+
+- `POST /calls/live` (signed in like `/calls`) with `{"id": "<the recorder's call id>", "clientNow": <Date.now() on the recorder>}`
+  answers `{code, expiresAt}`. The code is 6 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, unique among open calls. A
+  repeat by the same login gets the same code, another login gets 409. The hub stores its clock minus `clientNow` as the
+  recorder's skew. A code is open until the call's `POST /calls`, until closed, or for 4 hours.
+- `POST /calls/live/:id/close` (same sign-in and login, idempotent) closes the code for a call that will not be posted
+  (nothing transcribed, refused, or saved to send later). A pending call resent within 7 days still gets its game lines.
+- `POST /calls/game/:code` is **public** (no sign-in, CORS like `/feedback/:project`; the code is the gate). Body at most 16 KB:
+  `{"game": "<a site hive project id>", "version", "player", "sentAt": <epoch ms>, "events": [{"at": <epoch ms>, "kind", "state": {...}}]}`.
+  At most 50 events; `kind` matches `^[a-z_]{1,24}$`; `state` has at most 16 keys (`^[a-z][a-z0-9_]{0,23}$`) whose values are a
+  finite number, a boolean, a string of at most 80 characters or a list of at most 10 of those (anything else is dropped);
+  `player` is cleaned and at most 40 characters. `sentAt` more than 12 hours from the hub's clock gets 400; events outside
+  `sentAt - 10 min .. sentAt` are dropped. Answers: 200 `{ok, accepted}`, 404 a code never open, 410 a call that has
+  closed (the game should stop), 413, 429 `Retry-After` (the game keeps its queue). Limits: per IP 1 batch every 2 s (burst 5)
+  and 20 wrong codes per 10 minutes; per call 10 players and 3,000 events.
+- At `POST /calls` the events are put on the call's clock and merged into the transcript as `[mm:ss] [game] <player>: ...`
+  lines (at most 6,000 characters per started 10 minutes of call, thinned evenly). Events sit only in the hub's database
+  until the call-notes issue exists, then are deleted; those for a call that never arrives are deleted after 7 days.
+
 ## The board and the available tickets (human claims, #493)
 
 `GET /hives/<owner>/<repo>/board` and `GET /hives/<owner>/<repo>/available[?project=<owner/name>]`, where `<owner>/<repo>` is the
