@@ -40,7 +40,10 @@ npm run record
 ```
 
 The bot (ClaudeChat) joins your channel, posts a notice in its chat ("react 🚫 to be left out", adds the 🚫 itself) and renames
-itself "🔴 Recording". Press **Ctrl+C** to stop. It also stops by itself when nobody but bots has been in the channel for 2
+itself "🔴 Recording". When the hub supports game state, the notice also carries a **call code** (a tester can enter it in the
+game's Feedback panel to add the game's state to the notes; no voice or screen); an older hub, or no answer within 5 seconds,
+means no code and no extra line. If the call ends without notes being filed (nothing transcribed, the hub refused it, or it is
+saved to send later), the recorder closes the code. Press **Ctrl+C** to stop. It also stops by itself when nobody but bots has been in the channel for 2
 minutes, or after 3 hours. On stop it reads what is left, sends the call to the hub, posts one link to the call-notes issue
 in the channel, and leaves.
 
