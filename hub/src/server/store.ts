@@ -22,6 +22,7 @@ import { board, available, lanes, type BoardEntry, type AvailableEntry, type Wor
 import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, progressOf, decisionItems, toEpics, CALL_NOTES } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
 import { absentHoursOf, atlasOn, hiveModels } from "../shared/core/config.js";
+import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING } from "../shared/core/decisions.js";
 import { stopLimits } from "../shared/core/stops.js";
 import { PLANS, PLAN_LABEL, type Plan } from "../shared/budget.js";
 import type { ConfigWriter, WriteResult } from "./hives/writes.js";
@@ -344,6 +345,41 @@ export class HubStore {
     const inDevelopment = board(projects);
     // the repos whose last GitHub read failed (or has not happened): their lists may be empty or old, never a clean "nothing"
     return { hive: site.hive, board: inDevelopment, available: available(projects, inDevelopment, project), unread: projects.filter((p) => !p.read).map((p) => p.repo) };
+  }
+
+  /**
+   * The Decisions panel's items for one project of the site's hive (#564), the list and order the tab shows, for the terminal's
+   * token-signed route; `unread` when the project's last GitHub read failed (the list may be empty or old). `project` is the
+   * repo (owner/name), any case. Null when the site shows no hive or the hive lists no such project.
+   */
+  decisions(project: string): { hive: string; id: string; repo: string; decisions: DecisionItem[]; unread: boolean } | null {
+    const site = this.site();
+    const hit = site && this.projectOf(project);
+    const s = hit && this.state(hit.id);
+    return site && hit && s ? { hive: site.hive, id: hit.id, repo: hit.d.cfg.repo, decisions: s.decisions, unread: !hit.d.github.ok } : null;
+  }
+
+  /**
+   * One item as GitHub says now (#564): the issue and its comments are read again, the same reads an answer makes, so the
+   * block is the current one even when the panel's 60 s read still holds an older one. Null when the project is unknown or
+   * the item is no longer waiting (closed, relabelled, never a decision). 502 when GitHub cannot be read.
+   */
+  async decisionNow(project: string, n: number): Promise<DecisionItem | null> {
+    const hit = this.projectOf(project);
+    if (!hit || !Number.isInteger(n) || n <= 0) return null;
+    const gh = this.deps.github;
+    const fresh = await gh.issue(hit.d.cfg.repo, n).catch(() => undefined);
+    if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
+    const item = fresh && fresh.state !== "closed" ? decisionItems([fresh])[0] : undefined;
+    if (!item || !fresh) return null;
+    return { ...item, block: item.kind === "question" ? await this.freshBlock(hit.d, fresh) : null };
+  }
+
+  /** a project of the hive by its repo (owner/name, any case) */
+  private projectOf(repo: string): { id: string; d: ProjectData } | null {
+    const p = this.list.find((x) => x.repo.toLowerCase() === repo.toLowerCase());
+    const d = p && this.data.get(p.id);
+    return p && d ? { id: p.id, d } : null;
   }
 
   /** the projects' repos in priority order */
@@ -677,7 +713,7 @@ export class HubStore {
     if (!Number.isInteger(n) || n <= 0) throw new StudioError(400, "bad issue number");
     const gh = this.deps.github;
     const key = `${id}#${n}`;
-    if (this.deciding.has(key)) throw new StudioError(409, `#${n} is being answered by someone else`);
+    if (this.deciding.has(key)) throw new StudioError(409, `#${n} ${DECISION_BUSY}`);
     this.deciding.add(key);
     try {
       await this.decideNow(login, id, d, n, verdict, text, option, expect);
@@ -693,7 +729,7 @@ export class HubStore {
     const fresh = await gh.issue(d.cfg.repo, n).catch(() => undefined);
     if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
     const item = fresh && fresh.state !== "closed" ? decisionItems([fresh])[0] : undefined;
-    if (!item) throw new StudioError(404, `#${n} is not waiting for a decision`);
+    if (!item) throw new StudioError(404, `#${n} ${DECISION_NOT_WAITING}`);
     const note = text ? scrub(text.trim()).text.slice(0, DECISION_TEXT_MAX).trim() : "";
     // a question's answer as the comment states it: the recommendation, one option, or the member's words
     let answer = note;
@@ -704,13 +740,13 @@ export class HubStore {
       const block = option !== null || text === null ? await this.freshBlock(d, fresh!) : null;
       if (option !== null) {
         const picked = block?.options[option];
-        if (expect !== null && picked !== expect) throw new StudioError(409, "the decision changed since you opened it: reload and pick again");
+        if (expect !== null && picked !== expect) throw new StudioError(409, `the decision ${DECISION_CHANGED}: reload and pick again`);
         if (picked === undefined) throw new StudioError(400, "that option is not on the decision");
         answer = scrub(picked).text;
       } else if (text === null) {
         // Yes: the block's recommendation; without a block there is nothing to say yes to
         if (!block) throw new StudioError(400, "an answer is required");
-        if (expect !== null && block.recommended !== expect) throw new StudioError(409, "the recommendation changed since you opened it: reload and answer again");
+        if (expect !== null && block.recommended !== expect) throw new StudioError(409, `the recommendation ${DECISION_CHANGED}: reload and answer again`);
         answer = `yes, go with the recommendation: ${scrub(block.recommended).text}`;
       }
     }
