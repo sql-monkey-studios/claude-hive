@@ -250,6 +250,10 @@ describe("checks P06, P07 and P09", () => {
     expect(p07.detail).toContain("#1 (checks still running: recorder)");
     expect(p07.detail).not.toMatch(/#[234]/);
 
+    writeJson(io, mergerStateFile(P, HIVE, PROJ), { asked: {}, last: { at: 0, merged: [], asked: [], skipped: [], errors: ["#1: merge refused: base branch was modified"] } });
+    const again = await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target);
+    expect(one(runChecks(again), "P07").detail).toContain("#1 (merge refused: base branch was modified)");
+
     const merged = await results(graphqlRepo({ prs: [fresh, blocked, conflicting] }));
     expect(one(merged, "P07").status).toBe("PASS");
   });

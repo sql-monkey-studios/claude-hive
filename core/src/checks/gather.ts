@@ -14,7 +14,7 @@ import { GhAs } from "../io/ghas.js";
 import { err, ok, type Result } from "../result.js";
 import { readChildren } from "../supervise.js";
 import { trackerFor } from "../tracker.js";
-import { readMergerState } from "../merge.js";
+import { readMergerState, type PassResult } from "../merge.js";
 import { readSession, sessionFiles } from "../session.js";
 import { readUsage, signInEnds } from "../usage.js";
 import { findAtlas } from "../atlas.js";
@@ -48,6 +48,17 @@ async function defaultBranchFiles(io: Io, dir: string, checkout: Result<Checkout
   if (!files.includes(ATLAS_MANIFEST)) return { files: ok(files), atlas: ok(null) };
   const show = await git(io, dir, "show", `${ref}:${ATLAS_MANIFEST}`);
   return { files: ok(files), atlas: show };
+}
+
+/** PR number -> why the merger's last pass did not merge it: a skip, or an error it logged as `#<n>: …` (P07, #560) */
+export function mergerSkips(last: PassResult | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const e of last?.errors ?? []) {
+    const m = /^#(\d+): (.*)$/s.exec(e);
+    if (m) out[m[1]!] = m[2]!;
+  }
+  for (const x of last?.skipped ?? []) out[String(x.pr)] = x.why;
+  return out;
 }
 
 export async function gatherFacts(
@@ -90,7 +101,7 @@ export async function gatherFacts(
             atlas,
             labels: labelsRaw.ok ? ok(labelsRaw.value.split("\n").filter(Boolean)) : labelsRaw,
             push,
-            mergerSkips: Object.fromEntries((readMergerState(io, p, id, proj.repo).last?.skipped ?? []).map((x) => [String(x.pr), x.why])),
+            mergerSkips: mergerSkips(readMergerState(io, p, id, proj.repo).last),
             tracker: snap?.projects[proj.repo] ?? err(`${proj.repo} missing from the tracker snapshot`),
           });
         }
