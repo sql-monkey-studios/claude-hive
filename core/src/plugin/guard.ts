@@ -85,7 +85,7 @@ const DECIDE_WHY =
   "A decision on the Decisions panel is a person's to make: `hive decide` is for a member's own terminal, never a hive session. Ask on the ticket with its decision block (hive.md section 2, item 9) instead. `hive decisions` (read-only) is fine.";
 
 /** the hive CLI's `decide` subcommand: `hive decide` or `cli.js decide`, never `decisions` */
-export const DECIDE_COMMAND = /(?:^|[\s;&|(=/])(?:hive|cli\.js)\s+decide(?![\w-])/i;
+export const DECIDE_COMMAND = /(?:^|[\s;&|(=/])(?:hive(?:\.exe|\.cmd)?|cli\.js)\s+decide(?![\w-])/i;
 
 /**
  * does the command run `hive decide` (#564), in any form: read through the same quotes, `$(`, `bash -c`, `env`/`xargs` and
