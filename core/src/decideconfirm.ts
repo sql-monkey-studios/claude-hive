@@ -14,16 +14,23 @@
 //   words that only mention it                                                 -> ask
 //   in a hive session (HIVE_SESSION)                                           -> deny a decide, pass the rest
 //   a permission mode in which `ask` would not stop for the member             -> deny instead of ask
-import { decidesAnswer } from "./plugin/guard.js";
+import { bashRead, decidesAnswer } from "./plugin/guard.js";
 import { describePrepared, prepareDecide } from "./decide.js";
 import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 
 /** the modes in which Claude Code stops and asks the member; in any other (bypassPermissions, dontAsk, auto, ...) an `ask` may not reach them */
-const ASKING_MODES = new Set(["default", "acceptEdits", "plan"]);
+export const ASKING_MODES = new Set(["default", "acceptEdits", "plan"]);
 
-/** the cheap test the launcher runs first, so a call that is nothing like `hive decide` costs no node start: the word `decide` with `hive` or `cli.js` */
-export const mayDecide = (cmd: string): boolean => /\bdecide\b/.test(cmd) && /hive|cli\.js/.test(cmd);
+/**
+ * the cheap test the launcher runs first, so a call that is nothing like `hive decide` costs no node start: the word `decide` with
+ * `hive` or `cli.js`, read as bash reads it (`hive de\cide`, `hive "dec"ide`). The launcher keeps its own copy of this test (it
+ * cannot import the release, which it exists to find); core/test/decide-confirm.test.ts holds the two together.
+ */
+export const mayDecide = (cmd: string): boolean => {
+  const text = bashRead(cmd);
+  return /\bdecide\b/.test(text) && /hive|cli\.js/.test(text);
+};
 
 /**
  * The words of a command that is one plain invocation, or null: any unquoted control operator, redirection, substitution,
@@ -104,7 +111,7 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
   if (!mayDecide(cmd)) return null;
 
   const invoked = decidesAnswer(cmd);
-  if (env.HIVE_SESSION) return invoked ? answer("deny", "A hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.") : null;
+  if (env.HIVE_SESSION !== undefined) return invoked ? answer("deny", "A hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.") : null;
 
   const mode = typeof call.permission_mode === "string" ? call.permission_mode : "default";
   /** an ask that cannot be relied on to stop for the member is a deny, saying how to answer */

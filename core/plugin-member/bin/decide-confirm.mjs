@@ -23,7 +23,9 @@ try {
 } catch {
   // not JSON: the text itself is tested, so a decide-looking call is never passed unseen
 }
-if (!(/\bdecide\b/.test(cmd) && /hive|cli\.js/.test(cmd))) process.exit(0);
+// read as bash reads it (quotes and backslashes dropped: `hive de\cide`, `hive "dec"ide`); core/src/decideconfirm.ts mayDecide is the twin
+const text = cmd.replace(/\\\r?\n/g, "").replace(/[\\'"]/g, "");
+if (!(/\bdecide\b/.test(text) && /hive|cli\.js/.test(text))) process.exit(0);
 
 const cli = join(homedir(), ".claude-hive", "current", "core", "dist", "cli.js");
 if (existsSync(cli)) {

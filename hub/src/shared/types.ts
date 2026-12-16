@@ -647,8 +647,8 @@ export interface IntakeStatus {
 
 export type Verdict = "approve" | "deny";
 
-/** the longest answer or reason a member can post from the Decisions panel */
-export const DECISION_TEXT_MAX = 2000;
+/** the longest answer or reason a member can post from the Decisions panel; the terminal's limit too, so it is defined once in the core */
+export { DECISION_TEXT_MAX } from "./core/decisions.js";
 
 /** a plain ticket (not an epic) that an epic depends on; with `repo` set, an issue in that other repo ("Depends on: owner/repo#N") */
 export interface Gate {

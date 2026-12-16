@@ -191,6 +191,14 @@ describe("hive decisions", () => {
 describe("hive decide: what it refuses before any call to the hub", () => {
   const noHub = (r: ReturnType<typeof rig>) => expect(r.httpCalls()).toEqual([]);
 
+  it("refuses when HIVE_SESSION is present at all, even empty", async () => {
+    const r = rig({ env: { HIVE_SESSION: "" } });
+    await r.listed([question(12)]);
+    expect(await r.run("decide", ["12", "--project", PROJ, "--yes"])).toBe(1);
+    expect(r.said.join("\n")).toContain("a hive session never answers decisions");
+    noHub(r);
+  });
+
   it("refuses in a hive session", async () => {
     const r = rig({ env: { HIVE_SESSION: "acme/acme-hive:alice" } });
     await r.listed([question(12)]);
@@ -333,6 +341,7 @@ describe("hive decide: the answer", () => {
   it("--approve and --deny on a suggestion send the note or reason from the file, or nothing", async () => {
     const r = rig();
     await r.listed([suggestion(14), suggestion(15), suggestion(16)]);
+    for (const n of [14, 15, 16]) r.hub.fresh.set(n, suggestion(n));
     r.file("n.md", "looks right\n");
     expect(await r.run("decide", ["14", "--project", PROJ, "--approve", "--note-file", "n.md"])).toBe(0);
     expect(await r.run("decide", ["15", "--project", PROJ, "--deny", "--note-file", "n.md"])).toBe(0);
@@ -343,6 +352,34 @@ describe("hive decide: the answer", () => {
       { verdict: "approve" },
     ]);
     expect(r.said.join("\n")).toContain("acme/game#15: declined");
+  });
+});
+
+describe("hive decide: --approve and --deny read the suggestion fresh first", () => {
+  it.each([["--approve"], ["--deny"]])("%s on a suggestion that became a question is exit 3: no POST, the snapshot holds the question", async (verb) => {
+    const r = rig();
+    await r.listed([suggestion(14)]);
+    r.hub.fresh.set(14, question(14));
+    expect(await r.run("decide", ["14", "--project", PROJ, verb])).toBe(3);
+    expect(r.hub.posts).toEqual([]);
+    expect(r.said.join("\n")).toContain(`#14 ${DECISION_CHANGED}`);
+    expect(r.snapshot()!.items[0]!.kind).toBe("question");
+  });
+
+  it("--approve on a suggestion that is gone is exit 4, no POST, and drops its entry", async () => {
+    const r = rig();
+    await r.listed([suggestion(14)]);
+    expect(await r.run("decide", ["14", "--project", PROJ, "--approve"])).toBe(4);
+    expect(r.hub.posts).toEqual([]);
+    expect(r.snapshot()!.items).toEqual([]);
+  });
+
+  it("--deny whose fresh read fails sends nothing", async () => {
+    const r = rig();
+    await r.listed([suggestion(14)]);
+    r.hub.fresh.set(14, { status: 502, body: JSON.stringify({ error: "could not read the issue from GitHub" }) });
+    expect(await r.run("decide", ["14", "--project", PROJ, "--deny"])).toBe(1);
+    expect(r.hub.posts).toEqual([]);
   });
 });
 

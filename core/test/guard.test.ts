@@ -58,6 +58,12 @@ describe("guard: refused", () => {
     ["decide after another command", bash("cd x && hive decide 12 --project o/r --approve"), /person's to make/],
     ["decide read through bash -c, env and a quoted path", bash(`bash -c 'env X=1 "/usr/local/bin/hive" decide 12 --yes'`), /person's to make/],
     ["decide through xargs", bash("echo 12 | xargs hive decide --yes"), /person's to make/],
+    // bash drops quotes and backslashes before it runs the words
+    ["decide with a backslash inside the word", bash(String.raw`hive de\cide 12 --project acme/game --yes`), /person's to make/],
+    ["decide with an empty quote pair inside the word", bash(`hive de""cide 12 --project acme/game --yes`), /person's to make/],
+    ["decide with a quoted part of the word", bash(`hive "dec"ide 12 --project acme/game --yes`), /person's to make/],
+    ["decide with a quoted hive", bash(`"hi"ve decide 12 --project acme/game --yes`), /person's to make/],
+    ["decide with a backslash-newline inside the word", bash("hive dec\\\nide 12 --yes"), /person's to make/],
     ["the GitHub MCP merge tool", { tool_name: "mcp__plugin_github_github__merge_pull_request", tool_input: { pullNumber: 245 } }, /merger merges/],
     ["another server's PR merge tool", { tool_name: "mcp__github__mergePullRequest", tool_input: {} }, /merger merges/],
   ])("%s", (_what, call, why) => {

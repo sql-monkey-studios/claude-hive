@@ -360,15 +360,14 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     return w ? c.json({ hive: w.hive, available: w.available, unread: w.unread }) : c.json({ error: "not found" }, 404);
   });
 
-
   // the Decisions panel for the terminal (#564): the same items, and the same store.decide, as the tab, signed in like
   // board/available. ?project=<owner/name> is the repo as the hive lists it (any case).
-  /** the project named in ?project=, or the response to send */
-  const decisionProject = (c: Context<Vars>): { ok: true; repo: string; id: string } | { ok: false; res: Response } => {
+  /** the project named in ?project= with its panel, or the response to send */
+  const decisionProject = (c: Context<Vars>): { ok: true; found: NonNullable<ReturnType<StoreView["decisions"]>>; repo: string; id: string } | { ok: false; res: Response } => {
     const project = c.req.query("project");
     if (!project) return { ok: false, res: c.json({ error: "project is required: ?project=<owner/name>" }, 400) };
     const found = store.decisions(project);
-    return found ? { ok: true, repo: found.repo, id: found.id } : { ok: false, res: c.json({ error: `no project ${project} in this hive` }, 404) };
+    return found ? { ok: true, found, repo: found.repo, id: found.id } : { ok: false, res: c.json({ error: `no project ${project} in this hive` }, 404) };
   };
   const decisionNumber = (c: Context<Vars>): number | null => (/^\d{1,9}$/.test(c.req.param("n") ?? "") && Number(c.req.param("n")) > 0 ? Number(c.req.param("n")) : null);
   /** lowercased login -> the epoch ms of its fresh single-item reads in the current window */
@@ -383,10 +382,9 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     return refused;
   };
   app.get("/hives/:owner/:repo/decisions", hiveRoute, (c) => {
-    const project = c.req.query("project");
-    if (!project) return c.json({ error: "project is required: ?project=<owner/name>" }, 400);
-    const found = store.decisions(project);
-    return found ? c.json({ hive: found.hive, project: found.repo, decisions: found.decisions, unread: found.unread }) : c.json({ error: `no project ${project} in this hive` }, 404);
+    const p = decisionProject(c);
+    if (!p.ok) return p.res;
+    return c.json({ hive: p.found.hive, project: p.found.repo, decisions: p.found.decisions, unread: p.found.unread });
   });
   app.get("/hives/:owner/:repo/decisions/:n", hiveRoute, async (c) => {
     const n = decisionNumber(c);

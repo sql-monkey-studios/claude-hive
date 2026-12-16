@@ -9,7 +9,7 @@ You are in a member's own Claude Code session, not a hive session. The member an
 items here, one at a time; each answer goes through the hub's own answer path, so it is recorded exactly as a tab answer is.
 Run the hive's commands as `node ~/.claude-hive/current/core/dist/cli.js <command>` (written `hive <command>` below). They
 need Claude Hive installed and joined, the hub reachable and the member's GitHub login to be a collaborator on the hive's
-config repo; if one says otherwise, tell the member what it says and stop (a handle that is only on the old roster can answer
+config repo; if one says otherwise, tell the member what it says and stop (an account that is only on the old roster can answer
 in the hub's Decisions tab, not here). Never work around a refusal with raw `gh` or `curl`.
 
 **The member answers; you never do.** Never pick an answer, a default or "the obvious one" for the member, and never run

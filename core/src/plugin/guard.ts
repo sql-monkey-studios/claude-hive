@@ -92,8 +92,14 @@ export const DECIDE_COMMAND = /(?:^|[\s;&|(=/])(?:hive|cli\.js)\s+decide(?![\w-]
  * quoted paths as mergesPr. A backstop for the rule, as that one is.
  */
 export function decidesAnswer(cmd: string): boolean {
-  return DECIDE_COMMAND.test(cmd.replace(/\$\(/g, " ").replace(/["'`]/g, ""));
+  const text = cmd.replace(/\$\(/g, " ");
+  // bash drops quotes and backslashes (and a backslash-newline) before it runs the words: `hive de\cide`, `hive "dec"ide`. A Windows
+  // path keeps its backslashes in the first reading, so a path to hive is seen in either.
+  return DECIDE_COMMAND.test(text.replace(/["'`]/g, "")) || DECIDE_COMMAND.test(bashRead(text));
 }
+
+/** a command's text as bash reads its words, for a cheap substring test: line continuations, backslashes and quotes dropped */
+export const bashRead = (cmd: string): string => cmd.replace(/\\\r?\n/g, "").replace(/[\\'"]/g, "");
 
 const MUTATING_GIT = /^(checkout|switch|reset|commit|merge|rebase|pull|stash|clean|cherry-pick|am|restore|revert|apply|rm|mv|add)$/;
 

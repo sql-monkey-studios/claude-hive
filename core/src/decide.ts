@@ -20,10 +20,7 @@ import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
-import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING } from "./shared/decisions.js";
-
-/** the longest answer or note the hub takes (hub/src/shared/types.ts DECISION_TEXT_MAX) */
-export const ANSWER_TEXT_MAX = 2000;
+import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_TEXT_MAX } from "./shared/decisions.js";
 
 export interface DecisionBlock {
   question: string;
@@ -237,7 +234,7 @@ function readText(io: Io, cwd: string, file: string, what: string): Result<strin
   if (!r.ok) return err(`cannot read ${what} ${file}: ${r.error}`);
   const text = oneNewline(r.value);
   if (what === "the answer file" && !text.trim()) return err(`${what} ${file} is empty.`);
-  if (text.trim().length > ANSWER_TEXT_MAX) return err(`${what} ${file} is ${text.trim().length} characters; the hub takes at most ${ANSWER_TEXT_MAX}.`);
+  if (text.trim().length > DECISION_TEXT_MAX) return err(`${what} ${file} is ${text.trim().length} characters; the hub takes at most ${DECISION_TEXT_MAX}.`);
   return ok(text);
 }
 
@@ -301,7 +298,7 @@ export async function prepareDecide(io: Io, p: Paths, args: string[], o: DecideO
 
 /** what an answer says, for the member to confirm: the item and the exact words that would be recorded */
 export function describePrepared(x: Prepared): string[] {
-  const quote = (t: string) => indent(t.trim().slice(0, ANSWER_TEXT_MAX), "    ");
+  const quote = (t: string) => indent(t.trim().slice(0, DECISION_TEXT_MAX), "    ");
   const out = [`Answer ${x.project}#${x.n} (${clean(x.item.title)}) in ${x.ctx.hive}, signed in as ${x.ctx.login}:`];
   switch (x.verb) {
     case "yes":
@@ -387,13 +384,20 @@ async function decisions(io: Io, p: Paths, args: string[], o: DecideOptions): Pr
 }
 
 async function decide(io: Io, p: Paths, args: string[], o: DecideOptions): Promise<number> {
-  if (o.env.HIVE_SESSION) return fail(o, "a hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.");
+  if (o.env.HIVE_SESSION !== undefined) return fail(o, "a hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.");
   const prep = await prepareDecide(io, p, args, o);
   if (!prep.ok) return fail(o, prep.error);
   const x = prep.value;
   const { ctx, project, n } = x;
   const path = `/decisions/${n}?project=${encodeURIComponent(project)}`;
 
+  // a suggestion has no `expect` either: the item must still be the suggestion the member saw, not a question it has become since
+  if (x.verb === "approve" || x.verb === "deny") {
+    const f = await readFresh(io, ctx, project, n);
+    if (f.kind === "fail") return fail(o, f.error);
+    if (f.kind === "gone") return gone(io, x, o);
+    if (f.item.kind !== x.item.kind) return changed(io, x, o, f);
+  }
   // the text path has no `expect` on the hub, like the tab: the block the member answered must still be the current one
   if (x.verb === "answer") {
     const f = await readFresh(io, ctx, project, n);

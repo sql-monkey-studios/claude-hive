@@ -249,9 +249,10 @@ claimed PR), the `hive-grill-decisions` skill (answer a project's Decisions pane
 hook and a PreToolUse hook on Bash that confirms every `hive decide` (`bin/decide-confirm.mjs`, which runs `hive decide-confirm`
 of the installed release: one plain `hive decide` makes Claude Code ask the member, quoting the option or recommendation text and
 the answer or note file's words; a decide inside a longer command, or in a permission mode where an ask would not stop the
-member, or in a hive session, is denied; anything else passes untouched, ahead of any process start). It has no guard hook and none of the skills above. `hive install` copies it into a local
-marketplace at `~/.claude-hive/member-marketplace/` (its version is the release tag) and registers it at user level for each
-account's Claude config dir (`claude plugin marketplace add`, `claude plugin install hive-member@hive-members --scope user`);
+member, or in a hive session, is denied; anything else passes untouched, ahead of any process start). It has no guard hook and none
+of the skills above. `hive install` copies it into a local marketplace at `~/.claude-hive/member-marketplace/` (its version
+is the release tag) and registers it at user level for each account's Claude config dir (`claude plugin marketplace add`,
+`claude plugin install hive-member@hive-members --scope user`);
 every upgrade replaces the copy and updates it, so it moves with the release. An upgrade is run by the old release's daemon, which
 cannot register a plugin the new release adds, so the daemon also does it at startup for the release it runs, for each account
 that lacks it or has an older version (nothing runs when all are current; check A09 shows a machine that still has none, #527). A `claude` that cannot register it is a line

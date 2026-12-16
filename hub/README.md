@@ -155,6 +155,20 @@ does not list, a project in `unread`) counts as open, as in the triage skill.
 holds a ticket in development, then one Humans lane naming the member on each card. A member's draft PR is ignored: the ticket
 stays `working`.
 
+### The quiet clock (`src/server/quietclock.ts`, #494)
+
+A human claim that goes quiet is not held for ever. Activity is only the claimant's own: the `[CLAIM]` comment, a push to the
+claim's branch (`<type>/issue-<n>-<slug>`; the head commit's date), a comment, review or other event by the claimant on the ticket or its
+PR (read from the PR's timeline), and the hub's "Keep it" answer. The PR's `updated_at` is not counted: the triagemaster's labels and the
+merger's rebase requests move it. The clock is paused while the next move is the hive's: the PR is ready with neither `review-passed`
+nor `review-blocked`, or it is `review-passed`, or its checks are pending. A paused claim raises no Decision, releases nothing, and has
+an open Decision withdrawn; quiet time counts from the later of the last activity and the end of the last pause. After 24 wall-clock
+hours without activity the hub posts a decision block on the ticket for the claimant (keep or release) and labels it
+`ready-for-human`, so the Decisions panel shows it. "Keep" resets the clock; an answer that starts with "release" releases at once;
+activity after the Decision was raised withdraws it. After 48 hours the hub unassigns the member, removes `claimed-by-human` (and the
+Decision's `ready-for-human`) and comments with the branch, the PR and the last activity; the ticket returns to the triagemaster's
+pool. Every project of the hive is covered; weekends count. The job runs from the hub's minute refresh, at most every 5 minutes.
+
 ## The Decisions panel from the terminal (#564)
 
 The panel's items, for a member's own session (`hive decisions`, `hive decide`, the grill skill), behind the same sign-in as
@@ -178,22 +192,8 @@ list (any case matches; the answers carry the hive's spelling).
   a client tells apart are exported from `core/src/shared/decisions.ts` (`DECISION_CHANGED`, `DECISION_NOT_WAITING`,
   `DECISION_BUSY`); the hub builds its messages from them.
 
-Only collaborators on the hive's config repo can use these routes. A handle that is only on the old roster can sign in to the
+Only collaborators on the hive's config repo can use these routes. An account that is only on the old roster can sign in to the
 tab (cookie) and answer there, but has no config-repo access and so cannot use the token routes.
-
-### The quiet clock (`src/server/quietclock.ts`, #494)
-
-A human claim that goes quiet is not held for ever. Activity is only the claimant's own: the `[CLAIM]` comment, a push to the
-claim's branch (`<type>/issue-<n>-<slug>`; the head commit's date), a comment, review or other event by the claimant on the ticket or its
-PR (read from the PR's timeline), and the hub's "Keep it" answer. The PR's `updated_at` is not counted: the triagemaster's labels and the
-merger's rebase requests move it. The clock is paused while the next move is the hive's: the PR is ready with neither `review-passed`
-nor `review-blocked`, or it is `review-passed`, or its checks are pending. A paused claim raises no Decision, releases nothing, and has
-an open Decision withdrawn; quiet time counts from the later of the last activity and the end of the last pause. After 24 wall-clock
-hours without activity the hub posts a decision block on the ticket for the claimant (keep or release) and labels it
-`ready-for-human`, so the Decisions panel shows it. "Keep" resets the clock; an answer that starts with "release" releases at once;
-activity after the Decision was raised withdraws it. After 48 hours the hub unassigns the member, removes `claimed-by-human` (and the
-Decision's `ready-for-human`) and comments with the branch, the PR and the last activity; the ticket returns to the triagemaster's
-pool. Every project of the hive is covered; weekends count. The job runs from the hub's minute refresh, at most every 5 minutes.
 
 ## Follow-ups ("tell me when that is done")
 

@@ -70,7 +70,7 @@ export function writeMemberMarketplace(io: Io, p: Paths, releaseCore: string, ta
   const catalog = {
     name: MEMBER_MARKETPLACE,
     owner: { name: "Claude Hive" },
-    plugins: [{ name: MEMBER_PLUGIN, source: `./${MEMBER_PLUGIN}`, description: "Claude Hive for members: claim and availability, answering a project's decisions from the terminal, and a session-start board", version }],
+    plugins: [{ name: MEMBER_PLUGIN, source: `./${MEMBER_PLUGIN}`, description: "Claude Hive for members: claim and availability, answering a project's decisions from the terminal (confirmed by a hook before any `hive decide`), and a session-start board", version }],
   };
   const mk = io.mkdirp(join(market, ".claude-plugin"));
   if (!mk.ok) return mk;

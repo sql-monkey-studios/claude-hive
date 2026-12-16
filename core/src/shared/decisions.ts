@@ -9,3 +9,6 @@ export const DECISION_CHANGED = "changed since you opened it";
 export const DECISION_NOT_WAITING = "is not waiting for a decision";
 /** 409: another answer to the same item is in flight; the message reads `#<n> ${DECISION_BUSY}` */
 export const DECISION_BUSY = "is being answered by someone else";
+
+/** the longest answer or note a member can post from the Decisions panel or the terminal; the hub re-exports it as DECISION_TEXT_MAX (hub/src/shared/types.ts) */
+export const DECISION_TEXT_MAX = 2000;

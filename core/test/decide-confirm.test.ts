@@ -1,11 +1,11 @@
 // The member plugin's confirmation before `hive decide` (#564): what the hook asks, denies and lets pass, and its launcher.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { decideConfirm, plainWords } from "../src/decideconfirm.js";
+import { ASKING_MODES, decideConfirm, mayDecide, plainWords } from "../src/decideconfirm.js";
 import { snapshotPath, type DecisionItem } from "../src/decide.js";
 import { out } from "../src/io/fake.js";
 import { P, PROJ, HIVE, HOME, hiveFiles, world } from "./helpers.js";
@@ -83,6 +83,9 @@ describe("a plain `hive decide` asks the member, naming the project, item, verb 
     ["a quoted path to node and the cli", `"node" "${HOME}/.claude-hive/current/core/dist/cli.js" decide 12 --project 'acme/game' --yes`],
     ["a full path to hive", "/usr/local/bin/hive decide 12 --project acme/game --yes"],
     ["a bare project name", "hive decide 12 --project game --yes"],
+    ["a backslash inside the word", String.raw`hive de\cide 12 --project acme/game --yes`],
+    ["an empty quote pair inside the word", `hive de""cide 12 --project acme/game --yes`],
+    ["a quoted part of the word", `hive "dec"ide 12 --project acme/game --yes`],
   ])("%s", async (_what, cmd) => {
     expect(await hook(cmd)).toMatchObject({ permissionDecision: "ask", permissionDecisionReason: expect.stringContaining("acme/game#12") });
   });
@@ -106,6 +109,8 @@ describe("a decide inside a longer command is a deny that says to run it alone, 
     ["eval", `eval "${D} --yes"`],
     ["a newline", `${D} --yes\necho done`],
     ["a trailing background job", `${D} --yes &`],
+    ["a backslash inside the word, chained", String.raw`cd x && hive de\cide 12 --project acme/game --yes`],
+    ["a quoted part of the word, chained", `cd x && hive "dec"ide 12 --project acme/game --yes`],
   ])("%s", async (_what, cmd) => {
     const r = await hook(cmd, { files: { [resolvePath(CWD, "a.md")]: SECRET } });
     expect(r).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Run `hive decide` alone") });
@@ -131,8 +136,24 @@ describe("permission modes and hive sessions", () => {
     expect(await hook("hive decisions --project acme/game", { env })).toBeNull();
     expect(await hook("echo hive; echo decide", { env })).toBeNull();
   });
+  it("an empty HIVE_SESSION is still a hive session", async () => {
+    expect(await hook(`${D} --yes`, { env: { HIVE_SESSION: "" } })).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("never answers decisions") });
+  });
+  it("a hive session is denied a decide written with quotes or backslashes inside the word", async () => {
+    const env = { HIVE_SESSION: "acme/acme-hive:alice" };
+    for (const cmd of [String.raw`hive de\cide 12 --yes`, `hive de""cide 12 --yes`, `hive "dec"ide 12 --yes`]) expect(await hook(cmd, { env })).toMatchObject({ permissionDecision: "deny" });
+  });
   it("malformed input that looks like a decide is a deny", async () => {
     expect(JSON.parse((await decideConfirm(rig(), P, `{"tool_input": hive decide`, {}))!).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+});
+
+describe("mayDecide reads the command as bash does", () => {
+  it.each([D, "node /x/cli.js decide 1", String.raw`hive de\cide 1`, `hive de""cide 1`, `hive "dec"ide 1`, `"hive" 'decide' 1`, "hive dec\\\nide 1"])("%s may be a decide", (cmd) => {
+    expect(mayDecide(cmd)).toBe(true);
+  });
+  it.each(["ls", "hive decisions", "echo decide", "echo hive", "git commit -m 'decided'"])("%s is not", (cmd) => {
+    expect(mayDecide(cmd)).toBe(false);
   });
 });
 
@@ -166,6 +187,34 @@ describe("the launcher (plugin-member/bin/decide-confirm.mjs)", () => {
     expect(run(home, bashCall(`${D} --yes`))).toMatchObject({ status: 0, stdout: '{"answer":"from the release"}\n' });
     cli(home, "process.exit(0);");
     expect(run(home, bashCall(`${D} --yes`))).toMatchObject({ status: 0, stdout: "" });
+  });
+
+  it.each([
+    ["a backslash inside the word", String.raw`hive de\cide 12 --project acme/game --yes`],
+    ["an empty quote pair inside the word", `hive de""cide 12 --project acme/game --yes`],
+    ["a quoted part of the word", `hive "dec"ide 12 --project acme/game --yes`],
+  ])("hands %s to the installed release too", (_what, cmd) => {
+    const home = mkdtempSync(join(tmpdir(), "hive-confirm-"));
+    cli(home, `process.stdin.resume(); process.stdin.on("end", () => { console.log('{"answer":"from the release"}'); });`);
+    expect(run(home, bashCall(cmd))).toMatchObject({ status: 0, stdout: '{"answer":"from the release"}\n' });
+  });
+
+  it("keeps the same test and the same asking modes as the release's mayDecide and ASKING_MODES", () => {
+    const source = readFileSync(launcher, "utf8");
+    // the launcher's own copy of the asking modes is the list its `decision` line tests
+    const modes = /\[((?:"[A-Za-z]+",?\s*)+)\]\.includes\(mode\)/.exec(source)![1]!.match(/"([A-Za-z]+)"/g)!.map((m) => m.slice(1, -1));
+    expect([...modes].sort()).toEqual([...ASKING_MODES].sort());
+    // and the commands each looks at, with no release installed: a decide-looking call is answered, anything else is silent
+    const home = mkdtempSync(join(tmpdir(), "hive-confirm-"));
+    const table = [
+      "ls", "hive decisions", "hive board", "git commit -m 'decided'", "node cli.js decisions --item 3", "echo decide", "echo hive", "decide",
+      D, "node /x/cli.js decide 12", "echo hive; echo decide", String.raw`hive de\cide 12`, `hive de""cide 12`, `hive "dec"ide 12`, `'hive' 'decide' 12`, "hive dec\\\nide 12",
+    ];
+    for (const cmd of table) expect(run(home, bashCall(cmd)).stdout !== "", cmd).toBe(mayDecide(cmd));
+    for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto", "somethingNew"]) {
+      const said = JSON.parse(run(home, bashCall(D, mode)).stdout).hookSpecificOutput.permissionDecision;
+      expect(said, mode).toBe(ASKING_MODES.has(mode) ? "ask" : "deny");
+    }
   });
 
   it("with no release, or one that fails or lacks decide-confirm, a decide-looking call asks (deny where an ask may not stop the member)", () => {
