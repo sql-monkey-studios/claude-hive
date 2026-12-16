@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HiveConfig } from "../src/shared/config.js";
 import type { Pace } from "../src/pace.js";
-import { err, ok } from "../src/result.js";
+import { err, ok, type Result } from "../src/result.js";
 import type { Issue, MergedPr, Pr, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
 import { OWN_WRITE_SLACK_MS, RETRY_MS, STALL_MS, UNREADABLE_GRACE_MS, HUMAN_CLAIM_LABEL, VERIFYING_LABEL, workFor, type WakeInput } from "../src/wake.js";
 
@@ -344,6 +344,64 @@ describe("wake gate (#373)", () => {
       const k = tm({ tracker: t("a") }).keys;
       expect(tm({ tracker: t("a"), last: lastPass(k) }).work).toBe(false);
       expect(tm({ tracker: t("b"), last: lastPass(k) }).work).toBe(true);
+    });
+  });
+
+  describe("#556: a ready ticket waiting on an open issue is not a ticket to assign", () => {
+    const tm = (o: Partial<WakeInput>) => wake({ role: "triagemaster", ...o });
+    const OTHER = "acme/engine";
+    const two: HiveConfig = { ...hive, projects: [...hive.projects, { ...hive.projects[0]!, repo: OTHER }] };
+    const snap2 = (mine: Issue[], other: Result<ProjectSnapshot> = ok({ repo: OTHER, defaultBranch: "main", mainState: "SUCCESS", mainSha: "y", prs: [], issues: [] })): TrackerSnapshot => ({
+      hive: hive.id,
+      fetchedAt: NOW - 30_000,
+      projects: { [REPO]: ok<ProjectSnapshot>({ repo: REPO, defaultBranch: "main", mainState: "SUCCESS", mainSha: "x", prs: [], issues: mine }), [OTHER]: other },
+    });
+    const ready = (waitsOn: string[] | undefined, o: Partial<Issue> = {}) => issue({ number: 536, labels: [READY], waitsOn, ...o });
+    const otherWith = (issues: Issue[], nameWithOwner?: string) => ok<ProjectSnapshot>({ repo: OTHER, defaultBranch: "main", mainState: "SUCCESS", mainSha: "y", prs: [], issues, ...(nameWithOwner ? { nameWithOwner } : {}) });
+    const IDLE = "idle: nothing to triage, review, assign or chase";
+    /** a dependency: open and triaged, and nothing the TM must do about it itself */
+    const dep = (number: number) => issue({ number, labels: ["ready-for-human"] });
+
+    it("waiting on an open issue of its own repo: no key and no event, so the TM is idle, not trying again every hour", () => {
+      const t = snap({ issues: [ready([`${REPO}#350`], { updatedAt: iso(NOW - 60_000) }), dep(350)] });
+      expect(tm({ tracker: t, last: null })).toMatchObject({ work: false, why: IDLE, keys: [] });
+      expect(tm({ tracker: t, last: lastPass([`assign:${REPO}#536`], { endedAt: NOW - RETRY_MS }) }).work).toBe(false);
+    });
+
+    it("waiting on an open issue of another project of the hive, by its configured name or GitHub's current one", () => {
+      expect(tm({ hive: two, tracker: snap2([ready([`${OTHER}#350`])], otherWith([dep(350)])), last: null })).toMatchObject({ work: false, keys: [] });
+      expect(tm({ hive: two, tracker: snap2([ready(["moved/engine#350"])], otherWith([dep(350)], "Moved/Engine")), last: null }).work).toBe(false);
+    });
+
+    it("once the last dependency closes its key appears, a change from the last pass, so the TM is woken at once", () => {
+      const before = snap2([ready([`${REPO}#349`, `${OTHER}#350`]), dep(349)], otherWith([dep(350)]));
+      expect(tm({ hive: two, tracker: before, last: lastPass([]) }).work).toBe(false);
+      // #350 closed: #349 still holds it
+      expect(tm({ hive: two, tracker: snap2([ready([`${REPO}#349`, `${OTHER}#350`]), dep(349)]), last: lastPass([]) }).work).toBe(false);
+      // both closed
+      const after = tm({ hive: two, tracker: snap2([ready([`${REPO}#349`, `${OTHER}#350`])]), last: lastPass([]) });
+      expect(after).toMatchObject({ work: true, keys: [`assign:${REPO}#536`] });
+      expect(after.why).toBe(`ready ticket ${REPO}#536 to assign`);
+    });
+
+    it("no dependency, only closed ones, or a snapshot from before #556: the key stays as before", () => {
+      for (const waitsOn of [[], [`${REPO}#1`], undefined]) expect(tm({ tracker: snap({ issues: [ready(waitsOn)] }), last: null }).keys).toEqual([`assign:${REPO}#536`]);
+    });
+
+    it("a dependency in a repo outside the hive cannot be read, so it blocks nothing (fail open)", () => {
+      expect(tm({ tracker: snap({ issues: [ready(["elsewhere/lib#7"])] }), last: null }).keys).toEqual([`assign:${REPO}#536`]);
+    });
+
+    it("a dependency in a project whose read failed counts as open, so the ticket does not flap with each read", () => {
+      const t = snap2([ready([`${OTHER}#350`])], err("HTTP 502"));
+      const w = tm({ hive: two, tracker: { ...t, failedSince: { [OTHER]: NOW - 10_000 } }, last: null });
+      expect(w.work).toBe(false);
+      expect(w.keys).toEqual([]);
+    });
+
+    it("a ticket waiting on a dependency is still the work of the developer it is assigned to", () => {
+      const t = snap({ issues: [ready([`${REPO}#350`], { assignees: ["alice"] }), dep(350)] });
+      expect(wake({ tracker: t, last: null }).keys).toEqual([`ticket:${REPO}#536`]);
     });
   });
 

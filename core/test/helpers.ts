@@ -90,7 +90,7 @@ export interface FakeMerged {
 }
 
 /** a GitHub GraphQL answer for one repository page */
-export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string }; handovers?: { author: string; body: string }[] }[]; morePrs?: boolean; merged?: FakeMerged[] } = {}) {
+export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issues?: { number: number; body?: string; labels?: string[]; assignees?: string[]; updatedAt?: string; lastComment?: { author: string; updatedAt: string }; handovers?: { author: string; body: string }[] }[]; morePrs?: boolean; merged?: FakeMerged[] } = {}) {
   return {
     data: {
       repository: {
@@ -138,6 +138,7 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
           nodes: (o.issues ?? []).map((i) => ({
             number: i.number,
             title: `I ${i.number}`,
+            body: i.body ?? "",
             createdAt: "2026-12-01T00:00:00Z",
             updatedAt: i.updatedAt ?? "2026-12-01T00:00:00Z",
             labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },

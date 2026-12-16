@@ -12,11 +12,12 @@
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
 //
 // Not work (#415): a ticket labelled `verifying` (its code merged; it waits only on the hub's live verification), a ticket labelled
-// `claimed-by-human` (a member builds it; no build, assign, stall or take-back wake, ADR 0004), and an
-// update to the account's own ticket or PR that is only its own newest comment.
+// `claimed-by-human` (a member builds it; no build, assign, stall or take-back wake, ADR 0004), an
+// update to the account's own ticket or PR that is only its own newest comment, and (#556) an unassigned ready ticket that
+// waits on an open issue of the hive's projects: there is nothing to assign until that closes, and then its key appears.
 import type { HiveConfig } from "./shared/config.js";
 import { agentWork, humanClaimed, type Pace } from "./pace.js";
-import { checksDoneAndGreen, unreviewedMerges, type LastComment, type TrackerSnapshot } from "./tracker.js";
+import { checksDoneAndGreen, unreviewedMerges, type Issue, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 import { takeable, type Absence } from "./absence.js";
 import { prHolders, prTickets } from "./holder.js";
@@ -81,6 +82,31 @@ export interface Wake {
 
 const isEpicLabel = (is: { labels: string[] }) => is.labels.includes("epic");
 
+/**
+ * #556: the first issue a ticket waits on that is still open, or null. Open means an open issue of one of the hive's
+ * projects, under any name the project goes by (its configured name, or GitHub's current one after a transfer). A
+ * project whose read failed counts as open throughout: its failure is already standing work, and a dependency must not
+ * flap open and shut with each read. A repo outside the hive cannot be read, so it blocks nothing (fail open: a missed
+ * assignment costs more than a pass).
+ */
+export function openDependency(hive: HiveConfig, tracker: TrackerSnapshot): (is: Pick<Issue, "waitsOn">) => string | null {
+  const known = new Map<string, Set<number> | "unread">();
+  for (const p of hive.projects) {
+    const s = tracker.projects[p.repo];
+    const open = s?.ok ? new Set(s.value.issues.map((x) => x.number)) : "unread";
+    known.set(p.repo.toLowerCase(), open);
+    if (s?.ok && s.value.nameWithOwner) known.set(s.value.nameWithOwner.toLowerCase(), open);
+  }
+  return (is) => {
+    for (const key of is.waitsOn ?? []) {
+      const at = key.lastIndexOf("#");
+      const open = known.get(key.slice(0, at));
+      if (open === "unread" || open?.has(Number(key.slice(at + 1)))) return key;
+    }
+    return null;
+  };
+}
+
 export function workFor(i: WakeInput): Wake {
   const yes = (why: string, keys: string[] = [], messagesOnly = false): Wake => ({ work: true, why, keys, ...(messagesOnly ? { messagesOnly } : {}) });
   const me = i.login.toLowerCase();
@@ -106,6 +132,7 @@ export function workFor(i: WakeInput): Wake {
     }
   }
   const tm = i.role === "triagemaster";
+  const blockedBy = openDependency(i.hive, t);
   const lastEnd = i.last?.endedAt ?? null;
   const since = (at: string) => lastEnd === null || Date.parse(at) > lastEnd;
   /** activity on the account's own ticket or PR since the last pass, not counting its own newest comment */
@@ -161,8 +188,9 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `triage:${p.repo}#${is.number}`, why: `untriaged ${p.repo}#${is.number}` });
         if (since(is.updatedAt)) events.push(`new untriaged ${p.repo}#${is.number}`);
       }
-      // an epic is never handed out (rules: never put an epic on an account): it is not a ticket to assign or chase
-      if (!p.paused && agentWork(is.labels) && !isEpicLabel(is) && is.assignees.length === 0) {
+      // an epic is never handed out (rules: never put an epic on an account): it is not a ticket to assign or chase.
+      // Nor is a ticket that waits on an open issue (#556): the TM can only leave it, so it would wake it every RETRY_MS
+      if (!p.paused && agentWork(is.labels) && !isEpicLabel(is) && is.assignees.length === 0 && !blockedBy(is)) {
         keys.push({ key: `assign:${p.repo}#${is.number}`, why: `ready ticket ${p.repo}#${is.number} to assign` });
         if (since(is.updatedAt)) events.push(`new ready ticket ${p.repo}#${is.number} to assign`);
       }
