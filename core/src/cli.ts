@@ -21,6 +21,9 @@
 //                                                      (run by a session) the hive's agent channel (channel.ts, #383)
 //   hive claim <ticket> [--take-over] | release [<ticket>] | available [--all] | board [--all] [--brief] | watch [<ticket>] | file ...
 //                                                      a member's human claims (claim.ts, epic #488): build a ticket yourself
+//   hive decisions [--project P] [--item <n>] [--json] | decide <n> --project P (--yes | --option <i> | --answer-file F | --approve | --deny)
+//                                                      the project's Decisions panel from a member's terminal (decide.ts, #564)
+//   hive decide-confirm                                (run by the member plugin's PreToolUse hook) asks the member before a `hive decide` runs
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +47,8 @@ import { cutover } from "./cutover.js";
 import { Asker } from "./ask.js";
 import { CHANNEL_FLUSH_MS, msgCommand } from "./channel.js";
 import { claimCommand } from "./claim.js";
+import { decideCommand } from "./decide.js";
+import { decideConfirm } from "./decideconfirm.js";
 import { memberHook } from "./memberhook.js";
 import { ACTIVITY_FLUSH_MS, HubLink, wsConnect } from "./hublink.js";
 import { atlasReport, findAtlas } from "./atlas.js";
@@ -482,6 +487,21 @@ async function main(argv: string[]): Promise<number> {
     case "watch":
     case "file":
       return claimCommand(io, p, cmd, rest, { say: (line) => console.log(line), cwd: process.cwd() });
+    case "decisions":
+    case "decide":
+      return decideCommand(io, p, cmd, rest, { say: (line) => console.log(line), cwd: process.cwd(), env: process.env });
+    case "decide-confirm": {
+      // the member plugin's PreToolUse hook (#564): the tool call arrives as JSON on stdin; the answer, if any, goes to stdout
+      let raw = "";
+      try {
+        if (!process.stdin.isTTY) raw = readFileSync(0, "utf8");
+      } catch {
+        // no stdin: handled as malformed input
+      }
+      const out = await decideConfirm(io, p, raw, process.env);
+      if (out) console.log(out);
+      return 0;
+    }
     case "cutover": {
       const apply = rest.includes("--apply");
       const r = await cutover(io, { apply, archiveDir: p.root });
@@ -507,7 +527,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | claim|release|available|board|watch|file | member-hook | version");
+      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | claim|release|available|board|watch|file | decisions|decide | member-hook | version");
       return cmd ? 1 : 0;
   }
 }

@@ -52,6 +52,12 @@ describe("guard: refused", () => {
     ["the PowerShell tool", { tool_name: "PowerShell", tool_input: { command: "gh pr merge 245 --squash" }, cwd: HIVE }, /merger merges/],
     ["PowerShell Invoke-RestMethod", { tool_name: "PowerShell", tool_input: { command: "Invoke-RestMethod -Method Put https://api.github.com/repos/o/r/pulls/245/merge" }, cwd: HIVE }, /merger merges/],
     ["a git push to main from PowerShell", { tool_name: "PowerShell", tool_input: { command: "git push origin main" }, cwd: HIVE }, /default branch/],
+    // #564: a person's decisions are answered from their own terminal, never from a hive session
+    ["hive decide", bash("hive decide 12 --project acme/game --yes"), /person's to make/],
+    ["the cli's decide", bash("node ~/.claude-hive/current/core/dist/cli.js decide 12 --project acme/game --yes"), /person's to make/],
+    ["decide after another command", bash("cd x && hive decide 12 --project o/r --approve"), /person's to make/],
+    ["decide read through bash -c, env and a quoted path", bash(`bash -c 'env X=1 "/usr/local/bin/hive" decide 12 --yes'`), /person's to make/],
+    ["decide through xargs", bash("echo 12 | xargs hive decide --yes"), /person's to make/],
     ["the GitHub MCP merge tool", { tool_name: "mcp__plugin_github_github__merge_pull_request", tool_input: { pullNumber: 245 } }, /merger merges/],
     ["another server's PR merge tool", { tool_name: "mcp__github__mergePullRequest", tool_input: {} }, /merger merges/],
   ])("%s", (_what, call, why) => {
@@ -79,6 +85,8 @@ describe("guard: allowed", () => {
     ["a body from a file", bash("gh pr comment 245 --body-file /tmp/body.md")],
     ["a non-merge MCP tool", { tool_name: "mcp__plugin_github_github__get_pull_request", tool_input: {} }],
     ["an MCP merge tool that is not about PRs", { tool_name: "mcp__pdf__merge_pdfs", tool_input: {} }],
+    ["hive decisions (read-only)", bash("hive decisions --project acme/game --json")],
+    ["the cli's decisions", bash("node ~/.claude-hive/current/core/dist/cli.js decisions --item 12")],
     ["PowerShell reading", { tool_name: "PowerShell", tool_input: { command: "gh pr view 245" }, cwd: HIVE }],
   ])("%s", (_what, call) => {
     expect(guard(call, HIVE)).toBeNull();

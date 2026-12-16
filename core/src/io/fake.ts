@@ -205,7 +205,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     // answered by handlers registered as "HTTP <METHOD> <url>"; the handler gets [body] and returns stdout as the body
     // and code as the status
     http: async (url, req) => {
-      const r = await io.run("HTTP", [req.method, url], { input: req.body });
+      const r = await io.run("HTTP", [req.method, url], { input: req.body, env: req.headers });
       if (!r.ok) return r;
       // a handler may put the response headers, as JSON, in stderr
       let headers: Record<string, string> = {};
