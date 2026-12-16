@@ -6,7 +6,7 @@ import { loadMachine } from "../src/config/load.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
-import { branchIssue, judge, mergePass, mergerLauncher, readMergerState, REVIEW_MARKER, type GateReads } from "../src/merge.js";
+import { branchIssue, judge, mergePass, passLogLine, SKIP_LOG_REPEAT_MS, mergerLauncher, readMergerState, REVIEW_MARKER, type GateReads } from "../src/merge.js";
 import { err, ok } from "../src/result.js";
 import { supervise } from "../src/supervise.js";
 import type { Pr } from "../src/tracker.js";
@@ -165,6 +165,35 @@ describe("merge pass", () => {
     expect(r.skipped[0]?.why).toContain("pushed after the review");
     expect(io.calls).toContain(`gh pr edit 9 -R ${PROJ} --remove-label review-passed`);
     expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+  });
+
+  it("#561: a skipped PR is logged with its number and reason once, and again when the reason changes or after an hour", async () => {
+    const io = gh();
+    const running = pr({ checks: [{ name: "recorder", status: "IN_PROGRESS", conclusion: null }] });
+    const pass = async (p: Pr) => (await mergePass(io, P, new GhAs(io), { ...o, prs: ok([p]) })).skipNotes;
+    const first = await pass(running);
+    expect(first).toHaveLength(1);
+    expect(first?.[0]).toMatch(/^#9 .*recorder/);
+    io.setNow(io.now() + 3 * 60_000);
+    expect(await pass(running)).toEqual([]);
+    io.setNow(io.now() + 3 * 60_000);
+    const changed = await pass(pr({ isDraft: true }));
+    expect(changed).toHaveLength(1);
+    expect(changed?.[0]).not.toContain("recorder");
+    io.setNow(io.now() + SKIP_LOG_REPEAT_MS);
+    expect(await pass(pr({ isDraft: true }))).toHaveLength(1);
+  });
+
+  it("#561: the log line names each skip, and a pass with nothing new logs nothing", async () => {
+    const io = gh();
+    const running = pr({ checks: [{ name: "recorder", status: "IN_PROGRESS", conclusion: null }] });
+    const first = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([running]) });
+    expect(passLogLine("acme/game", first)).toMatch(/^merger acme\/game: merged \[\] asked \[\] skipped 1 \[#9 .*recorder.*\]$/);
+    const again = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([running]) });
+    expect(again.skipped).toHaveLength(1);
+    expect(passLogLine("acme/game", again)).toBeNull();
+    const broken = await mergePass(io, P, new GhAs(io), { ...o, prs: err("HTTP 401") });
+    expect(passLogLine("acme/game", broken)).toContain("errors:");
   });
 
   it("cannot list PRs: an error, nothing merged", async () => {

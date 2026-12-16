@@ -12,6 +12,8 @@ import type { Launcher } from "./resolve.js";
 import { checksDoneAndGreen, type Pr } from "./tracker.js";
 
 export const MERGE_PASS_MS = 3 * 60_000;
+/** a skip that holds with the same reason is logged again only this often (#561) */
+export const SKIP_LOG_REPEAT_MS = 60 * 60_000;
 /** first line of a PR comment carrying the TM reviewer's findings (rule 12 audit trail) */
 export const REVIEW_MARKER = "[HIVE-REVIEW]";
 export const INTEGRATOR_MARKER = "[INTEGRATOR]";
@@ -156,6 +158,8 @@ export interface PassResult {
   merged: number[];
   asked: number[];
   skipped: { pr: number; why: string }[];
+  /** "#<pr> <why>" for each skip worth a log line this pass: new, changed, or unchanged for SKIP_LOG_REPEAT_MS (#561) */
+  skipNotes?: string[];
   errors: string[];
 }
 
@@ -163,6 +167,8 @@ export interface MergerState {
   /** PR number -> the head sha we last asked the author to rebase, so a new push re-arms the request */
   asked: Record<string, string>;
   last: PassResult | null;
+  /** PR number -> the skip reason last logged and when, so an unchanged reason is not logged every pass (#561) */
+  logged?: Record<string, { why: string; at: number }>;
 }
 
 export const mergerStateFile = (p: Paths, hive: string, repo: string) => join(p.cache, `merger.${slugDir(hive)}.${slugDir(repo)}.json`);
@@ -170,6 +176,13 @@ export const mergerStateFile = (p: Paths, hive: string, repo: string) => join(p.
 export function readMergerState(io: Io, p: Paths, hive: string, repo: string): MergerState {
   const r = readJson<MergerState>(io, mergerStateFile(p, hive, repo));
   return r.ok ? r.value : { asked: {}, last: null };
+}
+
+/** the merger's log line for a pass, or null when nothing in it is new (#561: an idle pass says nothing) */
+export function passLogLine(repo: string, r: PassResult): string | null {
+  const notes = r.skipNotes ?? [];
+  if (!r.merged.length && !r.asked.length && !r.errors.length && !notes.length) return null;
+  return `merger ${repo}: merged [${r.merged.join(", ")}] asked [${r.asked.join(", ")}] skipped ${r.skipped.length}${notes.length ? ` [${notes.join("; ")}]` : ""}${r.errors.length ? ` errors: ${r.errors.join(" | ")}` : ""}`;
 }
 
 /** one pass over a project's open PRs */
@@ -180,6 +193,7 @@ export async function mergePass(
   o: { hive: string; repo: string; account: string; method: MergeMethod; prs: Result<Pr[]> },
 ): Promise<PassResult> {
   const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
+  const notes: string[] = [];
   const state = readMergerState(io, p, o.hive, o.repo);
   if (!o.prs.ok) {
     res.errors.push(`cannot list PRs: ${o.prs.error}`);
@@ -214,6 +228,20 @@ export async function mergePass(
       else res.errors.push(`#${pr.number}: merge refused: ${m.error}`);
     }
   }
+  if (o.prs.ok) {
+    const before = state.logged ?? {};
+    const logged: Record<string, { why: string; at: number }> = {};
+    for (const s of res.skipped) {
+      const was = before[s.pr];
+      if (was && was.why === s.why && res.at - was.at < SKIP_LOG_REPEAT_MS && res.at >= was.at) logged[s.pr] = was;
+      else {
+        logged[s.pr] = { why: s.why, at: res.at };
+        notes.push(`#${s.pr} ${s.why}`);
+      }
+    }
+    state.logged = logged;
+  }
+  res.skipNotes = notes;
   state.last = res;
   const w = writeJson(io, mergerStateFile(p, o.hive, o.repo), state);
   if (!w.ok) res.errors.push(w.error);
