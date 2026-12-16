@@ -35,7 +35,7 @@ import { readJson, runOk } from "./io/types.js";
 import { paths } from "./paths.js";
 import type { Live } from "./resolve.js";
 import { GhAs } from "./io/ghas.js";
-import { MERGE_PASS_MS, mergePass, mergerLauncher } from "./merge.js";
+import { MERGE_PASS_MS, mergePass, mergerLauncher, passLogLine } from "./merge.js";
 import { keepAwakeLauncher, linuxInhibitError } from "./awake.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
@@ -427,7 +427,8 @@ async function main(argv: string[]): Promise<number> {
           const gh = new GhAs(io);
           const snap = await fetchProject(gh, login, repo);
           const r = await mergePass(io, p, gh, { hive, repo, account: login, method: entry.mergeMethod, prs: snap.ok ? { ok: true, value: snap.value.prs } : snap });
-          log(`merger ${repo}: merged [${r.merged.join(", ")}] asked [${r.asked.join(", ")}] skipped ${r.skipped.length}${r.errors.length ? ` errors: ${r.errors.join(" | ")}` : ""}`);
+          const line = passLogLine(repo, r);
+          if (line) log(line);
         }
         await new Promise((res) => setTimeout(res, MERGE_PASS_MS));
       }
