@@ -1,5 +1,5 @@
 // The member plugin (#496): registered at user level by `hive install`, refreshed by every upgrade, and holding only the claim
-// skill and the session-start hook (no guard hook, none of the hive's skills).
+// and grill-decisions skills, the session-start hook and the `hive decide` confirmation hook (no guard hook, none of the hive's skills).
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,18 +25,39 @@ function release(extra: Record<string, string> = {}) {
 
 describe("the member plugin's contents", () => {
   const files = walk(REAL).sort();
-  it("holds only the claim skill, the session-start hook and its launcher", () => {
-    expect(files).toEqual([".claude-plugin/plugin.json", "bin/session-start.mjs", "hooks/hooks.json", "skills/hive-claim/SKILL.md"]);
+  it("holds only the claim and grill-decisions skills, the session-start and decide-confirmation hooks and their launchers", () => {
+    expect(files).toEqual([
+      ".claude-plugin/plugin.json",
+      "bin/decide-confirm.mjs",
+      "bin/session-start.mjs",
+      "hooks/hooks.json",
+      "skills/hive-claim/SKILL.md",
+      "skills/hive-grill-decisions/SKILL.md",
+    ]);
   });
-  it("carries no guard hook and none of the hive's own skills", () => {
+  it("carries no guard hook (its only PreToolUse entry is the decide confirmation, on Bash, with a timeout) and none of the hive's own skills", () => {
     const hooks = readFileSync(join(REAL, "hooks", "hooks.json"), "utf8");
-    expect(Object.keys(JSON.parse(hooks).hooks)).toEqual(["SessionStart"]);
-    expect(hooks).not.toMatch(/guard|PreToolUse/);
+    expect(Object.keys(JSON.parse(hooks).hooks)).toEqual(["SessionStart", "PreToolUse"]);
+    expect(hooks).not.toMatch(/guard/);
+    const pre = JSON.parse(hooks).hooks.PreToolUse;
+    expect(pre).toHaveLength(1);
+    expect(pre[0].matcher).toBe("Bash");
+    expect(pre[0].hooks).toEqual([{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/decide-confirm.mjs"', timeout: 10 }]);
     for (const hive of ["hive-ticket", "hive-review", "hive-triage"]) expect(files.some((f) => f.includes(hive))).toBe(false);
   });
   it("its skill names the commands and the two questions the ticket asks for", () => {
     const skill = readFileSync(join(REAL, "skills", "hive-claim", "SKILL.md"), "utf8");
     for (const w of ["hive available", "hive claim", "hive file", "hive watch", "send it to the hive, or start it here?", "Search first"]) expect(skill).toContain(w);
+  });
+});
+
+describe("the grill-decisions skill", () => {
+  const skill = readFileSync(join(REAL, "skills", "hive-grill-decisions", "SKILL.md"), "utf8");
+  it("has a name and a description, and tells the model the commands, the 1-based --option and that the member answers", () => {
+    expect(skill).toMatch(/^---\nname: hive-grill-decisions\ndescription: .+\n---\n/);
+    for (const w of ["hive decisions --project", "--yes", "--option N", "1-based", "--answer-file", "--approve", "--deny", "--item <n>", "docs/grill-decisions.md"]) expect(skill).toContain(w);
+    expect(skill).toMatch(/you never do/);
+    expect(skill).toMatch(/never create the\s+file, never commit or push/);
   });
 });
 
@@ -69,6 +90,8 @@ describe("registering the member plugin", () => {
     expect(JSON.parse(io.files.get(join(market, ".claude-plugin", "marketplace.json"))!).plugins[0]).toMatchObject({ name: "hive-member", source: "./hive-member", version: "2.0.1" });
     expect(JSON.parse(io.files.get(join(market, "hive-member", ".claude-plugin", "plugin.json"))!).version).toBe("2.0.1");
     expect(io.files.has(join(market, "hive-member", "skills", "hive-claim", "SKILL.md"))).toBe(true);
+    expect(io.files.has(join(market, "hive-member", "skills", "hive-grill-decisions", "SKILL.md"))).toBe(true);
+    expect(io.files.has(join(market, "hive-member", "bin", "decide-confirm.mjs"))).toBe(true);
     expect(io.calls.filter((c) => c.startsWith("claude "))).toEqual([
       `claude plugin marketplace add ${market}`,
       "claude plugin marketplace update hive-members",

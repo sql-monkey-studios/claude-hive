@@ -1,9 +1,15 @@
 {
-  "description": "Claude Hive member board: a few lines at session start inside a hive project, silent elsewhere",
+  "description": "Claude Hive member board: a few lines at session start inside a hive project, silent elsewhere; and a confirmation before any `hive decide`",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/session-start.mjs\"", "timeout": 30 }]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/decide-confirm.mjs\"", "timeout": 10 }]
       }
     ]
   }

@@ -1,5 +1,6 @@
 // The member plugin (#496): a second Claude Code plugin in the same release, for a member working in their own session. It holds
-// only the claim and availability skill and the session-start hook; it has no guard hook and none of the hive's triagemaster or
+// the claim and availability skill, the grill-decisions skill (#564), the session-start hook and a PreToolUse hook that asks the
+// member before any `hive decide` (bin/decide-confirm.mjs); it has no guard hook and none of the hive's triagemaster or
 // developer skills (those stay in core/plugin, loaded only by hive sessions with --plugin-dir).
 //
 // `hive install` registers it at user level for each account on the machine, and every upgrade refreshes it, so it moves with the
@@ -69,7 +70,7 @@ export function writeMemberMarketplace(io: Io, p: Paths, releaseCore: string, ta
   const catalog = {
     name: MEMBER_MARKETPLACE,
     owner: { name: "Claude Hive" },
-    plugins: [{ name: MEMBER_PLUGIN, source: `./${MEMBER_PLUGIN}`, description: "Claude Hive for members: claim and availability, and a session-start board", version }],
+    plugins: [{ name: MEMBER_PLUGIN, source: `./${MEMBER_PLUGIN}`, description: "Claude Hive for members: claim and availability, answering a project's decisions from the terminal, and a session-start board", version }],
   };
   const mk = io.mkdirp(join(market, ".claude-plugin"));
   if (!mk.ok) return mk;
