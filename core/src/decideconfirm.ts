@@ -89,7 +89,7 @@ const base = (w: string) => w.split(/[\\/]/).pop() ?? w;
 export function decideArgs(words: string[]): string[] | null {
   if (words.length === 0) return null;
   let at = -1;
-  if (base(words[0]!) === "hive") at = 1;
+  if (/^hive(\.exe|\.cmd)?$/i.test(base(words[0]!))) at = 1;
   else if (/^node(\.exe)?$/.test(base(words[0]!)) && words[1] !== undefined && base(words[1]) === "cli.js") at = 2;
   return at > 0 && words[at] === "decide" ? words.slice(at + 1) : null;
 }

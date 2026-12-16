@@ -59,6 +59,18 @@ describe("PowerShell and letter case", () => {
   it("`HIVE decide` is seen on a case-insensitive filesystem", async () => {
     expect(await hook("HIVE decide 12 --project acme/game --yes")).not.toBeNull();
   });
+  it.each(["hive.exe", "hive.cmd", "HIVE.EXE", "C:\\Users\\mia\\bin\\hive.cmd"])("`%s decide` is a decide too: it asks in a bash call", async (bin) => {
+    const r = await hook(`${bin} decide 12 --project acme/game --yes`);
+    expect(r?.permissionDecision).toBe("ask");
+    // a backslashed Windows path is mangled by the bash-style read, so it gets the generic ask instead of the quoted answer
+    if (!bin.includes("\\")) expect(r?.permissionDecisionReason).toContain("acme/game#12");
+  });
+  it("`hive.exe decide` is denied in a hive session", async () => {
+    expect((await hook("hive.exe decide 12 --yes", { env: { HIVE_SESSION: "1" } }))?.permissionDecision).toBe("deny");
+  });
+  it("`hive.exe decisions` (read-only) still passes", async () => {
+    expect(await hook("hive.exe decisions --project acme/game")).toBeNull();
+  });
 });
 
 describe("a plain `hive decide` asks the member, naming the project, item, verb and the words", () => {
