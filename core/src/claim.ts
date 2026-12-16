@@ -117,7 +117,7 @@ export function touchesOverlap(a: string[], b: string[]): string[] {
 
 // ---------- the member's context: which hive, project, login and hub ----------
 
-interface Ctx {
+export interface Ctx {
   hive: string;
   hubUrl: string;
   /** owner/name of the project the session is in (or named); null when none was asked for */
@@ -139,7 +139,7 @@ const nameOf = (repo: string) => lc(repo.split("/").pop() ?? repo);
 /** the same repo: equal, or equal by name (a repo that moved owner keeps working through GitHub's redirect) */
 const sameRepo = (a: string, b: string) => lc(a) === lc(b) || nameOf(a) === nameOf(b);
 
-async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<string, string>, needProject: boolean): Promise<Result<Ctx>> {
+export async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<string, string>, needProject: boolean): Promise<Result<Ctx>> {
   const machine = loadMachine(io, p);
   if (!machine.ok) return err(`Claude Hive is not set up on this machine (${machine.error}). Run \`hive install\` first.`);
   const served = servedHives(machine.value);
@@ -194,14 +194,27 @@ async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<string, 
   return ok({ hive, hubUrl: cfg.value.settings.hubUrl, project, login, channelAs, gh });
 }
 
-/** one GET on the hive's hub, signed in as the member; a failure says what to do and that nothing was changed */
-async function hubGet<T>(io: Io, ctx: Ctx, path: string): Promise<Result<T>> {
+/**
+ * one request to the hive's hub, signed in as the member: the status and body as they came. Only what is the same for every
+ * endpoint is read here (no sign-in, hub not reached); each caller maps the statuses it knows (a 403 is "not a member" for a
+ * GET of the board, but "the site has no writer" for an answer, #564).
+ */
+export async function hubRequest(io: Io, ctx: Ctx, method: "GET" | "POST", path: string, body?: unknown): Promise<Result<{ status: number; body: string }>> {
   const auth = await ctx.gh.authHeader(ctx.login);
   if (!auth.ok) return err(`no GitHub sign-in for ${ctx.login} on this machine (${auth.error}): run \`gh auth login\`.`);
   const url = `${ctx.hubUrl.replace(/\/+$/, "")}/hives/${ctx.hive}${path}`;
-  const r = await io.http(url, { method: "GET", headers: { Authorization: auth.value, Accept: "application/json" } });
+  const headers: Record<string, string> = { Authorization: auth.value, Accept: "application/json" };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const r = await io.http(url, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   if (!r.ok) return err(`the hub at ${ctx.hubUrl} could not be reached (${r.error}); nothing was changed. Try again in a minute.`);
-  const { status, body } = r.value;
+  return ok({ status: r.value.status, body: r.value.body });
+}
+
+/** one GET on the hive's hub; a failure says what to do and that nothing was changed */
+async function hubGet<T>(io: Io, ctx: Ctx, path: string): Promise<Result<T>> {
+  const res = await hubRequest(io, ctx, "GET", path);
+  if (!res.ok) return res;
+  const { status, body } = res.value;
   if (status === 401) return err("the hub did not accept your GitHub sign-in: run `gh auth login` and try again.");
   if (status === 403) return err(`the hub says ${ctx.login} is not a member of ${ctx.hive}.`);
   if (status === 404) return err(`the hub does not serve ${ctx.hive} (or the project is not one of its projects).`);

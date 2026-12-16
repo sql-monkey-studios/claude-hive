@@ -7,7 +7,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { ATTACHMENT_ID, MAX_ATTACHMENT_BYTES, readAttachment, saveAttachment } from "./attachments.js";
-import type { Attachment, ChatMessage, LimitsUpdate, ChatState, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
+import type { Attachment, ChatMessage, DecisionItem, LimitsUpdate, ChatState, EpicDetail, Me, ProjectState, ProjectSummary, StudioState, VoiceStatus } from "../shared/types.js";
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -29,6 +29,7 @@ import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
 import type { HubConfig, HubEnv } from "./config.js";
 import type { WhatsNew } from "./whatsnew.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
+import { DECISION_NOT_WAITING } from "../shared/core/decisions.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import type { CallerAuth } from "./hives/caller.js";
 import type { AvailableEntry, BoardEntry } from "./work.js";
@@ -63,6 +64,10 @@ export interface StoreView {
   refreshAll(): Promise<void>;
   /** the hive's board and available tickets (#493); null when the site shows no hive */
   work(project?: string): { hive: string; board: BoardEntry[]; available: AvailableEntry[]; unread: string[] } | null;
+  /** a project's Decisions panel items for the terminal (#564); null when the site shows no hive or `project` (owner/name) is not one of its projects */
+  decisions(project: string): { hive: string; id: string; repo: string; decisions: DecisionItem[]; unread: boolean } | null;
+  /** one item read fresh from GitHub (#564); null when it is no longer waiting for a decision */
+  decisionNow(project: string, n: number): Promise<DecisionItem | null>;
 }
 
 /** what the chat routes need from the voice (voice.ts's VoiceHub) */
@@ -106,6 +111,30 @@ export const MAX_CHAT_CHARS = 8000;
 export const ASKS_PER_WINDOW = 20;
 export const ASK_WINDOW_MS = 10 * 60_000;
 export const MAX_QUEUED = 30;
+/** the terminal's fresh single-item read (#564) costs two GitHub calls on the hub's token: at most this many per login per minute */
+export const DECISION_FRESH_PER_WINDOW = 30;
+export const DECISION_FRESH_WINDOW_MS = 60_000;
+/** a decision answer is at most DECISION_TEXT_MAX characters of text, so a few KB; the token route's body limit */
+export const MAX_DECIDE_BODY_BYTES = 16 * 1024;
+
+/**
+ * the body of a member's answer, {verdict, text?, option?, expect?}: one check for the tab's route and the terminal's, so
+ * the two cannot drift. A refusal carries the status and message both routes answer with.
+ */
+function parseDecideBody(body: unknown):
+  | { ok: true; verdict: "approve" | "deny"; text: string | null; option: number | null; expect: string | null }
+  | { ok: false; status: 400 | 413; error: string } {
+  const b = (body && typeof body === "object" ? body : null) as { verdict?: unknown; text?: unknown; option?: unknown; expect?: unknown } | null;
+  const verdict = b?.verdict;
+  if (verdict !== "approve" && verdict !== "deny") return { ok: false, status: 400, error: "verdict must be approve or deny" };
+  if (b?.text !== undefined && b.text !== null && typeof b.text !== "string") return { ok: false, status: 400, error: "text must be a string" };
+  const text = typeof b?.text === "string" ? b.text : null;
+  if (text && text.trim().length > DECISION_TEXT_MAX) return { ok: false, status: 413, error: `text is limited to ${DECISION_TEXT_MAX} characters` };
+  const option = typeof b?.option === "number" ? b.option : null;
+  if (b?.option !== undefined && b.option !== null && (option === null || !Number.isInteger(option) || option < 0 || option > 99)) return { ok: false, status: 400, error: "option must be the index of an option" };
+  if (b?.expect !== undefined && b.expect !== null && typeof b.expect !== "string") return { ok: false, status: 400, error: "expect must be a string" };
+  return { ok: true, verdict, text, option, expect: typeof b?.expect === "string" ? b.expect : null };
+}
 
 /** change-event id for studio state (same as store.STUDIO) */
 const STUDIO = "_studio";
@@ -329,6 +358,61 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const project = c.req.query("project");
     const w = store.work(project || undefined);
     return w ? c.json({ hive: w.hive, available: w.available, unread: w.unread }) : c.json({ error: "not found" }, 404);
+  });
+
+  // the Decisions panel for the terminal (#564): the same items, and the same store.decide, as the tab, signed in like
+  // board/available. ?project=<owner/name> is the repo as the hive lists it (any case).
+  /** the project named in ?project= with its panel, or the response to send */
+  const decisionProject = (c: Context<Vars>): { ok: true; found: NonNullable<ReturnType<StoreView["decisions"]>>; repo: string; id: string } | { ok: false; res: Response } => {
+    const project = c.req.query("project");
+    if (!project) return { ok: false, res: c.json({ error: "project is required: ?project=<owner/name>" }, 400) };
+    const found = store.decisions(project);
+    return found ? { ok: true, found, repo: found.repo, id: found.id } : { ok: false, res: c.json({ error: `no project ${project} in this hive` }, 404) };
+  };
+  const decisionNumber = (c: Context<Vars>): number | null => (/^\d{1,9}$/.test(c.req.param("n") ?? "") && Number(c.req.param("n")) > 0 ? Number(c.req.param("n")) : null);
+  /** lowercased login -> the epoch ms of its fresh single-item reads in the current window */
+  const freshReads = new Map<string, number[]>();
+  const freshRefused = (login: string): boolean => {
+    const now = Date.now();
+    const key = login.toLowerCase();
+    const recent = (freshReads.get(key) ?? []).filter((t) => now - t < DECISION_FRESH_WINDOW_MS);
+    const refused = recent.length >= DECISION_FRESH_PER_WINDOW;
+    if (!refused) recent.push(now);
+    freshReads.set(key, recent);
+    return refused;
+  };
+  app.get("/hives/:owner/:repo/decisions", hiveRoute, (c) => {
+    const p = decisionProject(c);
+    if (!p.ok) return p.res;
+    return c.json({ hive: p.found.hive, project: p.found.repo, decisions: p.found.decisions, unread: p.found.unread });
+  });
+  app.get("/hives/:owner/:repo/decisions/:n", hiveRoute, async (c) => {
+    const n = decisionNumber(c);
+    if (n === null) return c.json({ error: "not found" }, 404);
+    const p = decisionProject(c);
+    if (!p.ok) return p.res;
+    if (freshRefused(c.get("login"))) return c.json({ error: `at most ${DECISION_FRESH_PER_WINDOW} fresh reads a minute; wait a moment` }, 429);
+    try {
+      const item = await store.decisionNow(p.repo, n);
+      return item ? c.json({ item }) : c.json({ error: `#${n} ${DECISION_NOT_WAITING}` }, 404);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
+  });
+  app.post("/hives/:owner/:repo/decisions/:n", hiveRoute, bodyLimit({ maxSize: MAX_DECIDE_BODY_BYTES, onError: (c) => c.json({ error: "the answer is too large" }, 413) }), async (c) => {
+    const n = decisionNumber(c);
+    if (n === null) return c.json({ error: "not found" }, 404);
+    const p = decisionProject(c);
+    if (!p.ok) return p.res;
+    const b = await jsonBody(c);
+    const parsed = parseDecideBody(b.ok ? b.body : null);
+    if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+    try {
+      await store.decide(c.get("login"), p.id, n, parsed.verdict, parsed.text, parsed.option, parsed.expect);
+      return c.body(null, 204);
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
+    }
   });
 
   app.get("/auth/login", (c) => {
@@ -573,16 +657,9 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   app.post("/api/projects/:id/decisions/:n", async (c) => {
     const n = Number(c.req.param("n"));
     if (!/^\d{1,9}$/.test(c.req.param("n")) || n <= 0) return c.json({ error: "not found" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { verdict?: unknown; text?: unknown; option?: unknown; expect?: unknown } | null;
-    const verdict = body?.verdict;
-    if (verdict !== "approve" && verdict !== "deny") return c.json({ error: "verdict must be approve or deny" }, 400);
-    if (body?.text !== undefined && body.text !== null && typeof body.text !== "string") return c.json({ error: "text must be a string" }, 400);
-    const text = typeof body?.text === "string" ? body.text : null;
-    if (text && text.trim().length > DECISION_TEXT_MAX) return c.json({ error: `text is limited to ${DECISION_TEXT_MAX} characters` }, 413);
-    const option = typeof body?.option === "number" ? body.option : null;
-    if (body?.option !== undefined && body.option !== null && (option === null || !Number.isInteger(option) || option < 0 || option > 99)) return c.json({ error: "option must be the index of an option" }, 400);
-    if (body?.expect !== undefined && body.expect !== null && typeof body.expect !== "string") return c.json({ error: "expect must be a string" }, 400);
-    const expect = typeof body?.expect === "string" ? body.expect : null;
+    const parsed = parseDecideBody(await c.req.json().catch(() => null));
+    if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+    const { verdict, text, option, expect } = parsed;
     try {
       await store.decide(c.get("login"), c.req.param("id"), n, verdict, text, option, expect);
       return c.body(null, 204);

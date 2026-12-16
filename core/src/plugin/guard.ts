@@ -31,6 +31,7 @@ export function guard(call: ToolCall, hiveDir: string): string | null {
   if (t === "Bash" || t === "PowerShell") {
     const cmd = String(call.tool_input.command ?? "");
     if (mergesPr(cmd)) return MERGE_WHY;
+    if (decidesAnswer(cmd)) return DECIDE_WHY;
     let dir = call.cwd ?? hiveDir;
     for (const part of cmd.split(/&&|\|\||;|\n|\|/)) {
       const words = part.trim().split(/\s+/);
@@ -79,6 +80,26 @@ export function mergesPr(cmd: string): boolean {
   if (GH_PR_MERGE.test(text) || GH_ALIAS_MERGE.test(text)) return true;
   return API_CALL.test(text) && API_MERGE.test(text);
 }
+
+const DECIDE_WHY =
+  "A decision on the Decisions panel is a person's to make: `hive decide` is for a member's own terminal, never a hive session. Ask on the ticket with its decision block (hive.md section 2, item 9) instead. `hive decisions` (read-only) is fine.";
+
+/** the hive CLI's `decide` subcommand: `hive decide` or `cli.js decide`, never `decisions` */
+export const DECIDE_COMMAND = /(?:^|[\s;&|(=/])(?:hive|cli\.js)\s+decide(?![\w-])/i;
+
+/**
+ * does the command run `hive decide` (#564), in any form: read through the same quotes, `$(`, `bash -c`, `env`/`xargs` and
+ * quoted paths as mergesPr. A backstop for the rule, as that one is.
+ */
+export function decidesAnswer(cmd: string): boolean {
+  const text = cmd.replace(/\$\(/g, " ");
+  // bash drops quotes and backslashes (and a backslash-newline) before it runs the words: `hive de\cide`, `hive "dec"ide`. A Windows
+  // path keeps its backslashes in the first reading, so a path to hive is seen in either.
+  return DECIDE_COMMAND.test(text.replace(/["'`]/g, "")) || DECIDE_COMMAND.test(bashRead(text));
+}
+
+/** a command's text as bash reads its words, for a cheap substring test: line continuations, backslashes and quotes dropped */
+export const bashRead = (cmd: string): string => cmd.replace(/\\\r?\n/g, "").replace(/[\\'"]/g, "");
 
 const MUTATING_GIT = /^(checkout|switch|reset|commit|merge|rebase|pull|stash|clean|cherry-pick|am|restore|revert|apply|rm|mv|add)$/;
 

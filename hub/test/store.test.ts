@@ -6,6 +6,7 @@ import { HubDb } from "../src/server/db.js";
 import { GitHubError, type Account, type GhIssue, type GitHub } from "../src/server/github.js";
 import { HubStore } from "../src/server/store.js";
 import { parseUsage } from "../src/server/parse.js";
+import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING } from "../src/shared/core/decisions.js";
 
 const accounts: Account[] = [{ handle: "tk", displayName: "TK", rank: 1 }];
 const issues: GhIssue[] = [
@@ -561,5 +562,108 @@ describe("call decisions (#537)", () => {
     await expect(run("approve", 1, "Yes, at random")).rejects.toMatchObject({ status: 409 });
     const no = await run("deny", null, null);
     expect(no.writes[0]).toContain("**Declined** by @tk");
+  });
+});
+
+describe("HubStore decisions for the terminal (#564)", () => {
+  const at = "2026-12-01T10:00:00Z";
+  const blockOf = (opts: string[], rec: string) => ["<!-- hive-decision -->", "**Question:** Which?", "**Options:**", ...opts.map((o) => `- ${o}`), `**Recommended:** ${rec}`].join("\n");
+  const HIVE = "acme/acme-hive";
+  const snapshot = { hive: HIVE, at: 0, view: { hive: HIVE, name: null, release: null, tm: null, machines: [], accounts: [], failing: [], passing: 0, fires: [], error: null }, decisions: null, error: null };
+  const issueOf = (n: number, labels: string[], state = "open"): GhIssue => ({ number: n, title: `Q${n}`, html_url: `u${n}`, body: "Which?", labels: labels.map((name) => ({ name })), assignees: [], user: { login: "tk" }, state, created_at: at, updated_at: at });
+
+  const setup = (opts: { comments?: () => { body: string; user: { login: string }; created_at: string }[]; fresh?: () => GhIssue | null; withSite?: boolean } = {}) => {
+    const listed = [issueOf(50, ["ready-for-human"]), issueOf(51, ["ready-for-human"])];
+    const gh = {
+      ...fakeGitHub,
+      openIssues: async () => listed,
+      issue: async (_r: string, n: number) => (n === 50 ? (opts.fresh ? opts.fresh() : listed[0]) : n === 51 ? listed[1] : null),
+      issueComments: async (_r: string, n: number) => (n === 50 ? (opts.comments ?? (() => []))() : []),
+    } as unknown as GitHub;
+    const store = new HubStore({
+      config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "Acme/Alpha", topicEnv: "TA" }] },
+      db: new HubDb(":memory:"),
+      github: gh,
+      topics: {},
+      ...(opts.withSite === false ? {} : { site: { snapshot: () => snapshot, events: () => [] } }),
+    });
+    stores.push(store);
+    return store;
+  };
+
+  it("lists a project's panel items as the tab shows them, matching the repo in any case", async () => {
+    const store = setup({ comments: () => [{ body: blockOf(["A", "B"], "A"), user: { login: "tk" }, created_at: at }] });
+    await store.refreshGitHub("a", true);
+    const r = store.decisions("acme/ALPHA")!;
+    expect(r).toMatchObject({ hive: HIVE, id: "a", repo: "Acme/Alpha", unread: false });
+    expect(r.decisions).toEqual(store.state("a")!.decisions);
+    expect(r.decisions.map((d) => d.number)).toEqual([50, 51]);
+    expect(store.decisions("acme/other")).toBeNull();
+  });
+
+  it("lists nothing for a hub whose site shows no hive", async () => {
+    const store = setup({ withSite: false });
+    await store.refreshGitHub("a", true);
+    expect(store.decisions("acme/alpha")).toBeNull();
+  });
+
+  it("reads the item fresh from GitHub: the block now, not the one the 60 s read cached", async () => {
+    let current = blockOf(["A", "B"], "A");
+    const store = setup({ comments: () => [{ body: current, user: { login: "tk" }, created_at: at }] });
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions[0]!.block?.recommended).toBe("A");
+    current = blockOf(["B", "A"], "B");
+    // the panel's cache still holds block A ...
+    expect(store.decisions("acme/alpha")!.decisions[0]!.block?.recommended).toBe("A");
+    // ... the fresh read says B
+    const item = await store.decisionNow("acme/alpha", 50);
+    expect(item).toMatchObject({ number: 50, kind: "question" });
+    expect(item!.block).toMatchObject({ options: ["B", "A"], recommended: "B" });
+  });
+
+  it("answers null for an item that is closed, relabelled or never was, and for an unknown project", async () => {
+    let fresh: GhIssue | null = issueOf(50, ["ready-for-human"]);
+    const store = setup({ fresh: () => fresh });
+    await store.refreshGitHub("a", true);
+    expect(await store.decisionNow("acme/alpha", 50)).not.toBeNull();
+    fresh = issueOf(50, ["ready-for-human"], "closed");
+    expect(await store.decisionNow("acme/alpha", 50)).toBeNull();
+    fresh = issueOf(50, ["ready-for-agent"]);
+    expect(await store.decisionNow("acme/alpha", 50)).toBeNull();
+    fresh = null;
+    expect(await store.decisionNow("acme/alpha", 50)).toBeNull();
+    expect(await store.decisionNow("acme/alpha", 99)).toBeNull();
+    expect(await store.decisionNow("acme/other", 50)).toBeNull();
+  });
+
+  it("answers 502 when GitHub cannot be read for the item", async () => {
+    const store = setup({ fresh: () => { throw new Error("down"); } });
+    await expect(store.decisionNow("acme/alpha", 50)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("builds the refusals the terminal tells apart from the shared phrases, and keeps their whole text", async () => {
+    let current = blockOf(["A", "B"], "A");
+    const store = setup({ comments: () => [{ body: current, user: { login: "tk" }, created_at: at }] });
+    (store as unknown as { deps: { siteWriter: () => unknown } }).deps.siteWriter = () => ({});
+    await store.refreshGitHub("a", true);
+    current = blockOf(["B", "A"], "B");
+    const refusal = async (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message);
+    const option = await refusal(store.decide("tk", "a", 50, "approve", null, 0, "A"));
+    const yes = await refusal(store.decide("tk", "a", 50, "approve", null, null, "A"));
+    const gone = await refusal(store.decide("tk", "a", 99, "approve", null));
+    const first = store.decide("tk", "a", 51, "approve", "words");
+    const busy = await refusal(store.decide("tk", "a", 51, "approve", "other"));
+    await first.catch(() => {});
+    // the whole messages stay byte for byte (quietclock.ts and the tab read them) ...
+    expect(option).toBe("the decision changed since you opened it: reload and pick again");
+    expect(yes).toBe("the recommendation changed since you opened it: reload and answer again");
+    expect(gone).toBe("#99 is not waiting for a decision");
+    expect(busy).toBe("#51 is being answered by someone else");
+    // ... and carry the phrases core/src/shared/decisions.ts exports, which the CLI finds them by
+    expect(option).toContain(DECISION_CHANGED);
+    expect(yes).toContain(DECISION_CHANGED);
+    expect(gone).toContain(DECISION_NOT_WAITING);
+    expect(busy).toContain(DECISION_BUSY);
+    expect([DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_BUSY]).toEqual(["changed since you opened it", "is not waiting for a decision", "is being answered by someone else"]);
   });
 });

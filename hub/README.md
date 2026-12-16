@@ -169,6 +169,32 @@ activity after the Decision was raised withdraws it. After 48 hours the hub unas
 Decision's `ready-for-human`) and comments with the branch, the PR and the last activity; the ticket returns to the triagemaster's
 pool. Every project of the hive is covered; weekends count. The job runs from the hub's minute refresh, at most every 5 minutes.
 
+## The Decisions panel from the terminal (#564)
+
+The panel's items, for a member's own session (`hive decisions`, `hive decide`, the grill skill), behind the same sign-in as
+`board` and `available` (`Authorization: GitHub <token>`; 401 no or a bad token, 503 GitHub could not say, 404 `not found` for any
+other hive). `?project=<owner/name>` is required: 400 without it, 404 `no project <x> in this hive` for a repo the hive does not
+list (any case matches; the answers carry the hive's spelling).
+
+- `GET /hives/<owner>/<repo>/decisions?project=` answers `{hive, project, decisions: [...], unread}`: the panel's items in the
+  panel's order, as the tab shows them (`unread`: the project's last GitHub read failed, so the list may be empty or old).
+  It reads the hub's cache, which refreshes every 60 seconds.
+- `GET /hives/<owner>/<repo>/decisions/<n>?project=` answers `{item}`: that one item read fresh from GitHub (its issue and
+  comments), so after a 409 a re-ask shows the block as it is now. 404 `#<n> is not waiting for a decision` when it was answered,
+  closed or relabelled; 502 when GitHub cannot be read; 429 after 30 fresh reads a minute from one login (each costs two GitHub
+  calls on the hub's token).
+- `POST /hives/<owner>/<repo>/decisions/<n>?project=` takes the tab's body, `{verdict: "approve" | "deny", text?, option?, expect?}`
+  (one shared check, so the two cannot drift), and answers 204 through the same `store.decide` as a tab answer: same `expect`
+  check, same comment (`Decision (via site, <login>): ...`), same relabel or close. Refusals are the tab's: 400 bad body, 404 not
+  waiting, 409 `... changed since you opened it` (the block moved: re-read and ask again) or `... is being answered by someone
+  else`, 413 text over 2000 characters or a body over 16 KB, 502 GitHub unreadable, and 403 when the site's hive has no writer
+  configured (`store.decide` then falls back to the old studio-member check, which a hive collaborator is not). The three phrases
+  a client tells apart are exported from `core/src/shared/decisions.ts` (`DECISION_CHANGED`, `DECISION_NOT_WAITING`,
+  `DECISION_BUSY`); the hub builds its messages from them.
+
+Only collaborators on the hive's config repo can use these routes. An account that is only on the old roster can sign in to the
+tab (cookie) and answer there, but has no config-repo access and so cannot use the token routes.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

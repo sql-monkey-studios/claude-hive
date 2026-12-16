@@ -647,7 +647,7 @@ export interface IntakeStatus {
 
 export type Verdict = "approve" | "deny";
 
-/** the longest answer or reason a member can post from the Decisions panel */
+/** the longest answer or reason a member can post from the Decisions panel; the terminal's limit too (core/src/shared/decisions.ts, checked equal by hub/test/decision-text-max.test.ts). A plain const, not a re-export of the synced copy: the core's tests load this file without sync-core */
 export const DECISION_TEXT_MAX = 2000;
 
 /** a plain ticket (not an epic) that an epic depends on; with `repo` set, an issue in that other repo ("Depends on: owner/repo#N") */
