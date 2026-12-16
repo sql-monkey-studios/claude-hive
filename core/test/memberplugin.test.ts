@@ -35,13 +35,13 @@ describe("the member plugin's contents", () => {
       "skills/hive-grill-decisions/SKILL.md",
     ]);
   });
-  it("carries no guard hook (its only PreToolUse entry is the decide confirmation, on Bash, with a timeout) and none of the hive's own skills", () => {
+  it("carries no guard hook (its only PreToolUse entry is the decide confirmation, on Bash and PowerShell, with a timeout) and none of the hive's own skills", () => {
     const hooks = readFileSync(join(REAL, "hooks", "hooks.json"), "utf8");
     expect(Object.keys(JSON.parse(hooks).hooks)).toEqual(["SessionStart", "PreToolUse"]);
     expect(hooks).not.toMatch(/guard/);
     const pre = JSON.parse(hooks).hooks.PreToolUse;
     expect(pre).toHaveLength(1);
-    expect(pre[0].matcher).toBe("Bash");
+    expect(pre[0].matcher).toBe("Bash|PowerShell");
     expect(pre[0].hooks).toEqual([{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/decide-confirm.mjs"', timeout: 10 }]);
     for (const hive of ["hive-ticket", "hive-review", "hive-triage"]) expect(files.some((f) => f.includes(hive))).toBe(false);
   });

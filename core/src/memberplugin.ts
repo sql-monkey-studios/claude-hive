@@ -1,5 +1,5 @@
 // The member plugin (#496): a second Claude Code plugin in the same release, for a member working in their own session. It holds
-// the claim and availability skill, the grill-decisions skill (#564), the session-start hook and a PreToolUse hook that asks the
+// the claim and availability skill, the grill-decisions skill (#564), the session-start hook and a PreToolUse hook (Bash and PowerShell) that asks the
 // member before any `hive decide` (bin/decide-confirm.mjs); it has no guard hook and none of the hive's triagemaster or
 // developer skills (those stay in core/plugin, loaded only by hive sessions with --plugin-dir).
 //

@@ -1,4 +1,4 @@
-// The member plugin's confirmation hook for `hive decide` (#564), a PreToolUse hook on Bash. All the logic is in the installed
+// The member plugin's confirmation hook for `hive decide` (#564), a PreToolUse hook on Bash and PowerShell. All the logic is in the installed
 // release (core/src/decideconfirm.ts, run as `hive decide-confirm`), so it always matches the release the machine runs; this
 // launcher only finds it. It runs before every Bash call of every session, so a call that is nothing like `hive decide` (the word
 // `decide` with `hive` or `cli.js`) ends here, with no output, before any other process starts. When the call does look like one and
@@ -25,7 +25,7 @@ try {
 }
 // read as bash reads it (quotes and backslashes dropped: `hive de\cide`, `hive "dec"ide`); core/src/decideconfirm.ts mayDecide is the twin
 const text = cmd.replace(/\\\r?\n/g, "").replace(/[\\'"]/g, "");
-if (!(/\bdecide\b/.test(text) && /hive|cli\.js/.test(text))) process.exit(0);
+if (!(/\bdecide\b/i.test(text) && /hive|cli\.js/i.test(text))) process.exit(0);
 
 const cli = join(homedir(), ".claude-hive", "current", "core", "dist", "cli.js");
 if (existsSync(cli)) {

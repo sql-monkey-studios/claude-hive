@@ -6,12 +6,12 @@
 // Code ask the member, quoting what would be recorded (the option or recommendation text from the snapshot, the answer or note
 // file's text). It is a confirmation for the designed path, not a security boundary: raw `gh` or curl remain.
 //
-//   the call is not a Bash call, or does not look like `hive decide`           -> nothing (exit 0, no output)
+//   the call is not a Bash or PowerShell call, or does not look like `hive decide`           -> nothing (exit 0, no output)
 //   exactly one plain `hive decide ...` (or `node .../cli.js decide ...`)      -> ask, naming the project, item, verb and the words
 //   a decide inside a longer command (chaining, redirection, substitution,
 //   `bash -c`, `env`, `xargs`, ...)                                            -> deny: run `hive decide` alone. The files it reads are
 //                                                                                 read now, before the rest of the command could rewrite them
-//   words that only mention it                                                 -> ask
+//   words that only mention it, or any PowerShell call that looks like one     -> ask (PowerShell: the raw command shown)
 //   in a hive session (HIVE_SESSION)                                           -> deny a decide, pass the rest
 //   a permission mode in which `ask` would not stop for the member             -> deny instead of ask
 import { bashRead, decidesAnswer } from "./plugin/guard.js";
@@ -29,7 +29,7 @@ export const ASKING_MODES = new Set(["default", "acceptEdits", "plan"]);
  */
 export const mayDecide = (cmd: string): boolean => {
   const text = bashRead(cmd);
-  return /\bdecide\b/.test(text) && /hive|cli\.js/.test(text);
+  return /\bdecide\b/i.test(text) && /hive|cli\.js/i.test(text);
 };
 
 /**
@@ -106,7 +106,9 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
     // not JSON: fail closed for input that looks like a decide, pass anything else
     return mayDecide(raw) ? answer("deny", "hive decide confirmation: the tool call could not be read, so a `hive decide` in it is not allowed to run.") : null;
   }
-  if (call?.tool_name !== "Bash") return null;
+  // PowerShell (Windows, #417) is a Bash-like tool: guard.ts judges it the same way
+  const tool = call?.tool_name;
+  if (tool !== "Bash" && tool !== "PowerShell") return null;
   const cmd = typeof call.tool_input?.command === "string" ? call.tool_input.command : "";
   if (!mayDecide(cmd)) return null;
 
@@ -117,6 +119,9 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
   /** an ask that cannot be relied on to stop for the member is a deny, saying how to answer */
   const asking = (reason: string) =>
     ASKING_MODES.has(mode) ? answer("ask", reason) : answer("deny", `${reason}\n\nThis session's permission mode (${mode}) would not stop to ask the member, so \`hive decide\` is not run. Leave that mode to answer decisions.`);
+
+  // the bash-style word parse does not read PowerShell: any call that looks like a decide asks, showing the raw command
+  if (tool === "PowerShell") return asking(["A PowerShell command mentions `hive decide`, which answers a decision as you (the hub records it under your login):", "", cmd.slice(0, 2000), "", "Allow only if this is the answer you chose."].join("\n"));
 
   const words = plainWords(cmd, io.home);
   const args = words ? decideArgs(words) : null;

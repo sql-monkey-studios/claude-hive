@@ -246,7 +246,7 @@ The plugin carries what a session loads on demand and what guards it:
 **The member plugin** (`core/plugin-member/`, #496) is a second plugin in the same release, for a member working in their own
 Claude Code session. It carries only the `hive-claim` skill (what is available, start on a change, wake handling for a
 claimed PR), the `hive-grill-decisions` skill (answer a project's Decisions panel from the terminal, #564), a SessionStart
-hook and a PreToolUse hook on Bash that confirms every `hive decide` (`bin/decide-confirm.mjs`, which runs `hive decide-confirm`
+hook and a PreToolUse hook on Bash and PowerShell that confirms every `hive decide` (`bin/decide-confirm.mjs`, which runs `hive decide-confirm`
 of the installed release: one plain `hive decide` makes Claude Code ask the member, quoting the option or recommendation text and
 the answer or note file's words; a decide inside a longer command, or in a permission mode where an ask would not stop the
 member, or in a hive session, is denied; anything else passes untouched, ahead of any process start). It has no guard hook and none

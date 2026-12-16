@@ -37,8 +37,27 @@ describe("what passes without a word", () => {
   it("a tool that is not Bash", async () => {
     expect(await decideConfirm(rig(), P, JSON.stringify({ tool_name: "Edit", tool_input: { command: D } }), {})).toBeNull();
   });
+  it("a PowerShell call that is nothing like a decide", async () => {
+    expect(await decideConfirm(rig(), P, JSON.stringify({ tool_name: "PowerShell", tool_input: { command: "Get-ChildItem" } }), {})).toBeNull();
+  });
   it("malformed input that does not look like a decide", async () => {
     expect(await decideConfirm(rig(), P, "not json at all", {})).toBeNull();
+  });
+});
+
+describe("PowerShell and letter case", () => {
+  const ps = (command: string, mode?: string) => JSON.stringify({ tool_name: "PowerShell", tool_input: { command }, cwd: CWD, ...(mode ? { permission_mode: mode } : {}) });
+  it("a PowerShell `hive decide` asks, showing the raw command", async () => {
+    const r = JSON.parse((await decideConfirm(rig(), P, ps("hive.exe decide 12 --project acme/game --yes"), {}))!).hookSpecificOutput;
+    expect(r.permissionDecision).toBe("ask");
+    expect(r.permissionDecisionReason).toContain("hive.exe decide 12 --project acme/game --yes");
+  });
+  it("denies it where an ask would not stop the member, and in a hive session", async () => {
+    expect(JSON.parse((await decideConfirm(rig(), P, ps("hive decide 12 --yes", "bypassPermissions"), {}))!).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(JSON.parse((await decideConfirm(rig(), P, ps("hive decide 12 --yes"), { HIVE_SESSION: "1" }))!).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+  it("`HIVE decide` is seen on a case-insensitive filesystem", async () => {
+    expect(await hook("HIVE decide 12 --project acme/game --yes")).not.toBeNull();
   });
 });
 
