@@ -224,11 +224,23 @@ const P07: ProjectCheck = (f, h, p) => {
       !pr.labels.some((l) => GATE_DONE_LABELS.includes(l)) &&
       f.now - Date.parse(pr.createdAt) > GATE_WAIT_MS,
   );
-  return [
-    waiting.length
-      ? r("P07", scope, "FAIL", `waiting on the review gate over 2 h: ${waiting.map((x) => `#${x.number}`).join(", ")}`)
-      : r("P07", scope, "PASS", `${p.tracker.value.prs.length} open PRs`),
+  // #560: a reviewed PR the merger keeps skipping is as stuck as one nobody reviewed; name the merger's last reason when this machine has it
+  const stuck = p.tracker.value.prs.filter(
+    (pr) =>
+      !pr.isDraft &&
+      pr.labels.includes("review-passed") &&
+      !pr.labels.includes("review-blocked") &&
+      !pr.labels.includes("hold") &&
+      pr.mergeable !== "CONFLICTING" &&
+      pr.reviewPassedAt != null &&
+      f.now - Date.parse(pr.reviewPassedAt) > GATE_WAIT_MS,
+  );
+  const why = (pr: { number: number }) => `#${pr.number} (${p.mergerSkips?.[String(pr.number)] ?? "merger's reason not known on this machine"})`;
+  const parts = [
+    ...(waiting.length ? [`waiting on the review gate over 2 h: ${waiting.map((x) => `#${x.number}`).join(", ")}`] : []),
+    ...(stuck.length ? [`reviewed over 2 h ago and still not merged: ${stuck.map(why).join(", ")}`] : []),
   ];
+  return [parts.length ? r("P07", scope, "FAIL", parts.join("; ")) : r("P07", scope, "PASS", `${p.tracker.value.prs.length} open PRs`)];
 };
 
 const P02: ProjectCheck = (f, h, p) => {

@@ -4,6 +4,8 @@ import { gatherFacts } from "../src/checks/gather.js";
 import { loadMachine } from "../src/config/load.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
+import { writeJson } from "../src/io/types.js";
+import { mergerStateFile } from "../src/merge.js";
 import { checksDoneAndGreen, fetchProject, readTracker, trackerFor, type Pr } from "../src/tracker.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 
@@ -145,6 +147,27 @@ describe("tracker", () => {
     expect(checksDoneAndGreen(pr)).toMatchObject({ done: true, green: false, failed: ["shard-3"] });
   });
 
+  it("#560: a check run GitHub left IN_PROGRESS with a conclusion and a completedAt is finished; one with no conclusion still holds the merge", () => {
+    const stuck = { name: "recorder", status: "IN_PROGRESS", conclusion: "SUCCESS" as const, completedAt: "2026-12-16T02:49:17Z" };
+    const ci = { name: "ci", status: "COMPLETED", conclusion: "SUCCESS" as const };
+    expect(checksDoneAndGreen({ checks: [ci, stuck] } as Pr)).toEqual({ done: true, green: true, pending: [], failed: [] });
+    expect(checksDoneAndGreen({ checks: [ci, { ...stuck, conclusion: null, completedAt: null }] } as Pr)).toMatchObject({ done: false, pending: ["recorder"] });
+    expect(checksDoneAndGreen({ checks: [ci, { ...stuck, completedAt: null }] } as Pr)).toMatchObject({ done: false, pending: ["recorder"] });
+    expect(checksDoneAndGreen({ checks: [ci, { ...stuck, conclusion: "FAILURE" as const }] } as Pr)).toMatchObject({ done: true, green: false, failed: ["recorder"] });
+  });
+
+  it("#560: reads each check run's completedAt and when review-passed went on (only while the label is on)", async () => {
+    const io = world();
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [
+      { number: 7, labels: ["review-passed"], reviewPassedAt: "2026-12-16T02:53:00Z", checks: [{ name: "recorder", status: "IN_PROGRESS", conclusion: "SUCCESS", completedAt: "2026-12-16T02:49:17Z" }] },
+      { number: 8, reviewPassedAt: "2026-12-16T02:53:00Z" },
+    ] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.prs.map((p) => p.reviewPassedAt)).toEqual(["2026-12-16T02:53:00Z", null]);
+    expect(r.value.prs[0]?.checks[0]).toMatchObject({ completedAt: "2026-12-16T02:49:17Z" });
+  });
+
   it("judges only the newest run of each check name (#432: a stale failed review-gate run blocked pickfight#1370)", () => {
     const old = { name: "review-passed", status: "COMPLETED", conclusion: "FAILURE" as const, startedAt: "2026-12-08T16:40:42Z", workflow: "7" };
     const newer = { name: "review-passed", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T16:58:18Z", workflow: "7" };
@@ -211,6 +234,28 @@ describe("checks P06, P07 and P09", () => {
   it("P07 fails on a PR waiting on the gate over 2 h, not on drafts, bots or labelled ones", async () => {
     const rs = await results(graphqlRepo({ prs: [{ number: 1, createdAt: "2026-12-04T09:00:00Z" }, { number: 2, isDraft: true, createdAt: "2026-12-04T09:00:00Z" }, { number: 3, author: "dependabot[bot]", createdAt: "2026-12-04T09:00:00Z" }, { number: 4, labels: ["review-passed"], createdAt: "2026-12-04T09:00:00Z" }, { number: 5, createdAt: "2026-12-04T11:30:00Z" }] }));
     expect(one(rs, "P07")).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/#1$/) });
+  });
+
+  it("#560: P07 fails on a PR reviewed over 2 h ago and still open, names the merger's last skip reason, and passes once it merges", async () => {
+    const stuck = { number: 1, labels: ["review-passed"], createdAt: "2026-12-04T08:00:00Z", reviewPassedAt: "2026-12-04T09:00:00Z" };
+    const fresh = { number: 2, labels: ["review-passed"], createdAt: "2026-12-04T08:00:00Z", reviewPassedAt: "2026-12-04T11:30:00Z" };
+    const blocked = { number: 3, labels: ["review-passed", "review-blocked"], createdAt: "2026-12-04T08:00:00Z", reviewPassedAt: "2026-12-04T09:00:00Z" };
+    const conflicting = { number: 4, labels: ["review-passed"], mergeable: "CONFLICTING", createdAt: "2026-12-04T08:00:00Z", reviewPassedAt: "2026-12-04T09:00:00Z" };
+    const io = world(hiveFiles());
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [stuck, fresh, blocked, conflicting] }))));
+    writeJson(io, mergerStateFile(P, HIVE, PROJ), { asked: {}, last: { at: 0, merged: [], asked: [], skipped: [{ pr: 1, why: "checks still running: recorder" }], errors: [] } });
+    const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target));
+    const p07 = one(rs, "P07");
+    expect(p07.status).toBe("FAIL");
+    expect(p07.detail).toContain("#1 (checks still running: recorder)");
+    expect(p07.detail).not.toMatch(/#[234]/);
+
+    writeJson(io, mergerStateFile(P, HIVE, PROJ), { asked: {}, last: { at: 0, merged: [], asked: [], skipped: [], errors: ["#1: merge refused: base branch was modified"] } });
+    const again = await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target);
+    expect(one(runChecks(again), "P07").detail).toContain("#1 (merge refused: base branch was modified)");
+
+    const merged = await results(graphqlRepo({ prs: [fresh, blocked, conflicting] }));
+    expect(one(merged, "P07").status).toBe("PASS");
   });
 
   it("an unreadable tracker makes P06, P07 and P09 UNKNOWN", async () => {

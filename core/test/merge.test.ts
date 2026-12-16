@@ -46,6 +46,14 @@ describe("merge gate", () => {
     expect(await judge(pr(), reads(), ctx)).toEqual({ kind: "merge", sha: "aaaa1111" });
   });
 
+  it("#560: a check run left IN_PROGRESS with a conclusion and a completedAt does not hold the merge; one with no conclusion does", async () => {
+    const stuck = { name: "recorder", status: "IN_PROGRESS", conclusion: "SUCCESS" as const, completedAt: "2026-12-16T02:49:17Z" };
+    const ci = { name: "ci", status: "COMPLETED", conclusion: "SUCCESS" as const };
+    expect(await judge(pr({ checks: [ci, stuck] }), reads(), ctx)).toEqual({ kind: "merge", sha: "aaaa1111" });
+    const running = await judge(pr({ checks: [ci, { ...stuck, conclusion: null, completedAt: null }] }), reads(), ctx);
+    expect(running).toMatchObject({ kind: "skip", why: "checks still running: recorder" });
+  });
+
   it.each([
     ["a draft", pr({ isDraft: true }), "draft"],
     ["mergeability not computed yet", pr({ mergeable: "UNKNOWN" }), "not worked out"],
