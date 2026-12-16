@@ -7,6 +7,7 @@ import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
+import { depKeys } from "./shared/deps.js";
 import { join } from "node:path";
 
 export const TRACKER_FRESH_MS = 3 * 60_000;
@@ -64,10 +65,14 @@ export interface Issue {
   lastComment?: LastComment | null;
   /** the logins (lower case) that commented `[HANDOVER]` on it: an account that handed its work over when a member took it (#492) */
   handedOver?: string[];
+  /** what its title and body say it waits on (#556), each "owner/name#N" in lower case; absent in a snapshot from before #556 */
+  waitsOn?: string[];
 }
 
 export interface ProjectSnapshot {
   repo: string;
+  /** the name GitHub gives the repo now (nameWithOwner), when a transfer or rename left `repo` an old name; absent before #556 */
+  nameWithOwner?: string;
   defaultBranch: string;
   /** the rollup state of the default branch's head commit; null when it has no checks */
   mainState: string | null;
@@ -167,7 +172,7 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
       labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} isCrossRepository ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
-    nodes { number title createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} ${HANDOVER} } }${
+    nodes { number title body createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} ${HANDOVER} } }${
     prAfter === null && issueAfter === null
       ? `
   merged: pullRequests(states: MERGED, first: ${MERGED_READ}, orderBy: { field: UPDATED_AT, direction: DESC }) {
@@ -239,6 +244,7 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
     if (!repoData) return err(`${repo}: not found or no access`);
     if (page === 0) {
       snap.defaultBranch = repoData.defaultBranchRef?.name ?? "";
+      if (typeof repoData.nameWithOwner === "string") snap.nameWithOwner = repoData.nameWithOwner;
       snap.mainSha = repoData.defaultBranchRef?.target?.oid ?? "";
       snap.mainState = repoData.defaultBranchRef?.target?.statusCheckRollup?.state ?? null;
       // the first page carries the merged PRs (#417); an answer without them is an error, never "none merged"
@@ -272,6 +278,7 @@ export async function fetchProject(gh: GhAs, login: string | null, repo: string)
           updatedAt: n.updatedAt,
           lastComment: parseLastComment(n),
           handedOver: (n.handovers?.nodes ?? []).filter((c: any) => /^\s*\[HANDOVER\]/.test(String(c.body ?? ""))).map((c: any) => String(c.author?.login ?? "").toLowerCase()),
+          waitsOn: depKeys(`${n.title ?? ""}\n${n.body ?? ""}`, n.number, repo),
         });
       moreIssues = repoData.issues.pageInfo.hasNextPage;
       issueAfter = repoData.issues.pageInfo.endCursor;

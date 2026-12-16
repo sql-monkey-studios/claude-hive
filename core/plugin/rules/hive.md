@@ -98,7 +98,8 @@ owner merges"): in a hive, the merger merges.
 - **Epics:** a big piece of work is an issue labelled `epic` whose tickets are its sub-issues. A ticket that cannot
   start before another is done says `Depends on: #N` (several numbers separated by commas). For an issue in another
   repo, write it in full: `Depends on: owner/repo#N` (it may be mixed with plain `#N` in one line). A dependency is done
-  when that issue is closed, in its own repo. Never write `Related:` for a dependency.
+  when that issue is closed, in its own repo. Never write `Related:` for a dependency. A ready ticket nobody holds that
+  waits on an open issue of the hive's projects wakes no pass: the TM is woken for it once the last one closes (#556).
 - **Touches:** every ticket body lists, under **Touches**, the files it expects to change.
 - **Conflict-risk:** a ticket that edits (not just appends to) a file another open ticket lists under Touches is
   labelled `conflict-risk`. Only the TM files, assigns and orders them, one in flight per project at a time.
