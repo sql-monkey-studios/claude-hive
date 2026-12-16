@@ -34,6 +34,8 @@ export interface ProjectFacts {
   push: Record<string, Result<boolean>>;
   /** open issues and PRs from the hive's tracker snapshot */
   tracker: Result<ProjectSnapshot>;
+  /** why this machine's merger last skipped each open PR (PR number -> reason), from its state file; empty when it has not run here (P07, #560) */
+  mergerSkips?: Record<string, string>;
   /** the default branch's tracked files, from the checkout's last fetch (P05) */
   files: Result<string[]>;
   /** the text of `.atlas/manifest.json` on the default branch; null when the branch has none (P04) */

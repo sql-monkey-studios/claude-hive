@@ -23,6 +23,8 @@ export interface PrCheck {
   conclusion: CheckState | null;
   /** when this run started (check runs only); null while queued. Picks the newest run of a name (#432) */
   startedAt?: string | null;
+  /** when this run finished (check runs only). GitHub can leave `status` IN_PROGRESS on a run that has a conclusion and a completedAt (#560) */
+  completedAt?: string | null;
   /** the Actions workflow (its id) a check run belongs to; only runs of one workflow's job collapse to the newest (#432) */
   workflow?: string | null;
 }
@@ -48,6 +50,8 @@ export interface Pr {
   closes?: number[];
   /** from a fork (isCrossRepository): its author has no write access, so it is tied to no ticket (#492) */
   fork?: boolean;
+  /** when `review-passed` was last added (its newest labeled event); null when unknown or the label is not on the PR (#560) */
+  reviewPassedAt?: string | null;
 }
 
 export interface LastComment {
@@ -160,8 +164,11 @@ const HANDOVER = `handovers: comments(last: 30) { nodes { author { login } body 
 
 const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }`;
 
+/** when labels went on a PR, newest 50 of all label events: reviewPassedAt reads the newest review-passed among them (#560) */
+const LABELED = `labeledEvents: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`;
+
 const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
-  nodes { __typename ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
+  nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
 
 export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
   const s = (v: string) => JSON.stringify(v);
@@ -170,7 +177,7 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
-      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} isCrossRepository ${CHECKS} } }
+      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${LABELED} isCrossRepository ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title body createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} ${HANDOVER} } }${
     prAfter === null && issueAfter === null
@@ -188,13 +195,20 @@ function parseLastComment(n: any): LastComment | null {
   return c ? { author: c.author?.login ?? "ghost", updatedAt: c.updatedAt } : null;
 }
 
+/** the createdAt of the newest `review-passed` labeled event, only while the label is on the PR (#560) */
+function reviewPassedAt(n: any): string | null {
+  if (!(n.labels?.nodes ?? []).some((l: any) => l.name === "review-passed")) return null;
+  const at = (n.labeledEvents?.nodes ?? []).filter((e: any) => e?.label?.name === "review-passed" && e.createdAt).map((e: any) => String(e.createdAt));
+  return at.length ? at.sort().pop()! : null;
+}
+
 function parsePr(n: any, repo: string): Result<Pr> {
   const commit = n.commits?.nodes?.[0]?.commit;
   const rollup = commit?.statusCheckRollup;
   if (rollup?.contexts?.pageInfo?.hasNextPage) return err(`PR #${n.number} has over 100 checks; not read in full`);
   const checks: PrCheck[] = (rollup?.contexts?.nodes ?? []).map((c: any) =>
     c.__typename === "CheckRun"
-      ? { name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.startedAt ?? null,
+      ? { name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.startedAt ?? null, completedAt: c.completedAt ?? null,
           workflow: c.checkSuite?.workflowRun?.workflow?.databaseId != null ? String(c.checkSuite.workflowRun.workflow.databaseId) : null }
       : // a commit status: PENDING is still running, anything else is final
         { name: c.context, status: c.state === "PENDING" ? "PENDING" : "COMPLETED", conclusion: c.state === "PENDING" ? null : c.state },
@@ -215,6 +229,7 @@ function parsePr(n: any, repo: string): Result<Pr> {
     checks,
     lastComment: parseLastComment(n),
     fork: n.isCrossRepository === true,
+    reviewPassedAt: reviewPassedAt(n),
     // the repo as GitHub names it (a transferred repo no longer matches the configured name)
     closes: n.isCrossRepository === true ? [] : (n.closingIssuesReferences?.nodes ?? [])
       .filter((c: any) => String(c.repository?.nameWithOwner ?? repo).toLowerCase() === repo.toLowerCase())
@@ -404,7 +419,9 @@ const GREEN: CheckState[] = ["SUCCESS", "SKIPPED", "NEUTRAL"];
 /** every check on the PR has finished and none failed (pickfight's shards start late: never merge on the first green) */
 export function checksDoneAndGreen(pr: Pr): { done: boolean; green: boolean; pending: string[]; failed: string[] } {
   const checks = newestChecks(pr.checks);
-  const pending = checks.filter((c) => c.status !== "COMPLETED").map((c) => c.name);
+  // #560: GitHub can leave a run's status IN_PROGRESS for good after it ended; a conclusion with a completedAt means it is over
+  const finished = (c: PrCheck) => c.status === "COMPLETED" || (c.conclusion !== null && !!c.completedAt);
+  const pending = checks.filter((c) => !finished(c)).map((c) => c.name);
   const bad: CheckState[] = ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "ERROR"];
   const failed = checks.filter((c) => c.conclusion !== null && bad.includes(c.conclusion)).map((c) => c.name);
   return { done: pending.length === 0, green: failed.length === 0, pending, failed };

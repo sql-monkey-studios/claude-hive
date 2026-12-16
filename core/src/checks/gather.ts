@@ -14,6 +14,7 @@ import { GhAs } from "../io/ghas.js";
 import { err, ok, type Result } from "../result.js";
 import { readChildren } from "../supervise.js";
 import { trackerFor } from "../tracker.js";
+import { readMergerState } from "../merge.js";
 import { readSession, sessionFiles } from "../session.js";
 import { readUsage, signInEnds } from "../usage.js";
 import { findAtlas } from "../atlas.js";
@@ -89,6 +90,7 @@ export async function gatherFacts(
             atlas,
             labels: labelsRaw.ok ? ok(labelsRaw.value.split("\n").filter(Boolean)) : labelsRaw,
             push,
+            mergerSkips: Object.fromEntries((readMergerState(io, p, id, proj.repo).last?.skipped ?? []).map((x) => [String(x.pr), x.why])),
             tracker: snap?.projects[proj.repo] ?? err(`${proj.repo} missing from the tracker snapshot`),
           });
         }
