@@ -632,12 +632,30 @@ interface PullState {
   comments: Comment[];
 }
 
+/**
+ * The newest commit's date of one PR (#558). Read on its own: `commits` in the 60-PR list below made gh ask for every
+ * commit's authors too, 60 x 100 x 100 nodes, over GitHub's 500,000-node limit, so the watch never watched.
+ */
+async function lastCommitOf(ctx: Ctx, repo: string, n: number): Promise<Result<number | null>> {
+  const [owner, name] = repo.split("/") as [string, string];
+  const s = (v: string) => JSON.stringify(v);
+  const q = `query { repository(owner: ${s(owner)}, name: ${s(name)}) { pullRequest(number: ${n}) { commits(last: 1) { nodes { commit { committedDate } } } } } }`;
+  const r = await ctx.gh.run(ctx.login, ["api", "graphql", "-f", `query=${q}`]);
+  if (!r.ok) return err(`could not read the last commit of ${repo}#${n}: ${r.error}`);
+  try {
+    const d = JSON.parse(r.value)?.data?.repository?.pullRequest?.commits?.nodes?.[0]?.commit?.committedDate;
+    return ok(typeof d === "string" ? Date.parse(d) || null : null);
+  } catch {
+    return err(`could not read the last commit of ${repo}#${n}: not JSON`);
+  }
+}
+
 async function readPull(ctx: Ctx, repo: string, n: number): Promise<Result<PullState | null>> {
-  const r = await ctx.gh.run(ctx.login, ["pr", "list", "-R", repo, "--state", "all", "--limit", "60", "--json", "number,title,body,url,headRefName,state,isDraft,mergeable,labels,mergedAt,statusCheckRollup,commits,comments"]);
+  const r = await ctx.gh.run(ctx.login, ["pr", "list", "-R", repo, "--state", "all", "--limit", "60", "--json", "number,title,body,url,headRefName,state,isDraft,mergeable,labels,mergedAt,statusCheckRollup,comments"]);
   if (!r.ok) return err(`could not read the PRs of ${repo}: ${r.error}`);
   type Raw = {
     number: number; title: string; body: string; url: string; headRefName: string; state: string; isDraft: boolean; mergeable: string; mergedAt?: string | null;
-    labels?: { name: string }[]; commits?: { committedDate: string }[];
+    labels?: { name: string }[];
     statusCheckRollup?: { name?: string; context?: string; conclusion?: string; state?: string; status?: string }[];
     comments?: { author?: { login: string }; body: string; createdAt: string }[];
   };
@@ -650,6 +668,9 @@ async function readPull(ctx: Ctx, repo: string, n: number): Promise<Result<PullS
   const mine = all.filter((x) => linksTo(`${x.title}\n${x.body ?? ""}`, n) || humanBranch(x.headRefName, n) || accountBranch(x.headRefName, n));
   const x = mine.find((y) => y.state === "OPEN") ?? mine.sort((l, rr) => rr.number - l.number)[0];
   if (!x) return ok(null);
+  // only an open PR that is not a draft is judged against its last commit (pullEvent)
+  const last = x.state === "OPEN" && !x.isDraft ? await lastCommitOf(ctx, repo, x.number) : ok(null);
+  if (!last.ok) return last;
   const bad = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
   return ok({
     number: x.number,
@@ -659,7 +680,7 @@ async function readPull(ctx: Ctx, repo: string, n: number): Promise<Result<PullS
     mergeable: x.mergeable,
     labels: (x.labels ?? []).map((l) => l.name),
     mergedAt: x.mergedAt ?? null,
-    lastCommit: Math.max(0, ...(x.commits ?? []).map((cm) => Date.parse(cm.committedDate) || 0)) || null,
+    lastCommit: last.value,
     failing: (x.statusCheckRollup ?? []).filter((s) => bad.has(s.conclusion ?? "") || bad.has(s.state ?? "")).map((s) => s.name ?? s.context ?? "a check"),
     comments: (x.comments ?? []).map((cm) => ({ by: cm.author?.login ?? "", body: cm.body ?? "", at: Date.parse(cm.createdAt) })),
   });
