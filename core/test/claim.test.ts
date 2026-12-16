@@ -482,7 +482,7 @@ describe("pullEvent: what a claimed PR needs from its author", () => {
 describe("hive watch", () => {
   const mine: IssueSpec = { labels: ["ready-for-agent", "claimed-by-human"], assignees: ["mia"] };
   const prJson = (over: Record<string, unknown> = {}) => ({
-    number: 40, title: "do it", body: "Closes #7", url: "https://x/40", headRefName: "7-the-ticket", state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergedAt: null, labels: [], commits: [{ committedDate: iso(NOW - H) }], statusCheckRollup: [], comments: [], ...over,
+    number: 40, title: "do it", body: "Closes #7", url: "https://x/40", headRefName: "7-the-ticket", state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergedAt: null, labels: [], statusCheckRollup: [], comments: [], ...over,
   });
   /** `gh pr list --state all` answers the next entry each time it is asked, the last one for ever */
   function answers(r: Rig, seq: unknown[][]) {
@@ -525,6 +525,58 @@ describe("hive watch", () => {
     const r = rig({ issue: mine });
     answers(r, [[prJson({ isDraft: true, labels: [{ name: "review-blocked" }], mergeable: "CONFLICTING" })]]);
     expect(await r.run("watch", ["7", "--timeout", "2", "--poll", "60"])).toBe(2);
+  });
+
+  describe("#558: the last commit is read for the PR alone, never with the 60-PR list", () => {
+    const [owner, name] = PROJ.split("/") as [string, string];
+    const LAST = `gh api graphql -f query=query { repository(owner: "${owner}", name: "${name}") { pullRequest(number: 40) { commits(last: 1)`;
+    /** the PR's newest commit was made at `ms` */
+    const commitAt = (r: Rig, ms: number) => r.io.on(LAST, out(JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [{ commit: { committedDate: iso(ms) } }] } } } } })));
+    const blocked = (reviewAt: number) => prJson({ labels: [{ name: "review-blocked" }], comments: [{ author: { login: "tm" }, body: "[HIVE-REVIEW]\nBlocking:\n- add a test", createdAt: iso(reviewAt) }] });
+
+    it("the list asks for no commits (gh would ask for every commit's authors: 600,000 nodes, over GitHub's limit)", async () => {
+      const r = rig({ issue: mine });
+      answers(r, [[blocked(NOW)]]);
+      commitAt(r, NOW - H);
+      expect(await r.run("watch", ["7"])).toBe(0);
+      const lists = r.io.calls.filter((c) => c.startsWith(`gh pr list -R ${PROJ} --state all`));
+      expect(lists.length).toBeGreaterThan(0);
+      for (const c of lists) expect(c).not.toMatch(/\bcommits\b/);
+      expect(r.io.calls.filter((c) => c.startsWith(LAST))).toHaveLength(1);
+    });
+
+    it("a block counts until a commit newer than the review: the watch keeps going once the author pushed", async () => {
+      const pushed = rig({ issue: mine });
+      answers(pushed, [[blocked(NOW - 2 * H)]]);
+      commitAt(pushed, NOW - H);
+      expect(await pushed.run("watch", ["7", "--timeout", "2", "--poll", "60"])).toBe(2);
+      const notYet = rig({ issue: mine });
+      answers(notYet, [[blocked(NOW - 2 * H)]]);
+      commitAt(notYet, NOW - 3 * H);
+      expect(await notYet.run("watch", ["7"])).toBe(0);
+      expect(notYet.said[0]).toBe("EVENT review-blocked");
+    });
+
+    it("a merged PR or a draft needs no last commit, so it is not read", async () => {
+      for (const pr of [prJson({ state: "MERGED", mergedAt: iso(NOW) }), prJson({ isDraft: true })]) {
+        const r = rig({ issue: mine });
+        answers(r, [[pr]]);
+        await r.run("watch", ["7", "--timeout", "2", "--poll", "60"]);
+        expect(r.io.calls.some((c) => c.startsWith(LAST))).toBe(false);
+      }
+    });
+
+    it("a read that keeps failing ends the watch with exit 1 and the error, the list's or the last commit's", async () => {
+      const list = rig({ issue: mine });
+      list.io.on(`gh pr list -R ${PROJ} --state all`, out("", 1, "GraphQL: requesting up to 600,000 possible nodes"));
+      expect(await list.run("watch", ["7", "--poll", "1"])).toBe(1);
+      expect(list.said.join("\n")).toContain(`could not read the PRs of ${PROJ}`);
+      const last = rig({ issue: mine });
+      answers(last, [[prJson()]]);
+      last.io.on(LAST, out("", 1, "HTTP 502"));
+      expect(await last.run("watch", ["7", "--poll", "1"])).toBe(1);
+      expect(last.said.join("\n")).toContain(`could not read the last commit of ${PROJ}#40`);
+    });
   });
 
   it("refuses a ticket the member has not claimed", async () => {
