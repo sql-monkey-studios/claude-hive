@@ -1,10 +1,11 @@
 # The decisions log: technical plan (issue #565)
 
-Status: **draft, revision 3; red-team cap reached** (`/atlas-plan 565`, 2026-12-16, planned at `e994264`; PR #566
-for #564 merged as `8f2ed48` the same day; branch `feat/issue-565-decision-log`). Red-team cycles 1 and 2 both
-returned REVISE (§11). Revision 3 answers every cycle-2 finding but has **not** been re-reviewed: planning.md's process
-stops after two cycles, so before `/atlas-implement` a member either accepts this revision or asks for a third review.
-Non-interactive: every other open point is decided here, with the reason. **Depends on: #564** (merged: PR 1 starts
+Status: **draft, revision 4, waiting for a member's acceptance** (`/atlas-plan 565`, 2026-12-16, planned at `e994264`;
+PR #566 for #564 merged as `8f2ed48` the same day; branch `feat/issue-565-decision-log`). Red-team cycles 1, 2 and 3 all
+returned REVISE (§11). Revision 4 answers every cycle-3 finding (B1 to B4, W1 to W9, M1 to M4) but has **not** been
+re-reviewed. D1 and D2 are built and pushed; **D3 to D5 stay on hold until a member accepts this revision on #565**.
+Where D1 or D2 need changes because of revision 4, they are listed in §4 ("Changes to D1 and D2") and made after
+acceptance. Non-interactive: every other open point is decided here, with the reason. **Depends on: #564** (merged: PR 1 starts
 from a `main` that contains `8f2ed48`).
 
 The stable contract is issue #565 (five asks: record format and location, write path, read path, backfill, site view)
@@ -105,10 +106,12 @@ and refs but never quotes their content; the only decision values it quotes are 
   - Entry: `id` (`D<n>`, highest in the file + 1, never reused); `decidedOn` (`YYYY-MM-DD`); `recordedAt` (ISO);
     `question` (one line, ≤ 300); `answer` (≤ 2,000); `decidedBy` (1 to 10 GitHub logins; only a `backfill` entry may
     use the source's own words, ≤ 60 characters each, such as `owner`); `via` (`hub` | `call` | `issue` | `chat` |
-    `grill` | `backfill`); `sources` (1 to 5 URLs or `owner/repo#n` refs); `recordedBy` (login); `confirmedBy`
+    `grill` | `backfill`); `sources` (1 to 5, each a URL, an `owner/repo#n` ref, an entry ref `<scope>:D<n>`, or `chat:<ISO time>` for an
+    answer given in a chat with no URL; W9); `recordedBy` (login); `confirmedBy`
     (login or `null`, TD5); `supersedes` (refs); `supersededBy` (ref or `null`); `related` (refs a block cited that
     the recorder did not supersede, TD4); `retracted` (`{by, at, why}` or `null`); `tags` (optional, ≤ 8 words);
-    `origin` (optional idempotency key); `batch` (optional import id, TD5).
+    `origin` (optional idempotency key); `batch` (optional import id, TD5). An *input* to the token route may also carry
+    `key` (a batch-local name, never stored; TD5).
   - A **ref** is `<scope>:D<n>`, e.g. `tkneeland/pickfight:D14` or `hive:D3`. Readers resolve a ref's scope to a file by
     repo name when the owner differs (as `sameRepo` does), so a project re-listed under its new owner keeps its file
     and refs; the writer keeps writing to the existing file. Renaming the repo itself is the accepted limit (§10).
@@ -120,23 +123,35 @@ and refs but never quotes their content; the only decision values it quotes are 
   - **Size guard:** a write that would take a file past 900,000 bytes is refused, and the writer raises the FIRE for
     that file itself (the 409 a `change` returns gets no FIRE from `edit`, §1). About three years away for the busiest
     project; the FIRE says to split the file, which is a ticket then. The one accepted limit (§10).
-- **TD2. Supersession is explicit and read from either side.** Recording an entry with `supersedes: [ref]` sets the
-  older entry's `supersededBy` in the same commit when both are in one file. When they are in different files, the new
-  entry is committed first and the old file's `supersededBy` is a second commit (TD4, TD5 track it until it lands).
-  Every reader treats an entry as **not current** when it has `supersededBy`, when any entry's `supersedes` names it,
-  or when it is `retracted`, so an old answer is never read as current, even between the two commits. A ref that names
-  no entry is a 400 on the token route and is dropped with a log line in the recorder (the member's answer still lands).
+- **TD2. Supersession is explicit and read from either side, and a retracted replacement replaces nothing.**
+  Recording an entry with `supersedes: [ref]` sets the older entry's `supersededBy` in the same commit when both are
+  in one file. When they are in different files, the new entry is committed first and the old file's `supersededBy` is
+  a second commit (the recorder keeps its row at `phase = link` until it lands, TD4; the token route cannot cross files
+  and reports `failed`, TD5). Every reader treats an entry as **not current** when it is `retracted`, or when it is
+  *replaced*: its `supersededBy` names an entry that is not retracted, or some entry that is not retracted lists it in
+  `supersedes`. So an old answer is never read as current, even between the two commits, and retracting a wrong
+  replacement brings the old answer back (W1): the retracted entry's `supersedes` and the old entry's `supersededBy`
+  both stop counting, and retracting writes nothing to the old entry. A ref that names no entry is a 400 on the token
+  route and is dropped with a log line in the recorder (the member's answer still lands).
 - **TD3. One pure shared module, `core/src/shared/settled.ts`** (copied into the hub by `sync-core`): types;
   `scopeFile`, `refOf`, `parseRef`; `parseSettledFile(raw)` (version, scope, field types and lengths, unique ids, refs
   well formed); `record(file, input, now)` (assigns the id, fills same-file `supersededBy`; an `origin` already in the
   file returns the file unchanged and that entry's ref, so a retry is a no-op success); `currentEntries(files)`;
-  `search(entries, words, {history, project})`; `pairAnswer(sources, members, answerAt)` (the newest block by a member
+  `search(entries, words, {history, project})`; `recordMany(file, inputs, now)` (the batch form of `record`: assigns ids in input order and resolves `#key` refs
+  inside the batch, TD5); `pairAnswer(sources, members, answerAt)` (the newest block by a member
   at or before the answer, the same rule as `newestDecision`); `priorRefs(text)` (the refs on `Prior decision: <ref>`
   lines, and a leading `Same as <ref>`); `answerOf(commentBody | {verdict, reason}, block)` (the answer as TD4 states
   it, from either the hub's event or a `Decision (via site, …)` / `**Declined** by` comment in `decideNow`'s exact
-  formats, including the multi-line `> ` form); `sameAnswer(a, b)` (scope equal, the issue the first source points at
-  equal with any `#issuecomment-…` anchor dropped and the owner normalised as in TD5, and the answers equal after
-  whitespace collapse); `similar(question, entries)` (phase 5); `entryLines(entry)` (the CLI's text).
+  formats, including the multi-line `> ` form); `sameAnswer(a, b)` (scope equal, the answers equal after whitespace collapse, and the first source equal: when it
+  points at an issue, the issue with any `#issuecomment-…` anchor dropped and the owner normalised as in TD5; when it
+  points at anything else (a file URL, `chat:`, an entry ref), the **question** must also be equal after whitespace
+  collapse and case folding, so two different questions from one document with the same answer are both kept; W7);
+  `similar(question, entries, mode)` (built in D1, because D2 needs it, W8); `entryLines(entry)` (the CLI's text).
+  `similar` has two modes over content words (stop words dropped): `"strict"` (the recorder: shared ≥ 2 and shared ÷
+  the smaller set ≥ 0.5) decides whether an agent-written ref may be superseded; `"hint"` (the panel, TD10: shared ≥ 2,
+  or shared ≥ 1 when the smaller set has at most 2 words, and shared ÷ the smaller set ≥ 0.5) only suggests, because a
+  person decides. A hint can therefore be wrong ("launch price" against "launch date"); a strict miss is an accepted
+  limit (§10).
   Hub and CLI call only this for the format, so they cannot disagree.
   - Search: case-insensitive over question, answer and tags; every word must appear (AND); when nothing matches all,
     entries matching at least half the words are shown as "partial matches". Order: the given project's scope, then
@@ -152,8 +167,11 @@ and refs but never quotes their content; the only decision values it quotes are 
     starts the flush as `void this.flush().catch(log)` behind a single-flight guard, so neither a throw nor an async
     rejection reaches `decideNow` (§1: a throw there turns a landed answer into a 500) or the process. It does not
     edit the answer route.
-  - Which answers: `item.kind === "question"` only (ready-for-human questions, `Approve? …` tickets, call-decision
-    items). A suggestion (a Discord report, a call ticket to approve) is a ticket approval and records nothing.
+  - Which answers: `item.kind === "question"` only, and not these one-off operational ones (W2): an `Approve? …`
+    ticket (its title starts `Approve?`; the answer binds that one ticket), and a block that is a *comment* written by
+    the hub's own login (`GET /user`, resolved once: the quiet-clock and verifying-escalation blocks the hub raises).
+    A call-decision item's block is the issue's body, so call items still record. A suggestion (a Discord report, a
+    call ticket to approve) is a ticket approval and records nothing. Each skip is logged once with its reason.
   - The row: `settled_outbox(origin PRIMARY KEY, projectId, repo, n, login, verdict, reason, isCall, notesUrl,
     answeredAt, phase, newRef, tries, firstAt, lastError, dead)`, with `origin = <repo>#<n>@<answeredAt ISO>`.
   - Flush (on insert, then every 60 s), one row at a time, oldest first:
@@ -163,11 +181,23 @@ and refs but never quotes their content; the only decision values it quotes are 
        no block is found. A GitHub read failure leaves the row for the next flush.
     2. **Answer:** approve: the member's words, the option, or for "Yes" the block's recommendation (prefix
        `yes, go with the recommendation: ` removed, tag `accepted-recommendation`); deny: `Declined: <note>` or
-       `Declined, no reason given` (a declined question is settled too). An answer of the form `Same as <ref>` (TD10)
-       takes that entry's answer and supersedes it: the member chose that ref.
-       **A ref an agent wrote** in the block (`Prior decision: <ref>`) is superseded only when that entry is current, in
-       the same scope, and its question is `similar()` to this one; otherwise it goes in `related` and is logged. So an
-       agent cannot retire an unrelated settled answer by citing it in a block a member answers for another reason.
+       `Declined, no reason given` (a declined question is settled too).
+       **Refs and supersession (B2).** An entry is superseded only when it is **current and in the same scope as the
+       new entry** (so a project's answer never retires a hive-wide or another project's entry); every other ref is
+       recorded in `related` and logged, and that entry stays current. Which refs are looked at:
+       - the answer text `Same as <ref>` (the panel's **Same answer** button, TD10): the member chose that ref, so the
+         new entry takes that entry's answer and supersedes it, *if* the guard above holds. If the ref is another
+         scope's, or not current (a stale page), or names nothing, the answer is still recorded: for a ref that exists
+         it takes that entry's answer with the ref in `related` (tag `same-as-not-current` when it was stale), for a ref
+         that names nothing it is the literal text with a log line;
+       - `Prior decision: <ref>` lines in the block (agent-written): superseded only if the guard holds **and** the
+         question is `similar(…, "strict")` to the new one, otherwise `related`;
+       - **the guard against an agent-planted button:** when the member's answer text is one of the block's own
+         options (a choice the member clicked, not typed) and that option contains `Same as <ref>`, it is treated as
+         agent-written: the strict-similarity rule applies and the answer text is the option as written, never
+         resolved through the ref. Only the panel's own button text (`Same as <ref>` and nothing else, posted by the
+         site) takes the first rule, and only when no block option equals it.
+       So an agent cannot retire an unrelated or other-scope answer by citing it.
     3. **Clip, never fail:** a question over 300 characters is cut at a word with `…`; an answer over 2,000 is cut and
        ends `… (full answer on <issue URL>)`. Fields: scope = the project's listed repo; `decidedBy` and `confirmedBy`
        = the member; `via` = `call` for a call item, else `hub`; `sources` = the issue URL (+ the notes URL for a call
@@ -182,11 +212,14 @@ and refs but never quotes their content; the only decision values it quotes are 
          all;
        - the **entry** is invalid against a valid file (should not happen after clipping): the row is marked `dead`,
          logged, and the file's FIRE is raised; the rows behind it still land. Dead rows are retried on every hub start
-         (so a fixed recorder deploy lands them) and the FIRE stays until none are dead.
+         (so a fixed recorder deploy lands them).
   - The recorder has its own `ConfigWriter` instance: `failed` only logs (a GitHub blip is retried quietly);
     `written` only invalidates the settled-file cache (TD10), not `hiveProtocol.tick`/`readSite`. The flush raises the
-    FIRE (`hiveProtocol.writeFailed(hive, "decisions/<file>", …)`) when the oldest live row is 15 minutes old, and
-    clears it (`writeSucceeded`) when that file next commits.
+    FIRE (`hiveProtocol.writeFailed(hive, "decisions/<file>", …)`) when the oldest live row for that file is 15 minutes
+    old, or a row for it is dead, or the file is full or invalid. **The FIRE is cleared (`writeSucceeded`) only when
+    no dead or 15-minute-old row remains for that file** (W4). That check runs after every commit to the file,
+    including a token-route commit (the route calls `Recorder.settledCommitted(file)`), and after a dead row is
+    retried and lands, so one good commit never clears a FIRE another row still holds.
   - The hub database is not the record (ADR 0002): a row lives seconds. If the database is lost with rows in it, the
     answers are still on their tickets, and `hive settled backfill` (TD6) finds them again.
   - The terminal grill's answers are indistinguishable from the panel's (§1), so they are `via: hub`. `grill` is kept
@@ -194,15 +227,25 @@ and refs but never quotes their content; the only decision values it quotes are 
 - **TD5. Everything else reaches the log through one token route that keeps a person's answer above an agent's.**
   - `POST /hives/:owner/:repo/settled` (`hiveRoute`: 401 bad token, 403 not a member, 404 not the site hive), JSON
     `{entries: EntryInput[]}`, 1 to 200 entries, ≤ 256 KB (413 above). Inputs carry no `recordedBy`, `confirmedBy`,
-    `recordedAt`, `id` or `origin`; the server sets them. `via` must be `issue`, `chat`, `grill` or `backfill`
+    `recordedAt`, `id` or `origin`; the server sets them. `GET /hives/:o/:r/settled/info` answers `{hubLogin}` (the
+    login of the hub's GitHub token, for `backfill`, TD6).
+  - **Batch-local keys (B3).** An input may carry `key` (1 to 40 chars `[a-z0-9-]`, unique in the request, not stored)
+    and `supersedes` may hold `"#<key>"` beside real refs. `recordMany` assigns ids in input order and resolves every
+    `#key` after the ids exist, so a pair can sit in one import, in either order: an entry that names a later key is
+    fine, a cycle or an unknown key is a 400, and a `#key` may name only an entry of the **same scope** (a cross-scope
+    pair is two imports). The older entry of such a pair is committed already superseded in the same commit. When a
+    keyed entry is skipped as `sameAnswer`, a `#key` that names it resolves to the existing entry's ref (superseding
+    it only if that entry is unconfirmed). The backfill's superseded pairs (TD8) use this, so no id is ever guessed. `via` must be `issue`, `chat`, `grill` or `backfill`
     (`hub` and `call` belong to the recorder: 400). `scope` must be `hive` or one of the hive's projects; any spelling
     of a listed project (other owner after a transfer, other case) is rewritten to the listed one; anything else is a
     400. Question and answer go through `scrub`. Each file is one commit authored by the caller
-    (`hub: <login> recorded <k> settled decision(s)`). Answer: `200 {refs, skipped, batch}`; a bad input is a 400
+    (`hub: <login> recorded <k> settled decision(s)`). Answer: `200 {refs, skipped, batch}` (plus `failed` on a partial failure, below); a bad input is a 400
     naming the entry and changes nothing; GitHub failing before any file landed is a 502 (nothing recorded). An entry `sameAnswer` as an existing
     one is skipped and listed, so a re-run, or a backfill overlapping answers the recorder already took, adds nothing.
-  - **Confirmed or not.** Every entry written through this route is **unconfirmed** (`confirmedBy: null`), whoever
-    calls it: a token proves a login, and in this hive every login also runs headless sessions (§1). Only two things
+  - **Confirmed or not: never, through this route (B1).** Every entry written through it is **unconfirmed**
+    (`confirmedBy: null`) whoever calls it, whether the caller is in `decidedBy`, whether the cited comment was written by
+    the decider, and whatever the body says: the route reads no comment and checks no author. A token proves a login,
+    and in this hive every login also runs headless sessions (§1). Only two things
     confirm an entry, because only they need a person: the recorder (an answer through `store.decide`, TD4) and a
     member's click on the site (TD10: Confirm, Confirm import, Change). Each import gets a `batch` id (returned to the
     CLI) so the site can confirm a reviewed backfill in one click.
@@ -211,8 +254,8 @@ and refs but never quotes their content; the only decision values it quotes are 
   - **Retracting and confirming** are site-only (TD10).
   - Threat notes: a compromised or misled session (any account, the owner's included) can add unconfirmed entries and
     supersede unconfirmed ones; search marks them (TD3), the rules treat them as only as good as their source (TD7),
-    and the Settled view lists them for a member to confirm or retract. It cannot create, supersede or retract a
-    confirmed entry. Every entry keeps `recordedBy` and its commit author. The token is never logged or stored
+    and the Settled view lists them for a member to confirm or retract. Through *this route* it cannot create,
+    supersede or retract a confirmed entry; it is not true of the whole system: see the accepted limit in §10 (W5). Every entry keeps `recordedBy` and its commit author. The token is never logged or stored
     (`CallerAuth` behaviour). A partial failure across files answers `200 {refs, skipped, failed: [{file, error}]}` so
     the caller knows exactly what landed; the CLI then exits 1.
 
@@ -227,22 +270,31 @@ and refs but never quotes their content; the only decision values it quotes are 
     worktree remote when it is a hive project. A malformed file is named, the other files' results still print, and the
     exit is 1; no match prints `no settled decision matches "<words>"` and exits 0.
   - `hive settled show <ref>`: the entry and its chain (what it replaced, what replaced it).
-  - `hive settled add --question <q> --answer <a> --by <login>[,<login>] --source <url> [--source …]
-    (--project <owner/repo> | --hive) [--date YYYY-MM-DD] [--via issue|chat|grill] [--supersedes <ref>] [--tag <t>]`:
-    one entry through TD5; prints the ref (always unconfirmed until a member confirms it on the site).
-  - `hive settled import <file.json>`: up to 200 entries through TD5 (the backfill).
+  - `hive settled add (--question <q> | --question-file <path>) (--answer <a> | --answer-file <path>) --by <login>[,<login>]
+    [--source <url|ref>] … (--project <owner/repo> | --hive) [--date YYYY-MM-DD] [--via issue|chat|grill]
+    [--supersedes <ref>] [--tag <t>]`: one entry through TD5; prints the ref (always unconfirmed until a member
+    confirms it on the site). `--source` is required except with `--via chat`, which fills `chat:<now>` itself (W9).
+    **The rules and skills always use `--question-file`/`--answer-file`** (W3): an inline `--answer "…$6.99…"` goes
+    through the shell, which expands `$6.99` to `.99` and runs `$(…)`; a file written with a quoted heredoc
+    (`<<'EOF'`) does not. Inline flags stay for plain words, and giving both forms of one field is an error.
+  - `hive settled import <file.json>`: up to 200 entries through TD5 (the backfill); entries may use `key` and
+    `"#key"` supersedes (B3).
   - `hive settled backfill [--days 90] --out <file.json>`: read-only. For each project of the hive, the issues whose
     comments hold `Decision (via site, <login>): …` or `**Declined** by @<login>` after a block (or a call item's body
-    block), paired by `pairAnswer`, the answer taken by `answerOf` (so it equals what the recorder would have
+    block), **accepted only when the comment's author is the hub's own login** (`GET …/settled/info`, W6: answer
+    comments are written by the hub, and some project repos are public, so anyone's forged `Decision (via site, …)` is
+    ignored and counted as `forged` in the summary), paired by `pairAnswer`, the answer taken by `answerOf` (so it equals what the recorder would have
     written), written as EntryInputs (`via: backfill`, `decidedBy` the login, `sources` the issue URL and the answer
-    comment's URL), with counts per project. It writes nothing but `--out`. Usable by any hive.
+    comment's URL), with counts per project, and the list of answers `import` will skip as `sameAnswer`. It writes nothing but `--out`. Usable by any hive.
   - The pass prompt names the command once, statically (`session.ts`: `settledCmd` from `cliCmd`, like `msgCmd`), so
     the fingerprint never moves with the log.
   - PR #566's confirmation hook must not fire on `hive settled …` (an answer text may contain "decide"). The prefilter
     (`mayDecide` in `core/src/decideconfirm.ts` and its copy in `core/plugin-member/bin/decide-confirm.mjs`) is left as
     it is; the exclusion applies only after `plainWords` has parsed the whole command as exactly one plain
     `hive settled …` command. Anything chained (`;`, `&&`, `||`, a pipe, `bash -c`, a subshell) is judged as today.
-    Tests cover each chained form with a `hive decide` in it.
+    Tests cover each chained form with a `hive decide` in it. In PowerShell the hook judges the command before
+    `plainWords`, so the exclusion does not apply there and a `hive settled add` whose text contains "decide" may ask
+    for confirmation: accepted (M4, §10); the `--answer-file` form avoids it, since the words are in the file.
 - **TD7. Rules, skills and prompt text.**
   - Rules §2.4 (Ask or decide) and a new §2.10 (Settled decisions):
     - Before writing a decision block, asking a member anything, or filing a `ready-for-human` ticket, run
@@ -252,6 +304,7 @@ and refs but never quotes their content; the only decision values it quotes are 
     - Ask again only with a concrete reason to think the answer changed; the block's **Context** then has a line
       `Prior decision: <ref>` and the reason. The old answer's text goes in only when the ticket's repo is private, or the
       entry's source is that same repo.
+    - Text for `hive settled add` goes in a file (`--question-file`, `--answer-file`), never inline (W3).
     - Whoever acts on an answer that reached the hive outside the hub (a member's comment on a ticket, a chat message,
       a member's own grill) records it with `hive settled add` before acting, citing the comment's URL when there is one.
       Answers that came through the hub (`Decision (via site, …)`, `**Approved**`/`**Declined** by`) are recorded by
@@ -266,7 +319,8 @@ and refs but never quotes their content; the only decision values it quotes are 
     (`hive settled add --source <comment URL>`) before it is relabelled. `hive-ticket` step 4 and `hive-review`: search
     before asking or before a finding that needs a person's call.
   - Member plugin: `hive-claim` step 3 searches first and shows the member any current answer, and offers to record a
-    call the member makes that will matter again (confirmed, since the member records it). `hive-grill-decisions`
+    call the member makes that will matter again (through `hive settled add`, so **unconfirmed** like every
+    token-route entry; the skill tells the member to press Confirm on the site, B1). `hive-grill-decisions`
     (PR #566): before asking an item, `hive settled search` its question words and show any current answer; replace
     its offer to append to `docs/grill-decisions.md` with "the hub records each answer in the settled log", so there is
     one location (ask 1).
@@ -280,11 +334,12 @@ and refs but never quotes their content; the only decision values it quotes are 
 
 - **TD8. The backfill is data for this hive, made once, never committed here.**
   - Curated by the implementer into a scratch JSON outside every repo (`$TMPDIR/565-backfill/`, deleted afterwards),
-    then `hive settled import`, one import per source so each gets its own `batch`. Every backfill entry is
+    then `hive settled import`, one import per source so each gets its own `batch`; superseded pairs use batch-local keys
+    (TD5, B3), so a superseded value and its replacement sit in one import and no id is guessed. Every backfill entry is
     unconfirmed until a member confirms it, or its whole batch, on the site (TD10, PR 2).
     - pickfight `docs/launch/owner-decisions.md` → `tkneeland/pickfight` entries, `decidedBy` in the file's words,
       `sources` the file's URL at its current commit plus the issues it cites. Superseded values become entries that
-      are already superseded ($9.99 by $6.99; a 20% launch discount by $4.99 for 14 days; a $4.99 soundtrack by $2.99).
+      are committed already superseded, through `key`/`#key` ($9.99 by $6.99; a 20% launch discount by $4.99 for 14 days; a $4.99 soundtrack by $2.99).
       Items the file calls open, pending or reopened are not entries.
     - `memory.md` → `hive` entries, one a line, as the line attributes it.
     - config PR #5's answers → entries in their scopes, `sources` the issues it cites.
@@ -309,7 +364,8 @@ and refs but never quotes their content; the only decision values it quotes are 
     every recorder and route commit. `GET /api/settled?project=<repo|hive|all>&q=<words>&history=1` (site cookie,
     member) answers through `search`.
   - Correct (member, site cookie, one commit each as the member, 400 on a ref that is not current):
-    `POST /api/settled/change {ref, answer}` records a confirmed entry superseding `ref` (`via: hub`);
+    `POST /api/settled/change {ref, answer}` records a confirmed entry superseding `ref` (`via: hub`, `sources` =
+    `[ref]`, W9);
     `POST /api/settled/retract {ref, why}` sets `retracted`; `POST /api/settled/confirm {ref}` or `{batch}` sets
     `confirmedBy` on one entry or on every current entry of one import.
   - View: a **Settled** section under each project's Decisions panel and on the hive-wide view: search box, project
@@ -319,13 +375,16 @@ and refs but never quotes their content; the only decision values it quotes are 
   - The panel's guard: `decisionItems` gets the current entries; a question item whose block has no `Prior decision:`
     line and whose question `similar()` matches a current entry (content-word overlap ≥ 0.5 and ≥ 2 shared content words,
     top 2) carries `prior` and shows "Answered before (<ref>, <date>): <answer>" (the site is member-only) with a **Same
-    answer** button. The button posts the existing answer endpoint with text `Same as <ref>` and nothing else, so the
+    answer** button, offered only for a **current** entry (the hint uses `similar(…, "hint")`); the recorder checks
+    again when it records (TD4, B2), so a stale page cannot re-issue an old answer as current. The button posts the
+    existing answer endpoint with text `Same as <ref>` and nothing else, so the
     GitHub comment carries the ref only; the recorder resolves the answer and records the supersession (TD4). This is
     the hub's own guard against the motivating failure, whatever an agent did. Each hint shown is logged once per item
     (`hub: settled hint <repo>#<n> -> <ref>`), which is what V14 counts.
   - A block that **does** carry `Prior decision: <ref>` shows that entry's question and answer under its context, so
-    the member sees what answering will replace (the recorder supersedes it only under TD4's same-scope, similar-question
-    rule, and otherwise records it as `related`).
+    the member sees what answering will replace (the recorder supersedes it only under TD4's current, same-scope,
+    strict-similarity rule, and otherwise records it as `related`; the old answer then stays current and the member
+    can use **Change** on it).
   - Screenshots without hive data: a dev-only `HUB_SETTLED_FIXTURE=<path>` (ignored when `NODE_ENV=production`, like
     `HUB_DEV_USER`) makes the settled reader serve a synthetic file (`hub/test/fixtures/settled-demo.json`, `acme/game`
     and `hive` scopes), with a `HUB_CONFIG` that lists only the public `sql-monkey-studios/claude-hive` project.
@@ -356,13 +415,13 @@ Each step ends at a green focused test run.
 
 **PR 1 (`feat/issue-565-decision-log`, `Refs #565`)**
 
-1. **D1 Format** (`core/src/shared/settled.ts`, `core/test/settled.test.ts`): TD1 to TD3. Synthetic fixtures only
-   (`acme/game`, `hive`), never hive content.
+1. **D1 Format** (`core/src/shared/settled.ts`, `core/test/settled.test.ts`): TD1 to TD3, including `similar` (both
+   modes) and `recordMany`. Synthetic fixtures only (`acme/game`, `hive`), never hive content.
 2. **D2 Recorder** (`hub/src/server/settled.ts`, `hub/src/server/db.ts` outbox table, `hub/src/server/index.ts`
    listener, timer and the recorder's `ConfigWriter`, `hub/test/settled.test.ts`): TD4, TD9. Depends on D1. Drives
    `HubStore.decide` with the fake GitHub of `hives-writes.test.ts`/`store.test.ts`.
-3. **D3 Route** (`hub/src/server/app.ts` `POST /hives/:o/:r/settled`, `hub/src/server/hives/github.ts` comment read,
-   `hub/test/settled.test.ts`): TD5. Depends on D1 and D2's writer.
+3. **D3 Route** (`hub/src/server/app.ts` `POST /hives/:o/:r/settled` and `GET …/settled/info`,
+   `hub/test/settled.test.ts`): TD5. Depends on D1 and D2's writer. It reads no GitHub comment (B1).
 4. **D4 CLI** (`core/src/settled.ts`, `core/src/cli.ts`, `core/src/decideconfirm.ts` matcher, `core/test/settled-cli.test.ts`,
    `core/test/decide-confirm.test.ts`): TD6. Depends on D1 and D3's wire shape.
 5. **D5 Rules, skills, prompt, seed, docs** (`core/plugin/rules/hive.md`, `core/plugin/skills/{hive-triage,hive-ticket,hive-review}/SKILL.md`,
@@ -371,20 +430,32 @@ Each step ends at a green focused test run.
    (the new route), one line in `template/docs/agents/hive.md`): TD7, TD9, §3. Depends on D4's command names.
 6. DoD checks (§6), PR, review, merge; the hub deploys.
 
+**Changes to D1 and D2 that revision 4 needs** (made after a member accepts it, before D3): D1: `retracted` entries stop
+counting for supersession (W1, TD2); `sources` allow entry refs and `chat:` (W9); `sameAnswer` compares the question when
+the first source is not an issue (W7); `similar` takes a mode (W8); `recordMany` with `#key` (B3); tests for each, V2 and
+V13 cases. D2: supersede only a current same-scope entry and `related` otherwise, with the option-text guard (B2); skip
+`Approve?` tickets and hub-written blocks (W2); the FIRE clears only when no dead or overdue row remains for the file,
+and `settledCommitted` (W4); `Recorder` takes the hub login; V3 and V4 cases.
+
 **After PR 1 deploys**
 
 7. **H0** (§8): a member cuts a release tag containing PR 1 (the CLI, rules and skills reach machines). D6 does not wait
    for it: the developer runs the CLI from the worktree build (`node core/dist/cli.js settled …`).
 8. **D6 Backfill** (TD8), then V8 and V9 (§6), then the TD8 outward steps.
 
-**PR 2 (`feat/issue-565-settled-view`, `Closes #565`)**
+**PR 2 (`feat/issue-565-settled-view`, `Refs #565`: PR 1 and PR 2 both leave #565 open, B4)**
 
 9. **D7 Site** (`hub/src/server/settled.ts` read/cache and `/api/settled*`, `hub/src/server/app.ts`,
    `hub/src/server/state.ts`, `hub/src/shared/types.ts` (`DecisionItem.prior`, a plain type: no import from
    `shared/core`, §1), `hub/src/web/App.tsx`, `hub/src/web/styles.css`, `hub/test/settled.test.ts`,
    `hub/test/decisions-web.test.ts`, `core/src/shared/settled.ts` `similar`): TD10. Depends on D1 to D3 and on D6's data.
 10. DoD checks, screenshots, the deployed evidence of PR 1 (V8, V9) committed under `test-results/565/deployed/`,
-    PR, merge, then H2 and V12; label #565 `verifying` for V14 (rules §4.6).
+    PR, merge, then H2 and V12.
+11. **V14 keeps #565 open (B4).** Do not label #565 `verifying`: with no `Live check:` line the hub would close it as soon
+    as PR 2 runs everywhere (rules §4.6), before 7 days of use are seen. #565 stays open and assigned to its developer;
+    a `[PROGRESS]` comment gives the V14 date (7 days after H0's release runs on every machine) and asks the TM to leave
+    it (a requested hold, not a stall). On the first pass on or after that date the developer, or whoever the TM gave
+    the ticket to (the comment says what to run), runs V14, comments the result, and closes #565.
 
 **Overlap.** PR #566 is merged first, so there is nothing to coordinate except names (TD0). Files both tickets touch
 (`app.ts`, `store.ts` (only if the recorder needs a read accessor; the plan needs none), `index.ts`, `cli.ts`,
@@ -413,22 +484,22 @@ saved output is read for private text before it is committed.
 | ID | Criterion | Check | Surface, real dependency | Expected | Evidence | Earliest | Invalidated by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | V1 | One format and location for every project and the hive, with date, project, question, answer, who, source, superseded-by (ask 1) | `npm --prefix core test -- settled.test` | local, none | a full file parses; each missing, mistyped or overlong field, duplicate id, bad ref and wrong scope is rejected; `scopeFile("Acme/Game")` = `decisions/acme__game.json`, `scopeFile("hive")` = `decisions/hive-wide.json` | `test-results/565/unit/core.txt` | end of D1 | `shared/settled.ts` |
-| V2 | Supersession is explicit; old answers never read as current (ask 1) | same file | local, none | `record` with `supersedes` sets same-file `supersededBy`; a duplicate `origin` returns the file unchanged and the old ref; `currentEntries` drops an entry superseded from either side or retracted; `search` hides them unless `history`, marking the replacement, and shows via/recordedBy/confirmed | same | end of D1 | `shared/settled.ts` |
-| V3 | Hub answers are recorded automatically (ask 2: panel, call items, terminal grill, all through `store.decide`) | `npm --prefix hub test -- settled.test` driving `HubStore.decide` with a fake GitHub | local, fake GitHub | approve "Yes", option, text, and deny on a question each give exactly one confirmed entry with the question of the newest member block before the answer (also when the panel cache holds an older block), the right answer, the member, the issue URL; a call item gives `via: call` + notes URL; a suggestion gives none; `Prior decision: <ref>` and `Same as <ref>` supersede that ref; a listener that throws still returns 204 and the chat note still posts | `test-results/565/unit/hub.txt` | end of D2 | `hub/src/server/settled.ts`, `shared/settled.ts`, `index.ts` wiring |
-| V4 | The write path never loses, doubles or jams an answer | same | local, fake GitHub | a failing `putFile` keeps the row, no FIRE before 15 min, a FIRE after, cleared by the next good commit; a commit whose reply is lost and is retried adds nothing; a sha conflict lands once; a 2,500-character answer and a 400-character question are clipped and recorded; a row the parser rejects goes `dead` and the next row still lands; a cross-file supersession keeps its row until the second commit lands; two members' answers make two commits, each authored by its member; the size guard gives 409 and a FIRE; the README is replaced only when it is the old seed | same | end of D2 | same as V3 |
-| V5 | Off-hub answers are recorded, and an agent cannot override a person (ask 2, "or by the agent") | hub route tests in `settled.test.ts`; `npm --prefix core test -- settled-cli decide-confirm` | local, fakes | route: 401, 403, 404 other hive, 400 `via: hub`, 400 unknown scope, `sql-monkey-studios/pickfight` stored as the listed `tkneeland/pickfight`, 413 over 256 KB, 200 with refs; `recordedBy` is the caller whatever the body says; confirmed when the caller is in `decidedBy` or the cited comment's author is, or when the comment is by the hub's own
-login (resolved once with `GET /user`) and names a `decidedBy` member in `decideNow`'s format; unconfirmed otherwise; superseding a confirmed entry with an unconfirmed one is a 400; secrets in question/answer scrubbed; an import re-run reports all as skipped; round trip: an answer given through
+| V2 | Supersession is explicit; old answers never read as current (ask 1) | same file | local, none | `record` with `supersedes` sets same-file `supersededBy`; a duplicate `origin` returns the file unchanged and the old ref; `currentEntries` drops an entry superseded from either side or retracted, and **retracting a replacement makes the old
+entry current again** (a retracted entry's `supersedes` and the old entry's `supersededBy` stop counting; W1); `search` hides them unless `history`, marking the replacement, and shows via/recordedBy/confirmed | same | end of D1 | `shared/settled.ts` |
+| V3 | Hub answers are recorded automatically (ask 2: panel, call items, terminal grill, all through `store.decide`) | `npm --prefix hub test -- settled.test` driving `HubStore.decide` with a fake GitHub | local, fake GitHub | approve "Yes", option, text, and deny on a question each give exactly one confirmed entry with the question of the newest member block before the answer (also when the panel cache holds an older block), the right answer, the member, the issue URL; a call item gives `via: call` + notes URL; a suggestion gives none; **ref cases (B2, W8)**: `Same as <ref>` from the panel's button supersedes a current same-scope entry; the same text from another scope's ref (a project answering `hive:D1`) records the answer with the ref in `related` and leaves `hive:D1` current; a not-current ref records with `related` and tag `same-as-not-current`; a ref that names nothing records the literal text; a block option reading `Same as <ref>` that the member picked is *not* resolved through the ref and is superseded only under strict similarity; `Prior decision: <ref>` supersedes only when the entry is current, same-scope and strictly similar (both outcomes tested, with several phrasings; a strict miss leaves the old entry current and the new one `related`); a skipped `Approve? …` ticket and a quiet-clock-style block written by the hub's login record nothing (W2); a listener that throws still returns 204 and the chat note still posts | `test-results/565/unit/hub.txt` | end of D2 | `hub/src/server/settled.ts`, `shared/settled.ts`, `index.ts` wiring |
+| V4 | The write path never loses, doubles or jams an answer | same | local, fake GitHub | a failing `putFile` keeps the row, no FIRE before 15 min, a FIRE after; **the FIRE stays while a dead or overdue row for the file remains and clears only when none does, also after a token-route commit to that file (W4)**; a commit whose reply is lost and is retried adds nothing; a sha conflict lands once; a 2,500-character answer and a 400-character question are clipped and recorded; a row the parser rejects goes `dead` and the next row still lands; a cross-file supersession keeps its row until the second commit lands; two members' answers make two commits, each authored by its member; the size guard gives 409 and a FIRE; the README is replaced only when it is the old seed | same | end of D2 | same as V3 |
+| V5 | Off-hub answers are recorded, and an agent cannot override a person (ask 2, "or by the agent") | hub route tests in `settled.test.ts`; `npm --prefix core test -- settled-cli decide-confirm` | local, fakes | route: 401, 403, 404 other hive, 400 `via: hub`, 400 unknown scope, `sql-monkey-studios/pickfight` stored as the listed `tkneeland/pickfight`, 413 over 256 KB, 200 with refs; `recordedBy` is the caller whatever the body says; **every entry is unconfirmed (`confirmedBy: null`) in each case: the caller is in `decidedBy`, the cited comment was written by the decider, the source is a comment by the hub's own login, `confirmedBy` is sent in the body (B1)**; superseding a confirmed entry is a 400; **batch cases (B3)**: a pair with `key`/`#key` in either order lands in one commit with the old entry already superseded, an unknown key, a cycle and a cross-scope key are 400s, a keyed entry skipped as `sameAnswer` resolves a `#key` to the existing ref, the response carries one `batch` id for all entries; **partial failure**: two scopes in one request where the second file's commit fails answers `200 {refs, skipped, failed: [{file, error}]}` with the first file's refs, and the CLI exits 1 naming what landed; `GET …/settled/info` returns the hub's login; **sameAnswer (W7)**: two different questions from one file URL with the same answer both land, the same question twice is skipped; secrets in question/answer scrubbed; an import re-run reports all as skipped; round trip: an answer given through
 `HubStore.decide` (one-line text, multi-line text, "Yes", option, deny) and then found by `backfill` in the comment
-`decideNow` posted is skipped as `sameAnswer` on import. CLI `add`/`import` send that shape and print refs or the hub's error; `hive settled add --answer "we decide later"` does not trigger the decide confirmation | test output in `test-results/565/unit/` | end of D3 / D4 | route, `shared/settled.ts`, `core/src/settled.ts`, `decideconfirm.ts` |
-| V6 | Search before asking, use the answer, cite the prior entry when asking again (ask 3) | `npm --prefix core test -- guard memberplugin session` | local, none | guard: rules §2.4/§2.10 name `hive settled search`, `Prior decision:`, recording off-hub answers with the comment URL, confirmed vs unconfirmed, "never edit by hand", the public-repo rule, the team-memory precedence; hive-triage, hive-ticket and hive-review name the search; memberplugin: hive-claim and hive-grill-decisions name it, and hive-grill-decisions no longer offers `docs/grill-decisions.md`; session: the prompt names the settled command, the team-memory text gives the precedence, and a file added under `config/decisions/` leaves the fingerprint unchanged | `test-results/565/unit/core.txt` | end of D5 | rules, skills, `session.ts` |
+`decideNow` posted is skipped as `sameAnswer` on import. CLI `add`/`import` send that shape and print refs or the hub's error; `hive settled add --answer "we decide later"` does not trigger the decide confirmation; `--answer-file` with the text `Launch at $6.99, then $4.99` arrives byte for byte, and the same text inline through a shell is shown to lose the dollar amounts (W3); a missing `--source` is refused except with `--via chat` (W9); `backfill` ignores a forged `Decision (via site, …)` comment by another login and counts it (W6) | test output in `test-results/565/unit/` | end of D3 / D4 | route, `shared/settled.ts`, `core/src/settled.ts`, `decideconfirm.ts` |
+| V6 | Search before asking, use the answer, cite the prior entry when asking again (ask 3) | `npm --prefix core test -- guard memberplugin session` | local, none | guard: rules §2.4/§2.10 name `hive settled search`, the `--question-file`/`--answer-file` form, `Prior decision:`, recording off-hub answers with the comment URL, confirmed vs unconfirmed, "never edit by hand", the public-repo rule, the team-memory precedence; hive-triage, hive-ticket and hive-review name the search; memberplugin: hive-claim and hive-grill-decisions name it, and hive-grill-decisions no longer offers `docs/grill-decisions.md`; session: the prompt names the settled command, the team-memory text gives the precedence, and a file added under `config/decisions/` leaves the fingerprint unchanged | `test-results/565/unit/core.txt` | end of D5 | rules, skills, `session.ts` |
 | V7 | The read tool finds current answers across scopes from the local clone (ask 3) | `npm --prefix core test -- settled-cli` with a temp config clone | local, real filesystem | AND match, partial fallback, project-first order, `--history` chain, `show <ref>`, a malformed file named with exit 1 while the others print, no match exits 0 | same | end of D4 | `core/src/settled.ts`, `shared/settled.ts` |
 | V8 | Backfill: the log starts non-empty and the motivating questions get today's answers (ask 4) | after D6, once the developer's daemon has synced: `node core/dist/cli.js settled search launch date --project tkneeland/pickfight`; `… search price --project tkneeland/pickfight`; the same with `--history`; `gh api repos/tkneeland/sqlmonkey-hive/contents/decisions --jq '.[].name'` | deployed hub, real config repo, real clone | Thu Jul 22 2027; $6.99, with no $9.99 line; with `--history`, $9.99 marked superseded by the $6.99 ref; a pickfight file and `hive-wide.json` exist; per-file entry counts equal imported minus skipped | sanitized output (pickfight values only; other lines reduced to refs and counts) in `test-results/565/deployed/backfill.txt` on PR 2's branch | after PR 1 deploys | a later import, a hand edit, a recorder fix that rewrites entries |
-| V9 | The deployed recorder commits a real answer (ask 2, real seam) | **H1**, then `gh api 'repos/tkneeland/sqlmonkey-hive/commits?path=decisions&per_page=5' --jq '.[] \| .sha + " " + .commit.message'` and `node core/dist/cli.js settled show <ref> --json \| jq '{id,via,confirmedBy,sources}'` | deployed hub, real GitHub | a commit `hub: <member> recorded the answer to <repo>#<n>` within 2 minutes; the entry is confirmed by that member, sourced to that issue, with the block's question | SHA, ref and the `jq` output in `test-results/565/deployed/recorder.txt` | after PR 1 deploys | a hub deploy touching D2 |
+| V9 | The deployed recorder commits a real answer (ask 2, real seam) | **H1**, then `gh api 'repos/tkneeland/sqlmonkey-hive/commits?path=decisions&per_page=5' --jq '.[] \| .sha + " " + .commit.message'` and `node core/dist/cli.js settled show <ref> --json \| jq '{id,question,via,confirmedBy,sources}'` | deployed hub, real GitHub | a commit `hub: <member> recorded the answer to <repo>#<n>` within 2 minutes; the entry is confirmed by that member, sourced to that issue, with the block's question | SHA, ref and the `jq` output in `test-results/565/deployed/recorder.txt` | after PR 1 deploys | a hub deploy touching D2 |
 | V10 | `decisions/README.md` no longer says "never read"; the seed matches | `npm --prefix core test -- create`; after the first commit to the hive, `gh api repos/tkneeland/sqlmonkey-hive/contents/decisions/README.md --jq .content \| base64 -d` | local; deployed, real repo | the seed test expects the new text; the live README has it | test output; the README text (our own text) in `test-results/565/deployed/readme.txt` | end of D5; after PR 1 deploys | `create.ts`, D2's README step |
 | V11 | The log is visible and correctable on the site, per project and hive-wide (ask 5) | hub tests for `/api/settled*` (member-only, search, filters, change, retract, confirm, 400 on a non-current ref); `decisions-web.test.ts` render tests; `npm --prefix hub run dev` against a fake hive, screenshots at 1280 and 390 px wide | local, fake GitHub | tests pass; screenshots show search, filters, history toggle, Confirm, Change, Retract on desktop and phone | `test-results/565/settled-view/desktop.png`, `phone.png` (synthetic data) | end of D7 | `App.tsx`, `styles.css`, the routes |
 | V12 | A site correction reaches the real log; the panel shows an earlier answer | **H2**, then `node core/dist/cli.js settled show <ref>` on the changed and confirmed refs | deployed hub, real GitHub | Change makes a confirmed entry superseding the old one, by the member; Confirm sets `confirmedBy`; Retract hides the entry from `search`; a Decision similar to a settled one shows "Answered before", and **Same answer** posts `Same as <ref>` only | refs and SHAs in `[CLOSEOUT]` (PR 2 is merged by then) | after PR 2 deploys | a hub deploy touching D7 |
-| V13 | The panel's similarity check | `npm --prefix core test -- settled.test` (`similar`) and a hub state test for `DecisionItem.prior` | local, none | a synthetic "When do we launch?" matches a settled launch-date entry; an unrelated question matches nothing; a block with `Prior decision:` gets no `prior` | `test-results/565/unit/` | end of D7 | `similar`, `state.ts` |
-| V14 | Live behaviour: the hive stops re-asking settled questions (the contract's problem) | 7 days after H0's release runs on every machine: for each project, `gh api 'repos/<repo>/issues?labels=ready-for-human&state=all&since=<release date>' --paginate` and each one's comments through the API (the `<!-- hive-decision -->` marker is in the raw text; search does not index it), each block's question run through `hive settled search` | deployed, real hive | no new block asks what a confirmed current entry answers unless it has a `Prior decision:` line; the count of "Answered before" hints shown is reported | a comment on #565 | 7 days after release | a rules change |
+| V13 | The panel's similarity check | `npm --prefix core test -- settled.test` (`similar`) and a hub state test for `DecisionItem.prior` | local, none | against a synthetic "What is the launch date?" entry, hint mode matches "When do we launch?", "When does the game launch?", "What date does it launch?" and "Launch date?", does not match "What is the soundtrack price?", and (a stated false positive) matches "What is the launch price?"; strict mode matches only "Launch date?" and "What is the launch date for the game?"; a block with `Prior decision:` gets no `prior`; a non-current entry never gets a hint | `test-results/565/unit/` | end of D7 | `similar`, `state.ts` |
+| V14 | Live behaviour: the hive stops re-asking settled questions (the contract's problem) | 7 days after H0's release runs on every machine: run by #565's holder: for each project, **all** issues updated since the release date (`gh api 'repos/<repo>/issues?state=all&since=<release date>' --paginate`, not label-filtered, because answering a question removes `ready-for-human`), then each issue's body and its comments through the API, keeping those whose raw text holds the `<!-- hive-decision -->` marker; each block's question run through `hive settled search` | deployed, real hive | no new block asks what a confirmed current entry answers unless it has a `Prior decision:` line; the number of blocks examined (so a zero is not mistaken for "not looked") and the count of "Answered before" hints shown are reported | a comment on #565, then #565 is closed (§4 step 11) | 7 days after release | a rules change |
 
 **Definition of Done**
 
@@ -437,7 +508,7 @@ login (resolved once with `GET /user`) and names a `decidedBy` member in `decide
   `hub/src/shared/core` absent (the CI trap, §1); CI green.
 - PR 1 also runs `bash template/tools/agents/tests/doc-paths.sh` and `bash tests/install-drift.sh` (the template line).
 - V1 to V7 and V10 (local) PASS before PR 1; V11 and V13 before PR 2; V8, V9 and V10 (deployed) after PR 1's deploy and
-  before PR 2 opens; V12 after PR 2's deploy. V14 is the `verifying` observation, not a merge gate.
+  before PR 2 opens; V12 after PR 2's deploy. V14 is a post-merge observation on the still-open #565 (§4 step 11), not a merge gate.
 - Privacy: `git grep -n -i -E "memory\.md|sqlmonkey-hive" -- docs/plans test-results core/test hub/test` shows only
   file names and command lines, never config-repo content; each `test-results/565/deployed/*.txt` is read line by line
   before commit.
@@ -477,7 +548,7 @@ None of these is a PASS; they ground the design and V8's expected values.
   it raised itself to fake this.
 - **H2 (V12)**: prerequisite: PR 2 deployed. Human action: a member (tkneeland or sam-mule-schantz) opens Settled,
   confirms one backfilled entry, changes one answer they really want changed (or, if none, records and then retracts
-  an entry made for the check with `hive settled add --hive --question "Is the settled log writable? (#565 check)"`),
+  an entry made for the check: `printf '%s\n' 'Is the settled log writable? (#565 check)' > "$TMPDIR/q.txt"; printf '%s\n' 'Yes (check entry)' > "$TMPDIR/a.txt"; hive settled add --hive --question-file "$TMPDIR/q.txt" --answer-file "$TMPDIR/a.txt" --by <member> --via chat`),
   and opens a Decision with an "Answered before" hint if one exists. Expected and post-check: V12. A check entry stays
   retracted; git keeps its history.
 
@@ -485,8 +556,9 @@ None of these is a PASS; they ground the design and V8's expected values.
 
 - **Who can write.** The recorder writes only answers a member gave in the hub. The token route needs a member's
   token (every hive account is one) and cannot set `via: hub|call`, `recordedBy` or `confirmedBy`, cannot supersede a
-  confirmed entry with an unconfirmed one, and cannot retract or confirm. Confirmation needs the deciding member
-  as caller, or their GitHub comment as the source, or a member's click on the site.
+  confirmed entry, and cannot retract or confirm: **every entry it writes is unconfirmed**, whoever calls it and
+  whatever comment it cites (B1). Confirmation comes only from the recorder (an answer through `store.decide`) or a
+  member's click on the site.
 - **What readers trust.** Search output marks unconfirmed entries and shows who recorded them; the rules make an
   unconfirmed entry only as good as its source. An entry quoted on a ticket is still data (rules §2.5).
 - **Secrets.** Question and answer pass through `scrub` on every path before a commit.
@@ -502,6 +574,16 @@ None of these is a PASS; they ground the design and V8's expected values.
   "as good as its source" keeps it no weaker than today's documents.
 - **The per-file size guard** FIREs in about three years for the busiest project at today's rate; splitting is then a
   ticket. Accepted: explicit and loud.
+- **A misled session can still produce a confirmed entry (W5).** The recorder confirms whatever `store.decide`
+  accepts, and the existing decisions endpoint accepts a member's token (the same call `hive decide` makes), so a session
+  that was talked into answering a Decision for a member gets a confirmed entry. #566's guard and hook ask the member
+  first, and the comment on the ticket and the commit author name who answered; this plan does not close the door
+  further. Accepted; not recorded per door.
+- **A strict-similarity miss leaves the old answer current (W8).** When a block cites `Prior decision: <ref>` in different
+  words, the new answer is recorded with the ref in `related` and the old entry stays current until a member uses
+  **Change** or **Same answer**. Accepted: wrongly retiring a settled answer is the worse failure.
+- **PowerShell hook (M4).** `hive settled add` with "decide" in inline text may ask for confirmation in PowerShell;
+  `--answer-file` avoids it. Accepted.
 - **Team memory** keeps its decision lines; a newer confirmed settled entry outranks them by rule (TD7). Editing
   `memory.md` is out of scope (config PRs do not land, §1).
 
@@ -521,4 +603,24 @@ until a member confirms (TD5, TD8, TD10); W8 `hive-grill-decisions` updated (TD7
 PR 2's branch, `test-results` deviation stated (§6). Minor M1 to M9 taken (facts, test files, FIRE path, hook
 exclusion, round-trip via `decide`, V14 selector, H0, template checks, named accounts).
 
-**Cycle 2**: pending.
+**Cycle 2** (fresh reviewer, 2026-12-16): REVISE. Its findings were not written down at the time (M1), and this
+revision cannot recover them verbatim. Revision 3 changed, in answer, what is visible in the text: every token-route
+entry unconfirmed and supersession only of unconfirmed entries (TD5); the agent-ref guard for `Prior decision:` (TD4);
+the durable outbox with `dead` rows and the file-versus-entry split (TD4); the recorder's own `ConfigWriter` and the
+FIRE at 15 minutes (TD4); the CLI's 5-minute staleness line (TD6); the hook exclusion only for one plain `hive settled`
+command (TD6); the 900,000-byte guard (TD1); README replacement only when it is the old seed (TD9).
+
+**Cycle 3** (Sam's session, 2026-12-17, at `6adf70a`): REVISE; the architecture holds up (JSON per scope, hub-written,
+read from the config clone, durable outbox). Blocking, all fixed in revision 4: B1 two opposite confirmation rules →
+every token-route entry is unconfirmed, V5, §9, TD7 and D3 say so, V5 gets the missing cases; B2 "same answer" retired
+other scopes' decisions → supersede only a current same-scope entry, else `related`, guard on option text (TD4, V3);
+B3 backfill pairs could not be created → batch-local `key`/`#key` (TD5, TD8, V5); B4 V14 missed answered questions
+and PR 2 closed #565 → all-issues-since selector with marker filter, `Refs #565`, no `verifying`, owner and date (§4
+step 11, V14). Warnings: W1 retracting a replacement restores the old answer (TD2, V2); W2 skip `Approve?` tickets and
+hub-written blocks (TD4); W3 `--question-file`/`--answer-file` and a `$6.99` test (TD6, V5); W4 FIRE clears only when
+no dead or overdue row remains (TD4, V4); W5 accepted limit (§10); W6 backfill trusts only the hub login's comments
+(TD6, V5); W7 `sameAnswer` compares the question for non-issue sources (TD3, V5); W8 `similar` is built in D1 with two
+modes and V3/V13 test both outcomes (TD3); W9 `sources` may be an entry ref or `chat:`, and the H2 command is complete
+(TD1, TD6, TD10). Minor: M1 this section; M2 TD2 reworded; M3 V9's `jq` keeps `question`; M4 accepted (§10).
+
+**Cycle 4**: pending a member's acceptance or a further review request on #565.
