@@ -1,10 +1,10 @@
 # The decisions log: technical plan (issue #565)
 
-Status: **draft, revision 4, waiting for a member's acceptance** (`/atlas-plan 565`, 2026-12-16, planned at `e994264`;
+Status: **draft, revision 5, waiting for a member's acceptance** (`/atlas-plan 565`, 2026-12-16, planned at `e994264`;
 PR #566 for #564 merged as `8f2ed48` the same day; branch `feat/issue-565-decision-log`). Red-team cycles 1, 2 and 3 all
-returned REVISE (§11). Revision 4 answers every cycle-3 finding (B1 to B4, W1 to W9, M1 to M4) but has **not** been
-re-reviewed. D1 and D2 are built and pushed; **D3 to D5 stay on hold until a member accepts this revision on #565**.
-Where D1 or D2 need changes because of revision 4, they are listed in §4 ("Changes to D1 and D2") and made after
+returned REVISE (§11); cycle 4 was Sam's check of revision 4 and asked for three fixes (§11). Revision 5 makes them
+(F1 to F3 and the TD10 wording) and is **not** reviewed again: Sam checks it against those points and decides. D1 and D2 are built and pushed; **D3 to D5 stay on hold until a member accepts this revision on #565**.
+Where D1 or D2 need changes because of revisions 4 and 5, they are listed in §4 ("Changes to D1 and D2") and made after
 acceptance. Non-interactive: every other open point is decided here, with the reason. **Depends on: #564** (merged: PR 1 starts
 from a `main` that contains `8f2ed48`).
 
@@ -156,7 +156,10 @@ and refs but never quotes their content; the only decision values it quotes are 
   - Search: case-insensitive over question, answer and tags; every word must appear (AND); when nothing matches all,
     entries matching at least half the words are shown as "partial matches". Order: the given project's scope, then
     hive scope, then other projects; newest first within each. Superseded and retracted entries only with `history`,
-    each marked with what replaced it. Every result shows `via`, `recordedBy` and whether it is confirmed.
+    each marked with what replaced it. Every result shows `via`, `recordedBy` and whether it is confirmed. **Same-question
+  groups (F3):** among the current results, entries of one scope whose questions are `similar(…, "strict")` are printed
+  as a group, newest confirmed first, and each older member carries the line `also current, older: <ref>` under the
+  newest, so a reader sees that two answers are live and that the newest confirmed one wins (TD7).
 
 ### Write path (ask 2)
 
@@ -168,9 +171,20 @@ and refs but never quotes their content; the only decision values it quotes are 
     rejection reaches `decideNow` (§1: a throw there turns a landed answer into a 500) or the process. It does not
     edit the answer route.
   - Which answers: `item.kind === "question"` only, and not these one-off operational ones (W2): an `Approve? …`
-    ticket (its title starts `Approve?`; the answer binds that one ticket), and a block that is a *comment* written by
-    the hub's own login (`GET /user`, resolved once: the quiet-clock and verifying-escalation blocks the hub raises).
-    A call-decision item's block is the issue's body, so call items still record. A suggestion (a Discord report, a
+    ticket (its title starts `Approve?`; the answer binds that one ticket), and a block the **hub itself raised**.
+    **Who posted a block never decides this (F1).** The hub posts as `tkneeland`, which is also a hive account whose
+    sessions raise real questions as comments, so an author test would drop them (92 such blocks answered since
+    2026-11-25, e.g. pickfight #1324). A block is hub-raised by what it is, in two ways, both in
+    `core/src/shared/settled.ts` as `isHubRaised(blockText)`:
+    1. **a marker line**, `<!-- hive-hub-raised -->`, placed directly after `<!-- hive-decision -->` by the two places
+       that raise such blocks from now on (`quietclock.ts:230` and `verifying.ts:201`, one line each; D2 changes);
+    2. **the fixed question texts**, for blocks posted before the marker existed: the `**Question:**` line matches
+       `^<login>, are you still working on #<n>\?$` (quiet clock) or `^Is #<n> done: can it be closed, or what work is
+       left\?$` (verifying escalation), the strings those two files build. A test imports both texts from one exported
+       constant per file, so a reworded question there fails the test instead of silently recording again.
+    A comment by `tkneeland` (or any login) with any other question **is** recorded. A member cannot make an agent's
+    block skip by quoting the marker: the marker only skips recording, it records nothing wrong. A call-decision item's
+    block is the issue's body, so call items still record. A suggestion (a Discord report, a
     call ticket to approve) is a ticket approval and records nothing. Each skip is logged once with its reason.
   - The row: `settled_outbox(origin PRIMARY KEY, projectId, repo, n, login, verdict, reason, isCall, notesUrl,
     answeredAt, phase, newRef, tries, firstAt, lastError, dead)`, with `origin = <repo>#<n>@<answeredAt ISO>`.
@@ -187,9 +201,14 @@ and refs but never quotes their content; the only decision values it quotes are 
        recorded in `related` and logged, and that entry stays current. Which refs are looked at:
        - the answer text `Same as <ref>` (the panel's **Same answer** button, TD10): the member chose that ref, so the
          new entry takes that entry's answer and supersedes it, *if* the guard above holds. If the ref is another
-         scope's, or not current (a stale page), or names nothing, the answer is still recorded: for a ref that exists
-         it takes that entry's answer with the ref in `related` (tag `same-as-not-current` when it was stale), for a ref
-         that names nothing it is the literal text with a log line;
+         scope's, or not current (a stale page), or names nothing, the answer is still recorded, but never as a standing
+         answer that can outrank a newer one (F2): for a ref that exists in the same scope but is **not current**, the
+         entry takes the old entry's answer with the ref in `related`, tag `same-as-not-current`, and is recorded
+         **unconfirmed** (`confirmedBy: null`, `recordedBy` the member), so the newer confirmed answer still stands and
+         the Settled view lists it for a member to Confirm or Retract; for a ref in **another scope** that is current
+         it takes that entry's answer with the ref in `related`, confirmed (the member chose that answer for this
+         scope, and nothing in this scope is retired); for a ref that names nothing it is the literal text, confirmed,
+         with a log line;
        - `Prior decision: <ref>` lines in the block (agent-written): superseded only if the guard holds **and** the
          question is `similar(…, "strict")` to the new one, otherwise `related`;
        - **the guard against an agent-planted button:** when the member's answer text is one of the block's own
@@ -313,6 +332,11 @@ and refs but never quotes their content; the only decision values it quotes are 
       `hive settled show <ref>` and act on it.
     - Never edit `decisions/` by hand. On a public repo, cite refs, not answers from private sources (call notes, chat,
       the config repo).
+    - **Two current answers (F3).** When two confirmed current entries in the same scope answer the same question
+      differently (a strict-similarity miss, §10, leaves both current), the **newest** one (latest `decidedOn`, then
+      `recordedAt`) wins, and the session cites both refs on the ticket. An unconfirmed entry never outranks a
+      confirmed one, newer or not. `hive settled search` prints such entries together under the line
+      `also current, older: <ref>` so the rule is visible where it is needed.
     - When team memory and the settled log disagree, the newer confirmed settled entry wins.
   - `hive-triage`: the "needs a person's call" bullet and the backlog's "already answered" bullet search first and
     cite the ref; new bullet: a ready-for-human ticket a member answered in a plain comment is recorded
@@ -373,8 +397,8 @@ and refs but never quotes their content; the only decision values it quotes are 
     decided, when, sources, who recorded it, and **Confirm** / **Change** / **Retract**. One column on a phone; every
     control labelled and keyboard reachable.
   - The panel's guard: `decisionItems` gets the current entries; a question item whose block has no `Prior decision:`
-    line and whose question `similar()` matches a current entry (content-word overlap ≥ 0.5 and ≥ 2 shared content words,
-    top 2) carries `prior` and shows "Answered before (<ref>, <date>): <answer>" (the site is member-only) with a **Same
+    line and whose question `similar(…, "hint")` matches a current entry (TD3: shared content words ≥ 2, or ≥ 1 when the smaller
+    set has at most 2 words, and shared ÷ the smaller set ≥ 0.5; top 2) carries `prior` and shows "Answered before (<ref>, <date>): <answer>" (the site is member-only) with a **Same
     answer** button, offered only for a **current** entry (the hint uses `similar(…, "hint")`); the recorder checks
     again when it records (TD4, B2), so a stale page cannot re-issue an old answer as current. The button posts the
     existing answer endpoint with text `Same as <ref>` and nothing else, so the
@@ -430,12 +454,17 @@ Each step ends at a green focused test run.
    (the new route), one line in `template/docs/agents/hive.md`): TD7, TD9, §3. Depends on D4's command names.
 6. DoD checks (§6), PR, review, merge; the hub deploys.
 
-**Changes to D1 and D2 that revision 4 needs** (made after a member accepts it, before D3): D1: `retracted` entries stop
+**Changes to D1 and D2 that revisions 4 and 5 need** (made after a member accepts revision 5, before D3): D1: `retracted` entries stop
 counting for supersession (W1, TD2); `sources` allow entry refs and `chat:` (W9); `sameAnswer` compares the question when
 the first source is not an issue (W7); `similar` takes a mode (W8); `recordMany` with `#key` (B3); tests for each, V2 and
 V13 cases. D2: supersede only a current same-scope entry and `related` otherwise, with the option-text guard (B2); skip
 `Approve?` tickets and hub-written blocks (W2); the FIRE clears only when no dead or overdue row remains for the file,
-and `settledCommitted` (W4); `Recorder` takes the hub login; V3 and V4 cases.
+and `settledCommitted` (W4); `Recorder` takes the hub login (for `GET /user` only: it no longer decides what to skip). **Revision 5 adds:** D1
+`isHubRaised(blockText)` (marker or the two fixed question texts, F1), the same-question grouping and
+`also current, older` line in `search` (F3), and tests for both; D2 skips on `isHubRaised`, never on the author (F1),
+records a stale same-scope `Same as <ref>` as unconfirmed with `same-as-not-current` (F2), and `quietclock.ts` and
+`verifying.ts` add the `<!-- hive-hub-raised -->` line under the decision marker, each exporting its question text as a
+constant that the tests import. V3's new cases (F1, F2) and V7's group case (F3) go with them.
 
 **After PR 1 deploys**
 
@@ -486,11 +515,11 @@ saved output is read for private text before it is committed.
 | V1 | One format and location for every project and the hive, with date, project, question, answer, who, source, superseded-by (ask 1) | `npm --prefix core test -- settled.test` | local, none | a full file parses; each missing, mistyped or overlong field, duplicate id, bad ref and wrong scope is rejected; `scopeFile("Acme/Game")` = `decisions/acme__game.json`, `scopeFile("hive")` = `decisions/hive-wide.json` | `test-results/565/unit/core.txt` | end of D1 | `shared/settled.ts` |
 | V2 | Supersession is explicit; old answers never read as current (ask 1) | same file | local, none | `record` with `supersedes` sets same-file `supersededBy`; a duplicate `origin` returns the file unchanged and the old ref; `currentEntries` drops an entry superseded from either side or retracted, and **retracting a replacement makes the old
 entry current again** (a retracted entry's `supersedes` and the old entry's `supersededBy` stop counting; W1); `search` hides them unless `history`, marking the replacement, and shows via/recordedBy/confirmed | same | end of D1 | `shared/settled.ts` |
-| V3 | Hub answers are recorded automatically (ask 2: panel, call items, terminal grill, all through `store.decide`) | `npm --prefix hub test -- settled.test` driving `HubStore.decide` with a fake GitHub | local, fake GitHub | approve "Yes", option, text, and deny on a question each give exactly one confirmed entry with the question of the newest member block before the answer (also when the panel cache holds an older block), the right answer, the member, the issue URL; a call item gives `via: call` + notes URL; a suggestion gives none; **ref cases (B2, W8)**: `Same as <ref>` from the panel's button supersedes a current same-scope entry; the same text from another scope's ref (a project answering `hive:D1`) records the answer with the ref in `related` and leaves `hive:D1` current; a not-current ref records with `related` and tag `same-as-not-current`; a ref that names nothing records the literal text; a block option reading `Same as <ref>` that the member picked is *not* resolved through the ref and is superseded only under strict similarity; `Prior decision: <ref>` supersedes only when the entry is current, same-scope and strictly similar (both outcomes tested, with several phrasings; a strict miss leaves the old entry current and the new one `related`); a skipped `Approve? …` ticket and a quiet-clock-style block written by the hub's login record nothing (W2); a listener that throws still returns 204 and the chat note still posts | `test-results/565/unit/hub.txt` | end of D2 | `hub/src/server/settled.ts`, `shared/settled.ts`, `index.ts` wiring |
+| V3 | Hub answers are recorded automatically (ask 2: panel, call items, terminal grill, all through `store.decide`) | `npm --prefix hub test -- settled.test` driving `HubStore.decide` with a fake GitHub | local, fake GitHub | approve "Yes", option, text, and deny on a question each give exactly one confirmed entry with the question of the newest member block before the answer (also when the panel cache holds an older block), the right answer, the member, the issue URL; a call item gives `via: call` + notes URL; a suggestion gives none; **ref cases (B2, W8)**: `Same as <ref>` from the panel's button supersedes a current same-scope entry; the same text from another scope's ref (a project answering `hive:D1`) records the answer with the ref in `related` and leaves `hive:D1` current; a not-current same-scope ref records the old answer with `related`, tag `same-as-not-current` and **`confirmedBy: null`**, and a newer confirmed entry for that question is still the one `currentEntries` and `search` rank first (F2); a current other-scope ref records confirmed with `related`; a ref that names nothing records the literal text; a block option reading `Same as <ref>` that the member picked is *not* resolved through the ref and is superseded only under strict similarity; `Prior decision: <ref>` supersedes only when the entry is current, same-scope and strictly similar (both outcomes tested, with several phrasings; a strict miss leaves the old entry current and the new one `related`); a skipped `Approve? …` ticket records nothing; **hub-raised blocks (W2, F1): the quiet-clock and verifying blocks as built today (no marker, fixed question text) and the same blocks with the marker record nothing, whoever posted them; a normal question block posted as a comment by the hub's own login (`tkneeland`, with a pickfight-style launch-price question) *is* recorded as a confirmed entry; a block whose question merely contains "are you still working on" or whose `Context` quotes the marker is recorded; both question texts are imported from the files that build them, so a rewording fails the test;** a listener that throws still returns 204 and the chat note still posts | `test-results/565/unit/hub.txt` | end of D2 | `hub/src/server/settled.ts`, `shared/settled.ts`, `index.ts` wiring |
 | V4 | The write path never loses, doubles or jams an answer | same | local, fake GitHub | a failing `putFile` keeps the row, no FIRE before 15 min, a FIRE after; **the FIRE stays while a dead or overdue row for the file remains and clears only when none does, also after a token-route commit to that file (W4)**; a commit whose reply is lost and is retried adds nothing; a sha conflict lands once; a 2,500-character answer and a 400-character question are clipped and recorded; a row the parser rejects goes `dead` and the next row still lands; a cross-file supersession keeps its row until the second commit lands; two members' answers make two commits, each authored by its member; the size guard gives 409 and a FIRE; the README is replaced only when it is the old seed | same | end of D2 | same as V3 |
 | V5 | Off-hub answers are recorded, and an agent cannot override a person (ask 2, "or by the agent") | hub route tests in `settled.test.ts`; `npm --prefix core test -- settled-cli decide-confirm` | local, fakes | route: 401, 403, 404 other hive, 400 `via: hub`, 400 unknown scope, `sql-monkey-studios/pickfight` stored as the listed `tkneeland/pickfight`, 413 over 256 KB, 200 with refs; `recordedBy` is the caller whatever the body says; **every entry is unconfirmed (`confirmedBy: null`) in each case: the caller is in `decidedBy`, the cited comment was written by the decider, the source is a comment by the hub's own login, `confirmedBy` is sent in the body (B1)**; superseding a confirmed entry is a 400; **batch cases (B3)**: a pair with `key`/`#key` in either order lands in one commit with the old entry already superseded, an unknown key, a cycle and a cross-scope key are 400s, a keyed entry skipped as `sameAnswer` resolves a `#key` to the existing ref, the response carries one `batch` id for all entries; **partial failure**: two scopes in one request where the second file's commit fails answers `200 {refs, skipped, failed: [{file, error}]}` with the first file's refs, and the CLI exits 1 naming what landed; `GET …/settled/info` returns the hub's login; **sameAnswer (W7)**: two different questions from one file URL with the same answer both land, the same question twice is skipped; secrets in question/answer scrubbed; an import re-run reports all as skipped; round trip: an answer given through `HubStore.decide` (one-line text, multi-line text, "Yes", option, deny) and then found by `backfill` in the comment `decideNow` posted is skipped as `sameAnswer` on import. CLI `add`/`import` send that shape and print refs or the hub's error; `hive settled add --answer "we decide later"` does not trigger the decide confirmation; `--answer-file` with the text `Launch at $6.99, then $4.99` arrives byte for byte, and the same text inline through a shell is shown to lose the dollar amounts (W3); a missing `--source` is refused except with `--via chat` (W9); `backfill` ignores a forged `Decision (via site, …)` comment by another login and counts it (W6) | test output in `test-results/565/unit/` | end of D3 / D4 | route, `shared/settled.ts`, `core/src/settled.ts`, `decideconfirm.ts` |
-| V6 | Search before asking, use the answer, cite the prior entry when asking again (ask 3) | `npm --prefix core test -- guard memberplugin session` | local, none | guard: rules §2.4/§2.10 name `hive settled search`, the `--question-file`/`--answer-file` form, `Prior decision:`, recording off-hub answers with the comment URL, confirmed vs unconfirmed, "never edit by hand", the public-repo rule, the team-memory precedence; hive-triage, hive-ticket and hive-review name the search; memberplugin: hive-claim and hive-grill-decisions name it, and hive-grill-decisions no longer offers `docs/grill-decisions.md`; session: the prompt names the settled command, the team-memory text gives the precedence, and a file added under `config/decisions/` leaves the fingerprint unchanged | `test-results/565/unit/core.txt` | end of D5 | rules, skills, `session.ts` |
-| V7 | The read tool finds current answers across scopes from the local clone (ask 3) | `npm --prefix core test -- settled-cli` with a temp config clone | local, real filesystem | AND match, partial fallback, project-first order, `--history` chain, `show <ref>`, a malformed file named with exit 1 while the others print, no match exits 0 | same | end of D4 | `core/src/settled.ts`, `shared/settled.ts` |
+| V6 | Search before asking, use the answer, cite the prior entry when asking again (ask 3) | `npm --prefix core test -- guard memberplugin session` | local, none | guard: rules §2.4/§2.10 name `hive settled search`, the `--question-file`/`--answer-file` form, `Prior decision:`, recording off-hub answers with the comment URL, confirmed vs unconfirmed, "never edit by hand", the public-repo rule, the team-memory precedence, **and the two-current-answers rule: the newest confirmed entry of a same-scope group wins and an unconfirmed one never outranks a confirmed one (F3)**; hive-triage, hive-ticket and hive-review name the search; memberplugin: hive-claim and hive-grill-decisions name it, and hive-grill-decisions no longer offers `docs/grill-decisions.md`; session: the prompt names the settled command, the team-memory text gives the precedence, and a file added under `config/decisions/` leaves the fingerprint unchanged | `test-results/565/unit/core.txt` | end of D5 | rules, skills, `session.ts` |
+| V7 | The read tool finds current answers across scopes from the local clone (ask 3) | `npm --prefix core test -- settled-cli` with a temp config clone | local, real filesystem | AND match, partial fallback, project-first order, `--history` chain, `show <ref>`, a malformed file named with exit 1 while the others print, no match exits 0; two same-scope current entries with strictly similar questions print as a group, newest confirmed first, the older one marked `also current, older: <ref>`, and an unconfirmed newer entry is listed below the confirmed one (F3) | same | end of D4 | `core/src/settled.ts`, `shared/settled.ts` |
 | V8 | Backfill: the log starts non-empty and the motivating questions get today's answers (ask 4) | after D6, once the developer's daemon has synced: `node core/dist/cli.js settled search launch date --project tkneeland/pickfight`; `… search price --project tkneeland/pickfight`; the same with `--history`; `gh api repos/tkneeland/sqlmonkey-hive/contents/decisions --jq '.[].name'` | deployed hub, real config repo, real clone | Thu Jul 22 2027; $6.99, with no $9.99 line; with `--history`, $9.99 marked superseded by the $6.99 ref; a pickfight file and `hive-wide.json` exist; per-file entry counts equal imported minus skipped | sanitized output (pickfight values only; other lines reduced to refs and counts) in `test-results/565/deployed/backfill.txt` on PR 2's branch | after PR 1 deploys | a later import, a hand edit, a recorder fix that rewrites entries |
 | V9 | The deployed recorder commits a real answer (ask 2, real seam) | **H1**, then `gh api 'repos/tkneeland/sqlmonkey-hive/commits?path=decisions&per_page=5' --jq '.[] \| .sha + " " + .commit.message'` and `node core/dist/cli.js settled show <ref> --json \| jq '{id,question,via,confirmedBy,sources}'` | deployed hub, real GitHub | a commit `hub: <member> recorded the answer to <repo>#<n>` within 2 minutes; the entry is confirmed by that member, sourced to that issue, with the block's question | SHA, ref and the `jq` output in `test-results/565/deployed/recorder.txt` | after PR 1 deploys | a hub deploy touching D2 |
 | V10 | `decisions/README.md` no longer says "never read"; the seed matches | `npm --prefix core test -- create`; after the first commit to the hive, `gh api repos/tkneeland/sqlmonkey-hive/contents/decisions/README.md --jq .content \| base64 -d` | local; deployed, real repo | the seed test expects the new text; the live README has it | test output; the README text (our own text) in `test-results/565/deployed/readme.txt` | end of D5; after PR 1 deploys | `create.ts`, D2's README step |
@@ -580,6 +609,10 @@ None of these is a PASS; they ground the design and V8's expected values.
 - **A strict-similarity miss leaves the old answer current (W8).** When a block cites `Prior decision: <ref>` in different
   words, the new answer is recorded with the ref in `related` and the old entry stays current until a member uses
   **Change** or **Same answer**. Accepted: wrongly retiring a settled answer is the worse failure.
+- **Two current answers (F3).** The same strict miss means two confirmed answers to one question can be current in a
+  scope. The rule is explicit (TD7): the newest confirmed entry wins, and `search` shows the older one beside it, so a
+  reader is told rather than left to choose. It is a reading rule, not a repair: neither entry changes, and a member can
+  retract or **Change** the wrong one. Accepted.
 - **PowerShell hook (M4).** `hive settled add` with "decide" in inline text may ask for confirmation in PowerShell;
   `--answer-file` avoids it. Accepted.
 - **Team memory** keeps its decision lines; a newer confirmed settled entry outranks them by rule (TD7). Editing
@@ -621,4 +654,12 @@ no dead or overdue row remains (TD4, V4); W5 accepted limit (§10); W6 backfill 
 modes and V3/V13 test both outcomes (TD3); W9 `sources` may be an entry ref or `chat:`, and the H2 command is complete
 (TD1, TD6, TD10). Minor: M1 this section; M2 TD2 reworded; M3 V9's `jq` keeps `question`; M4 accepted (§10).
 
-**Cycle 4**: pending a member's acceptance or a further review request on #565.
+**Cycle 4** (Sam's session, 2026-12-17, at `7ffed0b`, checking revision 4 against cycle 3): B1, B3, B4 and the other
+warnings fixed or accepted; three fixes asked for and made in revision 5, not re-reviewed by a fresh reviewer: F1 the
+W2 skip used the hub's login, which is also a real hive account, and would have dropped 92 answered question blocks →
+`isHubRaised` by marker or fixed question text, never by author (TD4, V3); F2 a stale `Same answer` became a confirmed
+current entry beside the newer one → recorded unconfirmed with `same-as-not-current`, asserted in V3 (TD4); F3 no rule
+for two current answers → newest confirmed wins, in rules §2.10, shown by `search`, checked by V6 and V7 (TD3, TD7,
+§10). Small correction: TD10's "≥ 2 shared content words" now names hint mode with the 1-word case, as TD3 does.
+
+**Cycle 5**: pending a member's acceptance of revision 5, or a further review request, on #565.
