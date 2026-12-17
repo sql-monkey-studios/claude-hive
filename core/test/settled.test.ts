@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_SETTLED_BYTES, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, pairAnswer, parseRef, parseSettledFile, priorRefs, record, refOf,
+  MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, pairAnswer, parseRef, parseSettledFile, priorRefs, record, refOf,
   sameAnswer, scopeFile, search, serializeSettledFile, settledBytes, similar,
   type EntryInput, type SettledEntry, type SettledFile, type SettledSource,
 } from "../src/shared/settled.js";
@@ -440,5 +440,15 @@ describe("entryLines", () => {
     expect(one![0]).toContain("(retracted)");
     expect(two).toContain("  Replaces: acme/game:D1");
     expect(two!.join("\n")).toContain("unconfirmed");
+  });
+});
+
+describe("the decisions/ README text", () => {
+  it("replaces the old seed, which said the hive never reads the folder", () => {
+    expect(SETTLED_README_OLD).toBe("# Decisions\n\nFree-form notes the team keeps (grill logs and the like). The hive never reads this folder.\n");
+    expect(SETTLED_README_TEXT).not.toBe(SETTLED_README_OLD);
+    expect(SETTLED_README_TEXT).not.toMatch(/never reads/i);
+    expect(SETTLED_README_TEXT).toContain("hive settled search");
+    expect(SETTLED_README_TEXT.endsWith("\n")).toBe(true);
   });
 });

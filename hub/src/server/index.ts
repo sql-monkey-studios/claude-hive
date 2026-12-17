@@ -33,8 +33,9 @@ import { studioActivity } from "./hives/activity.js";
 import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
+import { FLUSH_EVERY_MS, Recorder } from "./settled.js";
 import { AUTO_UPGRADE_MS, RELEASE_REPO, autoUpgradeTick } from "./hives/autoupgrade.js";
-import { SiteHive, siteProjects } from "./sitehive.js";
+import { SiteHive, siteAccounts, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
 import { entryOf } from "../shared/build.js";
 import { ttlMemo } from "./memo.js";
@@ -284,6 +285,24 @@ relay = new Relay({
   post: (m) => void voice.post(m),
 });
 store.onChannelMessage((id, m) => relay?.onChannel(id, m));
+// the settled decisions log (#565): every answer through store.decide is recorded in the site hive's config repo, as the member who
+// gave it. Subscribed before the chat note's listener, which is unguarded: the recorder never throws, and a throw there must not skip it.
+if (hiveProtocol && siteName && site && hiveWriter) {
+  const recorder = new Recorder({
+    db: db.raw,
+    hive: siteName,
+    gh: hiveGitHub,
+    membership: hiveMembership,
+    github,
+    repoOf: (project) => store.projects().find((p) => p.id === project)?.repo ?? null,
+    members: () => new Set((site.snapshot() ? siteAccounts(site.snapshot()!) : []).map((a) => a.handle.toLowerCase())),
+    fire: { raise: (h, path, login, error) => hiveProtocol.writeFailed(h, path, login, error), clear: (h, path) => hiveProtocol.writeSucceeded(h, path) },
+  });
+  store.onDecision((d) => recorder.onDecision(d));
+  setInterval(() => void recorder.flush(), FLUSH_EVERY_MS).unref();
+  // rows a recorder bug marked dead are tried again at every start, so a fixed deploy lands them
+  void recorder.retryDead();
+}
 // unanswered relays are asked again, then reported in their chat thread (issue #272)
 setInterval(() => void relay?.check(), 60_000).unref();
 store.onDecision((d) => {

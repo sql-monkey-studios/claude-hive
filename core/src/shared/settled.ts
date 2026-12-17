@@ -13,6 +13,13 @@ export const SETTLED_VIAS: readonly SettledVia[] = ["hub", "call", "issue", "cha
 /** the most bytes a settled file may serialize to: the contents API stops at 1 MB, and the recorder refuses a write past this */
 export const MAX_SETTLED_BYTES = 900000;
 
+/** the `decisions/README.md` every hive was seeded with before the settled log (create.ts): the recorder replaces the README only when it is exactly this */
+export const SETTLED_README_OLD = "# Decisions\n\nFree-form notes the team keeps (grill logs and the like). The hive never reads this folder.\n";
+
+/** what `decisions/README.md` says now: the folder holds the settled log, the hub writes it, sessions search it (the seed in create.ts and the recorder's replacement both use this) */
+export const SETTLED_README_TEXT =
+  "# Decisions\n\nThe hive's settled decisions: one JSON file per project, and `hive-wide.json` for the whole hive. Each entry is an answer a member gave to a Decision, with who decided, when, where it came from and what replaced it.\n\nThe hub writes these files; do not edit them by hand. Search them with `hive settled search <words>`. To correct an answer, use the Settled view on the hive's site.\n";
+
 export const QUESTION_MAX = 300;
 export const ANSWER_MAX = 2000;
 export const DECIDED_BY_MAX = 10;
