@@ -8,8 +8,10 @@ import, Change and Retract; an inline Change form (acme/game:D4) and an inline R
 
 ## Recipe
 
-`npm run dev` serves the web app through Vite on :5173, whose `/api` proxy rule also matches the module `/api.ts`, so the
-page stays blank there. The screenshots use the built web app, which the hub serves itself on :8787:
+`npm run dev` serves the web app through Vite on :5173 and works with the same environment as below (checked: the page renders
+the Settled section). Until the review fix of #565 it did not: the proxy key `/api` is a prefix, so the module `/api.ts` went to
+the hub, which answered with index.html. `hub/vite.config.ts` now proxies `^/api/`. These screenshots were taken from the built
+web app, which the hub serves itself on :8787 (same page, no Vite):
 
 ```sh
 cat > /tmp/s565/hub.config.json <<'JSON'

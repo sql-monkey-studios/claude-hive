@@ -7,6 +7,7 @@ export default defineConfig({
   build: { outDir: "../../dist/web", emptyOutDir: true },
   server: {
     port: 5173,
-    proxy: { "/api": "http://localhost:8787", "/auth": "http://localhost:8787" },
+    // "^/api/": a bare "/api" is a prefix, and would also send the module /api.ts to the hub, which answers with index.html (a blank page)
+    proxy: { "^/api/": "http://localhost:8787", "/auth": "http://localhost:8787" },
   },
 });
