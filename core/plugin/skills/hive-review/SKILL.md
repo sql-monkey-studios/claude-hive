@@ -17,6 +17,10 @@ never ships.
      `critical`, `high`, `conflict-risk` or `needs-plan`.
    - A re-check after a `review-blocked` looks only at the findings that blocked it.
 3. **Sort what you found.**
+   - Before a finding that needs a person's call (a product, design or priority question), search the settled log:
+     `hive settled search <the question's key words> --project <owner/repo>` (hive.md section 2, item 10). A confirmed
+     current entry that answers it settles the finding: cite it (`Settled: <ref>`) and check the PR against it instead of
+     asking.
    - A confirmed correctness bug, or a miss against the ticket's spec, **blocks**.
    - Style and cleanup notes are advisory: say them, never block on them.
    - A confirmed bug outside the PR's scope is not fixed in this PR. Post it as `[REVIEW-BUG] <file:line> <one line>`

@@ -1,0 +1,6 @@
+
+ Test Files  65 passed (65)
+      Tests  980 passed (980)
+   Start at  05:01:37
+   Duration  7.35s (transform 3.26s, setup 0ms, collect 18.14s, tests 17.55s, environment 39ms, prepare 13.38s)
+

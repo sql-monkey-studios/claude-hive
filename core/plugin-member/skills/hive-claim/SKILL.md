@@ -26,8 +26,16 @@ project's `projects/` checkout.
    paths), then `hive file --title "<title>" --body-file <file> --priority <critical|high|medium|low>` (add `--bug`, with a
    `Live check: <check id>` line when the project is the hive's own repo, `--conflict-risk` or `--needs-plan` when they apply). It files the ticket
    `ready-for-agent` and warns about overlaps with work in development.
-3. **A product, design or priority call** the change needs is the member's to make: ask them directly in this session. Do
-   not file a `ready-for-human` ticket for it.
+3. **A product, design or priority call** the change needs is the member's to make. First search the settled log:
+   `hive settled search <the question's key words> --project <owner/repo>` (add `--in <owner/repo>` of the config repo when
+   the machine serves several hives), and show the member any current answer with its ref, who decided and whether it is
+   confirmed; if it answers the call, act on it. Otherwise ask them directly in this session. Do not file a
+   `ready-for-human` ticket for it. When the member makes a call that will matter again, offer to record it: write the
+   question and the answer to files with a quoted heredoc (`<<'EOF'`, never inline, so the shell cannot expand a `$`), then
+   `hive settled add --question-file <f> --answer-file <f> --by <the member's login> --source <url> --project <owner/repo>`
+   (`--via chat` when there is no URL; `--hive` is the hive-wide scope, never a way to pick a hive: that is `--in <owner/repo>`).
+   Every entry added this way is unconfirmed: tell the member to press Confirm on the hive's site (Settled) to make it
+   stand.
 4. **Ask:** "send it to the hive, or start it here?"
    - *Send it to the hive:* stop after filing; the triagemaster assigns it.
    - *Start it here:* `hive claim <n>` (add `--take-over` only when the member says to take a ticket an account already

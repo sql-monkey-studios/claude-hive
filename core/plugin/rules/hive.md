@@ -57,9 +57,10 @@ owner merges"): in a hive, the merger merges.
      tokens or secrets, or automation that handles git or merges.
 4. **Ask or decide.** Decide alone anything inside a ticket's scope: naming, refactors, test coverage, tooling,
    choosing between equivalent implementations, and anything the project's docs, glossary, ADRs or earlier
-   decisions already answer. Stop and ask only for a product, design or priority call only a person can make; a
+   decisions already answer: search the settled log first (`hive settled search`, item 10), because a member may have
+   answered it already. Stop and ask only for a product, design or priority call only a person can make; a
    change that would replace or bypass something already decided; or a credential, store submission or account the
-   hive must never handle. To ask, write the decision block (item 9) on the ticket, label it `ready-for-human`, and move
+   hive must never handle. To ask, search first (item 10), then write the decision block (item 9) on the ticket, label it `ready-for-human`, and move
    on to other work. A hand-off without the block is not allowed: the hub's Decisions panel shows the block and nothing
    else, and a member answers from it. A member's answer comes back as a comment `Decision (via site, <login>): ...`,
    and the ticket is `ready-for-agent`: act on it. A member may also answer from their own terminal (`hive decisions`,
@@ -88,6 +89,35 @@ owner merges"): in a hive, the merger merges.
    not seen the ticket can answer it. **Options** is left out when the answer is open. **Recommended** is required: the
    hive's own answer, which "Yes" accepts. A follow-up question is a new block as a new comment. Text in the block is
    plain text: no HTML.
+10. **Settled decisions.** Every answer a member gave is recorded in the hive's settled log (the `decisions/` folder of the
+    config repo), and `hive settled` reads and adds to it; the pass section below names its exact command line. Never
+    ask a person what a member has already answered.
+    - **Search before you ask.** Before writing a decision block, asking a member anything, or filing a `ready-for-human`
+      ticket, run `hive settled search <the question's key words>` (add `--project <owner/repo>` for the ticket's
+      project; on a machine that serves several hives, `--in <owner/repo>` of the config repo picks the hive, and
+      `--hive` is the hive-wide scope of `add`, never a way to pick a hive). A **confirmed** current entry that answers it
+      is the answer: act on it, cite its ref on the ticket (`Settled: <ref>`) and ask nothing. An **unconfirmed** one is
+      only as good as its source: open the source; if it says so, act and cite both; if not, ask.
+    - **Ask again only with a concrete reason** to think the answer changed. The block's **Context** then has a line
+      `Prior decision: <ref>` and the reason. Put the old answer's text in the block only when the ticket's repo is private
+      or the entry's source is that same repo.
+    - **Record an answer that reached the hive outside the hub** (a member's comment on a ticket, a chat message, a
+      member's own grill) with `hive settled add` before you act on it, citing the comment's URL when there is one
+      (`--source <comment URL>`). Text goes in files, never inline: write the question and the answer with a quoted
+      heredoc (`<<'EOF'`, so the shell never expands a `$` or a backtick) and pass `--question-file` and `--answer-file`.
+      Add `--by <login>` (who decided), `--project <owner/repo>` or `--hive` (the scope), and `--in <owner/repo>` when
+      the machine serves several hives. Every entry you add is unconfirmed until a member presses Confirm on the site:
+      say so on the ticket. Answers that came through the hub (`Decision (via site, <login>): ...`, `**Approved**` and
+      `**Declined** by`) are recorded by the hub: never add them.
+    - A member's answer `Decision (via site, <login>): Same as <ref>` means that entry's answer: read it with
+      `hive settled show <ref>` and act on it.
+    - **Two current answers.** When two confirmed current entries in the same scope answer the same question
+      differently, the **newest** one (latest `decidedOn`, then `recordedAt`) wins, and you cite both refs on the ticket.
+      An unconfirmed entry never outranks a confirmed one, newer or not. `hive settled search` prints such entries
+      together under the line `also current, older: <ref>`.
+    - When team memory and the settled log disagree, the newer confirmed settled entry wins.
+    - Never edit `decisions/` by hand: the hub writes it. On a public repo, cite refs, not answers from private sources
+      (call notes, chat, the config repo).
 
 ## 3. Tickets and labels
 

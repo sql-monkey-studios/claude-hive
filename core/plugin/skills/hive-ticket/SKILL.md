@@ -31,7 +31,10 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
    without one can match a repository's `*` branch protection rule, and then every push after the first is refused.
 4. **Build it** in that worktree in the hive's build mode (session rules, section 2, item 3): with `/atlas-implement`
    in Atlas mode, test-first with a fresh-context self-review in plain mode. The project's own `CLAUDE.md` (and in
-   Atlas mode its Atlas setup) applies there.
+   Atlas mode its Atlas setup) applies there. Before you ask a member anything, or stop on a call only a person can
+   make, search the settled log (`hive settled search <the question's key words> --project <owner/repo>`, session rules
+   section 2, item 10): a confirmed current entry is the answer, so act on it and cite it on the ticket
+   (`Settled: <ref>`).
 5. **Open the PR**: push the branch, then `gh pr create -R <owner>/<repo>` with a body that says `Closes #<n>`,
    summarises the change, and lists how it was verified. A PR that only partly fixes the ticket says `Refs #<n>`
    instead and the ticket stays open.

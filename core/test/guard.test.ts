@@ -152,6 +152,75 @@ describe("the plugin as shipped", () => {
     for (const s of ["hive-triage", "hive-review"]) expect(readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8")).toMatch(/decision\s+block/);
   });
 
+  // #565: rules section 2 items 4 and 10 send every session to the settled log before it asks
+  describe("the settled decisions rules (#565)", () => {
+    const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");
+    const section = rules.slice(rules.indexOf("10. **Settled decisions.**"), rules.indexOf("## 3. Tickets and labels"));
+
+    it("item 4 searches the log before asking, and item 10 is the last item of section 2", () => {
+      expect(section.length).toBeGreaterThan(500);
+      const four = rules.slice(rules.indexOf("4. **Ask or decide.**"), rules.indexOf("5. **GitHub is the record.**"));
+      expect(four).toContain("hive settled search");
+      expect(four).toContain("item 10");
+    });
+
+    it("says search before asking, and what a confirmed and an unconfirmed entry mean", () => {
+      for (const w of ["hive settled search", "Settled: <ref>", "**confirmed**", "**unconfirmed**", "ready-for-human", "decision block"]) expect(section, w).toContain(w);
+      expect(section).toMatch(/\*\*confirmed\*\* current entry that answers it is the answer/);
+      expect(section).toMatch(/\*\*unconfirmed\*\* one is only as good as its source/);
+    });
+
+    it("says to ask again only with a reason, and to cite the prior decision", () => {
+      expect(section).toContain("Prior decision: <ref>");
+      expect(section).toMatch(/only with a concrete reason/);
+      expect(section).toMatch(/ticket's repo is private/);
+    });
+
+    it("sends text for `add` through files, picks a hive with --in and never --hive, and says every entry starts unconfirmed", () => {
+      for (const w of ["hive settled add", "--question-file", "--answer-file", "<<'EOF'", "--in <owner/repo>", "--source <comment URL>"]) expect(section, w).toContain(w);
+      expect(section).toMatch(/never inline/);
+      expect(section).toMatch(/`--hive` is the hive-wide scope of `add`, never a way to pick a hive/);
+      expect(section).toMatch(/Every entry you add is unconfirmed until a member presses Confirm on the site/);
+    });
+
+    it("records off-hub answers before acting but never the hub's own", () => {
+      expect(section).toMatch(/outside the hub/);
+      expect(section).toContain("Decision (via site, <login>)");
+      expect(section).toMatch(/never add them/);
+      expect(section).toMatch(/Same as <ref>.*hive settled show <ref>/);
+    });
+
+    it("never edits decisions/ by hand and keeps private answers out of public repos", () => {
+      expect(section).toMatch(/Never edit `decisions\/` by hand/);
+      expect(section).toMatch(/public repo, cite refs, not answers from private sources/);
+    });
+
+    it("F3: two current confirmed answers: the newest wins, both are cited, an unconfirmed one never outranks a confirmed one", () => {
+      expect(section).toContain("also current, older: <ref>");
+      expect(section).toMatch(/the \*\*newest\*\* one \(latest `decidedOn`, then `recordedAt`\) wins/);
+      expect(section).toMatch(/cite both refs/);
+      expect(section).toMatch(/unconfirmed entry never outranks a confirmed one, newer or not/);
+    });
+
+    it("the newer confirmed settled entry wins over team memory", () => {
+      expect(section).toMatch(/When team memory and the settled log disagree, the newer confirmed settled entry wins/);
+    });
+  });
+
+  it("#565: hive-triage, hive-ticket and hive-review search the settled log before asking, and triage records a plain-comment answer", () => {
+    const md = (s: string) => readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8").replace(/\s+/g, " ");
+    for (const s of ["hive-triage", "hive-ticket", "hive-review"]) {
+      expect(md(s), s).toContain("hive settled search");
+      expect(md(s), s).toContain("Settled: <ref>");
+    }
+    const triage = md("hive-triage");
+    expect(triage).toContain("hive settled add");
+    expect(triage).toContain("--source <comment URL>");
+    expect(triage).toContain("--question-file");
+    expect(triage).toMatch(/before you relabel it/);
+    expect(md("hive-review")).toMatch(/finding that needs a person's call/);
+  });
+
   it("every skill the rules name exists", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8");
     const named = [...rules.matchAll(/claude-hive:([a-z-]+)/g)].map((m) => m[1]!);
