@@ -265,8 +265,8 @@ h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; colo
 .ticket .num, .list .num { color: var(--honey); font-weight: 700; text-decoration: none; font-variant-numeric: tabular-nums; }
 .ticket .num:hover, .list .num:hover { text-decoration: underline; }
 .ticket .muted.small, .list .muted.small { font-weight: 550; }
-.panel .list:not(.tickets-list):not(.stream-list):not(.dec-list):not(.sugg-list):not(.accts) > li { padding: 8px 0; border-top: 1px solid var(--line); line-height: 1.4; }
-.panel .list:not(.tickets-list):not(.stream-list):not(.dec-list) > li:first-child { border-top: 0; padding-top: 0; }
+.panel .list:not(.tickets-list):not(.stream-list):not(.dec-list):not(.sugg-list):not(.settled-list):not(.accts) > li { padding: 8px 0; border-top: 1px solid var(--line); line-height: 1.4; }
+.panel .list:not(.tickets-list):not(.stream-list):not(.dec-list):not(.settled-list) > li:first-child { border-top: 0; padding-top: 0; }
 .lanes { display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; }
 @media (max-width: 1300px) { .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .lane { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
