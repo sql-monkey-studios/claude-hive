@@ -764,6 +764,24 @@ describe("the token route: what it writes", () => {
     expect(e.answer).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
   });
 
+  it("scrubs a token in a tag, in a source URL's query string and in a backfill entry's decidedBy, and still lands the entry", async () => {
+    const tok = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const r = await importAs(routeApp(), {
+      entries: [item({ via: "backfill", decidedBy: [`owner:${tok}`], tags: ["pricing", `token=${tok}`], sources: [`https://example.com/doc?access_token=${tok}&x=1`, "acme/game#7"] })],
+    });
+    expect(r.status).toBe(200);
+    const e = entriesOf()[0]!;
+    expect(e.decidedBy).toEqual(["owner:[redacted]"]);
+    expect(e.tags).toEqual(["pricing", "token=[redacted]"]);
+    expect(e.sources).toEqual(["https://example.com/doc?access_token=[redacted]&x=1", "acme/game#7"]);
+    expect(JSON.stringify(repo.settled(GAME_FILE))).not.toContain(tok);
+  });
+
+  it("commits a clean entry's tags, sources and decidedBy unchanged", async () => {
+    await importAs(routeApp(), { entries: [item({ via: "backfill", decidedBy: ["owner"], tags: ["pricing", "launch"], sources: ["https://example.com/doc?page=2"] })] });
+    expect(entriesOf()[0]).toMatchObject({ decidedBy: ["owner"], tags: ["pricing", "launch"], sources: ["https://example.com/doc?page=2"] });
+  });
+
   it("ends the file's FIRE after its commit (W4)", async () => {
     await protocol.writeFailed(HIVE, GAME_FILE, "tk", "earlier failure");
     expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
