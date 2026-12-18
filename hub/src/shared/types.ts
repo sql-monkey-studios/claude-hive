@@ -609,6 +609,21 @@ export interface DecisionBlock {
   recommended: string;
 }
 
+/**
+ * A settled decision (#565, the settled log) shown beside a Decision. A plain type with no import from `shared/core`: the core's
+ * tests load this file without sync-core.
+ */
+export interface PriorDecision {
+  /** `<scope>:D<n>`, e.g. `acme/game:D3` or `hive:D1` */
+  ref: string;
+  /** YYYY-MM-DD the member decided it */
+  date: string;
+  question: string;
+  answer: string;
+  /** `prior` is always current; `priorShown` may be an entry that has since been replaced or retracted */
+  current: boolean;
+}
+
 /** one thing waiting on a human in a project's repo: a ready-for-human issue, or a Discord report labelled needs-triage */
 export interface DecisionItem {
   /** "question": an open ready-for-human issue; "suggestion": a needs-triage report filed from Discord intake or a recorded call's notes */
@@ -631,6 +646,14 @@ export interface DecisionItem {
   waitingSince: number | null;
   /** how many open issues and epics wait on this one (a Depends on line or a blocked-by link); the list is most blocking first */
   blocking: number;
+  /**
+   * The panel's guard (#565 TD10): a question whose block has no `Prior decision:` line and whose question looks like a
+   * current settled entry of this project or the hive (core's `similar(…, "hint")`, best match). The panel offers "Same answer"
+   * for it, which answers `Same as <ref>`. Absent when nothing matches, the block cites a prior decision, or the item is not a question.
+   */
+  prior?: PriorDecision & { current: true };
+  /** a block that carries `Prior decision: <ref>`: that entry as it stands now, so the member sees what answering will replace (`current` false when it was since replaced or retracted); absent when the ref names no entry */
+  priorShown?: PriorDecision;
   /** an item filed from a recorded call (#537): the transcript lines it came from and the call-notes link; absent for other items */
   call?: { quotes: string[]; notesUrl: string | null };
 }

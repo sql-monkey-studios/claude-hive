@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  HUB_RAISED_MARK, MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, isHubRaised, pairAnswer, parseRef,
+  HUB_RAISED_MARK, browse, MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, isHubRaised, pairAnswer, parseRef,
   parseSettledFile, priorRefs, record, recordMany, refOf, sameAnswer, scopeFile, search, searchLines, serializeSettledFile, settledBytes, similar,
   type BatchInput, type EntryInput, type SettledEntry, type SettledFile, type SettledSource,
 } from "../src/shared/settled.js";
@@ -625,6 +625,30 @@ describe("recordMany (B3)", () => {
     const base = file(GAME, []);
     expect(() => many([item(), item({ question: "", answer: "x" })], base)).toThrow(/entry D2.*question/);
     expect(base.entries).toEqual([]);
+  });
+});
+
+describe("browse: every entry of a view, no words (the site's list)", () => {
+  const game = file(GAME, [
+    entry({ id: "D1", decidedOn: "2026-11-01", question: "What is the launch date?", answer: "First of March.", supersededBy: "acme/game:D2" }),
+    entry({ id: "D2", decidedOn: "2026-12-01", question: "What is the launch date?", answer: "Fifteenth of March.", supersedes: ["acme/game:D1"] }),
+    entry({ id: "D3", decidedOn: "2026-12-03", question: "Which price tier?", answer: "Five dollars." }),
+    entry({ id: "D4", decidedOn: "2026-12-04", question: "Do we sell gift cards?", answer: "No.", retracted: { by: "bob", at: "2026-12-05T00:00:00Z", why: "mistaken" } }),
+  ]);
+  const hive = file("hive", [entry({ id: "D1", decidedOn: "2026-10-01", question: "Do we launch on Fridays?", answer: "Never on a Friday." })]);
+  const items = allEntries([hive, game]);
+
+  it("lists the current entries, the project first, then the hive, newest first", () => {
+    const r = browse(items, { project: GAME });
+    expect(r.hits.map((h) => h.ref)).toEqual(["acme/game:D3", "acme/game:D2", "hive:D1"]);
+    expect(r.partial).toBe(false);
+  });
+  it("adds replaced and retracted entries with history", () => {
+    expect(browse(items, { history: true, project: GAME }).hits.map((h) => h.ref)).toEqual(["acme/game:D4", "acme/game:D3", "acme/game:D2", "acme/game:D1", "hive:D1"]);
+  });
+  it("is empty for no entries and never groups what is not current", () => {
+    expect(browse([])).toEqual({ hits: [], partial: false, groups: [] });
+    expect(browse(items, { history: true }).groups).toEqual([]);
   });
 });
 

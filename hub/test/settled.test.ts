@@ -15,10 +15,11 @@ import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { QUIET_QUESTION } from "../src/server/quietclock.js";
 import { Recorder } from "../src/server/settled.js";
 import { VERIFYING_QUESTION } from "../src/server/verifying.js";
+import { decisionItems } from "../src/server/state.js";
 import { HubStore, type Decision } from "../src/server/store.js";
 import {
   SETTLED_README_OLD, SETTLED_README_TEXT, MAX_SETTLED_BYTES, HUB_RAISED_MARK, allEntries, currentEntries, parseSettledFile, record, search, serializeSettledFile, settledBytes,
-  type EntryInput, type SettledFile,
+  type EntryInput, type SettledFile, type SettledItem,
 } from "../src/shared/core/settled.js";
 
 const HIVE = "acme/acme-hive";
@@ -113,7 +114,7 @@ const ask = (n: number, q: string, o?: Parameters<typeof blockText>[1], by = "tk
   comments.set(n, [{ body: blockText(q, o), user: { login: by }, created_at: "2026-12-10T08:00:00Z" }]);
 };
 
-function build(opts: { recorderDb?: HubDb } = {}) {
+function build(opts: { recorderDb?: HubDb; settled?: () => SettledItem[]; log?: (line: string) => void } = {}) {
   const db = new HubDb(":memory:");
   dbs.push(db);
   live = new LiveStore(db.raw);
@@ -128,7 +129,7 @@ function build(opts: { recorderDb?: HubDb } = {}) {
     comment: async (_r: string, n: number, text: string) => void posted.push(`#${n} ${text}`),
     closeNotPlanned: async () => {},
   } as unknown as GitHub;
-  store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "game", name: "Game", repo: "acme/game", topicEnv: "T" }] }, db, github: gh, topics: {} });
+  store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "game", name: "Game", repo: "acme/game", topicEnv: "T" }] }, db, github: gh, topics: {}, ...(opts.settled ? { settled: opts.settled } : {}), ...(opts.log ? { log: opts.log } : {}) });
   stores.push(store);
   recorder = new Recorder({
     db: (opts.recorderDb ?? db).raw,
@@ -910,5 +911,82 @@ describe("the token route: when GitHub fails", () => {
     expect(r.json.refs).toEqual(["hive:D1"]);
     expect(r.json.failed).toEqual([{ file: GAME_FILE, error: expect.stringContaining("not a valid settled file") }]);
     expect(repo.files.get(GAME_FILE)).toBe("not json");
+  });
+});
+
+// ---- the panel's guard (TD10, V13): `DecisionItem.prior` and `priorShown` ----
+
+describe("the panel's guard: DecisionItem.prior (V13)", () => {
+  const launch = (scope: string, over: Partial<EntryInput> = {}) => seedEntry(scope, { question: "What is the launch date?", answer: "The first of March.", ...over });
+  const settled = (files: SettledFile[]) => allEntries(files);
+  /** one question item whose block asks `q` (with `ctx` as its Context) */
+  const itemFor = (q: string, files: SettledFile[], ctx = "", repoName: string | undefined = "acme/game") => {
+    const read = { block: { question: q, context: ctx, options: [], recommended: "Go with A." }, at: 1_800_000_000 };
+    return decisionItems([question(7)], { repo: repoName, reads: new Map([[7, read]]), settled: settled(files) })[0]!;
+  };
+
+  it("hints a current entry of the project for each way of asking about the launch date, with the entry's ref, date, question and answer", () => {
+    const files = [launch("acme/game")];
+    for (const q of ["When do we launch?", "When does the game launch?", "What date does it launch?", "Launch date?", "What is the launch price?"]) {
+      expect(itemFor(q, files).prior, q).toEqual({ ref: "acme/game:D1", date: "2026-11-01", question: "What is the launch date?", answer: "The first of March.", current: true });
+    }
+    expect(itemFor("What is the soundtrack price?", files).prior).toBeUndefined();
+  });
+
+  it("hints a hive-wide entry too, but never another project's", () => {
+    expect(itemFor("When do we launch?", [launch("hive")]).prior).toMatchObject({ ref: "hive:D1" });
+    expect(itemFor("When do we launch?", [launch("acme/tool")]).prior).toBeUndefined();
+    expect(itemFor("When do we launch?", [launch("Acme/Game")]).prior).toMatchObject({ ref: "Acme/Game:D1" });
+  });
+
+  it("hints only the closest match", () => {
+    const files = [launch("acme/game"), record(launch("hive"), { decidedOn: "2026-11-02", question: "Is the launch date public?", answer: "Yes.", decidedBy: ["tk"], via: "hub", sources: ["acme/game#1"], recordedBy: "tk", confirmedBy: "tk" }, new Date("2026-11-02T10:00:00Z")).file];
+    expect(itemFor("What is the launch date?", files).prior).toMatchObject({ ref: "acme/game:D1" });
+  });
+
+  it("never hints an entry that is retracted or replaced", () => {
+    const retracted: SettledFile = { ...launch("acme/game"), entries: [{ ...launch("acme/game").entries[0]!, retracted: { by: "ann", at: "2026-11-05T00:00:00Z", why: "wrong" } }] };
+    expect(itemFor("When do we launch?", [retracted]).prior).toBeUndefined();
+    const replaced = record(launch("acme/game"), { decidedOn: "2026-11-20", question: "What is the release month?", answer: "April.", decidedBy: ["ann"], via: "hub", sources: ["acme/game:D1"], recordedBy: "ann", confirmedBy: "ann", supersedes: ["acme/game:D1"] }, new Date("2026-11-20T10:00:00Z")).file;
+    expect(itemFor("When do we launch?", [replaced]).prior).toBeUndefined();
+  });
+
+  it("gives a block that carries `Prior decision:` no hint, and shows the cited entry as priorShown", () => {
+    const files = [launch("acme/game")];
+    const it1 = itemFor("When do we launch?", files, "The date moved.\nPrior decision: acme/game:D1, the old date.");
+    expect(it1.prior).toBeUndefined();
+    expect(it1.priorShown).toEqual({ ref: "acme/game:D1", date: "2026-11-01", question: "What is the launch date?", answer: "The first of March.", current: true });
+    // the line counts even when the ref names nothing
+    const none = itemFor("When do we launch?", files, "Prior decision: acme/game:D9");
+    expect(none.prior).toBeUndefined();
+    expect(none.priorShown).toBeUndefined();
+    // a cited entry that is no longer current is still shown, marked not current
+    const replaced = record(files[0]!, { decidedOn: "2026-11-20", question: "What is the release month?", answer: "April.", decidedBy: ["ann"], via: "hub", sources: ["acme/game:D1"], recordedBy: "ann", confirmedBy: "ann", supersedes: ["acme/game:D1"] }, new Date("2026-11-20T10:00:00Z")).file;
+    expect(itemFor("When do we launch?", [replaced], "Prior decision: acme/game:D1").priorShown).toMatchObject({ ref: "acme/game:D1", current: false });
+  });
+
+  it("gives neither field to an item with no block, a suggestion, or when no settled log was given", () => {
+    const files = [launch("acme/game")];
+    expect(decisionItems([question(8)], { repo: "acme/game", settled: settled(files) })[0]).not.toHaveProperty("prior");
+    expect(decisionItems([question(7)], { repo: "acme/game", reads: new Map([[7, { block: { question: "When do we launch?", context: "", options: [], recommended: "x" }, at: 1 }]]) })[0]).not.toHaveProperty("prior");
+    const sugg = decisionItems([question(9, 'Owner: "When do we launch?"\n\nSource: pat in #bugs, Discord message: 123456789012', ["needs-triage"])], { repo: "acme/game", settled: settled(files) })[0]!;
+    expect(sugg.kind).toBe("suggestion");
+    expect(sugg).not.toHaveProperty("prior");
+  });
+});
+
+describe("the panel's guard in the store's state", () => {
+  it("puts the hint on the open question and logs each hint once per item", async () => {
+    const logs: string[] = [];
+    build({ settled: () => allEntries([seedEntry("acme/game", { question: "What is the launch date?", answer: "The first of March." })]), log: (l) => logs.push(l) });
+    ask(60, "When do we launch?");
+    ask(61, "Which colour is the logo?");
+    ask(62, "When do we launch?", { ctx: "Prior decision: acme/game:D1" });
+    await store.refreshGitHub("game", true);
+    const items = store.state("game")!.decisions;
+    expect(items.map((d) => [d.number, d.prior?.ref ?? null, d.priorShown?.ref ?? null])).toEqual([[60, "acme/game:D1", null], [61, null, null], [62, null, "acme/game:D1"]]);
+    store.state("game");
+    store.state("game");
+    expect(logs).toEqual(["hub: settled hint acme/game#60 -> acme/game:D1"]);
   });
 });
