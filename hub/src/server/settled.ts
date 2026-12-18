@@ -302,10 +302,12 @@ export class Recorder {
     const supersedes = raw.supersedes ?? [];
     if (!strList(supersedes) || supersedes.length > 50) return bad("supersedes must be a list of at most 50 refs");
     for (const r of supersedes) if (!BATCH_KEY_REF.test(r) && !parseRef(r)) return bad(`supersedes "${r}" must be a ref (<scope>:D<n>) or #<key>`);
+    // every free-text field is scrubbed, not just the question and answer: [redacted] has no spaces, so a scrubbed URL is still a valid source
+    const scrubbed = (v: string) => scrub(v).text;
     const input: BatchInput = {
-      decidedOn: raw.decidedOn, question: scrub(raw.question).text, answer: scrub(raw.answer).text, decidedBy: raw.decidedBy, via: raw.via as SettledVia,
-      sources: raw.sources, recordedBy: login, confirmedBy: null, batch, scope,
-      ...(supersedes.length ? { supersedes } : {}), ...(raw.tags !== undefined ? { tags: raw.tags } : {}), ...(raw.key !== undefined ? { key: raw.key } : {}),
+      decidedOn: raw.decidedOn, question: scrub(raw.question).text, answer: scrub(raw.answer).text, decidedBy: raw.decidedBy.map(scrubbed), via: raw.via as SettledVia,
+      sources: raw.sources.map(scrubbed), recordedBy: login, confirmedBy: null, batch, scope,
+      ...(supersedes.length ? { supersedes } : {}), ...(raw.tags !== undefined ? { tags: raw.tags.map(scrubbed) } : {}), ...(raw.key !== undefined ? { key: raw.key } : {}),
     };
     try {
       // the entry alone, on an empty file: every field is checked the way the file will check it, and the error names this entry
