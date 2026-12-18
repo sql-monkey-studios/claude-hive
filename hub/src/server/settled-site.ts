@@ -10,7 +10,7 @@ import {
   ANSWER_MAX, allEntries, browse, fitsSettledSize, isSettledScope, parseRef, parseSettledFile, record, refOf, sameScope, scopeFile, search, serializeSettledFile,
   type SettledFile, type SettledItem,
 } from "../shared/core/settled.js";
-import type { SettledEntryView, SettledReply } from "../shared/types.js";
+import { QUESTION_CHARS_MAX, type SettledEntryView, type SettledReply } from "../shared/types.js";
 import { ConfigWriter, type ConfigWriterDeps, type WriteResult } from "./hives/writes.js";
 import type { HiveGitHub } from "./hives/github.js";
 
@@ -18,7 +18,6 @@ import type { HiveGitHub } from "./hives/github.js";
 export const SETTLED_CACHE_MS = 60_000;
 /** the most entries one answer carries; `total` says how many matched */
 export const SETTLED_SHOWN = 200;
-const QUESTION_WORDS_MAX = 300;
 
 export interface SettledSkip {
   file: string;
@@ -55,6 +54,10 @@ export class SettledReader {
   /** the generation the cached snapshot was read in; behind `gen`: someone committed since */
   private readGen = -1;
   private inflight: Promise<Parsed<SettledSnapshot>> | null = null;
+  /** the generation the read in flight started in: behind `gen`, it may miss a commit and is not the answer to a request */
+  private inflightGen = -1;
+  /** the last read that failed, and the generation it started in: no new read goes to GitHub for SETTLED_CACHE_MS unless a commit dropped the cache */
+  private failed: { error: string; at: number; gen: number } | null = null;
   private wasJson = "";
 
   constructor(private d: SettledReaderDeps) {}
@@ -66,50 +69,63 @@ export class SettledReader {
     return !!this.d.fixture;
   }
 
-  /** a commit to the hive's config repo landed: the next read goes to GitHub */
+  /** a commit to the hive's config repo landed: the next read goes to GitHub, and one starts now so the Decisions panel's hints catch up */
   invalidate(): void {
     this.gen++;
+    if (this.snap) this.refresh();
   }
 
   private stale = (): boolean => !this.snap || this.readGen !== this.gen || this.now() - this.at >= SETTLED_CACHE_MS;
+  private backedOff = (): boolean => !!this.failed && this.failed.gen === this.gen && this.now() - this.failed.at < SETTLED_CACHE_MS;
+  private refresh(): void {
+    void this.load().catch((e: unknown) => this.log(`read failed: ${errText(e)}`));
+  }
 
   /** the folder as read within the last minute and since the last commit; a failed read keeps serving the last good one */
   load(): Promise<Parsed<SettledSnapshot>> {
     if (!this.stale()) return Promise.resolve({ ok: true, value: this.snap! });
-    if (!this.inflight) {
-      const gen = this.gen;
-      this.inflight = this.read()
-        .then((r) => {
-          if (r.ok) {
+    // a read that failed is not repeated at every request: until the minute is out, the last good snapshot or the error
+    if (this.backedOff()) return Promise.resolve(this.snap ? { ok: true, value: this.snap } : { ok: false, error: this.failed!.error });
+    // a read that began before the last commit may have missed it: it is not the answer, a new one is
+    if (this.inflight && this.inflightGen === this.gen) return this.inflight;
+    const gen = this.gen;
+    const p: Promise<Parsed<SettledSnapshot>> = this.read()
+      .then((r): Parsed<SettledSnapshot> => {
+        if (r.ok) {
+          // a slower read of an older generation must not replace what a newer one found
+          if (gen >= this.readGen) {
             this.snap = r.value;
             this.at = this.now();
             this.readGen = gen;
+            this.failed = null;
             const json = JSON.stringify(r.value.files);
             if (json !== this.wasJson) {
               this.wasJson = json;
               this.d.changed?.();
             }
-            return r;
-          }
-          this.log(`could not read ${this.d.hive}/decisions: ${r.error}`);
-          // keep what was read before, and try again after a minute rather than at every request
-          if (this.snap) {
-            this.at = this.now();
-            return { ok: true, value: this.snap } as Parsed<SettledSnapshot>;
           }
           return r;
-        })
-        .finally(() => {
-          this.inflight = null;
-        });
-    }
-    return this.inflight;
+        }
+        this.log(`could not read ${this.d.hive}/decisions: ${r.error}`);
+        this.failed = { error: r.error, at: this.now(), gen };
+        return this.snap ? { ok: true, value: this.snap } : r;
+      })
+      .finally(() => {
+        if (this.inflight === p) this.inflight = null;
+      });
+    this.inflight = p;
+    this.inflightGen = gen;
+    return p;
   }
 
-  /** every entry as last read, now; starts a read in the background when the last one is old (the panel's state is derived synchronously) */
+  /**
+   * every entry as last read, now, and none while the last read is older than the last commit (a hint offered from an entry that was
+   * just retracted or replaced would be wrong): the read that catches up is already running. Starts one when the last one is old
+   * (the panel's state is derived synchronously).
+   */
   peek(): SettledItem[] {
-    if (this.stale() && !this.inflight) void this.load().catch((e: unknown) => this.log(`read failed: ${errText(e)}`));
-    return this.snap?.items ?? [];
+    if (this.stale() && !this.backedOff() && !(this.inflight && this.inflightGen === this.gen)) this.refresh();
+    return this.snap && this.readGen === this.gen ? this.snap.items : [];
   }
 
   private async read(): Promise<Parsed<SettledSnapshot>> {
@@ -156,6 +172,10 @@ export class SettledReader {
 
 export interface SettledSiteDeps extends SettledReaderDeps {
   gh: ConfigWriterDeps["gh"] & Pick<HiveGitHub, "file">;
+  /**
+   * Required by ConfigWriter's type and not asked on a correction: who may call is decided by the `/api/*` middleware (the site
+   * cookie of a member of the hive, app.ts) before `change`, `retract` or `confirm` runs.
+   */
   membership: ConfigWriterDeps["membership"];
   /** the FIRE for a file the hub could not write, and its clearing (the health light) */
   fire: { raise(hive: string, path: string, login: string, error: string): Promise<void>; clear(hive: string, path: string): void };
@@ -164,7 +184,7 @@ export interface SettledSiteDeps extends SettledReaderDeps {
 }
 
 /** the status and JSON body a route sends */
-export type SiteReply<B = Record<string, unknown>> = { status: 200 | 400 | 404 | 409 | 413 | 502 | 503; body: B | { error: string } };
+export type SiteReply<B = Record<string, unknown>> = { status: 200 | 400 | 404 | 409 | 502; body: B | { error: string } };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -212,7 +232,7 @@ export class SettledSite {
     if (!loaded.ok) return { status: 502, body: { error: loaded.error } };
     const snap = loaded.value;
     const pool = snap.items.filter((i) => (project === "all" || sameScope(i.scope, project)) && (!p.unconfirmed || i.entry.confirmedBy === null));
-    const words = (p.q ?? "").slice(0, QUESTION_WORDS_MAX).split(/\s+/).filter(Boolean);
+    const words = (p.q ?? "").slice(0, QUESTION_CHARS_MAX).split(/\s+/).filter(Boolean);
     const opts = { history: !!p.history };
     const found = words.length ? search(pool, words, opts) : browse(pool, opts);
     return {

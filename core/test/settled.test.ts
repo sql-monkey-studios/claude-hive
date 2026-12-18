@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   HUB_RAISED_MARK, browse, MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, isHubRaised, pairAnswer, parseRef,
-  parseSettledFile, priorRefs, record, recordMany, refOf, sameAnswer, scopeFile, search, searchLines, serializeSettledFile, settledBytes, similar,
+  hasPriorLine, parseSettledFile, priorRefs, record, recordMany, refOf, sameAnswer, scopeFile, search, searchLines, serializeSettledFile, settledBytes, similar,
   type BatchInput, type EntryInput, type SettledEntry, type SettledFile, type SettledSource,
 } from "../src/shared/settled.js";
 
@@ -305,6 +305,15 @@ describe("pairAnswer", () => {
   it("treats a newest incomplete block as being rewritten, never falling back to an older one", () => {
     const sources = [src(block("Old question?"), 100, "alice"), src("<!-- hive-decision -->\n**Question:** half", 200, "alice")];
     expect(pairAnswer(sources, members, 300)).toBeNull();
+  });
+});
+
+describe("hasPriorLine", () => {
+  it("is true for a Prior decision line, with a bullet, bold or leading spaces, whatever it cites", () => {
+    for (const t of ["Prior decision: acme/game:D4", "x\n- Prior decision: none", "**Prior decision:** hive:D2", "  prior decision: x"]) expect(hasPriorLine(t), t).toBe(true);
+  });
+  it("is false when the words are not a line of their own or there is no line", () => {
+    for (const t of ["", "Same as acme/game:D3", "We said the Prior decision: was good", "Prior decisions: x"]) expect(hasPriorLine(t), t).toBe(false);
   });
 });
 

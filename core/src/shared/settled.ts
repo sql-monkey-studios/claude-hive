@@ -738,6 +738,13 @@ function refsIn(s: string): string[] {
   return out;
 }
 
+const PRIOR_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?Prior decision:(?:\*\*)?(.*)$/i;
+
+/** whether a text has a `Prior decision:` line (a bullet and bold are allowed), whatever it cites */
+export function hasPriorLine(text: string): boolean {
+  return text.split(/\r?\n/).some((line) => PRIOR_LINE.test(line));
+}
+
 /** the refs a text cites as settled: those on `Prior decision: <ref>` lines, and a leading `Same as <ref>` */
 export function priorRefs(text: string): string[] {
   const out: string[] = [];
@@ -745,7 +752,7 @@ export function priorRefs(text: string): string[] {
   const lead = /^\s*Same as\s+(\S+)/i.exec(text);
   if (lead) add(refsIn(lead[1]!));
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*(?:[-*]\s+)?(?:\*\*)?Prior decision:(?:\*\*)?(.*)$/i.exec(line);
+    const m = PRIOR_LINE.exec(line);
     if (m) add(refsIn(m[1]!));
   }
   return out;

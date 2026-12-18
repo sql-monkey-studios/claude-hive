@@ -292,18 +292,18 @@ relay = new Relay({
   post: (m) => void voice.post(m),
 });
 store.onChannelMessage((id, m) => relay?.onChannel(id, m));
-// the settled decisions log (#565): every answer through store.decide is recorded in the site hive's config repo, as the member who
-// gave it. Subscribed before the chat note's listener, which is unguarded: the recorder never throws, and a throw there must not skip it.
 let settledRecorder: Recorder | undefined;
+// the hub's own FIRE for a config-repo file it could not write, and its clearing: one object for the recorder and the Settled view
+const configWriteFire = hiveProtocol
+  ? { raise: (h: string, path: string, login: string, error: string) => hiveProtocol.writeFailed(h, path, login, error), clear: (h: string, path: string) => hiveProtocol.writeSucceeded(h, path) }
+  : { raise: async () => {}, clear: () => {} };
 // the Settled view's reader and corrections (#565 TD10); with the dev fixture it also runs without a hive (screenshots), read-only
 if ((siteName && hiveProtocol) || env.settledFixture) {
   settledSite = new SettledSite({
     gh: hiveGitHub,
     hive: siteName ?? "fixture/hive",
     membership: hiveMembership,
-    fire: hiveProtocol
-      ? { raise: (h, path, login, error) => hiveProtocol.writeFailed(h, path, login, error), clear: (h, path) => hiveProtocol.writeSucceeded(h, path) }
-      : { raise: async () => {}, clear: () => {} },
+    fire: configWriteFire,
     committed: (path) => settledRecorder?.settledCommitted(path),
     fixture: env.settledFixture ?? null,
     changed: () => store.siteChanged(),
@@ -319,10 +319,12 @@ if (hiveProtocol && siteName && site && hiveWriter) {
     hubLogin: () => hiveGitHub.login(),
     repoOf: (project) => store.projects().find((p) => p.id === project)?.repo ?? null,
     members: () => new Set((site.snapshot() ? siteAccounts(site.snapshot()!) : []).map((a) => a.handle.toLowerCase())),
-    fire: { raise: (h, path, login, error) => hiveProtocol.writeFailed(h, path, login, error), clear: (h, path) => hiveProtocol.writeSucceeded(h, path) },
+    fire: configWriteFire,
     written: () => settledSite?.invalidate(),
   });
   settledRecorder = recorder;
+  // every answer through store.decide is recorded in the site hive's config repo, as the member who gave it. Subscribed before the chat
+  // note's listener, which is unguarded: the recorder never throws, and a throw there must not skip it.
   store.onDecision((d) => recorder.onDecision(d));
   setInterval(() => void recorder.flush(), FLUSH_EVERY_MS).unref();
   // rows a recorder bug marked dead are tried again at every start, so a fixed deploy lands them

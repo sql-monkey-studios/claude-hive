@@ -14,7 +14,7 @@ import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { QUIET_QUESTION } from "../src/server/quietclock.js";
 import { Recorder } from "../src/server/settled.js";
-import { SettledSite } from "../src/server/settled-site.js";
+import { SETTLED_CACHE_MS, SettledReader, SettledSite } from "../src/server/settled-site.js";
 import { signSession } from "../src/server/auth.js";
 import { loadEnv } from "../src/server/config.js";
 import type { SettledReply } from "../src/shared/types.js";
@@ -44,6 +44,8 @@ class FakeConfigRepo {
   loseReply = 0;
   /** someone else commits to this path just before the next PUT lands */
   raceOn: string | null = null;
+  /** how many PUTs of `raceOn` find someone else's commit first (a second one is what makes the writer give up) */
+  races = 1;
   /** the contents-API paths read with GET, in order (a directory listing is the folder's path) */
   reads: string[] = [];
   private n = 1;
@@ -70,7 +72,7 @@ class FakeConfigRepo {
         const fail = this.failPuts.shift();
         if (fail) return new Response(JSON.stringify({ message: "nope" }), { status: fail });
         if (this.raceOn === p) {
-          this.raceOn = null;
+          if (--this.races <= 0) this.raceOn = null;
           this.set(p, this.files.get(p) ?? "{}");
         }
         const body = JSON.parse(String(init!.body)) as { message: string; content: string; sha?: string; author: { name: string; email: string } };
@@ -1229,6 +1231,100 @@ describe("GET /api/settled: the cache and the files it reads", () => {
   });
 });
 
+describe("the reader: commits, hints and outages", () => {
+  const fileWith = (answer: string) => serializeSettledFile(seedEntry("acme/game", { answer }));
+  /** GitHub as the reader sees it: the folder and one file, a read that can be held and made to fail */
+  class StubGh {
+    text = fileWith("The first of March.");
+    gate: Promise<void> | null = null;
+    fail = false;
+    listings = 0;
+    async dir(): Promise<Parsed<string[] | null>> {
+      this.listings++;
+      return this.fail ? { ok: false, error: "GitHub answered 500" } : { ok: true, value: ["acme__game.json"] };
+    }
+    async file(): Promise<Parsed<string | null>> {
+      const read = this.text;
+      if (this.gate) await this.gate;
+      return { ok: true, value: read };
+    }
+  }
+  let t: number;
+  const mk = (gh: StubGh) => new SettledReader({ gh, hive: HIVE, now: () => t, log: () => {} });
+  const answers = (r: { ok: boolean; value?: { items: { entry: { answer: string } }[] } }) => r.value?.items.map((i) => i.entry.answer);
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const hold = () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    return { gate, release };
+  };
+  beforeEach(() => {
+    t = START.getTime();
+  });
+
+  it("answers a request made after a commit from a read that started after it, not from one already in flight", async () => {
+    const gh = new StubGh();
+    const reader = mk(gh);
+    const held = hold();
+    gh.gate = held.gate;
+    const before = reader.load();
+    await tick();
+    gh.text = fileWith("The first of April.");
+    gh.gate = null;
+    reader.invalidate();
+    const after = await reader.load();
+    expect(answers(after)).toEqual(["The first of April."]);
+    held.release();
+    expect(answers(await before)).toEqual(["The first of March."]);
+    // the slow, older read did not replace what the newer one found
+    expect(answers(await reader.load())).toEqual(["The first of April."]);
+    expect(gh.listings).toBe(2);
+  });
+
+  it("offers no entries to the panel after a commit until the read that follows it lands, and starts that read itself", async () => {
+    const gh = new StubGh();
+    const reader = mk(gh);
+    await reader.load();
+    expect(reader.peek().map((i) => i.entry.answer)).toEqual(["The first of March."]);
+    const held = hold();
+    gh.text = fileWith("The first of April.");
+    gh.gate = held.gate;
+    reader.invalidate();
+    await tick();
+    expect(gh.listings).toBe(2);
+    expect(reader.peek()).toEqual([]);
+    held.release();
+    await tick();
+    expect(reader.peek().map((i) => i.entry.answer)).toEqual(["The first of April."]);
+    expect(gh.listings).toBe(2);
+  });
+
+  it("does not read again at every request while GitHub is down and nothing was ever read, and tries again after a minute", async () => {
+    const gh = new StubGh();
+    gh.fail = true;
+    const reader = mk(gh);
+    const first = await reader.load();
+    expect(first).toEqual({ ok: false, error: "GitHub answered 500" });
+    expect(await reader.load()).toEqual(first);
+    expect(reader.peek()).toEqual([]);
+    expect(gh.listings).toBe(1);
+    t += SETTLED_CACHE_MS + 1;
+    gh.fail = false;
+    expect(answers(await reader.load())).toEqual(["The first of March."]);
+    expect(gh.listings).toBe(2);
+  });
+
+  it("tries again at once after a commit, even inside the minute after a failed read", async () => {
+    const gh = new StubGh();
+    gh.fail = true;
+    const reader = mk(gh);
+    await reader.load();
+    gh.fail = false;
+    reader.invalidate();
+    expect(answers(await reader.load())).toEqual(["The first of March."]);
+  });
+});
+
 describe("the dev fixture (HUB_SETTLED_FIXTURE)", () => {
   it("serves the fixture instead of GitHub, read-only, with both synthetic scopes", async () => {
     const app = siteApp({ fixture: DEMO });
@@ -1349,6 +1445,17 @@ describe("POST /api/settled/change", () => {
     repo.raceOn = GAME_FILE;
     expect((await post(siteApp(), "change", { ref: "acme/game:D1", answer: "April." })).status).toBe(200);
     expect(entriesOf()).toHaveLength(6);
+  });
+
+  it("answers 409 and raises the FIRE when the file changes under both attempts", async () => {
+    seedSite();
+    repo.raceOn = GAME_FILE;
+    repo.races = 2;
+    const r = await post(siteApp(), "change", { ref: "acme/game:D1", answer: "April." });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toMatch(/kept changing/);
+    expect(entriesOf()).toHaveLength(5);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
   });
 
   it("answers 409 for a file that is not valid, and 413 above the body limit", async () => {

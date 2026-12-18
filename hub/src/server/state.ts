@@ -5,7 +5,7 @@
 import { PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type StudioSettings } from "../shared/types.js";
 import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, PriorDecision, ProjectProgress, DecisionBlock, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
-import { parseRef, priorRefs, sameScope, similar, type SettledItem } from "../shared/core/settled.js";
+import { hasPriorLine, parseRef, priorRefs, sameScope, similar, type SettledItem } from "../shared/core/settled.js";
 import { parseDecisionBlock, type DecisionRead } from "./decision-block.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
@@ -32,7 +32,7 @@ export interface StateInput {
   gates?: Gate[];
   /** each open question's newest decision block, read from its comments (store.ts); missing: none yet */
   decisionReads?: Map<number, DecisionRead>;
-  /** every entry of the hive's settled log, as last read (settled.ts SettledReader.peek, #565); missing: the panel shows no prior decisions */
+  /** every entry of the hive's settled log, as last read (settled-site.ts SettledSite.peek, #565); missing: the panel shows no prior decisions */
   settled?: SettledItem[];
   /** the Discord bug-channel intake of this project (discord.ts); null or missing: the site shows no intake line */
   intake?: IntakeStatus | null;
@@ -252,8 +252,6 @@ export function waitingOn(issues: GhIssue[], links: Map<number, Dep[]> = new Map
   return out;
 }
 
-const PRIOR_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?Prior decision:/i;
-
 const priorOf = (it: SettledItem): PriorDecision => ({ ref: it.ref, date: it.entry.decidedOn, question: it.entry.question, answer: it.entry.answer, current: it.status === "current" });
 
 /**
@@ -263,9 +261,9 @@ const priorOf = (it: SettledItem): PriorDecision => ({ ref: it.ref, date: it.ent
  */
 function settledNotes(block: DecisionBlock | null, settled: SettledItem[] | undefined, repo: string | undefined): { prior?: DecisionItem["prior"]; priorShown?: PriorDecision } {
   if (!block || !settled?.length) return {};
-  const lines = [block.context, block.recommended, ...block.options].join("\n").split(/\r?\n/).filter((l) => PRIOR_LINE.test(l));
-  if (lines.length) {
-    for (const ref of priorRefs(lines.join("\n"))) {
+  const text = [block.context, block.recommended, ...block.options].join("\n");
+  if (hasPriorLine(text)) {
+    for (const ref of priorRefs(text)) {
       const p = parseRef(ref);
       const hit = p && settled.find((s) => s.ref === ref || (sameScope(s.scope, p.scope) && s.entry.id === p.id));
       if (hit) return { priorShown: priorOf(hit) };

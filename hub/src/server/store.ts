@@ -102,7 +102,7 @@ export interface StoreDeps {
   siteWriter?: () => SiteWriter | null;
   /** read the site's hive again after a write, so the answer shows the change */
   siteRefresh?: () => Promise<void>;
-  /** every entry of the hive's settled log as last read (settled.ts, #565): the Decisions panel's prior-decision guard; absent: none */
+  /** every entry of the hive's settled log as last read (`SettledSite.peek` in settled-site.ts, #565): the Decisions panel's prior-decision guard; absent: none */
   settled?: () => SettledItem[];
   /** for tests: where the hub's log lines go (default console.log) */
   log?: (line: string) => void;

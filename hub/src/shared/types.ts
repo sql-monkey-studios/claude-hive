@@ -624,6 +624,9 @@ export interface PriorDecision {
   current: boolean;
 }
 
+/** the longest search text `GET /api/settled` reads, in characters (the Settled view's search box stops there too) */
+export const QUESTION_CHARS_MAX = 300;
+
 /** one entry of the settled log as `GET /api/settled` sends it (#565 TD10); a plain type, like PriorDecision */
 export interface SettledEntryView {
   /** `<scope>:D<n>` */

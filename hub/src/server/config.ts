@@ -53,7 +53,7 @@ export interface HubEnv {
   /** local development only: skip GitHub login and act as this handle */
   devUser: string | null;
   /** local development only (HUB_SETTLED_FIXTURE): a JSON file of synthetic settled files the Settled view serves instead of the hive's decisions/ folder (#565); never set in production */
-  settledFixture?: string | null;
+  settledFixture: string | null;
   production: boolean;
   /** shared secret voice hosts send as a Bearer token on /voice/ws; null disables the voice */
   voiceToken: string | null;
