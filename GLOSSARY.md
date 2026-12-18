@@ -57,6 +57,14 @@ _Avoid_: studio (when you mean the hive or its config repo), company tab
 Something in a project that only a member can settle: an open question the hive raised for a human, or a reported suggestion waiting for approval. Problems the hive handles itself are not decisions.
 _Avoid_: needs a human, needs you, approval queue
 
+**Settled decision**:
+An answer a member gave to a Decision, or another product or policy call a member made, recorded in the hive's settled log with who decided, when, its source, and what replaced it. It is current until a newer entry supersedes it or a member retracts it. Once a Decision is answered it is a settled decision.
+_Avoid_: owner decisions, decision memory, team memory (when you mean an answer)
+
+**Settled log**:
+All of a hive's settled decisions, one file per project and one for the hive, in the config repo's `decisions/`. The hub writes it; sessions search it (`hive settled search`) before they raise a Decision.
+_Avoid_: decisions log (the folder is `decisions/`, but in speech it is the settled log, so it is never confused with the Decisions panel)
+
 **Human claim**:
 A member holding a ticket to build it themselves, outside the hive. While it lasts no account is given the ticket or builds it; the member's own session also answers its review. It ends when the member releases it or when it goes quiet.
 _Avoid_: assigned to a human, ready for human (that is a decision), manual ticket

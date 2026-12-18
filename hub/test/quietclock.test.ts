@@ -1,7 +1,8 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import type { GhComment, GhIssue } from "../src/server/github.js";
-import { KEEP_OPTION, QUIET_DECISION_SEC, QUIET_EVERY_SEC, QUIET_RELEASE_SEC, QuietClock, RELEASE_OPTION } from "../src/server/quietclock.js";
+import { KEEP_OPTION, QUIET_DECISION_SEC, QUIET_EVERY_SEC, QUIET_QUESTION, QUIET_RELEASE_SEC, QuietClock, RELEASE_OPTION } from "../src/server/quietclock.js";
+import { HUB_RAISED_MARK, blockOf, isHubRaised } from "../src/shared/core/settled.js";
 
 const REPO = "o/game";
 const N = 12;
@@ -96,6 +97,11 @@ describe("QuietClock", () => {
     expect(r.calls).toEqual(["comment #12", "labels #12 ready-for-agent,claimed-by-human,ready-for-human"]);
     expect(r.posted[0]).toContain("<!-- hive-decision -->");
     expect(r.posted[0]).toContain("**Question:** mia, are you still working on #12?");
+    // the marker directly under the decision marker lets the recorder skip it (#565)
+    expect(r.posted[0]!.split("\n").slice(0, 2)).toEqual(["<!-- hive-decision -->", HUB_RAISED_MARK]);
+    expect(blockOf(r.posted[0]!)?.question).toBe(QUIET_QUESTION("mia", 12));
+    expect(isHubRaised(r.posted[0]!)).toBe(true);
+    expect(isHubRaised(r.posted[0]!.replace(`${HUB_RAISED_MARK}\n`, ""))).toBe(true);
     expect(r.posted[0]).toContain(`- ${KEEP_OPTION}`);
     expect(r.posted[0]).toContain(`- ${RELEASE_OPTION}`);
     expect(r.posted[0]).toContain("**Recommended:**");

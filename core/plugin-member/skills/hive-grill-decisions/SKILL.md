@@ -27,7 +27,11 @@ own words to a file first (a separate Write, never a shell redirect), then pass 
    project of the current folder). Say how many items wait. If `unread` is true, warn that the hub could not read the
    project from GitHub just now, so the list may be missing items or old, not empty. This also saves the list that every
    answer is made from: an answer needs its item in the list you just read.
-2. For each item, in the order listed, ask the member with a structured question:
+2. For each item, in the order listed, first search the settled log with its question words:
+   `hive settled search <words from the item's Question> --project <owner/name>` (add `--in <owner/repo>` of the config repo
+   when the machine serves several hives). If a current entry answers it, show it with its ref, who decided, when and
+   whether it is confirmed, and let the member decide whether it still holds: the panel's own **Same answer** button covers
+   the same thing, and the member's choice is still theirs to make. Then ask the member with a structured question:
    - **A question with a decision block:** show its number, title, Question, Context, the Options **numbered from 1** (the
      order of the list) and the Recommended answer. Offer: accept the recommendation, pick option N, give their own answer, or
      skip. Then:
@@ -52,8 +56,9 @@ own words to a file first (a separate Write, never a shell redirect), then pass 
 4. At the end run `hive decisions --project <p>` again and tell the member what is left: items they skipped and questions
    still being rewritten.
 
-## Optional: record what the answers settled
+## Where the answers go
 
-When an answer settles something durable and the member's current checkout already has a `docs/grill-decisions.md`, offer to
-append one line saying what was decided, with the ticket link. This is best-effort and a local edit only: never create the
-file, never commit or push it for them, and skip it silently when the file is not there.
+The hub records each answer in the settled log as part of answering (`hive decide` goes through the hub's own path), so
+there is nothing to write down afterwards: never write the answer to a file in the member's checkout, and never run
+`hive settled add` for an answer you just recorded with `hive decide`. A member can search the log with
+`hive settled search <words>` and correct an answer on the hive's site (Settled).

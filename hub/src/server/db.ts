@@ -27,7 +27,16 @@ export class HubDb {
     CREATE TABLE IF NOT EXISTS discord_cursor (channel TEXT PRIMARY KEY, last_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS discord_intake (message_id TEXT PRIMARY KEY, channel TEXT NOT NULL, project TEXT NOT NULL, issue INTEGER, at INTEGER NOT NULL);
     -- a triagemaster follow-up question carried to the player (comment id), the report it is about, and the bot's message
-    CREATE TABLE IF NOT EXISTS discord_ask (comment INTEGER PRIMARY KEY, report TEXT NOT NULL, bot_message TEXT NOT NULL, at INTEGER NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS discord_ask (comment INTEGER PRIMARY KEY, report TEXT NOT NULL, bot_message TEXT NOT NULL, at INTEGER NOT NULL);
+    -- answers the hub still has to record in the config repo's settled log (#565, settled.ts): a row lives seconds; the answers
+    -- are on their tickets, so losing the table loses nothing for good. origin = <repo>#<n>@<answeredAt>; phase "record" then
+    -- "link" (a superseded entry in another file); title and block carry what the event knew of the question (a call item's
+    -- block is in the issue body, not in a member's comment); links are the refs the second phase marks superseded
+    CREATE TABLE IF NOT EXISTS settled_outbox (
+      origin TEXT PRIMARY KEY, projectId TEXT NOT NULL, repo TEXT NOT NULL, n INTEGER NOT NULL, login TEXT NOT NULL,
+      verdict TEXT NOT NULL, reason TEXT, isCall INTEGER NOT NULL DEFAULT 0, notesUrl TEXT, answeredAt TEXT NOT NULL,
+      phase TEXT NOT NULL DEFAULT 'record', newRef TEXT, tries INTEGER NOT NULL DEFAULT 0, firstAt INTEGER NOT NULL,
+      lastError TEXT, dead INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', block TEXT, links TEXT NOT NULL DEFAULT '[]');`);
     // the chat transcript lives next to the database (on Fly, the /data volume); an in-memory database keeps none
     this.chat = new ChatLog(this.db, path === ":memory:" ? null : join(dirname(path), "chat-transcript.txt"));
   }

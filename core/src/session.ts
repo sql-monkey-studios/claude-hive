@@ -121,6 +121,8 @@ export interface PromptInput {
   memory?: string | null;
   /** the `hive msg` command line the agent channel runs (channel.ts, #383); absent: the prompt names no channel command */
   msgCmd?: string;
+  /** the `hive settled` command line (#565), named once and statically, never with log content, so the fingerprint never moves with the log; absent: the prompt names no settled command */
+  settledCmd?: string;
   /** build the text a running pass is fingerprinted on (#512): only what changes the session's job (rules, config, team memory, role,
    * hand-over) and this account's own weekly, 5-hour or paused stop. Headroom does not end a pass: not this account's max workers
    * (pace flips it with the pass's own token use), not another account's usage or stop, and not the machine throttle.
@@ -174,7 +176,7 @@ export function memoryText(text: string, max = TEAM_MEMORY_MAX_CHARS): string {
 export function teamMemorySection(hive: string, text: string): string {
   return [
     `# Team memory (${TEAM_MEMORY_FILE} in the config repo ${hive})`,
-    "The team's shared preferences for how the hive works, learned from the devs' feedback. Follow them unless the hive rules or a project's rules say otherwise.",
+    "The team's standing preferences for how the hive works, learned from the devs' feedback. Follow them unless the hive rules or a project's rules say otherwise. Keep this file to standing preferences: answers to Decisions and members' product calls go in the settled log (rules, section 2, item 10), not here, and when a line here and a settled entry disagree, the newer confirmed settled entry wins.",
     memoryText(text),
     `To add a line: when a dev gives feedback that applies to the whole team, add one dated line to ${TEAM_MEMORY_FILE} with who said it, in a small PR to the config repo ${hive} that you carry through to merged. Change or remove a line when it goes stale. Make that change in a fresh checkout under ./work/<your login>/, never in ./config, which the runner resets on every sync. Do not keep a private copy that contradicts it.`,
   ].join("\n\n");
@@ -225,6 +227,9 @@ export function buildPrompt(i: PromptInput): string {
     `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change, or your own account reaches its weekly or 5-hour stop (your max workers, other accounts' usage and stops, and the machine throttle moving do not end it); the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
     ...(i.msgCmd
       ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
+      : []),
+    ...(i.settledCmd
+      ? [`The settled decisions log (rules, section 2, item 10): search it before you ask a member anything, with \`${i.settledCmd} search <words…> --in ${i.hive.id}\` (add \`--project <owner/repo>\`); \`${i.settledCmd} show <ref>\` reads one entry. Record an answer that reached the hive outside the hub with \`${i.settledCmd} add --question-file <f> --answer-file <f> --by <login> --source <url> --project <owner/repo> --in ${i.hive.id}\`, the files written with a quoted heredoc.`]
       : []),
   ].join("\n\n");
 }
@@ -370,10 +375,11 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     o.log(`session ${o.login}: starting pass: ${wake.why} (model ${setting.model}, effort ${setting.effort})`);
     const doneCmd = cmdLine([...o.cliCmd, "pass-done", o.hive, o.login]);
     const msgCmd = cmdLine([...o.cliCmd, "msg"]);
+    const settledCmd = cmdLine([...o.cliCmd, "settled"]);
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover });
-    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover });
+    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
     const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
@@ -443,7 +449,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
           else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true, now: io.now(), handover: !!now.hive.accounts[o.login]?.paused })) !== fp0)
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, settledCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true, now: io.now(), handover: !!now.hive.accounts[o.login]?.paused })) !== fp0)
             why = "the hive's rules, config or role changed";
         }
         if (why) {

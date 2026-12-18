@@ -4,6 +4,7 @@ import { create, defaultApp, hubConfig, PENDING_MARKER, type CreateOptions } fro
 import { fakeIo, out, type FakeIo } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { ok } from "../src/result.js";
+import { SETTLED_README_TEXT } from "../src/shared/settled.js";
 
 const SECRET = "s3cr3t-session-value-0123456789";
 const ROOT = "/rel/claude-hive";
@@ -99,6 +100,12 @@ describe("hive create", () => {
     expect(r.ok).toBe(true);
     expect([...w.repo!.keys()].sort()).toEqual(["README.md", "accounts/alice.json", "decisions/README.md", "hive.json", "memory.md", "projects.json"]);
     expect(JSON.parse(w.repo!.get("hive.json")!)).toMatchObject({ hubUrl: `https://${APP}.fly.dev`, release: "v2.0.3" });
+    // #565: the decisions folder is the settled log now, and memory.md holds standing preferences only
+    expect(w.repo!.get("decisions/README.md")).toBe(SETTLED_README_TEXT);
+    expect(w.repo!.get("decisions/README.md")).not.toContain("never reads");
+    expect(w.repo!.get("decisions/README.md")).toContain("hive settled search");
+    expect(w.repo!.get("memory.md")).toMatch(/^# Team memory\n\nStanding preferences/);
+    expect(w.repo!.get("memory.md")).toContain("settled log");
     expect(w.topics).toEqual(["claude-hive-config"]);
     expect(w.apps.has(APP) && w.volumes.has("hub_data")).toBe(true);
     expect(w.io.calls.some((c) => c.startsWith("flyctl volumes create hub_data --size 1 --region ams"))).toBe(true);

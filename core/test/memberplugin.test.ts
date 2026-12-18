@@ -49,15 +49,28 @@ describe("the member plugin's contents", () => {
     const skill = readFileSync(join(REAL, "skills", "hive-claim", "SKILL.md"), "utf8");
     for (const w of ["hive available", "hive claim", "hive file", "hive watch", "send it to the hive, or start it here?", "Search first"]) expect(skill).toContain(w);
   });
+
+  it("#565: it searches the settled log first, offers to record a call through files, and says an entry stays unconfirmed until Confirm on the site", () => {
+    const skill = readFileSync(join(REAL, "skills", "hive-claim", "SKILL.md"), "utf8");
+    for (const w of ["hive settled search", "hive settled add", "--question-file", "--answer-file", "<<'EOF'", "--in <owner/repo>", "unconfirmed", "Confirm"]) expect(skill, w).toContain(w);
+    expect(skill).toMatch(/never inline/);
+  });
 });
 
 describe("the grill-decisions skill", () => {
   const skill = readFileSync(join(REAL, "skills", "hive-grill-decisions", "SKILL.md"), "utf8");
   it("has a name and a description, and tells the model the commands, the 1-based --option and that the member answers", () => {
     expect(skill).toMatch(/^---\nname: hive-grill-decisions\ndescription: .+\n---\n/);
-    for (const w of ["hive decisions --project", "--yes", "--option N", "1-based", "--answer-file", "--approve", "--deny", "--item <n>", "docs/grill-decisions.md"]) expect(skill).toContain(w);
+    for (const w of ["hive decisions --project", "--yes", "--option N", "1-based", "--answer-file", "--approve", "--deny", "--item <n>"]) expect(skill).toContain(w);
     expect(skill).toMatch(/you never do/);
-    expect(skill).toMatch(/never create the\s+file, never commit or push/);
+  });
+
+  it("#565: it searches the settled log before asking an item, and no longer offers the docs/grill-decisions.md line (the hub records each answer)", () => {
+    expect(skill).toContain("hive settled search");
+    expect(skill).toContain("--in <owner/repo>");
+    expect(skill).toMatch(/hub records each answer in the settled log/);
+    expect(skill).not.toContain("grill-decisions.md");
+    expect(skill).not.toMatch(/append/);
   });
 });
 

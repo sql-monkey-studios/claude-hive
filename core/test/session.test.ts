@@ -640,6 +640,48 @@ describe("the agent channel in the runner (#383)", () => {
   });
 });
 
+describe("the settled command in the prompt (#565)", () => {
+  const base = { login: "alice", hive, live, doneCmd: "d", rules: RULES };
+
+  it("names the command once, with the config repo to pick the hive, only when the runner gives one", () => {
+    expect(buildPrompt(base)).not.toContain("settled");
+    const prompt = buildPrompt({ ...base, settledCmd: "/node /rel/cli.js settled" });
+    expect(prompt.split("`/node /rel/cli.js settled").length - 1).toBeGreaterThanOrEqual(1);
+    expect(prompt).toContain("`/node /rel/cli.js settled search <words…> --in " + HIVE);
+    expect(prompt).toContain("`/node /rel/cli.js settled add");
+    expect(prompt).toContain("--question-file");
+    expect(prompt).toContain("rules, section 2, item 10");
+  });
+
+  it("is static: the same text in the fingerprint form, whatever the log holds", () => {
+    const fp = (o: object) => fingerprint(buildPrompt({ ...base, settledCmd: "/node /rel/cli.js settled", forFingerprint: true, ...o }));
+    expect(fp({})).toBe(fp({}));
+    expect(buildPrompt({ ...base, settledCmd: "x settled", forFingerprint: true })).toContain("`x settled search");
+  });
+
+  it("a file added under config/decisions/ mid-pass does not end the pass: the prompt names the command, never the log (#512)", async () => {
+    const io = world();
+    let added = false;
+    await loop(io, 1, (_n, t, end) => {
+      if (t >= 3 * 60_000 && !added) {
+        added = true;
+        io.writeFile(join(P.config(HIVE), "decisions", "acme__game.json"), JSON.stringify({ version: 1, scope: "acme/game", entries: [] }));
+      }
+      if (t >= 12 * 60_000) end(0);
+    });
+    expect(added).toBe(true);
+    expect(readSession(io, files).last?.why).not.toBe("the hive's rules, config or role changed");
+    const sent = io.readFile(files.prompt);
+    expect(sent.ok && sent.value).toContain("settled search");
+  });
+
+  it("team memory says answers go in the settled log, and the newer confirmed settled entry wins over a memory line", () => {
+    const prompt = buildPrompt({ ...base, memory: "- a line" });
+    expect(prompt).toMatch(/answers to Decisions and members' product calls go in the settled log/);
+    expect(prompt).toMatch(/newer confirmed settled entry wins/);
+  });
+});
+
 describe("team memory in the prompt (#385)", () => {
   const MEMORY = "- 2026-12-07 (Bob): reviews go to Alice first.\n";
   const memoryPath = join(P.config(HIVE), "memory.md");

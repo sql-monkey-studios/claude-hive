@@ -16,8 +16,15 @@ For each open issue labelled `needs-triage` or with no triage label at all
 - **Duplicate, already fixed or stale:** close it with a comment that says which (and links the original).
 - **Needs a person's call** (product, design, priority, money, a secret or an account): label `ready-for-human` and
   comment the decision block (hive.md section 2, item 9): the one question, its context, the options and your
-  recommendation. A question the project's docs, glossary, ADRs, earlier decisions or team memory already answer is not
-  a call for a person: decide it, and say why in a comment.
+  recommendation. Search first: `hive settled search <the question's key words> --project <owner/repo>` (hive.md
+  section 2, item 10). A question the project's docs, glossary, ADRs, earlier decisions, the settled log or team memory
+  already answer is not a call for a person: decide it, and say why in a comment that cites the ref
+  (`Settled: <ref>`) when the log answered it.
+- **A `ready-for-human` ticket a member answered in a plain comment** (not through the Decisions panel, so the hub did not
+  record it): record it before you relabel it `ready-for-agent`. Write the question and the answer to files with a quoted
+  heredoc (`<<'EOF'`), then `hive settled add --question-file <f> --answer-file <f> --by <the member's login> --source <comment URL> --project <owner/repo>`
+  (add `--in <owner/repo>` of the config repo on a machine that serves several hives; `--hive` is the hive-wide scope,
+  never a way to pick a hive). The entry is unconfirmed until a member presses Confirm on the site: say so in your comment.
 - **Otherwise:** label `ready-for-agent` and one priority (`critical` only for a true outage). Every ticket in
   `sql-monkey-studios/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
   edits a file another open ticket lists, `needs-plan` when it has several deliverables or an open design question.
@@ -49,8 +56,9 @@ lines in the other projects' issues that name it).
 
 For each one:
 
-- **The project's docs, glossary, ADRs, earlier decisions or team memory answer it:** do not ask. Comment the answer
-  and the source that settles it, relabel it `ready-for-agent` and give it one priority. Triage assigns it as usual.
+- **The project's docs, glossary, ADRs, earlier decisions, the settled log or team memory answer it:** do not ask.
+  Search the log first (`hive settled search <the question's key words> --project <owner/repo>`). Comment the answer
+  and the source that settles it (`Settled: <ref>` for a log entry), relabel it `ready-for-agent` and give it one priority. Triage assigns it as usual.
 - **Otherwise:** comment the decision block (hive.md section 2, item 9) as a new comment, and keep `ready-for-human`.
   The question must be the one the ticket asks: rewrite it, do not invent a new one.
 
