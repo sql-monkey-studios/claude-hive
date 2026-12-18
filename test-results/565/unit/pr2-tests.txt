@@ -1,12 +1,10 @@
-
  Test Files  65 passed (65)
-      Tests  1040 passed (1040)
-   Start at  06:51:09
-   Duration  7.52s (transform 2.92s, setup 0ms, collect 18.56s, tests 18.33s, environment 39ms, prepare 13.71s)
+      Tests  1049 passed (1049)
+   Start at  07:01:41
+   Duration  8.19s (transform 3.22s, setup 0ms, collect 20.39s, tests 19.76s, environment 43ms, prepare 14.65s)
 
-
- Test Files  1 passed (1)
-      Tests  135 passed (135)
-   Start at  06:51:17
-   Duration  761ms (transform 130ms, setup 0ms, collect 137ms, tests 95ms, environment 0ms, prepare 157ms)
+ Test Files  45 passed (45)
+      Tests  1214 passed (1214)
+   Start at  07:01:50
+   Duration  8.17s (transform 4.96s, setup 0ms, collect 16.69s, tests 16.14s, environment 30ms, prepare 13.83s)
 
