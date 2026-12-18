@@ -107,7 +107,7 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .who { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .who img { width: 26px; height: 26px; border-radius: 50%; }
 
-.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "decisions decisions" "map map" "tickets tickets" "stream stream"; }
+.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "decisions decisions" "settled settled" "map map" "tickets tickets" "stream stream"; }
 .banner { grid-area: banner; background: var(--warn-soft); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; }
 .accounts { grid-area: accounts; }
 .tickets { grid-area: tickets; }
@@ -117,6 +117,7 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .fires { border: 2px solid var(--bad); border-radius: 12px; padding: 12px 16px; background: color-mix(in srgb, var(--bad) 12%, var(--panel)); }
 .fires h2 { color: var(--bad); margin: 0 0 6px; }
 .decisions { grid-area: decisions; }
+.settled { grid-area: settled; }
 .dec-note { margin: 0 0 10px; }
 .dec-list { display: flex; flex-direction: column; gap: 10px; }
 .dec-list .dec { border: 1px solid var(--line); border-left: 3px solid var(--honey); border-radius: 10px; padding: 10px 14px; }
@@ -461,7 +462,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
 }
 
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "decisions" "map" "tickets" "stream"; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "decisions" "settled" "map" "tickets" "stream"; }
   .lanes { grid-template-columns: minmax(0, 1fr); }
   .who span, .refresh span { display: none; }
   .refresh { padding: 7px; }
@@ -617,3 +618,32 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .settings .setting-help { margin: 2px 0 0; max-width: 62ch; line-height: 1.45; }
 .tour-hole.none { outline: none; }
 .tour-chapter { color: var(--honey); font-weight: 650; }
+
+/* the panel's guard and the Settled section (#565 TD10) */
+.dec-prior { margin: 0 0 8px; padding: 8px 10px; border-left: 3px solid var(--good); background: var(--good-soft); border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
+.dec-prior.shown { border-left-color: var(--honey); background: var(--honey-soft); }
+.dec-prior p { margin: 0 0 6px; }
+.dec-prior .btn { margin-top: 2px; }
+.dec-prior-old { color: var(--warn); font-weight: 600; }
+.settled h2 .count:empty { display: none; }
+.settled-note { margin: 0 0 10px; }
+.settled-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 12px; }
+.settled-controls input[type="search"], .settled-controls select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; min-width: 0; }
+.settled-controls .settled-search { flex: 1 1 240px; }
+.settled-check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+.settled-check input { width: 18px; height: 18px; }
+.settled-list { display: flex; flex-direction: column; gap: 12px; }
+.settled-entry { border: 1px solid var(--line); border-left: 3px solid var(--good); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.settled-entry.superseded { border-left-color: var(--muted); opacity: .85; }
+.settled-entry.retracted { border-left-color: var(--bad); opacity: .85; }
+.settled-q { margin: 0 0 4px; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.settled-a { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.settled-badges { margin: 0 0 6px; }
+.settled-meta, .settled-sources { margin: 0 0 6px; overflow-wrap: anywhere; }
+.settled-also { margin: 0 0 6px; color: var(--warn); font-weight: 600; }
+.settled-count { margin: 0 0 8px; }
+.settled-warn { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 8px 12px; font-size: 14px; margin: 0 0 10px; }
+.settled-warn ul { margin: 4px 0 0; padding-left: 18px; }
+.settled-entry .error, .settled .error { color: var(--bad); margin: 8px 0 0; }
+.settled-entry .btn { min-height: 38px; }
+@media (max-width: 600px) { .settled-controls > * { flex: 1 1 100%; } .settled-check { flex: 1 1 auto; } }
