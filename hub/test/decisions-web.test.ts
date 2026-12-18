@@ -1,7 +1,7 @@
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DecisionList, SettledBody, sameAnswer, sendOptimistic, waitingFor, type SettledActs, type SettledLoad } from "../src/web/App";
+import { DecisionList, PriorHint, SettledBody, sameAsBody, sendOptimistic, waitingFor, type SettledActs, type SettledLoad } from "../src/web/App";
 import { answerDecision, changeSettled, confirmSettled, getSettled, retractSettled, settledQuery } from "../src/web/api";
 import type { DecisionBlock, DecisionItem, SettledEntryView, SettledReply } from "../src/shared/types";
 
@@ -150,8 +150,25 @@ describe("the panel's guard (#565 TD10)", () => {
 
   it("Same answer posts the existing answer endpoint with the text 'Same as <ref>' and nothing else", async () => {
     const sent = stubFetch();
-    await answerDecision("derelict", 7, sameAnswer("acme/game:D1"));
+    await answerDecision("derelict", 7, sameAsBody("acme/game:D1"));
     expect(sent).toEqual([{ url: "/api/projects/derelict/decisions/7", method: "POST", body: { verdict: "approve", text: "Same as acme/game:D1" } }]);
+  });
+
+  it("the rendered Same answer button, clicked, posts exactly 'Same as <ref>' on its ticket", async () => {
+    const sent = stubFetch();
+    let posting: Promise<void> = Promise.resolve();
+    const hint = PriorHint({ prior, number: 7, busy: false, onSame: (body) => (posting = answerDecision("derelict", 7, body)) });
+    const button = buttonsIn(hint).find((b) => textOf(b.props.children) === "Same answer")!;
+    expect(button.props["aria-label"]).toBe("Same answer: post “Same as acme/game:D1” on #7");
+    expect(button.props.disabled).toBe(false);
+    button.props.onClick();
+    await posting;
+    expect(sent).toEqual([{ url: "/api/projects/derelict/decisions/7", method: "POST", body: { verdict: "approve", text: "Same as acme/game:D1" } }]);
+  });
+
+  it("disables the Same answer button while an answer is being sent", () => {
+    const hint = PriorHint({ prior, number: 7, busy: true, onSame: () => {} });
+    expect(buttonsIn(hint)[0]!.props.disabled).toBe(true);
   });
 
   it("shows the entry a block cites under its context, and says when it is no longer current", () => {
@@ -166,6 +183,14 @@ describe("the panel's guard (#565 TD10)", () => {
     expect(old).toContain("no longer current");
   });
 });
+
+/** the buttons of a rendered element tree (a function component called directly, so its elements can be read and its handlers called) */
+function buttonsIn(node: ReactNode): ReactElement<any>[] {
+  if (!isValidElement(node)) return Array.isArray(node) ? node.flatMap(buttonsIn) : [];
+  const el = node as ReactElement<any>;
+  return [...(el.type === "button" ? [el] : []), ...buttonsIn(el.props.children)];
+}
+const textOf = (n: ReactNode): string => (Array.isArray(n) ? n.map(textOf).join("") : typeof n === "string" || typeof n === "number" ? String(n) : "");
 
 /** the browser's fetch is the system boundary: record each request and answer with `{}` */
 function stubFetch(reply: unknown = {}) {
@@ -215,6 +240,23 @@ describe("the Settled section (#565 TD10)", () => {
     expect(html).toContain("Show replaced answers");
     expect(html).toContain("Unconfirmed only");
     expect(html).toContain("1 of 1");
+    expect(html).toContain('class="muted small settled-count" aria-live="polite">Showing 1 of 1');
+  });
+
+  it("links a source only when it is an http or https URL; anything else is plain text", () => {
+    const html = ok(reply({ entries: [entry({ sources: ["javascript:alert(1)", "HTTP://example.com/a", "ftp://host/file", "data:text/html,x", "https://example.com/ok"] })] }));
+    expect(html.match(/href="/g)).toHaveLength(1);
+    expect(html).toContain('href="https://example.com/ok"');
+    for (const plain of ["javascript:alert(1)", "HTTP://example.com/a", "ftp://host/file", "data:text/html,x"]) {
+      expect(html, plain).toContain(plain.replace(/&/g, "&amp;"));
+      expect(html, plain).not.toContain(`href="${plain}`);
+    }
+  });
+
+  it("gives the ref chip its own class, not the ticket-number one", () => {
+    const html = ok(reply());
+    expect(html).toContain('<span class="chip settled-ref">acme/game:D1</span>');
+    expect(html).not.toContain("chip num");
   });
 
   it("offers this project only on a project's page", () => {

@@ -2,12 +2,13 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import { Num, Reveal, useItemMotion, useT } from "./motion";
 import { PLANS, PLAN_LABEL, hiveBudget, type Plan } from "../shared/budget";
-import { DECISION_TEXT_MAX } from "../shared/types";
+import { DECISION_TEXT_MAX, QUESTION_CHARS_MAX } from "../shared/types";
 import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, PriorDecision, SettledEntryView, SettledReply, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
 import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, EFFORTS, MAX_ABSENT_HOURS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
+import { ANSWER_MAX } from "../shared/core/settled";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, type SettledFilters, ago, answerDecision, changeSettled, clock, confirmSettled, getJson, getSettled, postJson, putJson, retractSettled, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -628,7 +629,23 @@ function useAnsweredMotion(answered: boolean) {
 }
 
 /** the answer the "Same answer" button posts: the ref only, which the recorder resolves (#565 TD4) */
-export const sameAnswer = (ref: string) => ({ text: `Same as ${ref}` });
+export const sameAsBody = (ref: string) => ({ text: `Same as ${ref}` });
+
+/** the hint of a question that looks like one the log already settled: that answer, and one button that posts "Same as <ref>" through `onSame` (a plain function, so a test can call it) */
+export function PriorHint({ prior, number, busy, onSame }: { prior: PriorDecision; number: number; busy: boolean; onSame: (body: { text: string }) => void }) {
+  return (
+    <div className="dec-prior">
+      <p className="dec-prior-answer">
+        <span className="dec-label">{`Answered before (${prior.ref}, ${prior.date}): `}</span>
+        {prior.answer}
+      </p>
+      <p className="muted small">{`It answered “${prior.question}”.`}</p>
+      <button className="btn approve" onClick={() => onSame(sameAsBody(prior.ref))} disabled={busy} aria-label={`Same answer: post “${sameAsBody(prior.ref).text}” on #${number}`}>
+        Same answer
+      </button>
+    </div>
+  );
+}
 
 /** a block that cites `Prior decision: <ref>`: that entry as it stands now, so the member sees what answering will replace */
 function PriorShown({ p }: { p: PriorDecision }) {
@@ -668,18 +685,7 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
       <p className="dec-question">{block.question}</p>
       {block.context && <p className="dec-context">{block.context}</p>}
       {d.priorShown && <PriorShown p={d.priorShown} />}
-      {d.prior && (
-        <div className="dec-prior">
-          <p className="dec-prior-answer">
-            <span className="dec-label">{`Answered before (${d.prior.ref}, ${d.prior.date}): `}</span>
-            {d.prior.answer}
-          </p>
-          <p className="muted small">{`It answered “${d.prior.question}”.`}</p>
-          <button className="btn approve" onClick={() => void send("same", sameAnswer(d.prior!.ref))} disabled={busy !== null} aria-label={`Same answer: post “${sameAnswer(d.prior.ref).text}” on #${d.number}`}>
-            Same answer
-          </button>
-        </div>
-      )}
+      {d.prior && <PriorHint prior={d.prior} number={d.number} busy={busy !== null} onSame={(body) => void send("same", body)} />}
       <p className="dec-rec">
         <span className="dec-label">Recommended: </span>
         {block.recommended}
@@ -1572,7 +1578,7 @@ export function SettledBody({ repo, filters, onFilters, load, acts }: { repo: st
       </h2>
       <p className="muted small settled-note">What the hive's members have already decided, so nobody is asked twice.</p>
       <form className="settled-controls" role="search" onSubmit={(e) => e.preventDefault()}>
-        <input type="search" className="settled-search" value={filters.q} onChange={(e) => set({ q: e.target.value })} placeholder="Search what was decided" aria-label="Search the settled log" maxLength={300} />
+        <input type="search" className="settled-search" value={filters.q} onChange={(e) => set({ q: e.target.value })} placeholder="Search what was decided" aria-label="Search the settled log" maxLength={QUESTION_CHARS_MAX} />
         <select value={filters.project} onChange={(e) => set({ project: e.target.value })} aria-label="Which settled log">
           {repo && <option value={repo}>this project</option>}
           <option value="hive">hive-wide</option>
@@ -1617,7 +1623,7 @@ export function SettledBody({ repo, filters, onFilters, load, acts }: { repo: st
             <p className="calm">{filters.q.trim() || filters.unconfirmed ? "Nothing settled matches." : "Nothing settled yet."}</p>
           ) : (
             <>
-              <p className="muted small settled-count">{`Showing ${reply.entries.length} of ${reply.total}`}</p>
+              <p className="muted small settled-count" aria-live="polite">{`Showing ${reply.entries.length} of ${reply.total}`}</p>
               <ul className="list settled-list">
                 {reply.entries.map((e) => (
                   <SettledEntry key={e.ref} e={e} also={also.get(e.ref) ?? []} readOnly={reply.readOnly} acts={acts} />
@@ -1638,6 +1644,14 @@ function SettledEntry({ e, also, readOnly, acts }: { e: SettledEntryView; also: 
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const openers = { change: useRef<HTMLButtonElement>(null), retract: useRef<HTMLButtonElement>(null) };
+  const opener = useRef<"change" | "retract" | null>(null);
+  // the form unmounts on Cancel, Save and Retract: focus goes back to the button that opened it instead of dropping to the page
+  useEffect(() => {
+    if (mode === null && opener.current) openers[opener.current].current?.focus();
+    opener.current = mode ?? opener.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
   const run = async (what: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -1661,7 +1675,7 @@ function SettledEntry({ e, also, readOnly, acts }: { e: SettledEntryView; also: 
         {e.answer}
       </p>
       <div className="chips settled-badges">
-        <span className="chip num">{e.ref}</span>
+        <span className="chip settled-ref">{e.ref}</span>
         {e.status === "current" && (e.confirmedBy ? <span className="chip good">{`confirmed by ${e.confirmedBy}`}</span> : <span className="chip warn">unconfirmed</span>)}
         {e.status === "superseded" && <span className="chip">{`replaced by ${e.replacedBy ?? "a newer answer"}`}</span>}
         {e.status === "retracted" && <span className="chip bad">{`retracted by ${e.retracted?.by ?? "a member"}`}</span>}
@@ -1702,10 +1716,10 @@ function SettledEntry({ e, also, readOnly, acts }: { e: SettledEntryView; also: 
               Confirm this import
             </button>
           )}
-          <button className="btn" onClick={() => setMode("change")} disabled={busy} aria-label={`Change ${e.ref}`}>
+          <button ref={openers.change} className="btn" onClick={() => setMode("change")} disabled={busy} aria-label={`Change ${e.ref}`}>
             Change
           </button>
-          <button className="btn deny" onClick={() => setMode("retract")} disabled={busy} aria-label={`Retract ${e.ref}`}>
+          <button ref={openers.retract} className="btn deny" onClick={() => setMode("retract")} disabled={busy} aria-label={`Retract ${e.ref}`}>
             Retract
           </button>
         </div>
@@ -1720,11 +1734,11 @@ function SettledEntry({ e, also, readOnly, acts }: { e: SettledEntryView; also: 
             void run(() => (mode === "change" ? acts.change(e.ref, t) : acts.retract(e.ref, t)));
           }}
         >
-          <input autoFocus value={text} maxLength={2000} onChange={(ev) => setText(ev.target.value)} placeholder={mode === "change" ? "The new answer" : "Why it is retracted"} aria-label={`${mode === "change" ? "New answer" : "Reason"} for ${e.ref}`} />
+          <input autoFocus value={text} maxLength={ANSWER_MAX} onChange={(ev) => setText(ev.target.value)} placeholder={mode === "change" ? "The new answer" : "Why it is retracted"} aria-label={`${mode === "change" ? "New answer" : "Reason"} for ${e.ref}`} />
           <button type="submit" className={mode === "change" ? "btn approve" : "btn deny"} disabled={busy || !text.trim()} aria-label={`${mode === "change" ? "Save the new answer for" : "Retract"} ${e.ref}`}>
             {mode === "change" ? "Save" : "Retract"}
           </button>
-          <button type="button" className="btn ghost" onClick={() => { setMode(null); setText(""); }} disabled={busy}>
+          <button type="button" className="btn ghost" onClick={() => { setMode(null); setText(""); }} disabled={busy} aria-label={`Cancel ${mode === "change" ? "changing" : "retracting"} ${e.ref}`}>
             Cancel
           </button>
         </form>

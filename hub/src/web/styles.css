@@ -639,6 +639,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .settled-q { margin: 0 0 4px; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .settled-a { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .settled-badges { margin: 0 0 6px; }
+.chip.settled-ref { color: var(--honey); font-weight: 700; font-variant-numeric: tabular-nums; }
 .settled-meta, .settled-sources { margin: 0 0 6px; overflow-wrap: anywhere; }
 .settled-also { margin: 0 0 6px; color: var(--warn); font-weight: 600; }
 .settled-count { margin: 0 0 8px; }
