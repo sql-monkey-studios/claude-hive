@@ -139,7 +139,7 @@ const nameOf = (repo: string) => lc(repo.split("/").pop() ?? repo);
 /** the same repo: equal, or equal by name (a repo that moved owner keeps working through GitHub's redirect) */
 const sameRepo = (a: string, b: string) => lc(a) === lc(b) || nameOf(a) === nameOf(b);
 
-export async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<string, string>, needProject: boolean): Promise<Result<Ctx>> {
+export async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<string, string>, needProject: boolean, needLogin = true): Promise<Result<Ctx>> {
   const machine = loadMachine(io, p);
   if (!machine.ok) return err(`Claude Hive is not set up on this machine (${machine.error}). Run \`hive install\` first.`);
   const served = servedHives(machine.value);
@@ -185,11 +185,12 @@ export async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<s
 
   const gh = new GhAs(io);
   let login = flags["--as"] ?? "";
-  if (!login) {
+  // a read that never calls GitHub or the hub (`hive settled search`) asks for no login
+  if (!login && needLogin) {
     const who = await gh.api(null, "user", "--jq", ".login");
     login = who.ok ? who.value.trim() : "";
   }
-  if (!login) return err("gh is not signed in on this machine: run `gh auth login` first.");
+  if (!login && needLogin) return err("gh is not signed in on this machine: run `gh auth login` first.");
   const channelAs = machine.value.accounts.find((a) => a.hives[0] === hive)?.login ?? null;
   return ok({ hive, hubUrl: cfg.value.settings.hubUrl, project, login, channelAs, gh });
 }

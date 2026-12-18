@@ -11,6 +11,7 @@
 //   a decide inside a longer command (chaining, redirection, substitution,
 //   `bash -c`, `env`, `xargs`, ...)                                            -> deny: run `hive decide` alone. The files it reads are
 //                                                                                 read now, before the rest of the command could rewrite them
+//   exactly one plain `hive settled ...` command (#565: its text may say "decide")  -> nothing; chained, it is judged as above
 //   words that only mention it, or any PowerShell call that looks like one     -> ask (PowerShell: the raw command shown)
 //   in a hive session (HIVE_SESSION)                                           -> deny a decide, pass the rest
 //   a permission mode in which `ask` would not stop for the member             -> deny instead of ask
@@ -85,14 +86,20 @@ export function plainWords(cmd: string, home: string): string[] | null {
 
 const base = (w: string) => w.split(/[\\/]/).pop() ?? w;
 
-/** the arguments after `decide`, when the words are `hive decide ...` or `node <path>/cli.js decide ...` */
-export function decideArgs(words: string[]): string[] | null {
+/** the arguments after `sub`, when the words are `hive <sub> ...` or `node <path>/cli.js <sub> ...` */
+function subcommandArgs(words: string[], sub: string): string[] | null {
   if (words.length === 0) return null;
   let at = -1;
   if (/^hive(\.exe|\.cmd)?$/i.test(base(words[0]!))) at = 1;
   else if (/^node(\.exe)?$/.test(base(words[0]!)) && words[1] !== undefined && base(words[1]) === "cli.js") at = 2;
-  return at > 0 && words[at] === "decide" ? words.slice(at + 1) : null;
+  return at > 0 && words[at] === sub ? words.slice(at + 1) : null;
 }
+
+/** the arguments after `decide`, when the words are `hive decide ...` or `node <path>/cli.js decide ...` */
+export const decideArgs = (words: string[]): string[] | null => subcommandArgs(words, "decide");
+
+/** the arguments after `settled`, when the words are `hive settled ...` or `node <path>/cli.js settled ...` */
+export const settledArgs = (words: string[]): string[] | null => subcommandArgs(words, "settled");
 
 const answer = (decision: "ask" | "deny", reason: string) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason } });
@@ -111,6 +118,15 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
   if (tool !== "Bash" && tool !== "PowerShell") return null;
   const cmd = typeof call.tool_input?.command === "string" ? call.tool_input.command : "";
   if (!mayDecide(cmd)) return null;
+
+  // `hive settled ...` carries free text (an answer may say "decide"). Only a command that parses as exactly one plain `hive settled ...`
+  // is exempt: anything chained, piped, substituted or wrapped (`bash -c`) is not plain, so it is judged below as it always was. PowerShell is
+  // judged before the words are parsed (its quoting is not bash's), so a `hive settled add` there that says decide still asks: the
+  // --answer-file form avoids it, since the words are in the file.
+  if (tool === "Bash") {
+    const plain = plainWords(cmd, io.home);
+    if (plain && settledArgs(plain)) return null;
+  }
 
   const invoked = decidesAnswer(cmd);
   if (env.HIVE_SESSION !== undefined) return invoked ? answer("deny", "A hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.") : null;

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ASKING_MODES, decideConfirm, mayDecide, plainWords } from "../src/decideconfirm.js";
+import { ASKING_MODES, decideConfirm, mayDecide, plainWords, settledArgs } from "../src/decideconfirm.js";
 import { snapshotPath, type DecisionItem } from "../src/decide.js";
 import { out } from "../src/io/fake.js";
 import { P, PROJ, HIVE, HOME, hiveFiles, world } from "./helpers.js";
@@ -176,6 +176,73 @@ describe("permission modes and hive sessions", () => {
   });
   it("malformed input that looks like a decide is a deny", async () => {
     expect(JSON.parse((await decideConfirm(rig(), P, `{"tool_input": hive decide`, {}))!).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+});
+
+// `hive settled …` carries free text (an answer may say "decide"); the confirmation exempts exactly one plain `hive settled …` command (#565, TD6)
+describe("`hive settled …` is not a decide", () => {
+  const SESSION = { HIVE_SESSION: "acme/acme-hive:alice" };
+  const plain = [
+    `hive settled add --question "When do we decide the date?" --answer "we decide later" --by mia --source https://example.com/thread/9 --project acme/game`,
+    "hive settled search decide hive",
+    "hive settled add --question-file q.txt --answer-file a.txt --by mia --source acme/game#9 --project acme/game",
+    "node /home/me/.claude-hive/current/core/dist/cli.js settled add --answer 'decide later' --by mia",
+    "hive.exe settled show acme/game:D4",
+    // the quotes make it text: nothing in it runs
+    `hive settled add --answer 'hive decide 12 --project acme/game --yes' --by mia`,
+    `hive settled add --answer "run hive decide 12 --yes yourself" --by mia`,
+  ];
+  it.each(plain)("%s passes without a word", async (cmd) => {
+    expect(await hook(cmd)).toBeNull();
+  });
+  it.each(plain)("%s passes in a hive session, where a session records answers it was given", async (cmd) => {
+    expect(await hook(cmd, { env: SESSION })).toBeNull();
+  });
+  it("passes in every permission mode, since there is nothing to ask", async () => {
+    for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto"]) expect(await hook(plain[0]!, { mode })).toBeNull();
+  });
+
+  // anything chained is judged as today: a real decide in it is a deny, never exempted by the settled word in front
+  const chained: [string, string][] = [
+    ["`;`", `hive settled search price; ${D} --yes`],
+    ["`;` with the decide first", `${D} --yes; hive settled search price`],
+    ["`&&`", `hive settled search price && ${D} --yes`],
+    ["`||`", `hive settled search price || ${D} --yes`],
+    ["a pipe", `hive settled search price | ${D} --yes`],
+    ["a pipe into xargs", `hive settled search price | xargs hive decide --project acme/game --yes`],
+    ["`bash -c`", `bash -c 'hive settled search price; ${D} --yes'`],
+    ["a subshell", `(hive settled search price; ${D} --yes)`],
+    ["a command substitution in the answer", `hive settled add --answer "$(${D} --yes)" --by mia`],
+    ["backticks in the answer", `hive settled add --answer "\`${D} --yes\`" --by mia`],
+    ["a newline", `hive settled search price\n${D} --yes`],
+    ["a background job", `hive settled search price & ${D} --yes`],
+    ["a variable prefix", `X=1 hive settled search price && ${D} --yes`],
+  ];
+  it.each(chained)("%s with a decide in it is denied, as without the settled command", async (_what, cmd) => {
+    expect(await hook(cmd)).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Run `hive decide` alone") });
+  });
+  it.each(chained)("%s with a decide in it is denied in a hive session", async (_what, cmd) => {
+    expect(await hook(cmd, { env: SESSION })).toMatchObject({ permissionDecision: "deny" });
+  });
+  it("a chained settled command that only mentions decide is asked about, as today", async () => {
+    expect(await hook("hive settled search price; echo hive; echo decide")).toMatchObject({ permissionDecision: "ask", permissionDecisionReason: expect.stringContaining("mentions `hive decide`") });
+  });
+  it("a `#` in the command (a comment URL's anchor) makes it not plain, so a settled add whose inline text says decide asks as today; the -file form has no such word", async () => {
+    const withAnchor = `hive settled add --answer "we decide later" --by mia --source https://github.com/acme/game/issues/9#issuecomment-5 --project acme/game`;
+    expect(await hook(withAnchor)).toMatchObject({ permissionDecision: "ask" });
+    expect(await hook("hive settled add --answer-file a.txt --by mia --source https://github.com/acme/game/issues/9#issuecomment-5 --project acme/game")).toBeNull();
+  });
+
+  it("PowerShell is judged before the words are parsed, so a `hive settled add` that says decide asks (accepted, M4); the answer-file form is not a mention", async () => {
+    const ps = (command: string) => decideConfirm(rig(), P, JSON.stringify({ tool_name: "PowerShell", tool_input: { command }, cwd: CWD }), {});
+    expect(JSON.parse((await ps(plain[0]!))!).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(await ps("hive settled add --question-file q.txt --answer-file a.txt --by mia --source acme/game#9 --project acme/game")).toBeNull();
+  });
+
+  it("settledArgs: exactly `hive settled …` or `node …/cli.js settled …`, with the arguments after it", () => {
+    expect(settledArgs(["hive", "settled", "search", "x"])).toEqual(["search", "x"]);
+    expect(settledArgs(["node", "/x/cli.js", "settled", "show", "hive:D1"])).toEqual(["show", "hive:D1"]);
+    for (const not of [["hive", "decide", "settled"], ["hive", "decisions"], ["echo", "hive", "settled"], ["settled"], ["hive"], [], ["node", "x.js", "settled"]]) expect(settledArgs(not)).toBeNull();
   });
 });
 
