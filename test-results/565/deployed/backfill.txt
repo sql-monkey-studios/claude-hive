@@ -1,0 +1,31 @@
+# V8: backfill (run 2026-12-18 after PR 1 deployed; pickfight values are from its public docs/launch/owner-decisions.md)
+$ hive settled search launch date --project tkneeland/pickfight
+tkneeland/pickfight:D23 (current) 2026-11-11: What does the soundtrack DLC cost?
+  Answer: $2.99 on launch day. No other paid DLC; updates are free (at least 6 months of free updates).
+  Replaces: tkneeland/pickfight:D22
+tkneeland/pickfight:D8 (current) 2026-10-18: What is the launch date?
+  Answer: Thu Jul 22 2027, two weeks after the Steam Summer Sale ends.
+$ hive settled search price --project tkneeland/pickfight
+tkneeland/pickfight:D51 (current) 2026-12-11: Should we launch PickFight 1.0 on Steam on Thu July 22 2027 at $6.99, with a 14-day $4.99 launch discount?
+  Answer: Yes: keep July 22 2027, the $6.99 price, and the 14-day $4.99 discount.
+tkneeland/pickfight:D19 (current) 2026-11-11: What is the launch price?
+  Answer: $6.99 USD, with Steam's suggested regional prices. Decided at the partner meeting on Nov 11 (owner, Austin, Sam).
+  Replaces: tkneeland/pickfight:D18
+tkneeland/match3:D19 (line omitted: not a pickfight value)
+$ hive settled search price --project tkneeland/pickfight --history
+tkneeland/pickfight:D51 (current) 2026-12-11: Should we launch PickFight 1.0 on Steam on Thu July 22 2027 at $6.99, with a 14-day $4.99 launch discount?
+  Answer: Yes: keep July 22 2027, the $6.99 price, and the 14-day $4.99 discount.
+tkneeland/pickfight:D19 (current) 2026-11-11: What is the launch price?
+  Answer: $6.99 USD, with Steam's suggested regional prices. Decided at the partner meeting on Nov 11 (owner, Austin, Sam).
+  Replaces: tkneeland/pickfight:D18
+tkneeland/pickfight:D18 (superseded by tkneeland/pickfight:D19) 2026-10-18: What is the launch price?
+  Answer: $9.99 USD.
+tkneeland/match3:D19 (line omitted: not a pickfight value)
+
+# entries per file after the backfill (counts only)
+hive-wide.json 13
+sql-monkey-studios__studio.json 9
+tkneeland__claude-hive.json 9
+tkneeland__derelict.json 12
+tkneeland__match3.json 27
+tkneeland__pickfight.json 77

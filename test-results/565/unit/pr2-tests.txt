@@ -1,0 +1,12 @@
+
+ Test Files  65 passed (65)
+      Tests  1040 passed (1040)
+   Start at  06:51:09
+   Duration  7.52s (transform 2.92s, setup 0ms, collect 18.56s, tests 18.33s, environment 39ms, prepare 13.71s)
+
+
+ Test Files  1 passed (1)
+      Tests  135 passed (135)
+   Start at  06:51:17
+   Duration  761ms (transform 130ms, setup 0ms, collect 137ms, tests 95ms, environment 0ms, prepare 157ms)
+
