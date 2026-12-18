@@ -624,6 +624,55 @@ export interface PriorDecision {
   current: boolean;
 }
 
+/** one entry of the settled log as `GET /api/settled` sends it (#565 TD10); a plain type, like PriorDecision */
+export interface SettledEntryView {
+  /** `<scope>:D<n>` */
+  ref: string;
+  /** `owner/repo` or `hive` */
+  scope: string;
+  question: string;
+  answer: string;
+  /** YYYY-MM-DD */
+  decidedOn: string;
+  recordedAt: string;
+  decidedBy: string[];
+  /** `hub` | `call` | `issue` | `chat` | `grill` | `backfill` */
+  via: string;
+  /** URLs, `owner/repo#n` refs, entry refs or `chat:<time>` */
+  sources: string[];
+  recordedBy: string;
+  /** the member who confirmed it; null: unconfirmed */
+  confirmedBy: string | null;
+  supersedes: string[];
+  supersededBy: string | null;
+  related: string[];
+  retracted: { by: string; at: string; why: string } | null;
+  tags: string[];
+  /** the import this entry came with: Confirm can act on the whole batch */
+  batch: string | null;
+  /** `current`, or `superseded` (replacedBy names what replaced it) or `retracted`: only with `history` */
+  status: "current" | "superseded" | "retracted";
+  replacedBy: string | null;
+}
+
+/** `GET /api/settled`'s answer (#565 TD10) */
+export interface SettledReply {
+  /** in display order: the project's scope, then the hive's, then others, newest first; entries that answer one question sit together, the lead first */
+  entries: SettledEntryView[];
+  /** same-question groups among the current entries (F3): `also` are other current answers to the lead's question */
+  groups: { lead: string; also: { ref: string; kind: "older" | "unconfirmed" }[] }[];
+  /** nothing matched every word: these matched at least half (partial matches) */
+  partial: boolean;
+  /** how many matched; `entries` holds at most the first 200 of them */
+  total: number;
+  /** the scopes the hive has a file for */
+  scopes: string[];
+  /** files the hub could not read, each with why: their entries are missing from the list */
+  skipped: { file: string; error: string }[];
+  /** the dev fixture is being served: the corrections answer 409 */
+  readOnly: boolean;
+}
+
 /** one thing waiting on a human in a project's repo: a ready-for-human issue, or a Discord report labelled needs-triage */
 export interface DecisionItem {
   /** "question": an open ready-for-human issue; "suggestion": a needs-triage report filed from Discord intake or a recorded call's notes */

@@ -223,6 +223,17 @@ another terminal's grill, or found by `hive settled backfill`) reaches the log t
 - `GET /hives/<owner>/<repo>/settled/info` answers `{hubLogin}`: the login of the hub's GitHub token (`backfill` needs it to tell
   the hub's own comments from members').
 
+### The Settled view's routes (site cookie, members of the hive only)
+
+- `GET /api/settled?project=<owner/repo|hive|all>&q=<words>&history=1&unconfirmed=1` answers `{entries, groups, partial, total, scopes, skipped, readOnly}`
+  (`SettledReply` in `src/shared/types.ts`): current entries unless `history`, found by core's `search` (every word, then half of them as `partial`), or all of them
+  with no `q`; at most 200 `entries`, `total` counts the matches; `groups` lists the current answers to one question (the newest confirmed first); `skipped` names a
+  `decisions/*.json` the hub could not read. The folder is read at most once a minute and again after every commit the hub makes.
+- `POST /api/settled/change {ref, answer}` records a confirmed entry by the member that replaces `ref` (`via hub`, `sources [ref]`, the question copied);
+  `POST /api/settled/retract {ref, why}` retracts it; `POST /api/settled/confirm {ref}` or `{batch}` confirms one current unconfirmed entry or every one of an import.
+  Each is one commit as the member (one per file for a batch), 400 for a ref that is not current or a bad field, 404 for an unknown ref or batch, 409 for a file
+  that is not valid, 502 and a FIRE when GitHub refuses the commit.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.
@@ -260,6 +271,12 @@ HUB_DEV_USER=<your github login> GITHUB_TOKEN=$(gh auth token) HIVE_TOPIC_DERELI
 ```
 
 `HUB_DEV_USER` skips the OAuth login and is ignored when `NODE_ENV=production`. The web app runs at http://localhost:5173.
+
+`HUB_SETTLED_FIXTURE=<path>` makes the Settled view (#565) read a synthetic settled log from a JSON file (a list of settled files) instead of the hive's `decisions/` folder on GitHub, so the view can be run and screenshotted without hive data; the corrections answer 409 while it is set. It is ignored when `NODE_ENV=production`, like `HUB_DEV_USER`. `hub/test/fixtures/settled-demo.json` is an invented one (`acme/game` and `hive` scopes); use it with a `HUB_CONFIG` that lists only the public `sql-monkey-studios/claude-hive` project:
+
+```sh
+HUB_DEV_USER=<your github login> HUB_SETTLED_FIXTURE=test/fixtures/settled-demo.json GITHUB_TOKEN=$(gh auth token) npm run dev
+```
 
 Run `npm test` and `npm run typecheck` before opening a PR.
 

@@ -52,6 +52,8 @@ export interface HubEnv {
   sessionSecret: string;
   /** local development only: skip GitHub login and act as this handle */
   devUser: string | null;
+  /** local development only (HUB_SETTLED_FIXTURE): a JSON file of synthetic settled files the Settled view serves instead of the hive's decisions/ folder (#565); never set in production */
+  settledFixture?: string | null;
   production: boolean;
   /** shared secret voice hosts send as a Bearer token on /voice/ws; null disables the voice */
   voiceToken: string | null;
@@ -113,6 +115,7 @@ export function loadEnv(env = process.env): HubEnv {
     githubClientSecret: need("GITHUB_CLIENT_SECRET"),
     sessionSecret: devUser ? env.SESSION_SECRET || "dev-only-secret" : need("SESSION_SECRET"),
     devUser,
+    settledFixture: !production && env.HUB_SETTLED_FIXTURE ? env.HUB_SETTLED_FIXTURE : null,
     production,
     voiceToken: env.HUB_VOICE_TOKEN || null,
     discordToken: env.DISCORD_BOT_TOKEN || null,
