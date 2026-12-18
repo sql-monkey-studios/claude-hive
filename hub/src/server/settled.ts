@@ -7,12 +7,13 @@
 // database is not the record (ADR 0002): a row lives seconds, and the answers are still on their tickets.
 // What is not recorded is decided by what a block is (core's isHubRaised: the hub-raised marker or the two fixed question texts)
 // and by an `Approve?` ticket title, never by who posted the block: the hub's login also posts real questions.
+import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import { scrub } from "./scrub.js";
 import {
-  SETTLED_README_OLD, SETTLED_README_TEXT, QUESTION_MAX, ANSWER_MAX, allEntries, answerOf, blockOf, fitsSettledSize, isHubRaised, pairSource, parseRef, parseSettledFile, priorRefs, record,
-  sameScope, scopeFile, serializeSettledFile, similar,
-  type EntryInput, type SettledBlock, type SettledFile, type SettledSource,
+  SETTLED_README_OLD, SETTLED_README_TEXT, QUESTION_MAX, ANSWER_MAX, allEntries, answerOf, blockOf, fitsSettledSize, isHubRaised, isSettledScope, pairSource, parseRef, parseSettledFile, priorRefs, record,
+  recordMany, sameScope, scopeFile, serializeSettledFile, similar,
+  type BatchInput, type BatchResult, type EntryInput, type SettledBlock, type SettledFile, type SettledSource, type SettledVia,
 } from "../shared/core/settled.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import { ConfigWriter, type ConfigWriterDeps, type WriteResult } from "./hives/writes.js";
@@ -108,6 +109,24 @@ export function clipAnswer(a: string, url: string, max = ANSWER_MAX): string {
   return `${a.slice(0, max - tail.length).trimEnd()}${tail}`;
 }
 
+/** the token route's limits (TD5) */
+export const MAX_IMPORT_ENTRIES = 200;
+/** what the route accepts as `via`: `hub` and `call` belong to the recorder */
+const IMPORT_VIAS: readonly SettledVia[] = ["issue", "chat", "grill", "backfill"];
+const BATCH_KEY_REF = /^#[a-z0-9-]{1,40}$/;
+
+export interface ImportFailure {
+  file: string;
+  error: string;
+}
+/** what `importEntries` answers: the status and the JSON body the route sends */
+export type ImportReply =
+  | { status: 200; body: { refs: string[]; skipped: { entry: number; ref: string }[]; batch: string; failed?: ImportFailure[]; notes?: string[] } }
+  | { status: 400 | 502; body: { error: string; failed?: ImportFailure[] } };
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
 export class Recorder {
   private readonly writer: ConfigWriter;
   private current: Promise<void> | null = null;
@@ -167,6 +186,155 @@ export class Recorder {
       this.clearIfQuiet(file);
     } catch (e) {
       this.log(`could not check the FIRE for ${file}: ${errText(e)}`);
+    }
+  }
+
+  // ---- the token route (TD5) ----
+
+  /**
+   * `POST /hives/:o/:r/settled`: entries that did not come through `store.decide` (an issue, a chat, a grill in another terminal,
+   * a backfill). The caller proves a login and nothing else, so every entry is written unconfirmed, recorded by the caller, and may
+   * supersede only unconfirmed entries (B1). `projects` is the hive's listed repos: a scope is the hive or one of them, in the
+   * listed spelling. One commit per file, authored by the caller. A bad input is refused, naming it, before anything is written.
+   */
+  async importEntries(login: string, body: unknown, projects: string[]): Promise<ImportReply> {
+    const raw = isObj(body) ? body.entries : undefined;
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_IMPORT_ENTRIES) return { status: 400, body: { error: `entries must be a list of 1 to ${MAX_IMPORT_ENTRIES} entries` } };
+    const now = this.now();
+    const batch = `import-${now.toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
+    const inputs: BatchInput[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const one = this.importInput(raw[i], i + 1, login, batch, now, projects);
+      if (typeof one === "string") return { status: 400, body: { error: one } };
+      inputs.push(one);
+    }
+    // the files, in the order their first entry appears
+    const groups = new Map<string, { scope: string; path: string; indexes: number[] }>();
+    inputs.forEach((inp, i) => {
+      const path = scopeFile(inp.scope!);
+      const g = groups.get(path) ?? { scope: inp.scope!, path, indexes: [] };
+      g.indexes.push(i);
+      groups.set(path, g);
+    });
+    // read and check every file before the first commit, so a bad input changes nothing
+    const failed: ImportFailure[] = [];
+    const todo: { path: string; scope: string; indexes: number[]; res: BatchResult }[] = [];
+    for (const g of groups.values()) {
+      const f = await this.d.gh.fileWithSha(this.d.hive, g.path);
+      if (!f.ok) return { status: 502, body: { error: f.error } };
+      let file: SettledFile = { version: 1, scope: g.scope, entries: [] };
+      if (f.value) {
+        const parsed = parseSettledFile(f.value.text);
+        if (!parsed.ok || !sameScope(parsed.value.scope, g.scope)) {
+          failed.push({ file: g.path, error: `${g.path} is not a valid settled file: ${parsed.ok ? `it holds scope ${parsed.value.scope}` : parsed.error}` });
+          continue;
+        }
+        file = parsed.value;
+      }
+      const plan = this.planImport(file, inputs, now);
+      if (!plan.ok) return { status: 400, body: { error: plan.error } };
+      todo.push({ path: g.path, scope: g.scope, indexes: g.indexes, res: plan.res });
+    }
+    const refs: (string | null)[] = inputs.map(() => null);
+    const skipped: { entry: number; ref: string }[] = [];
+    const notes: string[] = [];
+    let landed = 0;
+    for (const t of todo) {
+      const k = t.indexes.filter((i) => t.res.added[i]).length;
+      let last: BatchResult | null = t.res;
+      if (k > 0) {
+        last = null;
+        const change = (cur: unknown): WriteResult<unknown> => {
+          let file: SettledFile = { version: 1, scope: t.scope, entries: [] };
+          if (cur !== undefined) {
+            const parsed = parseSettledFile(JSON.stringify(cur));
+            if (!parsed.ok) return { ok: false, status: 409, error: `${t.path} is not a valid settled file: ${parsed.error}` };
+            file = parsed.value;
+          }
+          const plan = this.planImport(file, inputs, now);
+          if (!plan.ok) return { ok: false, status: 400, error: plan.error };
+          if (!fitsSettledSize(plan.res.file)) return { ok: false, status: 409, error: `${t.path} would pass the size limit; split the file` };
+          last = plan.res;
+          return { ok: true, value: JSON.parse(serializeSettledFile(plan.res.file)) };
+        };
+        const validate = (v: unknown): Parsed<unknown> => {
+          const p = parseSettledFile(JSON.stringify(v));
+          return p.ok ? { ok: true, value: v } : p;
+        };
+        const r = await this.writer.edit(this.d.hive, login, t.path, change, validate, `recorded ${k} settled decision(s)`);
+        if (!r.ok) {
+          failed.push({ file: t.path, error: r.error });
+          continue;
+        }
+        this.settledCommitted(t.path);
+        landed++;
+      }
+      const res = last as BatchResult | null;
+      if (!res) continue;
+      for (const i of t.indexes) {
+        if (res.added[i]) refs[i] = res.refs[i]!;
+        else if (res.refs[i]) skipped.push({ entry: i + 1, ref: res.refs[i]! });
+      }
+      notes.push(...res.dropped.filter((n) => n.includes("#")));
+    }
+    if (landed > 0) await this.readme(login);
+    const done = refs.filter((r): r is string => r !== null);
+    skipped.sort((a, b) => a.entry - b.entry);
+    if (failed.length && !done.length && !skipped.length) return { status: 502, body: { error: failed[0]!.error, failed } };
+    return { status: 200, body: { refs: done, skipped, batch, ...(failed.length ? { failed } : {}), ...(notes.length ? { notes } : {}) } };
+  }
+
+  /** one request entry as a batch input, or the 400 message naming it. The caller's fields win: nothing the body says about who recorded or confirmed it is read. */
+  private importInput(raw: unknown, n: number, login: string, batch: string, now: Date, projects: string[]): BatchInput | string {
+    const bad = (why: string) => `entry ${n}: ${why}`;
+    if (!isObj(raw)) return bad("must be an object");
+    if (typeof raw.via !== "string" || !IMPORT_VIAS.includes(raw.via as SettledVia)) return bad(`via must be one of ${IMPORT_VIAS.join(", ")} (hub and call belong to the hub's recorder)`);
+    const listed = typeof raw.scope === "string" && raw.scope !== "hive" && isSettledScope(raw.scope) ? projects.find((p) => sameScope(p, raw.scope as string)) : undefined;
+    const scope = raw.scope === "hive" ? "hive" : listed;
+    if (!scope) return bad(`scope must be "hive" or one of the hive's projects (${projects.join(", ") || "none listed"})`);
+    if (typeof raw.question !== "string") return bad("question must be a string");
+    if (typeof raw.answer !== "string") return bad("answer must be a string");
+    if (typeof raw.decidedOn !== "string") return bad("decidedOn must be a date, YYYY-MM-DD");
+    if (!strList(raw.decidedBy)) return bad("decidedBy must be a list of strings");
+    if (!strList(raw.sources)) return bad("sources must be a list of strings");
+    if (raw.tags !== undefined && !strList(raw.tags)) return bad("tags must be a list of strings");
+    if (raw.key !== undefined && typeof raw.key !== "string") return bad("key must be a string");
+    const supersedes = raw.supersedes ?? [];
+    if (!strList(supersedes) || supersedes.length > 50) return bad("supersedes must be a list of at most 50 refs");
+    for (const r of supersedes) if (!BATCH_KEY_REF.test(r) && !parseRef(r)) return bad(`supersedes "${r}" must be a ref (<scope>:D<n>) or #<key>`);
+    const input: BatchInput = {
+      decidedOn: raw.decidedOn, question: scrub(raw.question).text, answer: scrub(raw.answer).text, decidedBy: raw.decidedBy, via: raw.via as SettledVia,
+      sources: raw.sources, recordedBy: login, confirmedBy: null, batch, scope,
+      ...(supersedes.length ? { supersedes } : {}), ...(raw.tags !== undefined ? { tags: raw.tags } : {}), ...(raw.key !== undefined ? { key: raw.key } : {}),
+    };
+    try {
+      // the entry alone, on an empty file: every field is checked the way the file will check it, and the error names this entry
+      record({ version: 1, scope, entries: [] }, { ...input, supersedes: [] }, now);
+    } catch (e) {
+      return bad(errText(e).replace(/^entry D\d+: /, ""));
+    }
+    return input;
+  }
+
+  /** the batch against the file as it is now, or the 400 naming the entry: a ref must name an unconfirmed entry of its own scope */
+  private planImport(file: SettledFile, inputs: BatchInput[], now: Date): { ok: true; res: BatchResult } | { ok: false; error: string } {
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i]!;
+      if (!sameScope(inp.scope!, file.scope)) continue;
+      for (const ref of inp.supersedes ?? []) {
+        if (ref.startsWith("#")) continue;
+        const p = parseRef(ref)!;
+        if (!sameScope(p.scope, file.scope)) return { ok: false, error: `entry ${i + 1}: ${ref} is in another scope; supersede an entry of the entry's own scope` };
+        const old = file.entries.find((e) => e.id === p.id);
+        if (!old) return { ok: false, error: `entry ${i + 1}: ${ref} names no entry` };
+        if (old.confirmedBy !== null && !old.retracted)
+          return { ok: false, error: `entry ${i + 1}: ${ref} is confirmed; this route cannot supersede it (a person changes it: a new Decision with a Prior decision: line, or Change on the site)` };
+      }
+    }
+    try {
+      return { ok: true, res: recordMany(file, inputs, now) };
+    } catch (e) {
+      return { ok: false, error: errText(e) };
     }
   }
 

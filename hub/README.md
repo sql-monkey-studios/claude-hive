@@ -195,6 +195,34 @@ list (any case matches; the answers carry the hive's spelling).
 Only collaborators on the hive's config repo can use these routes. An account that is only on the old roster can sign in to the
 tab (cookie) and answer there, but has no config-repo access and so cannot use the token routes.
 
+## The settled decisions log: the token route (#565)
+
+Answers given in the hub (the Decisions panel, a call item, the terminal grill) are recorded by the hub itself, confirmed, in the hive's
+config repo (`decisions/<owner>__<repo>.json`, `decisions/hive-wide.json`). Everything else (an answer on an issue, in a chat, in
+another terminal's grill, or found by `hive settled backfill`) reaches the log through this route, behind the same sign-in as `board`
+(`Authorization: GitHub <token>`; 401 no or a bad token, 403 not a member of the config repo, 404 `not found` for any other hive).
+
+- `POST /hives/<owner>/<repo>/settled` takes `{entries: [...]}`: 1 to 200 entries, at most 256 KB (413 above). An entry is
+  `{decidedOn, question, answer, decidedBy: [login], via, sources: [...], scope, supersedes?, tags?, key?}`. `via` is `issue`, `chat`,
+  `grill` or `backfill` (`hub` and `call` belong to the recorder: 400). `scope` is `hive` or one of the hive's projects; any spelling
+  of a listed project (other owner after a transfer, other case) is stored as the listed one, anything else is a 400. Question and
+  answer go through the scrubber. `recordedBy`, `confirmedBy`, `recordedAt`, `id` and `origin` are never read from the body: the hub
+  sets them. **Every entry is unconfirmed (`confirmedBy: null`), whoever calls, whoever the decider is and whatever the body says**;
+  only an answer given in the hub or a member's click on the site confirms. `supersedes` may name only unconfirmed entries of the
+  entry's own scope (400 otherwise, and for a ref that names no entry).
+- `key` (1 to 40 characters of `a-z0-9-`, unique in the request, not stored) lets `supersedes` hold `"#<key>"`, so an old and a new
+  answer can be sent together in either order; an unknown key, a cycle or a key naming an entry of another scope is a 400. The older
+  entry of such a pair is committed already superseded.
+- Each file is one commit authored by the caller, `hub: <login> recorded <k> settled decision(s)`. An entry the log already holds
+  (the same answer from the same source) is skipped, so a re-run adds nothing. A bad input is a 400 naming the entry (`entry 3: ...`)
+  and changes nothing.
+- The answer is `200 {refs, skipped, batch}`: `refs` the new entries' refs in request order, `skipped` `[{entry, ref}]` (the 1-based
+  entry and the ref already holding its answer), and one `batch` id for the whole request. When one file's commit fails after another
+  landed, the answer also carries `failed: [{file, error}]` (and `notes` for a `#key` that named a confirmed entry and so superseded
+  nothing); the caller knows exactly what landed. GitHub failing before any file landed is a 502 and nothing is recorded.
+- `GET /hives/<owner>/<repo>/settled/info` answers `{hubLogin}`: the login of the hub's GitHub token (`backfill` needs it to tell
+  the hub's own comments from members').
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

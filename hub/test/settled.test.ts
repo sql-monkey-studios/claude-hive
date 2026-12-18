@@ -3,6 +3,10 @@
 // HubStore.decide with a fake GitHub for the project (issues, comments) and a fake config repo behind the real HiveGitHub.
 // Synthetic fixtures only: acme/game and the hive scope.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp, type StoreView, type VoiceView } from "../src/server/app.js";
+import type { HubConfig, HubEnv } from "../src/server/config.js";
+import { CallerAuth } from "../src/server/hives/caller.js";
+import type { Parsed } from "../src/shared/core/protocol.js";
 import { HubDb } from "../src/server/db.js";
 import type { Account, GhIssue, GitHub } from "../src/server/github.js";
 import { HiveGitHub, Membership } from "../src/server/hives/github.js";
@@ -95,6 +99,7 @@ let posted: string[];
 let store: HubStore;
 let recorder: Recorder;
 let live: LiveStore;
+let protocol: HiveProtocol;
 let stores: HubStore[] = [];
 let dbs: HubDb[] = [];
 
@@ -114,7 +119,7 @@ function build(opts: { recorderDb?: HubDb } = {}) {
   live = new LiveStore(db.raw);
   const github = new HiveGitHub("t", repo.fetch);
   const membership = new Membership(github);
-  const protocol = new HiveProtocol({ hives: [HIVE], store: live, now: () => Date.now(), membership, decisions: { get: async () => ({ decisions: null, error: "none" }) } });
+  protocol = new HiveProtocol({ hives: [HIVE], store: live, now: () => Date.now(), membership, decisions: { get: async () => ({ decisions: null, error: "none" }) } });
   const gh = {
     roster: async () => accounts, openIssues: async () => [...issues.values()], epics: async () => [], recentMerges: async () => [], file: async () => null,
     issue: async (_r: string, n: number) => issues.get(n) ?? null,
@@ -635,5 +640,275 @@ describe("decisions/README.md (TD9)", () => {
     await answer("tk", 82, "approve", "That way.");
     expect(repo.files.get("decisions/README.md")).toBe(`${SETTLED_README_OLD}We also keep our grill notes here.\n`);
     expect(repo.commits.map((c) => c.path)).toEqual([GAME_FILE]);
+  });
+});
+
+// ---- the token route (TD5): everything that is not an answer through the store reaches the log here, always unconfirmed ----
+
+const config: HubConfig = { hiveName: "the hive", studioName: "S", projects: [], hives: [HIVE] };
+const env: HubEnv = {
+  port: 0, baseUrl: "https://hub.example", dbPath: ":memory:", githubToken: "t", githubClientId: "cid",
+  githubClientSecret: "cs", sessionSecret: "s3cret", devUser: null, production: true, voiceToken: null,
+};
+const ROUTE = `/hives/${HIVE}/settled`;
+const asAnn = { Authorization: "GitHub tok-ann" };
+const send = (body: unknown, headers: Record<string, string> = asAnn) => ({
+  method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body),
+});
+/** a request entry as `hive settled add` sends it: no recordedBy, confirmedBy, recordedAt, id or origin */
+const item = (over: Record<string, unknown> = {}) => ({
+  decidedOn: "2026-12-01", question: "What is the launch price for the game?", answer: "Five dollars.", decidedBy: ["tk"], via: "issue",
+  sources: ["acme/game#7"], scope: "acme/game", ...over,
+});
+const isoNow = () => new Date(clock).toISOString();
+
+function routeApp(opts: { members?: string[] } = {}) {
+  const members = new Set(opts.members ?? ["ann", "tk"]);
+  const hiveCaller = new CallerAuth({
+    verify: async (t) => (t === "bad" ? null : t.replace(/^tok-/, "")),
+    isMember: async (login): Promise<Parsed<boolean>> => ({ ok: true, value: members.has(login) }),
+  });
+  const view = { allowedHandles: () => new Set<string>(), projects: () => store.projects() } as unknown as StoreView;
+  return createApp({ config, env, store: view, voice: {} as VoiceView, siteHive: HIVE, hives: { membership: { isMember: async () => ({ ok: true, value: true }) } }, hiveCaller, settled: recorder });
+}
+async function importAs(app: ReturnType<typeof createApp>, body: unknown, headers?: Record<string, string>) {
+  const r = await app.request(ROUTE, send(body, headers));
+  return { status: r.status, json: (await r.json()) as Record<string, any> };
+}
+const commitsTo = (path: string) => repo.commits.filter((c) => c.path === path);
+
+describe("the token route: who may call it", () => {
+  it("answers 401 without a good token, 403 to a non-member and 404 for another hive, for the import and for the info", async () => {
+    const app = routeApp();
+    for (const path of [ROUTE, `${ROUTE}/info`]) {
+      const init = (h?: Record<string, string>) => (path === ROUTE ? send({ entries: [item()] }, h ?? {}) : { headers: h ?? {} });
+      expect((await app.request(path, init())).status).toBe(401);
+      expect((await app.request(path, init({ Authorization: "GitHub bad" }))).status).toBe(401);
+      expect((await app.request(path, init({ Authorization: "GitHub tok-mallory" }))).status).toBe(403);
+    }
+    const other = await app.request(`/hives/other/hive/settled`, send({ entries: [item()] }));
+    expect(other.status).toBe(404);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("GET settled/info answers the login of the hub's GitHub token", async () => {
+    const r = await routeApp().request(`${ROUTE}/info`, { headers: asAnn });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ hubLogin: "tkneeland" });
+  });
+});
+
+describe("the token route: what it writes", () => {
+  it("records one unconfirmed entry as the caller, whatever the body says about who recorded or confirmed it", async () => {
+    const r = await importAs(routeApp(), {
+      entries: [item({ decidedBy: ["ann", "tk"], recordedBy: "tk", confirmedBy: "tk", recordedAt: "2020-01-01T00:00:00Z", id: "D99", origin: "acme/game#7@x", sources: [issueUrl(7)] })],
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.refs).toEqual(["acme/game:D1"]);
+    expect(r.json.skipped).toEqual([]);
+    expect(typeof r.json.batch).toBe("string");
+    expect(entriesOf()[0]).toMatchObject({
+      id: "D1", question: "What is the launch price for the game?", answer: "Five dollars.", decidedBy: ["ann", "tk"], via: "issue", sources: [issueUrl(7)],
+      recordedBy: "ann", confirmedBy: null, recordedAt: isoNow(), supersedes: [], supersededBy: null, batch: r.json.batch,
+    });
+    expect(entriesOf()[0]!.origin).toBeUndefined();
+    expect(commitsTo(GAME_FILE).map((c) => [c.message, c.author.name])).toEqual([["hub: ann recorded 1 settled decision(s)", "ann"]]);
+  });
+
+  it("is unconfirmed even when the caller is the decider and the source is a comment by the hub's own login", async () => {
+    const r = await importAs(routeApp(), { entries: [item({ decidedBy: ["ann"], sources: [`${issueUrl(7)}#issuecomment-5`], confirmedBy: "ann" })] });
+    expect(r.status).toBe(200);
+    expect(entriesOf()[0]).toMatchObject({ recordedBy: "ann", confirmedBy: null });
+  });
+
+  it("writes a hive-scope entry to hive-wide.json and a project's under the listed spelling, however the caller spells it", async () => {
+    const r = await importAs(routeApp(), {
+      entries: [item({ scope: "hive", answer: "Hive-wide answer.", sources: ["https://example.com/doc"] }), item({ scope: "oldco/Game", question: "Which engine do we ship on?", answer: "Engine one.", sources: ["acme/game#8"] })],
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.refs).toEqual(["hive:D1", "acme/game:D1"]);
+    expect(repo.settled(HIVE_FILE).scope).toBe("hive");
+    expect(repo.settled(GAME_FILE).scope).toBe("acme/game");
+    expect(repo.commits.map((c) => c.path).sort()).toEqual([GAME_FILE, HIVE_FILE]);
+  });
+
+  it("scrubs the question and the answer", async () => {
+    await importAs(routeApp(), { entries: [item({ question: "What is the tax id 12-3456789 for the game?", answer: "Use ghp_abcdefghijklmnopqrstuvwxyz0123456789 to log in." })] });
+    const e = entriesOf()[0]!;
+    expect(e.question).not.toContain("12-3456789");
+    expect(e.answer).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("ends the file's FIRE after its commit (W4)", async () => {
+    await protocol.writeFailed(HIVE, GAME_FILE, "tk", "earlier failure");
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    await importAs(routeApp(), { entries: [item()] });
+    expect(fires()).toEqual([]);
+  });
+
+  it("skips an answer already there, lists it, and writes nothing on a re-run", async () => {
+    const app = routeApp();
+    const first = await importAs(app, { entries: [item()] });
+    const again = await importAs(app, { entries: [item()] });
+    expect(again.status).toBe(200);
+    expect(again.json.refs).toEqual([]);
+    expect(again.json.skipped).toEqual([{ entry: 1, ref: first.json.refs[0] }]);
+    expect(commitsTo(GAME_FILE)).toHaveLength(1);
+    expect(entriesOf()).toHaveLength(1);
+  });
+
+  it("keeps two different questions answered the same from one file URL, and skips the same question twice (W7)", async () => {
+    const url = "https://example.com/notes.md#L10";
+    const r = await importAs(routeApp(), {
+      entries: [
+        item({ question: "Which port does the dev server use?", answer: "Use 3000.", sources: [url] }),
+        item({ question: "Which port does the preview server use?", answer: "Use 3000.", sources: [url] }),
+        item({ question: "Which port does the dev server use?", answer: "Use 3000.", sources: [url] }),
+      ],
+    });
+    expect(r.json.refs).toEqual(["acme/game:D1", "acme/game:D2"]);
+    expect(r.json.skipped).toEqual([{ entry: 3, ref: "acme/game:D1" }]);
+  });
+});
+
+describe("the token route: what it refuses, changing nothing", () => {
+  const bad = async (entries: unknown[], opts: { raw?: unknown } = {}) => {
+    const r = await importAs(routeApp(), opts.raw ?? { entries });
+    expect(r.status).toBe(400);
+    expect(repo.commits).toEqual([]);
+    return r.json.error as string;
+  };
+
+  it("refuses via hub and via call (the recorder's), naming the entry", async () => {
+    expect(await bad([item(), item({ via: "hub", answer: "other" })])).toMatch(/entry 2.*via/);
+    expect(await bad([item({ via: "call" })])).toMatch(/entry 1.*via/);
+  });
+
+  it("refuses a scope that is not the hive or one of its projects", async () => {
+    expect(await bad([item({ scope: "acme/nope" })])).toMatch(/entry 1.*scope/);
+    expect(await bad([item({ scope: "nonsense" })])).toMatch(/entry 1.*scope/);
+    expect(await bad([item({ scope: undefined })])).toMatch(/entry 1.*scope/);
+  });
+
+  it("refuses a body that is not 1 to 200 entries, and an entry that would not parse", async () => {
+    await bad([]);
+    await bad(Array.from({ length: 201 }, (_, i) => item({ answer: `answer ${i}` })));
+    await bad([], { raw: "not json" });
+    await bad([], { raw: { entries: "x" } });
+    expect(await bad([item({ question: "two\nlines" })])).toMatch(/entry 1.*question/);
+    expect(await bad([item({ decidedOn: "yesterday" })])).toMatch(/entry 1.*decidedOn/);
+  });
+
+  it("answers 413 above 256 KB", async () => {
+    const r = await routeApp().request(ROUTE, send({ entries: [item({ answer: "x".repeat(300 * 1024) })] }));
+    expect(r.status).toBe(413);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
+describe("the token route: superseding", () => {
+  it("replaces an unconfirmed entry and marks it superseded in the same commit", async () => {
+    repo.seed(GAME_FILE, seedEntry("acme/game", { confirmedBy: null }));
+    const r = await importAs(routeApp(), { entries: [item({ answer: "Six dollars.", supersedes: ["acme/game:D1"] })] });
+    expect(r.status).toBe(200);
+    expect(entriesOf().map((e) => [e.id, e.supersedes, e.supersededBy])).toEqual([["D1", [], "acme/game:D2"], ["D2", ["acme/game:D1"], null]]);
+    expect(commitsTo(GAME_FILE)).toHaveLength(1);
+  });
+
+  it("refuses to supersede a confirmed entry", async () => {
+    repo.seed(GAME_FILE, seedEntry("acme/game"));
+    const before = repo.files.get(GAME_FILE);
+    const r = await importAs(routeApp(), { entries: [item({ answer: "Six dollars.", supersedes: ["acme/game:D1"] })] });
+    expect(r.status).toBe(400);
+    expect(r.json.error).toMatch(/entry 1.*acme\/game:D1.*confirmed/);
+    expect(repo.files.get(GAME_FILE)).toBe(before);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("refuses a ref that names no entry, or one in another scope", async () => {
+    repo.seed(GAME_FILE, seedEntry("acme/game", { confirmedBy: null }));
+    for (const ref of ["acme/game:D9", "hive:D1"]) {
+      const r = await importAs(routeApp(), { entries: [item({ answer: "Six dollars.", supersedes: [ref] })] });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toMatch(new RegExp(`entry 1.*${ref}`));
+    }
+    expect(repo.commits).toEqual([]);
+  });
+});
+
+describe("the token route: batch-local keys (B3)", () => {
+  const old = { key: "old", answer: "Five dollars.", question: "What is the launch price for the game?", sources: ["acme/game#7"] };
+  const next = { key: "new", answer: "Six dollars.", question: "What is the launch price for the game?", sources: ["acme/game#9"], supersedes: ["#old"] };
+
+  it("lands a pair in one commit with the older entry already superseded, in either order, with one batch id", async () => {
+    for (const order of [[old, next], [next, old]]) {
+      repo = new FakeConfigRepo();
+      build();
+      const r = await importAs(routeApp(), { entries: order.map((o) => item(o)) });
+      expect(r.status).toBe(200);
+      const byAnswer = new Map(entriesOf().map((e) => [e.answer, e]));
+      const o = byAnswer.get("Five dollars.")!;
+      const n = byAnswer.get("Six dollars.")!;
+      expect(o.supersededBy).toBe(`acme/game:${n.id}`);
+      expect(n.supersedes).toEqual([`acme/game:${o.id}`]);
+      expect(commitsTo(GAME_FILE)).toHaveLength(1);
+      expect(new Set(entriesOf().map((e) => e.batch))).toEqual(new Set([r.json.batch]));
+      expect(JSON.stringify(entriesOf())).not.toContain('"key"');
+    }
+  });
+
+  it("refuses an unknown key, a cycle and a key across scopes", async () => {
+    const app = routeApp();
+    const cases: [unknown[], RegExp][] = [
+      [[item({ ...next, supersedes: ["#nope"] })], /nope/],
+      [[item({ ...old, supersedes: ["#new"] }), item(next)], /cycle/],
+      [[item({ ...old, scope: "hive", sources: ["https://example.com/d"] }), item(next)], /scope/],
+    ];
+    for (const [entries, why] of cases) {
+      const r = await importAs(app, { entries });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toMatch(why);
+    }
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("resolves a #key naming an entry skipped as sameAnswer to the existing ref", async () => {
+    repo.seed(GAME_FILE, seedEntry("acme/game", { confirmedBy: null, sources: ["acme/game#7"], answer: "Five dollars." }));
+    const r = await importAs(routeApp(), { entries: [item(old), item(next)] });
+    expect(r.status).toBe(200);
+    expect(r.json.skipped).toEqual([{ entry: 1, ref: "acme/game:D1" }]);
+    expect(entriesOf().map((e) => [e.id, e.supersededBy])).toEqual([["D1", "acme/game:D2"], ["D2", null]]);
+  });
+});
+
+describe("the token route: when GitHub fails", () => {
+  it("answers 502 and records nothing when no file landed", async () => {
+    repo.failPuts = [500, 500, 500];
+    const r = await importAs(routeApp(), { entries: [item()] });
+    expect(r.status).toBe(502);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("answers 200 with what landed and what failed when the second file's commit fails", async () => {
+    repo.failPuts = [null, 500];
+    const r = await importAs(routeApp(), {
+      entries: [item({ scope: "hive", sources: ["https://example.com/doc"], answer: "Hive-wide answer." }), item({ question: "Which engine do we ship on?", answer: "Engine one.", sources: ["acme/game#8"] })],
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.refs).toEqual(["hive:D1"]);
+    expect(r.json.failed).toEqual([{ file: GAME_FILE, error: expect.any(String) }]);
+    expect(repo.settled(HIVE_FILE).entries).toHaveLength(1);
+    expect(repo.files.has(GAME_FILE)).toBe(false);
+  });
+
+  it("names a file that is not valid as failed, and writes the others", async () => {
+    repo.set(GAME_FILE, "not json");
+    const r = await importAs(routeApp(), {
+      entries: [item({ scope: "hive", sources: ["https://example.com/doc"], answer: "Hive-wide answer." }), item({ question: "Which engine do we ship on?", answer: "Engine one.", sources: ["acme/game#8"] })],
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.refs).toEqual(["hive:D1"]);
+    expect(r.json.failed).toEqual([{ file: GAME_FILE, error: expect.stringContaining("not a valid settled file") }]);
+    expect(repo.files.get(GAME_FILE)).toBe("not json");
   });
 });

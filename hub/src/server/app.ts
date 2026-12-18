@@ -33,6 +33,7 @@ import { DECISION_NOT_WAITING } from "../shared/core/decisions.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import type { CallerAuth } from "./hives/caller.js";
 import type { AvailableEntry, BoardEntry } from "./work.js";
+import type { Recorder } from "./settled.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
@@ -116,6 +117,8 @@ export const DECISION_FRESH_PER_WINDOW = 30;
 export const DECISION_FRESH_WINDOW_MS = 60_000;
 /** a decision answer is at most DECISION_TEXT_MAX characters of text, so a few KB; the token route's body limit */
 export const MAX_DECIDE_BODY_BYTES = 16 * 1024;
+/** the settled-log import's body limit (TD5): 200 entries of a few KB each */
+export const MAX_SETTLED_BODY_BYTES = 256 * 1024;
 
 /**
  * the body of a member's answer, {verdict, text?, option?, expect?}: one check for the tab's route and the terminal's, so
@@ -162,6 +165,8 @@ export interface AppDeps {
   siteHive?: string | null;
   /** who is calling /hives/:owner/:repo/*: a member's own GitHub token, the same caller check as every hive route (hives/caller.ts); missing: those routes answer 404 */
   hiveCaller?: Pick<CallerAuth, "authenticate">;
+  /** the settled decisions log (#565): `POST /hives/:o/:r/settled` and `GET .../settled/info`; missing: those routes answer 404 */
+  settled?: Pick<Recorder, "importEntries" | "hubLogin">;
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
   /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
@@ -413,6 +418,20 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }
+  });
+
+  // the settled decisions log (#565, TD5): entries that did not come through an answer in the hub, always unconfirmed
+  app.post("/hives/:owner/:repo/settled", hiveRoute, bodyLimit({ maxSize: MAX_SETTLED_BODY_BYTES, onError: (c) => c.json({ error: "the import is too large (256 KB at most)" }, 413) }), async (c) => {
+    if (!deps.settled) return c.json({ error: "not found" }, 404);
+    const b = await jsonBody(c);
+    if (!b.ok) return c.json({ error: "the body must be JSON: {entries: [...]}" }, 400);
+    const r = await deps.settled.importEntries(c.get("login"), b.body, store.projects().map((p) => p.repo));
+    return c.json(r.body, r.status);
+  });
+  app.get("/hives/:owner/:repo/settled/info", hiveRoute, async (c) => {
+    if (!deps.settled) return c.json({ error: "not found" }, 404);
+    const r = await deps.settled.hubLogin();
+    return r.ok ? c.json({ hubLogin: r.value }) : c.json({ error: r.error }, 502);
   });
 
   app.get("/auth/login", (c) => {
