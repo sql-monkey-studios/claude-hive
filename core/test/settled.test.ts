@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, pairAnswer, parseRef, parseSettledFile, priorRefs, record, refOf,
-  sameAnswer, scopeFile, search, serializeSettledFile, settledBytes, similar,
-  type EntryInput, type SettledEntry, type SettledFile, type SettledSource,
+  HUB_RAISED_MARK, MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, isHubRaised, pairAnswer, parseRef,
+  parseSettledFile, priorRefs, record, recordMany, refOf, sameAnswer, scopeFile, search, searchLines, serializeSettledFile, settledBytes, similar,
+  type BatchInput, type EntryInput, type SettledEntry, type SettledFile, type SettledSource,
 } from "../src/shared/settled.js";
 
 // Synthetic fixtures only: the acme/game scope and the hive scope.
@@ -245,15 +245,15 @@ describe("search", () => {
   });
   it("is not partial when all words match, and empty for no words", () => {
     expect(search(items, ["launch", "date"]).partial).toBe(false);
-    expect(search(items, [])).toEqual({ hits: [], partial: false });
-    expect(search(items, ["   "])).toEqual({ hits: [], partial: false });
+    expect(search(items, [])).toEqual({ hits: [], partial: false, groups: [] });
+    expect(search(items, ["   "])).toEqual({ hits: [], partial: false, groups: [] });
   });
   it("falls back to entries matching at least half the words, marked partial", () => {
     const r = search(items, ["launch", "date", "banana", "zebra"], { project: GAME });
     expect(r.partial).toBe(true);
     expect(r.hits.map((h) => h.ref)).toEqual(["acme/game:D2"]);
     expect(search(items, ["launch", "banana", "zebra", "kiwi"]).hits).toEqual([]);
-    expect(search(items, ["nothing"])).toEqual({ hits: [], partial: false });
+    expect(search(items, ["nothing"])).toEqual({ hits: [], partial: false, groups: [] });
   });
   it("orders the given project first, then the hive, then others, newest first within each", () => {
     expect(search(items, ["launch"], { project: GAME }).hits.map((h) => h.ref)).toEqual(["acme/game:D3", "acme/game:D2", "hive:D1", "acme/tool:D1"]);
@@ -398,13 +398,17 @@ describe("similar", () => {
     ]),
     file("hive", [entry({ id: "D1", question: "Is the launch date visible to the public?" })]),
   ]);
-  it("matches a launch-date entry for a question about when we launch", () => {
-    expect(similar("When do we launch?", items).map((i) => i.ref)).toEqual(["acme/game:D1"]);
+  it("matches a launch-date entry for a question about when we launch, in hint mode only", () => {
+    expect(similar("When do we launch?", items, "hint").map((i) => i.ref)).toEqual(["acme/game:D1", "hive:D1"]);
+    expect(similar("When do we launch?", items, "strict")).toEqual([]);
   });
-  it("matches nothing for an unrelated question, or one sharing a single word", () => {
-    expect(similar("What colour is the logo?", items)).toEqual([]);
-    expect(similar("When do we hire?", items)).toEqual([]);
-    expect(similar("", items)).toEqual([]);
+  it("matches nothing for an unrelated question, or one sharing a single word of several", () => {
+    for (const mode of ["strict", "hint"] as const) {
+      expect(similar("What colour is the logo?", items, mode)).toEqual([]);
+      expect(similar("When do we hire?", items, mode)).toEqual([]);
+      expect(similar("", items, mode)).toEqual([]);
+    }
+    expect(similar("Which colour plan do we use?", items, "hint")).toEqual([]);
   });
   it("never returns a superseded entry, and returns at most two, best first", () => {
     const many = allEntries([file(GAME, [
@@ -412,10 +416,26 @@ describe("similar", () => {
       entry({ id: "D2", question: "When is the launch date and the launch time of day?" }),
       entry({ id: "D3", question: "Launch date for the press, when?", decidedOn: "2026-12-11" }),
     ])]);
-    const r = similar("When is the launch date?", many);
-    expect(r).toHaveLength(2);
-    expect(r[0]!.ref).toBe("acme/game:D1");
-    expect(similar("When is the launch date for the beta?", items).map((i) => i.ref)).not.toContain("acme/game:D3");
+    for (const mode of ["strict", "hint"] as const) {
+      const r = similar("When is the launch date?", many, mode);
+      expect(r).toHaveLength(2);
+      expect(r[0]!.ref).toBe("acme/game:D1");
+      expect(similar("When is the launch date for the beta?", items, mode).map((i) => i.ref)).not.toContain("acme/game:D3");
+    }
+  });
+  it("V13: hint mode suggests, strict mode decides, against a synthetic launch-date entry", () => {
+    const launch = allEntries([file(GAME, [entry({ id: "D1", question: "What is the launch date?" })])]);
+    const refs = (q: string, mode: "strict" | "hint") => similar(q, launch, mode).map((i) => i.ref);
+    for (const q of ["When do we launch?", "When does the game launch?", "What date does it launch?", "Launch date?"]) expect(refs(q, "hint")).toEqual(["acme/game:D1"]);
+    expect(refs("What is the soundtrack price?", "hint")).toEqual([]);
+    // a stated false positive of the hint: a person decides
+    expect(refs("What is the launch price?", "hint")).toEqual(["acme/game:D1"]);
+    for (const q of ["Launch date?", "What is the launch date for the game?"]) expect(refs(q, "strict")).toEqual(["acme/game:D1"]);
+    for (const q of ["When do we launch?", "When does the game launch?", "What is the launch price?", "What is the soundtrack price?"]) expect(refs(q, "strict")).toEqual([]);
+  });
+  it("never hints a retracted or replaced entry", () => {
+    const gone = allEntries([file(GAME, [entry({ id: "D1", question: "What is the launch date?", retracted: { by: "bob", at: "2026-12-02T00:00:00Z", why: "wrong" } })])]);
+    expect(similar("Launch date?", gone, "hint")).toEqual([]);
   });
 });
 
@@ -450,5 +470,210 @@ describe("the decisions/ README text", () => {
     expect(SETTLED_README_TEXT).not.toMatch(/never reads/i);
     expect(SETTLED_README_TEXT).toContain("hive settled search");
     expect(SETTLED_README_TEXT.endsWith("\n")).toBe(true);
+  });
+});
+
+describe("retracted entries stop counting for supersession (W1)", () => {
+  const gone = { by: "bob", at: "2026-12-02T00:00:00Z", why: "wrong" };
+  it("brings the old answer back when its replacement is retracted, from either side", () => {
+    const f = file(GAME, [entry({ id: "D1", supersededBy: "acme/game:D2" }), entry({ id: "D2", supersedes: ["acme/game:D1"], retracted: gone })]);
+    expect(currentEntries([f]).map((i) => i.ref)).toEqual(["acme/game:D1"]);
+    const oneSided = file(GAME, [entry({ id: "D1" }), entry({ id: "D2", supersedes: ["acme/game:D1"], retracted: gone })]);
+    expect(allEntries([oneSided]).map((i) => [i.ref, i.status, i.replacedBy])).toEqual([["acme/game:D1", "current", null], ["acme/game:D2", "retracted", null]]);
+    const other = file("hive", [entry({ id: "D1", supersedes: ["acme/game:D1"], retracted: gone })]);
+    expect(currentEntries([file(GAME, [entry({ id: "D1" })]), other]).map((i) => i.ref)).toEqual(["acme/game:D1"]);
+  });
+  it("keeps the old answer replaced when another live entry replaces it, or when the replacer is not in the files read", () => {
+    const f = file(GAME, [entry({ id: "D1", supersededBy: "acme/game:D2" }), entry({ id: "D2", retracted: gone }), entry({ id: "D3", supersedes: ["acme/game:D1"] })]);
+    expect(allEntries([f])[0]).toMatchObject({ status: "superseded", replacedBy: "acme/game:D3" });
+    const lone = file(GAME, [entry({ id: "D1", supersededBy: "hive:D9" })]);
+    expect(allEntries([lone])[0]).toMatchObject({ status: "superseded", replacedBy: "hive:D9" });
+  });
+  it("search lists the restored answer and, with history, marks the retracted replacement", () => {
+    const f = file(GAME, [entry({ id: "D1", supersededBy: "acme/game:D2" }), entry({ id: "D2", supersedes: ["acme/game:D1"], retracted: gone, answer: "Wrong date." })]);
+    const items = allEntries([f]);
+    expect(search(items, ["launch"]).hits.map((h) => h.ref)).toEqual(["acme/game:D1"]);
+    expect(search(items, ["launch"], { history: true }).hits.map((h) => [h.ref, h.status])).toEqual([["acme/game:D2", "retracted"], ["acme/game:D1", "current"]]);
+  });
+});
+
+describe("sources may be entry refs and chat times (W9)", () => {
+  const withSources = (sources: string[]) => parse(file(GAME, [entry({ sources })]));
+  it("accepts an entry ref and chat:<ISO time> beside URLs", () => {
+    expect(withSources(["acme/game:D3"]).ok).toBe(true);
+    expect(withSources(["hive:D1", "chat:2026-12-05T10:30:00Z", "chat:2026-12-05T10:30:00.123+01:00"]).ok).toBe(true);
+  });
+  it("rejects a chat source without a real ISO time, and any other text", () => {
+    for (const bad of ["chat:yesterday", "chat:", "chat:2026-13-45T10:30:00Z", "not a source", "acme/game:7"]) {
+      const r = withSources([bad]);
+      expect(r.ok, bad).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/sources\[0\]/);
+    }
+  });
+});
+
+describe("sameAnswer compares the question when the first source is no issue (W7)", () => {
+  const doc = { scope: GAME, sources: ["https://example.com/owner-decisions.md"], answer: "Five dollars.", question: "What is the launch price?" };
+  it("keeps two different questions from one document with the same answer", () => {
+    expect(sameAnswer(doc, { ...doc, question: "What is the soundtrack price?" })).toBe(false);
+  });
+  it("is true for the same question after whitespace collapse and case folding", () => {
+    expect(sameAnswer(doc, { ...doc, question: "  what is the   LAUNCH price? " })).toBe(true);
+  });
+  it("applies to chat and entry-ref sources too, and not to an issue source", () => {
+    const chat = { ...doc, sources: ["chat:2026-12-05T10:30:00Z"] };
+    expect(sameAnswer(chat, { ...chat, question: "Other?" })).toBe(false);
+    expect(sameAnswer(chat, { ...chat })).toBe(true);
+    const ref = { ...doc, sources: ["acme/game:D3"] };
+    expect(sameAnswer(ref, { ...ref, question: "Other?" })).toBe(false);
+    const issue = { ...doc, sources: ["acme/game#7"] };
+    expect(sameAnswer(issue, { ...issue, question: "Totally different?" })).toBe(true);
+  });
+});
+
+describe("isHubRaised (F1)", () => {
+  const block = (q: string, o: { ctx?: string; marker?: boolean } = {}) =>
+    ["<!-- hive-decision -->", ...(o.marker ? [HUB_RAISED_MARK] : []), `**Question:** ${q}`, "**Context:**", o.ctx ?? "Why.", "**Options:**", "- A", "- B", "**Recommended:** A."].join("\n");
+  it("is true for the marker line directly under the decision marker, whatever the question", () => {
+    expect(isHubRaised(block("Anything at all?", { marker: true }))).toBe(true);
+    expect(HUB_RAISED_MARK).toBe("<!-- hive-hub-raised -->");
+  });
+  it("is true for the two fixed question texts posted before the marker existed", () => {
+    expect(isHubRaised(block("mia, are you still working on #12?"))).toBe(true);
+    expect(isHubRaised(block("Is #340 done: can it be closed, or what work is left?"))).toBe(true);
+  });
+  it("is false for a normal question, one that merely mentions the phrase, and a Context that quotes the marker", () => {
+    expect(isHubRaised(block("What should the launch price be?"))).toBe(false);
+    expect(isHubRaised(block("Mia asked whether we are you still working on #12? as a phrase, so do we reword it?"))).toBe(false);
+    expect(isHubRaised(block("Do we keep asking whether mia, are you still working on #12?"))).toBe(false);
+    expect(isHubRaised(block("What should the launch price be?", { ctx: `The hub writes ${HUB_RAISED_MARK} on its own blocks.` }))).toBe(false);
+    expect(isHubRaised(`${HUB_RAISED_MARK}\n${block("What should the launch price be?")}`)).toBe(false);
+    expect(isHubRaised("no block here")).toBe(false);
+  });
+  it("reads only the newest block of a text", () => {
+    expect(isHubRaised(`${block("mia, are you still working on #12?")}\n\n${block("What should the launch price be?")}`)).toBe(false);
+    expect(isHubRaised(`${block("What should the launch price be?")}\n\n${block("Anything?", { marker: true })}`)).toBe(true);
+  });
+});
+
+describe("recordMany (B3)", () => {
+  const item = (over: Partial<BatchInput> = {}): BatchInput => ({ ...input({ sources: ["acme/game#7"] }), ...over });
+  const many = (inputs: BatchInput[], f: SettledFile = file(GAME, [])) => recordMany(f, inputs, NOW);
+
+  it("assigns ids in input order and returns one ref per input", () => {
+    const r = many([item({ question: "One?", answer: "a" }), item({ question: "Two?", answer: "b" })]);
+    expect(r.file.entries.map((e) => [e.id, e.question])).toEqual([["D1", "One?"], ["D2", "Two?"]]);
+    expect(r.refs).toEqual(["acme/game:D1", "acme/game:D2"]);
+    expect(r.added).toEqual([true, true]);
+    expect(r.file.entries.every((e) => e.recordedAt === NOW.toISOString())).toBe(true);
+  });
+  it("commits a replaced value already superseded, the older entry first", () => {
+    const r = many([item({ key: "old", question: "Price?", answer: "Nine dollars." }), item({ key: "new", question: "Price?", answer: "Six dollars.", sources: ["acme/game#8"], supersedes: ["#old"] })]);
+    expect(r.file.entries[0]).toMatchObject({ id: "D1", supersededBy: "acme/game:D2", supersedes: [] });
+    expect(r.file.entries[1]).toMatchObject({ id: "D2", supersedes: ["acme/game:D1"], supersededBy: null });
+    expect(currentEntries([r.file]).map((i) => i.ref)).toEqual(["acme/game:D2"]);
+    expect(JSON.stringify(r.file)).not.toContain("old");
+    expect(r.file.entries[0]).not.toHaveProperty("key");
+  });
+  it("accepts the pair in the other order: the entry that names a later key", () => {
+    const r = many([item({ key: "new", question: "Price?", answer: "Six dollars.", supersedes: ["#old"], sources: ["acme/game#8"] }), item({ key: "old", question: "Price?", answer: "Nine dollars." })]);
+    expect(r.file.entries[0]).toMatchObject({ id: "D1", supersedes: ["acme/game:D2"], supersededBy: null });
+    expect(r.file.entries[1]).toMatchObject({ id: "D2", supersededBy: "acme/game:D1" });
+    expect(currentEntries([r.file]).map((i) => i.ref)).toEqual(["acme/game:D1"]);
+  });
+  it("mixes a #key with a real ref, and a chain of keys", () => {
+    const base = file(GAME, [entry({ id: "D1", question: "Old?" })]);
+    const r = many([item({ key: "a", answer: "1" }), item({ key: "b", answer: "2", sources: ["acme/game#8"], supersedes: ["#a", "acme/game:D1"] }), item({ answer: "3", sources: ["acme/game#9"], supersedes: ["#b"] })], base);
+    expect(r.file.entries.map((e) => [e.id, e.supersededBy])).toEqual([["D1", "acme/game:D3"], ["D2", "acme/game:D3"], ["D3", "acme/game:D4"], ["D4", null]]);
+    expect(r.file.entries[2]!.supersedes).toEqual(["acme/game:D2", "acme/game:D1"]);
+  });
+  it("refuses an unknown key, a cycle, a self-reference, a duplicate or malformed key, and a key naming another scope", () => {
+    expect(() => many([item({ supersedes: ["#nope"] })])).toThrow(/unknown key "nope"/);
+    expect(() => many([item({ key: "a", supersedes: ["#b"] }), item({ key: "b", supersedes: ["#a"], answer: "x" })])).toThrow(/cycle/);
+    expect(() => many([item({ key: "a", supersedes: ["#a"] })])).toThrow(/cycle/);
+    expect(() => many([item({ key: "a" }), item({ key: "a", answer: "x" })])).toThrow(/duplicate key "a"/);
+    for (const key of ["", "Upper", "has space", "x".repeat(41)]) expect(() => many([item({ key })]), key).toThrow(/key/);
+    expect(() => many([item({ key: "mine", supersedes: ["#hers"] }), item({ key: "hers", scope: "hive", answer: "x" })])).toThrow(/another scope/);
+  });
+  it("writes nothing for inputs of another scope, which only take part in the key check", () => {
+    const r = many([item({ key: "a", scope: GAME }), item({ key: "h", scope: "hive", answer: "x" })]);
+    expect(r.file.entries).toHaveLength(1);
+    expect(r.refs).toEqual(["acme/game:D1", null]);
+  });
+  it("skips an entry sameAnswer as one already there, and a #key naming it resolves to the existing ref", () => {
+    const base = file(GAME, [entry({ id: "D1", question: "Price?", answer: "Nine dollars.", sources: ["https://github.com/acme/game/issues/7"], confirmedBy: null })]);
+    const r = many([item({ key: "old", question: "Price?", answer: "Nine dollars." }), item({ question: "Price?", answer: "Six dollars.", sources: ["acme/game#8"], supersedes: ["#old"] })], base);
+    expect(r.added).toEqual([false, true]);
+    expect(r.refs).toEqual(["acme/game:D1", "acme/game:D2"]);
+    expect(r.file.entries[0]!.supersededBy).toBe("acme/game:D2");
+    expect(r.file.entries[1]!.supersedes).toEqual(["acme/game:D1"]);
+  });
+  it("does not supersede a confirmed entry it resolved a #key to, and says so", () => {
+    const base = file(GAME, [entry({ id: "D1", question: "Price?", answer: "Nine dollars.", sources: ["acme/game#7"], confirmedBy: "alice" })]);
+    const r = many([item({ key: "old", question: "Price?", answer: "Nine dollars." }), item({ question: "Price?", answer: "Six dollars.", sources: ["acme/game#8"], supersedes: ["#old"] })], base);
+    expect(r.file.entries[0]!.supersededBy).toBeNull();
+    expect(r.file.entries[1]!.supersedes).toEqual([]);
+    expect(r.dropped.join(" ")).toMatch(/acme\/game:D1/);
+  });
+  it("skips a repeated origin and a repeat inside the batch, and keeps two questions from one document", () => {
+    const base = file(GAME, [entry({ id: "D1", origin: "o1" })]);
+    const r = many([item({ origin: "o1", answer: "z" }), item({ answer: "q", sources: ["https://example.com/doc.md"], question: "Q1?" }), item({ answer: "q", sources: ["https://example.com/doc.md"], question: "Q2?" }), item({ answer: "q", sources: ["https://example.com/doc.md"], question: "Q1?" })], base);
+    expect(r.added).toEqual([false, true, true, false]);
+    expect(r.refs).toEqual(["acme/game:D1", "acme/game:D2", "acme/game:D3", "acme/game:D2"]);
+  });
+  it("throws naming the entry when one would not parse, and leaves the file alone", () => {
+    const base = file(GAME, []);
+    expect(() => many([item(), item({ question: "", answer: "x" })], base)).toThrow(/entry D2.*question/);
+    expect(base.entries).toEqual([]);
+  });
+});
+
+describe("search groups entries that answer one question (F3)", () => {
+  const f = file(GAME, [
+    entry({ id: "D1", decidedOn: "2026-11-01", question: "What is the launch price?", answer: "Five dollars." }),
+    entry({ id: "D2", decidedOn: "2026-12-01", question: "What should the launch price be?", answer: "Six dollars." }),
+    entry({ id: "D3", decidedOn: "2026-12-05", question: "What will the launch price be?", answer: "Seven dollars.", confirmedBy: null, recordedBy: "bot1" }),
+    entry({ id: "D4", decidedOn: "2026-11-01", question: "Which currency do we bill in?", answer: "US dollars only.", tags: ["billing"] }),
+    entry({ id: "D5", decidedOn: "2026-12-02", question: "How do we charge customers abroad?", answer: "US dollars only, no conversion.", related: ["acme/game:D4"], tags: ["billing"] }),
+    entry({ id: "D6", decidedOn: "2026-11-20", question: "Do we sell gift cards?", answer: "No, never in dollars.", tags: ["billing"] }),
+  ]);
+  const hive = file("hive", [entry({ id: "D1", decidedOn: "2026-12-09", question: "What is the launch price for everything?", answer: "Per project." })]);
+  const items = allEntries([f, hive]);
+
+  it("prints strictly similar same-scope entries together, newest confirmed first, an unconfirmed newer one below it", () => {
+    const r = search(items, ["price"], { project: GAME });
+    expect(r.hits.map((h) => h.ref)).toEqual(["acme/game:D2", "acme/game:D3", "acme/game:D1", "hive:D1"]);
+    expect(r.groups).toEqual([{ lead: "acme/game:D2", also: [{ ref: "acme/game:D3", kind: "unconfirmed" }, { ref: "acme/game:D1", kind: "older" }] }]);
+  });
+  it("never groups across scopes", () => {
+    const r = search(items, ["launch", "price"]);
+    expect(r.hits.map((h) => h.ref).sort()).toEqual(["acme/game:D1", "acme/game:D2", "acme/game:D3", "hive:D1"]);
+    expect(r.groups.map((g) => g.lead)).toEqual(["acme/game:D2"]);
+    expect(r.groups[0]!.also.map((a) => a.ref)).not.toContain("hive:D1");
+  });
+  it("groups a reworded pair the strict check misses when one is linked to the other through related, and keeps its place in the order", () => {
+    expect(similar("How do we charge customers abroad?", allEntries([file(GAME, [f.entries[3]!])]), "strict")).toEqual([]);
+    const r = search(items, ["billing"], { project: GAME });
+    expect(r.hits.map((h) => h.ref)).toEqual(["acme/game:D5", "acme/game:D4", "acme/game:D6"]);
+    expect(r.groups).toEqual([{ lead: "acme/game:D5", also: [{ ref: "acme/game:D4", kind: "older" }] }]);
+  });
+  it("does not group an entry related to one that is no longer current", () => {
+    const gone = allEntries([file(GAME, [f.entries[3]!, f.entries[4]!].map((e) => (e.id === "D4" ? { ...e, retracted: { by: "bob", at: "2026-12-02T00:00:00Z", why: "wrong" } } : e)))]);
+    expect(search(gone, ["billing"]).groups).toEqual([]);
+  });
+  it("prints the also current line under the lead, and nothing for an entry with no partner", () => {
+    const res = search(items, ["billing"], { project: GAME });
+    const lines = searchLines(res);
+    const n = entryLines(res.hits[0]!).length;
+    expect(lines.slice(0, n)).toEqual(entryLines(res.hits[0]!));
+    expect(lines[n]).toBe("  also current, older: acme/game:D4");
+    expect(lines[n + 1]).toMatch(/^acme\/game:D4 /);
+    expect(lines.filter((l) => l.includes("also current"))).toEqual(["  also current, older: acme/game:D4"]);
+    const price = searchLines(search(items, ["price"], { project: GAME }));
+    expect(price.filter((l) => l.includes("also current"))).toEqual(["  also current, unconfirmed: acme/game:D3", "  also current, older: acme/game:D1"]);
+  });
+  it("does not group superseded entries shown by history", () => {
+    const hist = allEntries([file(GAME, [entry({ id: "D1", question: "What is the launch price?", supersededBy: "acme/game:D2" }), entry({ id: "D2", question: "What should the launch price be?", supersedes: ["acme/game:D1"] })])]);
+    expect(search(hist, ["price"], { history: true }).groups).toEqual([]);
   });
 });

@@ -47,7 +47,7 @@ export interface SettledEntry {
   /** GitHub logins; only a backfill entry may use the source's own words (`owner`) */
   decidedBy: string[];
   via: SettledVia;
-  /** URLs or `owner/repo#n` refs */
+  /** URLs, `owner/repo#n` refs, entry refs (`<scope>:D<n>`), or `chat:<ISO time>` for an answer given in a chat with no URL */
   sources: string[];
   recordedBy: string;
   /** the member who confirmed it, or null: an unconfirmed entry is as good as its source */
@@ -82,6 +82,7 @@ const REF = /^(hive|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+):(D[1-9]\d*)$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const SOURCE = /^(?:https?:\/\/\S+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+)$/;
+const CHAT_SOURCE = /^chat:(\S+)$/;
 
 export const isSettledScope = (scope: string): boolean => scope === "hive" || REPO_SCOPE.test(scope);
 
@@ -136,6 +137,15 @@ function stringList(v: unknown, field: string, min: number, max: number, each: (
   });
 }
 
+/** a source is a URL, an `owner/repo#n` ref, an entry ref, or `chat:<ISO time>` for an answer given in a chat with no URL (W9) */
+const sourceProblem = (s: string): string | null => {
+  if (s.length > 500) return "must be at most 500 characters";
+  if (SOURCE.test(s) || parseRef(s)) return null;
+  const chat = CHAT_SOURCE.exec(s);
+  if (chat) return validIso(chat[1]!) ? null : "chat: needs an ISO time (chat:2026-12-05T10:30:00Z)";
+  return "must be a URL, owner/repo#n, an entry ref or chat:<ISO time>";
+};
+
 const refProblem = (s: string): string | null => (parseRef(s) ? null : `"${s}" is not a ref (<scope>:D<n>)`);
 
 /** every problem with one entry's fields, each naming the field; the entry's identity is the caller's prefix */
@@ -157,7 +167,7 @@ function entryProblems(e: Record<string, unknown>): string[] {
   if (typeof via !== "string" || !SETTLED_VIAS.includes(via as SettledVia)) out.push(`via must be one of ${SETTLED_VIAS.join(", ")}`);
   const words = via === "backfill";
   stringList(e.decidedBy, "decidedBy", 1, DECIDED_BY_MAX, (s) => (words ? (s.trim() && s.length <= WORDS_BY_MAX && !/[\r\n]/.test(s) ? null : `must be 1 to ${WORDS_BY_MAX} characters on one line`) : LOGIN.test(s) ? null : "must be a GitHub login"), out);
-  stringList(e.sources, "sources", 1, SOURCES_MAX, (s) => (SOURCE.test(s) && s.length <= 500 ? null : "must be a URL or owner/repo#n"), out);
+  stringList(e.sources, "sources", 1, SOURCES_MAX, sourceProblem, out);
   if (typeof e.recordedBy !== "string" || !LOGIN.test(e.recordedBy)) out.push("recordedBy must be a GitHub login");
   if (e.confirmedBy !== null && (typeof e.confirmedBy !== "string" || !LOGIN.test(e.confirmedBy))) out.push("confirmedBy must be a GitHub login or null");
   stringList(e.supersedes, "supersedes", 0, 50, refProblem, out);
@@ -275,17 +285,32 @@ export function record(file: SettledFile, input: EntryInput, now: Date): RecordR
     const old = file.entries.find((e) => e.origin === input.origin);
     if (old) return { file, ref: refOf(file.scope, old.id), added: false, dropped: [] };
   }
-  const id = `D${file.entries.reduce((m, e) => Math.max(m, idNumber(e.id)), 0) + 1}`;
+  const id = nextId(file);
   const ref = refOf(file.scope, id);
   const dropped: string[] = [];
-  const supersedes: string[] = [];
-  for (const r of input.supersedes ?? []) {
+  const supersedes = sameFileRefs(file, input.supersedes ?? [], dropped);
+  const entry = buildEntry(id, now, input, supersedes);
+  const entries = withLinks(file.entries, supersedes.map((r) => ({ ref: r, by: ref })), file.scope);
+  return { file: { ...file, entries: [...entries, entry] }, ref, added: true, dropped };
+}
+
+const nextId = (file: SettledFile): string => `D${file.entries.reduce((m, e) => Math.max(m, idNumber(e.id)), 0) + 1}`;
+
+/** `supersedes` with a same-scope ref canonicalised to the file's scope; a same-scope ref that names no entry is dropped (reported in `dropped`) */
+function sameFileRefs(file: SettledFile, refs: string[], dropped: string[]): string[] {
+  const out: string[] = [];
+  for (const r of refs) {
     const p = parseRef(r);
     if (p && sameScope(p.scope, file.scope)) {
       if (!file.entries.some((e) => e.id === p.id)) dropped.push(r);
-      else if (!supersedes.includes(refOf(file.scope, p.id))) supersedes.push(refOf(file.scope, p.id));
-    } else if (!supersedes.includes(r)) supersedes.push(r);
+      else if (!out.includes(refOf(file.scope, p.id))) out.push(refOf(file.scope, p.id));
+    } else if (!out.includes(r)) out.push(r);
   }
+  return out;
+}
+
+/** the entry as it will be stored; throws, naming the entry and fields, when it would not parse */
+function buildEntry(id: string, now: Date, input: EntryInput, supersedes: string[]): SettledEntry {
   const entry: SettledEntry = {
     id, decidedOn: input.decidedOn, recordedAt: now.toISOString(), question: input.question, answer: input.answer, decidedBy: [...input.decidedBy],
     via: input.via, sources: [...input.sources], recordedBy: input.recordedBy, confirmedBy: input.confirmedBy, supersedes, supersededBy: null,
@@ -296,9 +321,128 @@ export function record(file: SettledFile, input: EntryInput, now: Date): RecordR
   if (input.batch !== undefined) entry.batch = input.batch;
   const problems = entryProblems(entry as unknown as Record<string, unknown>);
   if (problems.length) throw new Error(`entry ${id}: ${problems.join("; ")}`);
-  const sameFile = new Set(supersedes.map((r) => parseRef(r)!).filter((p) => sameScope(p.scope, file.scope)).map((p) => p.id));
-  const entries = file.entries.map((e) => (sameFile.has(e.id) && e.supersededBy === null ? { ...e, supersededBy: ref } : e));
-  return { file: { ...file, entries: [...entries, entry] }, ref, added: true, dropped };
+  return entry;
+}
+
+/** each same-scope target gets `supersededBy` set (one already superseded keeps its first replacement) */
+function withLinks(entries: SettledEntry[], links: { ref: string; by: string }[], scope: string): SettledEntry[] {
+  const by = new Map<string, string>();
+  for (const l of links) {
+    const p = parseRef(l.ref);
+    if (p && sameScope(p.scope, scope) && !by.has(p.id)) by.set(p.id, l.by);
+  }
+  return entries.map((e) => (by.has(e.id) && e.supersededBy === null ? { ...e, supersededBy: by.get(e.id)! } : e));
+}
+
+/** what the token route's batch form takes: an entry, a batch-local `key` (never stored), and the scope it is for (the file's when absent) */
+export interface BatchInput extends EntryInput {
+  key?: string;
+  scope?: string;
+}
+
+export interface BatchResult {
+  file: SettledFile;
+  /** one per input: its ref (the existing entry's when it was skipped), null for an input of another scope */
+  refs: (string | null)[];
+  /** false: skipped as a repeat (origin or sameAnswer) or for another scope */
+  added: boolean[];
+  /** refs the batch could not use: same-file refs naming no entry, and `#key`s resolved to a confirmed entry that stays current */
+  dropped: string[];
+}
+
+const BATCH_KEY = /^[a-z0-9-]{1,40}$/;
+
+/**
+ * The batch form of `record` (B3): ids in input order, `supersedes` may hold `"#<key>"` naming another input of the batch, in
+ * either order. A pair lands in one commit with the older entry already superseded. Inputs for another scope are not written;
+ * they only take part in the key check (a `#key` may name only an entry of its own scope). An input that repeats an `origin`
+ * or is `sameAnswer` as an entry already there (or earlier in the batch) is skipped, and a `#key` naming it resolves to that
+ * entry's ref (superseding it only when that entry is unconfirmed). Throws on a bad or duplicate key, an unknown key, a cycle,
+ * a cross-scope key, or an entry that would not parse; the file is never changed.
+ */
+export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): BatchResult {
+  const keyAt = new Map<string, number>();
+  inputs.forEach((inp, i) => {
+    if (inp.key === undefined) return;
+    if (!BATCH_KEY.test(inp.key)) throw new Error(`input ${i + 1}: key "${inp.key}" must be 1 to 40 characters of a-z, 0-9 and -`);
+    if (keyAt.has(inp.key)) throw new Error(`duplicate key "${inp.key}"`);
+    keyAt.set(inp.key, i);
+  });
+  const scopeOf = (i: number) => inputs[i]!.scope ?? file.scope;
+  const keyed = (i: number) => (inputs[i]!.supersedes ?? []).filter((r) => r.startsWith("#")).map((r) => r.slice(1));
+  const edges = inputs.map((_, i) =>
+    keyed(i).map((k) => {
+      const j = keyAt.get(k);
+      if (j === undefined) throw new Error(`input ${i + 1}: unknown key "${k}" in supersedes`);
+      if (!sameScope(scopeOf(i), scopeOf(j))) throw new Error(`input ${i + 1}: key "${k}" names an entry of another scope; a pair across scopes is two imports`);
+      return j;
+    }),
+  );
+  const state: number[] = inputs.map(() => 0);
+  const visit = (i: number, path: number[]): void => {
+    if (state[i] === 2) return;
+    if (state[i] === 1) throw new Error(`cycle in supersedes keys: ${[...path.slice(path.indexOf(i)), i].map((x) => inputs[x]!.key).join(" -> ")}`);
+    state[i] = 1;
+    for (const j of edges[i]!) visit(j, [...path, i]);
+    state[i] = 2;
+  };
+  inputs.forEach((_, i) => visit(i, []));
+
+  // pass 1: which inputs are written, and their ids
+  type Known = { id: string; origin?: string; question: string; answer: string; sources: string[]; confirmedBy: string | null };
+  const known: Known[] = file.entries.map((e) => ({ id: e.id, ...(e.origin !== undefined ? { origin: e.origin } : {}), question: e.question, answer: e.answer, sources: e.sources, confirmedBy: e.confirmedBy }));
+  let next = Number(nextId(file).slice(1));
+  const refs: (string | null)[] = [];
+  const added: boolean[] = [];
+  const ids: (string | null)[] = [];
+  inputs.forEach((inp, i) => {
+    ids.push(null);
+    if (!sameScope(scopeOf(i), file.scope)) {
+      refs.push(null);
+      added.push(false);
+      return;
+    }
+    const repeat =
+      (inp.origin !== undefined ? known.find((k) => k.origin === inp.origin) : undefined) ??
+      known.find((k) => sameAnswer({ scope: file.scope, sources: k.sources, answer: k.answer, question: k.question }, { scope: file.scope, sources: inp.sources, answer: inp.answer, question: inp.question }));
+    if (repeat) {
+      refs.push(refOf(file.scope, repeat.id));
+      added.push(false);
+      return;
+    }
+    const id = `D${next++}`;
+    ids[i] = id;
+    refs.push(refOf(file.scope, id));
+    added.push(true);
+    known.push({ id, ...(inp.origin !== undefined ? { origin: inp.origin } : {}), question: inp.question, answer: inp.answer, sources: inp.sources, confirmedBy: inp.confirmedBy });
+  });
+
+  // pass 2: resolve the keys now that every id exists, build the entries, set the old ones' supersededBy
+  const dropped: string[] = [];
+  const built: SettledEntry[] = [];
+  const links: { ref: string; by: string }[] = [];
+  inputs.forEach((inp, i) => {
+    if (!added[i]) return;
+    const sup: string[] = [];
+    const plain: string[] = [];
+    for (const r of inp.supersedes ?? []) {
+      if (!r.startsWith("#")) {
+        plain.push(r);
+        continue;
+      }
+      const j = keyAt.get(r.slice(1))!;
+      const ref = refs[j]!;
+      if (!added[j] && known.find((k) => k.id === parseRef(ref)!.id)!.confirmedBy !== null) {
+        dropped.push(`${r} names ${ref}, which is confirmed and stays current`);
+        continue;
+      }
+      if (!sup.includes(ref)) sup.push(ref);
+    }
+    for (const r of sameFileRefs(file, plain, dropped)) if (!sup.includes(r)) sup.push(r);
+    built.push(buildEntry(ids[i]!, now, inp, sup));
+    for (const r of sup) links.push({ ref: r, by: refs[i]! });
+  });
+  return { file: { ...file, entries: [...withLinks(file.entries, links, file.scope), ...withLinks(built, links, file.scope)] }, refs, added, dropped };
 }
 
 // ---- reading ----
@@ -316,15 +460,20 @@ export interface SettledItem {
 }
 
 /**
- * Every entry of the files with its status. An entry is not current when it has `supersededBy`, when any entry in any
- * file has it in `supersedes` (so an old answer is never read as current, even between the two commits of a
- * cross-file supersession), or when it is retracted.
+ * Every entry of the files with its status. An entry is not current when it is retracted, when its `supersededBy` names an
+ * entry that is not retracted, or when any entry in any file that is not retracted has it in `supersedes` (so an old answer
+ * is never read as current, even between the two commits of a cross-file supersession). A retracted entry replaces
+ * nothing: retracting a wrong replacement brings the old answer back (W1). A `supersededBy` naming an entry in no file read
+ * still counts, since that entry may sit in a file not loaded.
  */
 export function allEntries(files: SettledFile[]): SettledItem[] {
   const key = (scope: string, id: string) => `${scopeKey(scope)}:${id}`;
+  const byKey = new Map<string, SettledEntry>();
+  for (const f of files) for (const e of f.entries) byKey.set(key(f.scope, e.id), e);
   const replacer = new Map<string, string>();
   for (const f of files) {
     for (const e of f.entries) {
+      if (e.retracted) continue;
       for (const r of e.supersedes) {
         const p = parseRef(r);
         if (p && !replacer.has(key(p.scope, p.id))) replacer.set(key(p.scope, p.id), refOf(f.scope, e.id));
@@ -334,7 +483,13 @@ export function allEntries(files: SettledFile[]): SettledItem[] {
   const out: SettledItem[] = [];
   for (const f of files) {
     for (const e of f.entries) {
-      const replacedBy = e.supersededBy ?? replacer.get(key(f.scope, e.id)) ?? null;
+      let replacedBy: string | null = null;
+      if (!e.retracted) {
+        const by = e.supersededBy ? parseRef(e.supersededBy) : null;
+        const target = by ? byKey.get(key(by.scope, by.id)) : undefined;
+        if (e.supersededBy && !target?.retracted) replacedBy = e.supersededBy;
+        replacedBy ??= replacer.get(key(f.scope, e.id)) ?? null;
+      }
       const status: SettledStatus = e.retracted ? "retracted" : replacedBy ? "superseded" : "current";
       out.push({ ref: refOf(f.scope, e.id), scope: f.scope, entry: e, status, replacedBy });
     }
@@ -357,29 +512,94 @@ export interface SearchOptions {
   project?: string;
 }
 
+/** current entries of one scope that answer one question: the lead (newest confirmed) and the others, each marked */
+export interface SettledGroup {
+  lead: string;
+  /** `older`: older than the lead; `unconfirmed`: newer than the lead but nobody confirmed it */
+  also: { ref: string; kind: "older" | "unconfirmed" }[];
+}
+
 export interface SearchResult {
   hits: SettledItem[];
   /** the hits matched only some of the words (at least half): shown as partial matches */
   partial: boolean;
+  /** same-question groups among the current hits (F3); the hits already have each group together, its lead first */
+  groups: SettledGroup[];
+}
+
+const linked = (a: SettledItem, b: SettledItem): boolean =>
+  a.entry.related.some((r) => {
+    const p = parseRef(r);
+    return !!p && sameScope(p.scope, b.scope) && p.id === b.entry.id;
+  });
+
+/**
+ * Same-question groups among the current hits (F3): same-scope entries whose questions are strictly similar, or one of which
+ * lists the other in `related` (a reworded `Prior decision:` the recorder did not supersede). The lead is the newest confirmed
+ * member (the newest when none is confirmed); the hits are reordered so a group sits together at its first member's place.
+ */
+function grouped(hits: SettledItem[]): { hits: SettledItem[]; groups: SettledGroup[] } {
+  const cur = hits.filter((h) => h.status === "current");
+  const parent = cur.map((_, i) => i);
+  const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i]!)));
+  for (let i = 0; i < cur.length; i++) {
+    for (let j = i + 1; j < cur.length; j++) {
+      const a = cur[i]!;
+      const b = cur[j]!;
+      if (sameScope(a.scope, b.scope) && (linked(a, b) || linked(b, a) || similar(a.entry.question, [b], "strict").length > 0)) parent[root(j)] = root(i);
+    }
+  }
+  const members = new Map<number, SettledItem[]>();
+  cur.forEach((h, i) => members.set(root(i), [...(members.get(root(i)) ?? []), h]));
+  const groupOf = new Map<string, SettledItem[]>();
+  const groups: SettledGroup[] = [];
+  for (const m of members.values()) {
+    if (m.length < 2) continue;
+    const byNew = [...m].sort(newestFirst);
+    const lead = byNew.find((x) => x.entry.confirmedBy !== null) ?? byNew[0]!;
+    const rest = byNew.filter((x) => x !== lead);
+    const ordered = [lead, ...rest];
+    for (const x of ordered) groupOf.set(x.ref, ordered);
+    groups.push({ lead: lead.ref, also: rest.map((x) => ({ ref: x.ref, kind: newestFirst(x, lead) < 0 ? "unconfirmed" : "older" })) });
+  }
+  const out: SettledItem[] = [];
+  const done = new Set<string>();
+  for (const h of hits) {
+    if (done.has(h.ref)) continue;
+    for (const x of groupOf.get(h.ref) ?? [h]) {
+      if (!done.has(x.ref)) out.push(x);
+      done.add(x.ref);
+    }
+  }
+  const at = new Map(out.map((h, i) => [h.ref, i]));
+  groups.sort((a, b) => at.get(a.lead)! - at.get(b.lead)!);
+  return { hits: out, groups };
 }
 
 /**
  * Case-insensitive search over question, answer and tags: every word must appear; when no entry has them all, entries
  * with at least half the words are the partial matches. Superseded and retracted entries only with `history`. Order:
- * the project's scope, then the hive's, then the others; newest first within each.
+ * the project's scope, then the hive's, then the others; newest first within each; entries that answer one question
+ * together, the newest confirmed one first (`groups`).
  */
 export function search(items: SettledItem[], words: string[], opts: SearchOptions = {}): SearchResult {
   const ws = [...new Set(words.flatMap(wordsOf))];
-  if (!ws.length) return { hits: [], partial: false };
+  if (!ws.length) return { hits: [], partial: false, groups: [] };
   const pool = items.filter((i) => opts.history || i.status === "current");
   const hay = (i: SettledItem) => `${i.entry.question}\n${i.entry.answer}\n${(i.entry.tags ?? []).join(" ")}`.toLowerCase();
   const scored = pool.map((item) => ({ item, n: ws.filter((w) => hay(item).includes(w)).length }));
   const rank = (i: SettledItem) => (opts.project && sameScope(i.scope, opts.project) ? 0 : i.scope === "hive" ? 1 : 2);
   const order = (list: { item: SettledItem }[]) => list.map((s) => s.item).sort((a, b) => rank(a) - rank(b) || newestFirst(a, b));
   const all = scored.filter((s) => s.n === ws.length);
-  if (all.length) return { hits: order(all), partial: false };
+  if (all.length) return { ...grouped(order(all)), partial: false };
   const some = scored.filter((s) => s.n > 0 && s.n * 2 >= ws.length);
-  return { hits: order(some), partial: some.length > 0 };
+  return { ...grouped(order(some)), partial: some.length > 0 };
+}
+
+/** the CLI's text for a search: each hit's lines, and under a group's lead one `also current, older: <ref>` line per other member (unconfirmed newer ones say so) */
+export function searchLines(result: SearchResult): string[] {
+  const lead = new Map(result.groups.map((g) => [g.lead, g]));
+  return result.hits.flatMap((h) => [...entryLines(h), ...(lead.get(h.ref)?.also ?? []).map((a) => `  also current, ${a.kind}: ${a.ref}`)]);
 }
 
 // ---- pairing an answer with its question ----
@@ -401,13 +621,16 @@ export interface SettledBlock {
 }
 
 const MARK = "<!-- hive-decision -->";
+
+/** the line the hub puts directly under the decision marker of the blocks it raises itself (the quiet clock, the verifying escalation), so recording them is skipped (F1) */
+export const HUB_RAISED_MARK = "<!-- hive-hub-raised -->";
 const HEAD = /^\*\*(Question|Context|Options|Recommended):\*\*(.*)$/i;
 const BULLET = /^(?:[-*]|\d+[.)])\s+(.*)$/;
 const FENCE = /^(```|~~~)/;
 const isMark = (line: string) => line.trim() === MARK;
 
 /** the block a text's newest marker opens: the same reading as the hub's parseDecisionBlock (hub/src/server/decision-block.ts), which cannot be imported here */
-function blockOf(text: string): SettledBlock | null {
+export function blockOf(text: string): SettledBlock | null {
   const lines = text.split(/\r?\n/);
   let start = -1;
   lines.forEach((l, i) => {
@@ -446,19 +669,50 @@ function blockOf(text: string): SettledBlock | null {
 }
 
 /**
- * The block a member's answer answered: the newest block written by a member (`members`, lowercased logins) at or
- * before `answerAt` (epoch seconds). Sources run oldest first. The newest member source holding a marker decides, as in
- * the panel: a marker whose block is incomplete means "being rewritten" and gives null, never an older block.
+ * The source a member's answer answered: the newest one written by a member (`members`, lowercased logins) at or before
+ * `answerAt` (epoch seconds) that holds a decision marker. Sources run oldest first. As in the panel, the newest member source
+ * with a marker decides, whether or not its block is complete.
  */
-export function pairAnswer(sources: SettledSource[], members: ReadonlySet<string>, answerAt: number): SettledBlock | null {
+export function pairSource(sources: SettledSource[], members: ReadonlySet<string>, answerAt: number): SettledSource | null {
   for (let i = sources.length - 1; i >= 0; i--) {
     const s = sources[i]!;
     if (!s.by || !members.has(s.by.toLowerCase())) continue;
     if (s.at !== null && s.at > answerAt) continue;
     if (!s.text.split(/\r?\n/).some(isMark)) continue;
-    return blockOf(s.text);
+    return s;
   }
   return null;
+}
+
+/**
+ * The block a member's answer answered: the block of `pairSource`. A marker whose block is incomplete means "being
+ * rewritten" and gives null, never an older block.
+ */
+export function pairAnswer(sources: SettledSource[], members: ReadonlySet<string>, answerAt: number): SettledBlock | null {
+  const s = pairSource(sources, members, answerAt);
+  return s ? blockOf(s.text) : null;
+}
+
+const QUIET_QUESTION = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?, are you still working on #\d+\?$/;
+const VERIFYING_QUESTION = /^Is #\d+ done: can it be closed, or what work is left\?$/;
+
+/**
+ * Whether the hub itself raised this block (F1): an operational question (is a claim still wanted, is a ticket done) that is
+ * not a product call, so its answer is not recorded. By what the block is, never by who posted it (the hub posts as a login that
+ * is also a hive account): the marker line directly under the newest decision marker, or, for blocks posted before the
+ * marker existed, the exact question texts quietclock.ts and verifying.ts build. A marker anywhere else, say quoted in Context,
+ * does not count.
+ */
+export function isHubRaised(blockText: string): boolean {
+  const lines = blockText.split(/\r?\n/);
+  let start = -1;
+  lines.forEach((l, i) => {
+    if (isMark(l)) start = i;
+  });
+  if (start < 0) return false;
+  if ((lines[start + 1] ?? "").trim() === HUB_RAISED_MARK) return true;
+  const q = blockOf(blockText)?.question;
+  return q !== undefined && (QUIET_QUESTION.test(q) || VERIFYING_QUESTION.test(q));
 }
 
 /** refs after a token, with the punctuation and backticks a sentence puts around them dropped */
@@ -538,33 +792,45 @@ export function answerOf(from: string | { verdict: "approve" | "deny"; reason: s
   return null;
 }
 
-/** `<repo name>#<n>` of the issue a source points at, any comment anchor and the owner dropped; the source itself, lower-cased, when it is no issue */
-function issueKey(source: string | undefined): string {
+/** `<repo name>#<n>` of the issue a source points at, any comment anchor and the owner dropped; null when it points at anything else */
+function issueKey(source: string | undefined): string | null {
   const s = (source ?? "").trim();
   const url = /^https?:\/\/github\.com\/[^/]+\/([^/]+)\/(?:issues|pull)\/(\d+)/i.exec(s);
   if (url) return `${url[1]!.toLowerCase()}#${url[2]}`;
   const short = /^[^/\s]+\/([^#\s]+)#(\d+)/.exec(s);
   if (short) return `${short[1]!.toLowerCase()}#${short[2]}`;
-  return s.replace(/#.*$/, "").toLowerCase();
+  return null;
 }
 
 const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
+const fold = (s: string | undefined): string => collapse(s ?? "").toLowerCase();
 
 /** the pieces of an entry (or an input) that decide whether two records say the same thing */
 export interface SameAnswerFields {
   scope: string;
   sources: string[];
   answer: string;
+  /** compared (whitespace collapsed, case folded) when the first source is not an issue */
+  question?: string;
 }
 
-/** the same scope, the same issue (first source, anchor and owner dropped) and the same answer once whitespace is collapsed */
+/**
+ * The same scope, the same answer once whitespace is collapsed, and the same first source: an issue (anchor and owner dropped)
+ * or, for anything else (a file URL, `chat:`, an entry ref), the same text and the same question, so two different questions
+ * from one document with one answer are both kept (W7).
+ */
 export function sameAnswer(a: SameAnswerFields, b: SameAnswerFields): boolean {
-  return sameScope(a.scope, b.scope) && issueKey(a.sources[0]) === issueKey(b.sources[0]) && collapse(a.answer) === collapse(b.answer);
+  if (!sameScope(a.scope, b.scope) || collapse(a.answer) !== collapse(b.answer)) return false;
+  const ka = issueKey(a.sources[0]);
+  const kb = issueKey(b.sources[0]);
+  if (ka !== null || kb !== null) return ka === kb;
+  const plain = (s: string | undefined) => (s ?? "").trim().replace(/#.*$/, "").toLowerCase();
+  return plain(a.sources[0]) === plain(b.sources[0]) && fold(a.question) === fold(b.question);
 }
 
 // ---- the panel's guard ----
 
-const STOP = new Set(["a", "an", "the", "is", "are", "was", "were", "be", "do", "does", "did", "we", "you", "i", "it", "of", "to", "for", "in", "on", "at", "and", "or", "this", "that", "should", "will", "can", "our", "with", "about", "so", "as", "if", "by", "us", "my", "your", "there"]);
+const STOP = new Set(["a", "an", "the", "is", "are", "was", "were", "be", "do", "does", "did", "we", "you", "i", "it", "of", "to", "for", "in", "on", "at", "and", "or", "this", "that", "should", "will", "can", "our", "with", "about", "so", "as", "if", "by", "us", "my", "your", "there", "what", "when", "where", "who", "whom", "whose", "which", "how", "why"]);
 
 function contentWords(s: string): Set<string> {
   const out = new Set<string>();
@@ -575,12 +841,16 @@ function contentWords(s: string): Set<string> {
   return out;
 }
 
+export type SimilarMode = "strict" | "hint";
+
 /**
- * The current entries a new question probably repeats (the Decisions panel's "Answered before" hint): at least two
- * content words shared, and shared words at least half of the shorter question's content words. Best first (closest
- * wording, then newest), at most two.
+ * The current entries a new question probably repeats, by content words (stop words and question words dropped). Best first
+ * (closest wording, then newest), at most two. `"strict"` (the recorder, which may supersede an entry on it): at least two
+ * words shared and shared words at least half of the shorter question's. `"hint"` (the panel, where a person decides): the
+ * same, or one shared word when the shorter question has at most two words. A hint can therefore be wrong ("launch price"
+ * against "launch date"); a strict miss is an accepted limit.
  */
-export function similar(question: string, items: SettledItem[]): SettledItem[] {
+export function similar(question: string, items: SettledItem[], mode: SimilarMode): SettledItem[] {
   const q = contentWords(question);
   const scored: { item: SettledItem; ratio: number; jaccard: number }[] = [];
   for (const item of items) {
@@ -588,8 +858,10 @@ export function similar(question: string, items: SettledItem[]): SettledItem[] {
     const e = contentWords(item.entry.question);
     let shared = 0;
     for (const w of q) if (e.has(w)) shared++;
-    const ratio = shared / Math.max(1, Math.min(q.size, e.size));
-    if (shared >= 2 && ratio >= 0.5) scored.push({ item, ratio, jaccard: shared / (q.size + e.size - shared) });
+    const small = Math.min(q.size, e.size);
+    const ratio = shared / Math.max(1, small);
+    const enough = shared >= 2 || (mode === "hint" && shared >= 1 && small <= 2);
+    if (enough && ratio >= 0.5) scored.push({ item, ratio, jaccard: shared / (q.size + e.size - shared) });
   }
   return scored.sort((a, b) => b.ratio - a.ratio || b.jaccard - a.jaccard || newestFirst(a.item, b.item)).slice(0, 2).map((s) => s.item);
 }
