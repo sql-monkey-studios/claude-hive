@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useState } from "react";
-import type { ChatMessage, ChatState, ProjectState, StudioState } from "../shared/types";
+import type { ChatMessage, ChatState, ProjectState, SettledReply, StudioState } from "../shared/types";
 import { type ChatEvent, chatReducer } from "./chat-logic";
 
 export class LoginRequired extends Error {}
@@ -73,6 +73,34 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
   if (!res.ok) throw new Error((j as { error?: string }).error ?? `${res.status}`);
   return j as T;
 }
+
+/** answer a project's Decision: the same endpoint every button of the Decisions panel posts */
+export const answerDecision = (project: string, number: number, body: { option?: number; text?: string; expect?: string }) =>
+  postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${number}`, { verdict: "approve", ...body });
+
+/** what the Settled section asks for: `project` is `all`, `hive` or `owner/repo` */
+export interface SettledFilters {
+  project: string;
+  q: string;
+  history: boolean;
+  unconfirmed: boolean;
+}
+
+/** the query string of `GET /api/settled` for these filters */
+export function settledQuery(f: SettledFilters): string {
+  const p = new URLSearchParams({ project: f.project });
+  if (f.q.trim()) p.set("q", f.q.trim());
+  if (f.history) p.set("history", "1");
+  if (f.unconfirmed) p.set("unconfirmed", "1");
+  return p.toString();
+}
+
+export const getSettled = (f: SettledFilters) => getJson<SettledReply>(`/api/settled?${settledQuery(f)}`);
+/** a member confirms one entry, or every current entry of one import */
+export const confirmSettled = (target: { ref: string } | { batch: string }) => postJson("/api/settled/confirm", target);
+/** a member's new answer replaces the current entry `ref` */
+export const changeSettled = (ref: string, answer: string) => postJson("/api/settled/change", { ref, answer });
+export const retractSettled = (ref: string, why: string) => postJson("/api/settled/retract", { ref, why });
 
 /**
  * the shared hive conversation, live from /api/chat/events.

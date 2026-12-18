@@ -3,8 +3,9 @@
 // (hive-msg.sh claimed), triagemaster = the one rule in shared/tmliveness.ts (issue #185) over the roster's order of accounts
 // that are in (the studio's triagemaster queue; without a studio, the roster is in SUCCESSION_RANK order).
 import { PRIORITIES, STUDIO_SETTINGS_DEFAULTS, priorityOf, type StudioSettings } from "../shared/types.js";
-import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, ProjectProgress, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
+import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gate, IntakeStatus, IssueRef, PriorDecision, ProjectProgress, DecisionBlock, DecisionItem, Merge, ProjectState, PullRequest, SourceStatus, Ticket, TicketState } from "../shared/types.js";
 import type { Account, GhIssue } from "./github.js";
+import { hasPriorLine, parseRef, priorRefs, sameScope, similar, type SettledItem } from "../shared/core/settled.js";
 import { parseDecisionBlock, type DecisionRead } from "./decision-block.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
@@ -31,6 +32,8 @@ export interface StateInput {
   gates?: Gate[];
   /** each open question's newest decision block, read from its comments (store.ts); missing: none yet */
   decisionReads?: Map<number, DecisionRead>;
+  /** every entry of the hive's settled log, as last read (settled-site.ts SettledSite.peek, #565); missing: the panel shows no prior decisions */
+  settled?: SettledItem[];
   /** the Discord bug-channel intake of this project (discord.ts); null or missing: the site shows no intake line */
   intake?: IntakeStatus | null;
   /** channel messages from the last 24 h, oldest first */
@@ -249,12 +252,37 @@ export function waitingOn(issues: GhIssue[], links: Map<number, Dep[]> = new Map
   return out;
 }
 
+const priorOf = (it: SettledItem): PriorDecision => ({ ref: it.ref, date: it.entry.decidedOn, question: it.entry.question, answer: it.entry.answer, current: it.status === "current" });
+
+/**
+ * The settled log beside a question's block (#565 TD10). A block with a `Prior decision:` line gets `priorShown`, the entry it
+ * cites, as it stands now, and never a hint. A block without one gets `prior` when its question looks like a current entry of
+ * this project or the hive (`similar` in hint mode, best match): never a replaced or retracted one, never another project's.
+ */
+function settledNotes(block: DecisionBlock | null, settled: SettledItem[] | undefined, repo: string | undefined): { prior?: DecisionItem["prior"]; priorShown?: PriorDecision } {
+  if (!block || !settled?.length) return {};
+  const text = [block.context, block.recommended, ...block.options].join("\n");
+  if (hasPriorLine(text)) {
+    for (const ref of priorRefs(text)) {
+      const p = parseRef(ref);
+      const hit = p && settled.find((s) => s.ref === ref || (sameScope(s.scope, p.scope) && s.entry.id === p.id));
+      if (hit) return { priorShown: priorOf(hit) };
+    }
+    return {};
+  }
+  const near = similar(block.question, settled.filter((s) => s.scope === "hive" || (repo !== undefined && sameScope(s.scope, repo))), "hint")[0];
+  return near ? { prior: { ...priorOf(near), current: true } } : {};
+}
+
 /**
  * What waits on a human: open ready-for-human issues, and needs-triage issues filed from a Discord report or a recorded
  * call's notes. Most blocking
  * first (waitingOn), then the one waiting longest, then by number.
  */
-export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep[]>; reads?: Map<number, DecisionRead>; repo?: string; foreignWaiting?: Map<number, number> } = {}): DecisionItem[] {
+export function decisionItems(
+  issues: GhIssue[],
+  opts: { links?: Map<number, Dep[]>; reads?: Map<number, DecisionRead>; repo?: string; foreignWaiting?: Map<number, number>; settled?: SettledItem[] } = {},
+): DecisionItem[] {
   const waiting = waitingOn(issues, opts.links, opts.repo, opts.foreignWaiting);
   return issues
     .filter((i) => !i.pull_request && (i.state ?? "open") === "open")
@@ -268,7 +296,7 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep
       if (has(i, "ready-for-human")) {
         const first = body.split(/\n\s*\n/).map((p) => p.trim()).find(Boolean) ?? "";
         const read = opts.reads?.get(i.number);
-        return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null, block: read?.block ?? null, waitingSince: read?.at ?? opened }];
+        return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null, block: read?.block ?? null, waitingSince: read?.at ?? opened, ...settledNotes(read?.block ?? null, opts.settled, opts.repo) }];
       }
       // "approved" is a report a member approved before the hub relabelled it itself: the triagemaster has it
       // a suggestion is a Discord report (intake, feedback) or an item the triagemaster filed from a recorded call (#483)
@@ -288,7 +316,7 @@ export function decisionItems(issues: GhIssue[], opts: { links?: Map<number, Dep
         // recommendation. A ticket stays an approve / decline suggestion. Both show the transcript lines they came from.
         const block = parseDecisionBlock(body);
         const from = { author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: null, waitingSince: opened, call: callSource(body) };
-        return [block ? { ...base, ...from, kind: "question", block } : { ...base, ...from, kind: "suggestion", block: null }];
+        return [block ? { ...base, ...from, kind: "question", block, ...settledNotes(block, opts.settled, opts.repo) } : { ...base, ...from, kind: "suggestion", block: null }];
       }
       return [{ ...base, kind: "suggestion", author: src?.[1]?.trim() ?? null, channel: src?.[2] ?? null, quote, discordId: id?.[1] ?? null, block: null, waitingSince: opened }];
     })
@@ -437,7 +465,7 @@ export function deriveState(s: StateInput): ProjectState {
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads, repo: s.repo, foreignWaiting: s.foreignWaiting }),
+    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads, repo: s.repo, foreignWaiting: s.foreignWaiting, ...(s.settled ? { settled: s.settled } : {}) }),
     intake: s.intake ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates, s.repo),
     sources: s.sources,
@@ -464,7 +492,7 @@ function deriveSiteState(s: StateInput, site: NonNullable<StateInput["site"]>): 
     prs: pullRequests(s.issues),
     merges: s.merges ?? [],
     gates: s.gates ?? [],
-    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads, repo: s.repo, foreignWaiting: s.foreignWaiting }),
+    decisions: decisionItems(s.issues, { links: s.epicLinks, reads: s.decisionReads, repo: s.repo, foreignWaiting: s.foreignWaiting, ...(s.settled ? { settled: s.settled } : {}) }),
     intake: s.intake ?? null,
     epics: toEpics(s.epics ?? [], new Set(flight.filter((t) => t.state !== "queued").map((t) => t.number)), s.epicLinks, s.gates, s.repo),
     sources: s.sources,

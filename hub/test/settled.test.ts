@@ -14,11 +14,16 @@ import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { QUIET_QUESTION } from "../src/server/quietclock.js";
 import { Recorder } from "../src/server/settled.js";
+import { SETTLED_CACHE_MS, SettledReader, SettledSite } from "../src/server/settled-site.js";
+import { signSession } from "../src/server/auth.js";
+import { loadEnv } from "../src/server/config.js";
+import type { SettledReply } from "../src/shared/types.js";
 import { VERIFYING_QUESTION } from "../src/server/verifying.js";
+import { decisionItems } from "../src/server/state.js";
 import { HubStore, type Decision } from "../src/server/store.js";
 import {
   SETTLED_README_OLD, SETTLED_README_TEXT, MAX_SETTLED_BYTES, HUB_RAISED_MARK, allEntries, currentEntries, parseSettledFile, record, search, serializeSettledFile, settledBytes,
-  type EntryInput, type SettledFile,
+  type EntryInput, type SettledFile, type SettledItem,
 } from "../src/shared/core/settled.js";
 
 const HIVE = "acme/acme-hive";
@@ -33,10 +38,16 @@ class FakeConfigRepo {
   commits: { path: string; message: string; author: { name: string; email: string } }[] = [];
   /** the next PUTs: a status to answer instead of committing, or null to let one through */
   failPuts: (number | null)[] = [];
+  /** the next GETs of a file or folder answer 500 */
+  failGets = 0;
   /** the next PUT lands and then answers 502 (the reply is lost) */
   loseReply = 0;
   /** someone else commits to this path just before the next PUT lands */
   raceOn: string | null = null;
+  /** how many PUTs of `raceOn` find someone else's commit first (a second one is what makes the writer give up) */
+  races = 1;
+  /** the contents-API paths read with GET, in order (a directory listing is the folder's path) */
+  reads: string[] = [];
   private n = 1;
 
   set(path: string, text: string) {
@@ -61,7 +72,7 @@ class FakeConfigRepo {
         const fail = this.failPuts.shift();
         if (fail) return new Response(JSON.stringify({ message: "nope" }), { status: fail });
         if (this.raceOn === p) {
-          this.raceOn = null;
+          if (--this.races <= 0) this.raceOn = null;
           this.set(p, this.files.get(p) ?? "{}");
         }
         const body = JSON.parse(String(init!.body)) as { message: string; content: string; sha?: string; author: { name: string; email: string } };
@@ -75,8 +86,19 @@ class FakeConfigRepo {
         }
         return new Response(JSON.stringify({ content: { sha: String(this.shas.get(p)) } }), { status: 201 });
       }
+      if (this.failGets > 0) {
+        this.failGets--;
+        return new Response("{}", { status: 500 });
+      }
+      this.reads.push(p);
       const text = this.files.get(p);
-      if (text === undefined) return new Response("", { status: 404 });
+      if (text === undefined) {
+        // a folder: the files directly under it
+        const names = [...this.files.keys()].filter((k) => k.startsWith(`${p}/`) && !k.slice(p.length + 1).includes("/")).map((k) => k.slice(p.length + 1));
+        if (names.length) return Response.json(names.map((name) => ({ type: "file", name })));
+        return new Response("", { status: 404 });
+      }
+      if (String((init?.headers as Record<string, string> | undefined)?.Accept).includes("raw")) return new Response(text);
       return Response.json({ content: Buffer.from(text, "utf8").toString("base64"), sha: String(this.shas.get(p)), encoding: "base64" });
     }
     if (path === "/user") return Response.json({ login: "tkneeland" });
@@ -98,6 +120,7 @@ let comments: Map<number, { body: string; user: { login: string }; created_at: s
 let posted: string[];
 let store: HubStore;
 let recorder: Recorder;
+let site: SettledSite | undefined;
 let live: LiveStore;
 let protocol: HiveProtocol;
 let stores: HubStore[] = [];
@@ -113,7 +136,7 @@ const ask = (n: number, q: string, o?: Parameters<typeof blockText>[1], by = "tk
   comments.set(n, [{ body: blockText(q, o), user: { login: by }, created_at: "2026-12-10T08:00:00Z" }]);
 };
 
-function build(opts: { recorderDb?: HubDb } = {}) {
+function build(opts: { recorderDb?: HubDb; settled?: () => SettledItem[]; log?: (line: string) => void } = {}) {
   const db = new HubDb(":memory:");
   dbs.push(db);
   live = new LiveStore(db.raw);
@@ -128,7 +151,7 @@ function build(opts: { recorderDb?: HubDb } = {}) {
     comment: async (_r: string, n: number, text: string) => void posted.push(`#${n} ${text}`),
     closeNotPlanned: async () => {},
   } as unknown as GitHub;
-  store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "game", name: "Game", repo: "acme/game", topicEnv: "T" }] }, db, github: gh, topics: {} });
+  store = new HubStore({ config: { hiveName: "h", studioName: "s", projects: [{ id: "game", name: "Game", repo: "acme/game", topicEnv: "T" }] }, db, github: gh, topics: {}, ...(opts.settled ? { settled: opts.settled } : {}), ...(opts.log ? { log: opts.log } : {}) });
   stores.push(store);
   recorder = new Recorder({
     db: (opts.recorderDb ?? db).raw,
@@ -140,6 +163,7 @@ function build(opts: { recorderDb?: HubDb } = {}) {
     repoOf: (project) => store.projects().find((p) => p.id === project)?.repo ?? null,
     members: () => new Set(accounts.map((a) => a.handle)),
     fire: { raise: (h, path, login, error) => protocol.writeFailed(h, path, login, error), clear: (h, path) => protocol.writeSucceeded(h, path) },
+    written: () => site?.invalidate(),
     now: () => new Date(clock),
     log: () => {},
   });
@@ -147,6 +171,7 @@ function build(opts: { recorderDb?: HubDb } = {}) {
 }
 
 beforeEach(async () => {
+  site = undefined;
   repo = new FakeConfigRepo();
   clock = new Date(START);
   issues = new Map();
@@ -910,5 +935,636 @@ describe("the token route: when GitHub fails", () => {
     expect(r.json.refs).toEqual(["hive:D1"]);
     expect(r.json.failed).toEqual([{ file: GAME_FILE, error: expect.stringContaining("not a valid settled file") }]);
     expect(repo.files.get(GAME_FILE)).toBe("not json");
+  });
+});
+
+// ---- the panel's guard (TD10, V13): `DecisionItem.prior` and `priorShown` ----
+
+describe("the panel's guard: DecisionItem.prior (V13)", () => {
+  const launch = (scope: string, over: Partial<EntryInput> = {}) => seedEntry(scope, { question: "What is the launch date?", answer: "The first of March.", ...over });
+  const settled = (files: SettledFile[]) => allEntries(files);
+  /** one question item whose block asks `q` (with `ctx` as its Context) */
+  const itemFor = (q: string, files: SettledFile[], ctx = "", repoName: string | undefined = "acme/game") => {
+    const read = { block: { question: q, context: ctx, options: [], recommended: "Go with A." }, at: 1_800_000_000 };
+    return decisionItems([question(7)], { repo: repoName, reads: new Map([[7, read]]), settled: settled(files) })[0]!;
+  };
+
+  it("hints a current entry of the project for each way of asking about the launch date, with the entry's ref, date, question and answer", () => {
+    const files = [launch("acme/game")];
+    for (const q of ["When do we launch?", "When does the game launch?", "What date does it launch?", "Launch date?", "What is the launch price?"]) {
+      expect(itemFor(q, files).prior, q).toEqual({ ref: "acme/game:D1", date: "2026-11-01", question: "What is the launch date?", answer: "The first of March.", current: true });
+    }
+    expect(itemFor("What is the soundtrack price?", files).prior).toBeUndefined();
+  });
+
+  it("hints a hive-wide entry too, but never another project's", () => {
+    expect(itemFor("When do we launch?", [launch("hive")]).prior).toMatchObject({ ref: "hive:D1" });
+    expect(itemFor("When do we launch?", [launch("acme/tool")]).prior).toBeUndefined();
+    expect(itemFor("When do we launch?", [launch("Acme/Game")]).prior).toMatchObject({ ref: "Acme/Game:D1" });
+  });
+
+  it("hints only the closest match", () => {
+    const files = [launch("acme/game"), record(launch("hive"), { decidedOn: "2026-11-02", question: "Is the launch date public?", answer: "Yes.", decidedBy: ["tk"], via: "hub", sources: ["acme/game#1"], recordedBy: "tk", confirmedBy: "tk" }, new Date("2026-11-02T10:00:00Z")).file];
+    expect(itemFor("What is the launch date?", files).prior).toMatchObject({ ref: "acme/game:D1" });
+  });
+
+  it("never hints an entry that is retracted or replaced", () => {
+    const retracted: SettledFile = { ...launch("acme/game"), entries: [{ ...launch("acme/game").entries[0]!, retracted: { by: "ann", at: "2026-11-05T00:00:00Z", why: "wrong" } }] };
+    expect(itemFor("When do we launch?", [retracted]).prior).toBeUndefined();
+    const replaced = record(launch("acme/game"), { decidedOn: "2026-11-20", question: "What is the release month?", answer: "April.", decidedBy: ["ann"], via: "hub", sources: ["acme/game:D1"], recordedBy: "ann", confirmedBy: "ann", supersedes: ["acme/game:D1"] }, new Date("2026-11-20T10:00:00Z")).file;
+    expect(itemFor("When do we launch?", [replaced]).prior).toBeUndefined();
+  });
+
+  it("gives a block that carries `Prior decision:` no hint, and shows the cited entry as priorShown", () => {
+    const files = [launch("acme/game")];
+    const it1 = itemFor("When do we launch?", files, "The date moved.\nPrior decision: acme/game:D1, the old date.");
+    expect(it1.prior).toBeUndefined();
+    expect(it1.priorShown).toEqual({ ref: "acme/game:D1", date: "2026-11-01", question: "What is the launch date?", answer: "The first of March.", current: true });
+    // the line counts even when the ref names nothing
+    const none = itemFor("When do we launch?", files, "Prior decision: acme/game:D9");
+    expect(none.prior).toBeUndefined();
+    expect(none.priorShown).toBeUndefined();
+    // a cited entry that is no longer current is still shown, marked not current
+    const replaced = record(files[0]!, { decidedOn: "2026-11-20", question: "What is the release month?", answer: "April.", decidedBy: ["ann"], via: "hub", sources: ["acme/game:D1"], recordedBy: "ann", confirmedBy: "ann", supersedes: ["acme/game:D1"] }, new Date("2026-11-20T10:00:00Z")).file;
+    expect(itemFor("When do we launch?", [replaced], "Prior decision: acme/game:D1").priorShown).toMatchObject({ ref: "acme/game:D1", current: false });
+  });
+
+  it("gives neither field to an item with no block, a suggestion, or when no settled log was given", () => {
+    const files = [launch("acme/game")];
+    expect(decisionItems([question(8)], { repo: "acme/game", settled: settled(files) })[0]).not.toHaveProperty("prior");
+    expect(decisionItems([question(7)], { repo: "acme/game", reads: new Map([[7, { block: { question: "When do we launch?", context: "", options: [], recommended: "x" }, at: 1 }]]) })[0]).not.toHaveProperty("prior");
+    const sugg = decisionItems([question(9, 'Owner: "When do we launch?"\n\nSource: pat in #bugs, Discord message: 123456789012', ["needs-triage"])], { repo: "acme/game", settled: settled(files) })[0]!;
+    expect(sugg.kind).toBe("suggestion");
+    expect(sugg).not.toHaveProperty("prior");
+  });
+});
+
+describe("the panel's guard in the store's state", () => {
+  it("puts the hint on the open question and logs each hint once per item", async () => {
+    const logs: string[] = [];
+    build({ settled: () => allEntries([seedEntry("acme/game", { question: "What is the launch date?", answer: "The first of March." })]), log: (l) => logs.push(l) });
+    ask(60, "When do we launch?");
+    ask(61, "Which colour is the logo?");
+    ask(62, "When do we launch?", { ctx: "Prior decision: acme/game:D1" });
+    await store.refreshGitHub("game", true);
+    const items = store.state("game")!.decisions;
+    expect(items.map((d) => [d.number, d.prior?.ref ?? null, d.priorShown?.ref ?? null])).toEqual([[60, "acme/game:D1", null], [61, null, null], [62, null, "acme/game:D1"]]);
+    store.state("game");
+    store.state("game");
+    expect(logs).toEqual(["hub: settled hint acme/game#60 -> acme/game:D1"]);
+  });
+});
+
+// ---- the Settled view (TD10, V11): GET /api/settled and the corrections, as the signed-in member ----
+
+const DEMO = new URL("./fixtures/settled-demo.json", import.meta.url).pathname;
+const asMember = (login: string, extra: Record<string, string> = {}) => ({ Cookie: `hub_session=${signSession(login, env.sessionSecret)}`, ...extra });
+const json = (login: string, body: unknown, method = "POST") => ({ method, headers: asMember(login, { "Content-Type": "application/json" }), body: typeof body === "string" ? body : JSON.stringify(body) });
+
+function siteApp(opts: { members?: string[]; fixture?: string | null } = {}) {
+  const members = new Set(opts.members ?? ["ann", "tk"]);
+  const membership = { isMember: async (_h: string, login: string): Promise<Parsed<boolean>> => ({ ok: true, value: members.has(login) }) };
+  site = new SettledSite({
+    gh: new HiveGitHub("t", repo.fetch),
+    hive: HIVE,
+    membership,
+    fire: { raise: (h, path, login, error) => protocol.writeFailed(h, path, login, error), clear: (h, path) => protocol.writeSucceeded(h, path) },
+    committed: (path) => recorder.settledCommitted(path),
+    fixture: opts.fixture ?? null,
+    now: () => clock.getTime(),
+    log: () => {},
+  });
+  const view = { allowedHandles: () => new Set<string>() } as unknown as StoreView;
+  return createApp({ config, env, store: view, voice: {} as VoiceView, siteHive: HIVE, hives: { membership }, settledSite: site });
+}
+async function getSettled(app: ReturnType<typeof createApp>, query = "", login = "ann") {
+  const r = await app.request(`/api/settled${query}`, { headers: asMember(login) });
+  return { status: r.status, json: (await r.json()) as SettledReply & { error?: string } };
+}
+async function post(app: ReturnType<typeof createApp>, what: "change" | "retract" | "confirm", body: unknown, login = "ann") {
+  const r = await app.request(`/api/settled/${what}`, json(login, body));
+  return { status: r.status, json: (await r.json()) as Record<string, any> };
+}
+const refsOf = (r: { json: SettledReply }) => r.json.entries.map((e) => e.ref);
+
+/** acme/game: D1 launch date (confirmed), D2 currency (unconfirmed, batch b1), D3 price replaced by D4, D5 gift cards retracted; hive: D1 English (confirmed), D2 Fridays (unconfirmed, batch b1) */
+function seedSite() {
+  const base = (over: Partial<EntryInput>): EntryInput => ({ decidedOn: "2026-11-01", question: "?", answer: "!", decidedBy: ["tk"], via: "hub", sources: ["acme/game#1"], recordedBy: "tk", confirmedBy: "tk", ...over });
+  const at = (d: string) => new Date(`${d}T10:00:00Z`);
+  let g: SettledFile = { version: 1, scope: "acme/game", entries: [] };
+  g = record(g, base({ decidedOn: "2026-11-02", question: "What is the launch date?", answer: "The first of March." }), at("2026-11-02")).file;
+  g = record(g, base({ decidedOn: "2026-11-10", question: "Which currency do we bill in?", answer: "US dollars only.", via: "backfill", recordedBy: "ann", confirmedBy: null, batch: "b1", tags: ["billing"] }), at("2026-11-10")).file;
+  g = record(g, base({ decidedOn: "2026-11-12", question: "What is the launch price?", answer: "Five dollars." }), at("2026-11-12")).file;
+  g = record(g, base({ decidedOn: "2026-12-01", question: "What is the launch price?", answer: "Six dollars.", decidedBy: ["ann"], recordedBy: "ann", confirmedBy: "ann", sources: ["acme/game:D3"], supersedes: ["acme/game:D3"] }), at("2026-12-01")).file;
+  g = record(g, base({ decidedOn: "2026-12-03", question: "Do we sell gift cards?", answer: "No." }), at("2026-12-03")).file;
+  g = { ...g, entries: g.entries.map((e) => (e.id === "D5" ? { ...e, retracted: { by: "ann", at: "2026-12-04T09:00:00.000Z", why: "We changed our minds." } } : e)) };
+  let h: SettledFile = { version: 1, scope: "hive", entries: [] };
+  h = record(h, base({ decidedOn: "2026-10-15", question: "Do we answer players in English only?", answer: "Yes, English only." }), at("2026-10-15")).file;
+  h = record(h, base({ decidedOn: "2026-11-20", question: "Do we launch on Fridays?", answer: "Never on a Friday.", via: "backfill", recordedBy: "ann", confirmedBy: null, batch: "b1" }), at("2026-11-20")).file;
+  repo.seed(GAME_FILE, g);
+  repo.seed(HIVE_FILE, h);
+}
+
+describe("GET /api/settled: who may read", () => {
+  it("answers 401 without the site cookie, and to a signed-in login that is not a member of the hive, for the list and for each correction", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await app.request("/api/settled")).status).toBe(401);
+    expect((await app.request("/api/settled", { headers: asMember("mallory") })).status).toBe(401);
+    for (const what of ["change", "retract", "confirm"]) {
+      expect((await app.request(`/api/settled/${what}`, { method: "POST", body: "{}" })).status).toBe(401);
+      expect((await app.request(`/api/settled/${what}`, json("mallory", { ref: "acme/game:D1", answer: "x", why: "x" }))).status).toBe(401);
+    }
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("answers 404 when the hub serves no settled log", async () => {
+    const view = { allowedHandles: () => new Set<string>(["ann"]) } as unknown as StoreView;
+    const app = createApp({ config, env, store: view, voice: {} as VoiceView, siteHive: HIVE, hives: { membership: { isMember: async () => ({ ok: true, value: true }) } } });
+    expect((await app.request("/api/settled", { headers: asMember("ann") })).status).toBe(404);
+    expect((await app.request("/api/settled/confirm", json("ann", { ref: "hive:D1" }))).status).toBe(404);
+  });
+});
+
+describe("GET /api/settled: search, filters, history", () => {
+  it("lists the current entries of every scope, the hive's before other projects', with every field the view shows", async () => {
+    seedSite();
+    const r = await getSettled(siteApp());
+    expect(r.status).toBe(200);
+    expect(refsOf(r)).toEqual(["hive:D2", "hive:D1", "acme/game:D4", "acme/game:D2", "acme/game:D1"]);
+    expect(r.json.total).toBe(5);
+    expect(r.json.scopes).toEqual(["acme/game", "hive"]);
+    expect(r.json.skipped).toEqual([]);
+    expect(r.json.readOnly).toBe(false);
+    expect(r.json.entries.find((e) => e.ref === "acme/game:D4")).toEqual({
+      ref: "acme/game:D4", scope: "acme/game", question: "What is the launch price?", answer: "Six dollars.", decidedOn: "2026-12-01", recordedAt: "2026-12-01T10:00:00.000Z",
+      decidedBy: ["ann"], via: "hub", sources: ["acme/game:D3"], recordedBy: "ann", confirmedBy: "ann", supersedes: ["acme/game:D3"], supersededBy: null, related: [], retracted: null,
+      tags: [], batch: null, status: "current", replacedBy: null,
+    });
+    expect(r.json.entries.find((e) => e.ref === "acme/game:D2")).toMatchObject({ confirmedBy: null, batch: "b1", via: "backfill", recordedBy: "ann", tags: ["billing"] });
+  });
+
+  it("filters to one project, to the hive, or all", async () => {
+    seedSite();
+    const app = siteApp();
+    expect(refsOf(await getSettled(app, "?project=acme/game"))).toEqual(["acme/game:D4", "acme/game:D2", "acme/game:D1"]);
+    expect(refsOf(await getSettled(app, "?project=Acme/Game"))).toEqual(["acme/game:D4", "acme/game:D2", "acme/game:D1"]);
+    expect(refsOf(await getSettled(app, "?project=hive"))).toEqual(["hive:D2", "hive:D1"]);
+    expect((await getSettled(app, "?project=all")).json.total).toBe(5);
+    expect(refsOf(await getSettled(app, "?project=acme/none"))).toEqual([]);
+  });
+
+  it("answers 400 for a project that is neither a repo, the hive, nor all", async () => {
+    const r = await getSettled(siteApp(), "?project=nonsense");
+    expect(r.status).toBe(400);
+    expect(r.json.error).toMatch(/project/);
+  });
+
+  it("searches by words (every word, then at least half as partial matches)", async () => {
+    seedSite();
+    const app = siteApp();
+    expect(refsOf(await getSettled(app, "?q=launch+date"))).toEqual(["acme/game:D1"]);
+    expect(refsOf(await getSettled(app, "?q=LAUNCH&project=acme/game"))).toEqual(["acme/game:D4", "acme/game:D1"]);
+    const partial = await getSettled(app, "?q=billing+zebra");
+    expect(refsOf(partial)).toEqual(["acme/game:D2"]);
+    expect(partial.json.partial).toBe(true);
+    expect(refsOf(await getSettled(app, "?q=zebra"))).toEqual([]);
+  });
+
+  it("shows replaced and retracted entries only with history, each marked", async () => {
+    seedSite();
+    const r = await getSettled(siteApp(), "?project=acme/game&history=1");
+    expect(refsOf(r)).toEqual(["acme/game:D5", "acme/game:D4", "acme/game:D3", "acme/game:D2", "acme/game:D1"]);
+    const by = Object.fromEntries(r.json.entries.map((e) => [e.ref, e]));
+    expect(by["acme/game:D3"]).toMatchObject({ status: "superseded", replacedBy: "acme/game:D4", supersededBy: "acme/game:D4" });
+    expect(by["acme/game:D5"]).toMatchObject({ status: "retracted", retracted: { by: "ann", why: "We changed our minds." } });
+    expect(by["acme/game:D4"]).toMatchObject({ status: "current" });
+  });
+
+  it("filters to unconfirmed entries", async () => {
+    seedSite();
+    const app = siteApp();
+    expect(refsOf(await getSettled(app, "?unconfirmed=1"))).toEqual(["hive:D2", "acme/game:D2"]);
+    expect(refsOf(await getSettled(app, "?unconfirmed=1&project=hive&q=fridays"))).toEqual(["hive:D2"]);
+  });
+
+  it("groups current answers to one question, the newest confirmed first (F3)", async () => {
+    seedSite();
+    const f = repo.settled(GAME_FILE);
+    repo.seed(GAME_FILE, record(f, { decidedOn: "2026-12-06", question: "When is the launch date?", answer: "The fifteenth of March.", decidedBy: ["tk"], via: "call", sources: ["https://example.com/notes"], recordedBy: "tk", confirmedBy: null }, new Date("2026-12-06T10:00:00Z")).file);
+    const r = await getSettled(siteApp(), "?project=acme/game&q=launch+date");
+    expect(refsOf(r)).toEqual(["acme/game:D1", "acme/game:D6"]);
+    expect(r.json.groups).toEqual([{ lead: "acme/game:D1", also: [{ ref: "acme/game:D6", kind: "unconfirmed" }] }]);
+  });
+
+  it("is empty, not an error, when the hive has no decisions folder yet", async () => {
+    const r = await getSettled(siteApp());
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ entries: [], total: 0, scopes: [], skipped: [] });
+  });
+});
+
+describe("GET /api/settled: the cache and the files it reads", () => {
+  const listings = () => repo.reads.filter((p) => p === "decisions").length;
+
+  it("reads the folder once for requests within 60 seconds, and again after", async () => {
+    seedSite();
+    const app = siteApp();
+    await getSettled(app);
+    await getSettled(app, "?q=launch");
+    expect(listings()).toBe(1);
+    clock = new Date(START.getTime() + 59_000);
+    await getSettled(app);
+    expect(listings()).toBe(1);
+    clock = new Date(START.getTime() + 61_000);
+    await getSettled(app);
+    expect(listings()).toBe(2);
+  });
+
+  it("drops the cache at every recorder commit and every correction", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await getSettled(app)).json.total).toBe(5);
+    ask(70, "Which port does the dev server use?");
+    await answer("tk", 70, "approve", "Port 3000.");
+    expect((await getSettled(app)).json.total).toBe(6);
+    expect(listings()).toBe(2);
+    expect((await post(app, "retract", { ref: "acme/game:D6", why: "Wrong port." })).status).toBe(200);
+    expect((await getSettled(app)).json.total).toBe(5);
+    expect(listings()).toBe(3);
+  });
+
+  it("skips a malformed file, names it, and still answers from the others", async () => {
+    seedSite();
+    repo.set(GAME_FILE, "{ not json");
+    const r = await getSettled(siteApp());
+    expect(r.status).toBe(200);
+    expect(refsOf(r)).toEqual(["hive:D2", "hive:D1"]);
+    expect(r.json.skipped).toEqual([{ file: GAME_FILE, error: expect.stringContaining("not JSON") }]);
+  });
+
+  it("skips a file that holds another scope than its name, and ignores files that are not JSON", async () => {
+    seedSite();
+    repo.seed("decisions/acme__tool.json", seedEntry("acme/game"));
+    repo.set("decisions/README.md", "# notes\n");
+    const r = await getSettled(siteApp());
+    expect(r.json.skipped).toEqual([{ file: "decisions/acme__tool.json", error: expect.stringContaining("acme/game") }]);
+    expect(r.json.total).toBe(5);
+  });
+
+  it("answers 502 when the folder cannot be read and nothing was read before", async () => {
+    repo.failGets = 1;
+    const r = await getSettled(siteApp());
+    expect(r.status).toBe(502);
+    expect(r.json.error).toMatch(/GitHub/);
+  });
+
+  it("keeps serving what it last read when GitHub fails later", async () => {
+    seedSite();
+    const app = siteApp();
+    await getSettled(app);
+    clock = new Date(START.getTime() + 61_000);
+    repo.failGets = 1;
+    const r = await getSettled(app);
+    expect(r.status).toBe(200);
+    expect(r.json.total).toBe(5);
+  });
+});
+
+describe("the reader: commits, hints and outages", () => {
+  const fileWith = (answer: string) => serializeSettledFile(seedEntry("acme/game", { answer }));
+  /** GitHub as the reader sees it: the folder and one file, a read that can be held and made to fail */
+  class StubGh {
+    text = fileWith("The first of March.");
+    gate: Promise<void> | null = null;
+    fail = false;
+    listings = 0;
+    async dir(): Promise<Parsed<string[] | null>> {
+      this.listings++;
+      return this.fail ? { ok: false, error: "GitHub answered 500" } : { ok: true, value: ["acme__game.json"] };
+    }
+    async file(): Promise<Parsed<string | null>> {
+      const read = this.text;
+      if (this.gate) await this.gate;
+      return { ok: true, value: read };
+    }
+  }
+  let t: number;
+  const mk = (gh: StubGh) => new SettledReader({ gh, hive: HIVE, now: () => t, log: () => {} });
+  const answers = (r: { ok: boolean; value?: { items: { entry: { answer: string } }[] } }) => r.value?.items.map((i) => i.entry.answer);
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const hold = () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    return { gate, release };
+  };
+  beforeEach(() => {
+    t = START.getTime();
+  });
+
+  it("answers a request made after a commit from a read that started after it, not from one already in flight", async () => {
+    const gh = new StubGh();
+    const reader = mk(gh);
+    const held = hold();
+    gh.gate = held.gate;
+    const before = reader.load();
+    await tick();
+    gh.text = fileWith("The first of April.");
+    gh.gate = null;
+    reader.invalidate();
+    const after = await reader.load();
+    expect(answers(after)).toEqual(["The first of April."]);
+    held.release();
+    expect(answers(await before)).toEqual(["The first of March."]);
+    // the slow, older read did not replace what the newer one found
+    expect(answers(await reader.load())).toEqual(["The first of April."]);
+    expect(gh.listings).toBe(2);
+  });
+
+  it("offers no entries to the panel after a commit until the read that follows it lands, and starts that read itself", async () => {
+    const gh = new StubGh();
+    const reader = mk(gh);
+    await reader.load();
+    expect(reader.peek().map((i) => i.entry.answer)).toEqual(["The first of March."]);
+    const held = hold();
+    gh.text = fileWith("The first of April.");
+    gh.gate = held.gate;
+    reader.invalidate();
+    await tick();
+    expect(gh.listings).toBe(2);
+    expect(reader.peek()).toEqual([]);
+    held.release();
+    await tick();
+    expect(reader.peek().map((i) => i.entry.answer)).toEqual(["The first of April."]);
+    expect(gh.listings).toBe(2);
+  });
+
+  it("does not read again at every request while GitHub is down and nothing was ever read, and tries again after a minute", async () => {
+    const gh = new StubGh();
+    gh.fail = true;
+    const reader = mk(gh);
+    const first = await reader.load();
+    expect(first).toEqual({ ok: false, error: "GitHub answered 500" });
+    expect(await reader.load()).toEqual(first);
+    expect(reader.peek()).toEqual([]);
+    expect(gh.listings).toBe(1);
+    t += SETTLED_CACHE_MS + 1;
+    gh.fail = false;
+    expect(answers(await reader.load())).toEqual(["The first of March."]);
+    expect(gh.listings).toBe(2);
+  });
+
+  it("tries again at once after a commit, even inside the minute after a failed read", async () => {
+    const gh = new StubGh();
+    gh.fail = true;
+    const reader = mk(gh);
+    await reader.load();
+    gh.fail = false;
+    reader.invalidate();
+    expect(answers(await reader.load())).toEqual(["The first of March."]);
+  });
+});
+
+describe("the dev fixture (HUB_SETTLED_FIXTURE)", () => {
+  it("serves the fixture instead of GitHub, read-only, with both synthetic scopes", async () => {
+    const app = siteApp({ fixture: DEMO });
+    const r = await getSettled(app);
+    expect(r.status).toBe(200);
+    expect(r.json.readOnly).toBe(true);
+    expect(r.json.scopes).toEqual(["acme/game", "hive"]);
+    expect(r.json.total).toBe(5);
+    expect(refsOf(await getSettled(app, "?history=1&project=acme/game"))).toEqual(["acme/game:D5", "acme/game:D4", "acme/game:D3", "acme/game:D2", "acme/game:D1"]);
+    expect(repo.reads).toEqual([]);
+    const c = await post(app, "confirm", { ref: "acme/game:D2" });
+    expect(c.status).toBe(409);
+    expect(c.json.error).toMatch(/fixture/);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("is read from the environment in development and ignored when NODE_ENV is production", () => {
+    const base = { GITHUB_TOKEN: "t", GITHUB_CLIENT_ID: "c", GITHUB_CLIENT_SECRET: "s", SESSION_SECRET: "k", HUB_SETTLED_FIXTURE: DEMO };
+    expect(loadEnv({ ...base, HUB_DEV_USER: "dev" } as NodeJS.ProcessEnv).settledFixture).toBe(DEMO);
+    expect(loadEnv({ ...base, NODE_ENV: "production" } as NodeJS.ProcessEnv).settledFixture).toBeNull();
+    expect(loadEnv({ ...base, NODE_ENV: "production", HUB_DEV_USER: "dev" } as NodeJS.ProcessEnv).settledFixture).toBeNull();
+  });
+});
+
+describe("POST /api/settled/change", () => {
+  it("records a confirmed entry by the member that supersedes the old one, in one commit as that member", async () => {
+    seedSite();
+    const app = siteApp();
+    clock = new Date("2026-12-12T15:30:00Z");
+    const r = await post(app, "change", { ref: "acme/game:D1", answer: "The first of April." }, "tk");
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ ref: "acme/game:D6" });
+    const e = entriesOf();
+    expect(e[5]).toEqual({
+      id: "D6", decidedOn: "2026-12-12", recordedAt: "2026-12-12T15:30:00.000Z", question: "What is the launch date?", answer: "The first of April.", decidedBy: ["tk"], via: "hub",
+      sources: ["acme/game:D1"], recordedBy: "tk", confirmedBy: "tk", supersedes: ["acme/game:D1"], supersededBy: null, related: [], retracted: null,
+    });
+    expect(e[0]!.supersededBy).toBe("acme/game:D6");
+    expect(repo.commits.map((c) => [c.path, c.author.name, c.message])).toEqual([[GAME_FILE, "tk", "hub: tk changed acme/game:D1 on the site"]]);
+    expect(currentRefs(GAME_FILE)).toContain("acme/game:D6");
+    expect(currentRefs(GAME_FILE)).not.toContain("acme/game:D1");
+    expect(refsOf(await getSettled(app, "?q=first+april"))).toEqual(["acme/game:D6"]);
+  });
+
+  it("changes a confirmed or an unconfirmed entry of the hive scope the same way", async () => {
+    seedSite();
+    const r = await post(siteApp(), "change", { ref: "hive:D2", answer: "Fridays are fine now." });
+    expect(r.json).toEqual({ ref: "hive:D3" });
+    expect(repo.settled(HIVE_FILE).entries[2]).toMatchObject({ question: "Do we launch on Fridays?", supersedes: ["hive:D2"], confirmedBy: "ann", decidedBy: ["ann"], via: "hub" });
+    expect(repo.commits.map((c) => c.path)).toEqual([HIVE_FILE]);
+  });
+
+  it("scrubs a secret out of the answer", async () => {
+    seedSite();
+    await post(siteApp(), "change", { ref: "acme/game:D1", answer: "Use ghp_abcdefghijklmnopqrstuvwxyz0123456789 to log in." });
+    expect(entriesOf()[5]!.answer).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("answers 400 and changes nothing for a ref that is replaced, retracted or malformed, and for a bad answer", async () => {
+    seedSite();
+    const app = siteApp();
+    const bad = async (body: unknown, pattern: RegExp) => {
+      const r = await post(app, "change", body);
+      expect(r.status, JSON.stringify(body)).toBe(400);
+      expect(r.json.error).toMatch(pattern);
+    };
+    await bad({ ref: "acme/game:D3", answer: "x" }, /not current.*acme\/game:D4/);
+    await bad({ ref: "acme/game:D5", answer: "x" }, /not current/);
+    await bad({ ref: "acme/game", answer: "x" }, /ref/);
+    await bad({ ref: 5, answer: "x" }, /ref/);
+    await bad({ ref: "acme/game:D1", answer: "   " }, /answer/);
+    await bad({ ref: "acme/game:D1" }, /answer/);
+    await bad({ ref: "acme/game:D1", answer: "x".repeat(2001) }, /answer/);
+    await bad([], /body/);
+    expect((await app.request("/api/settled/change", json("ann", "{ not json"))).status).toBe(400);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("answers 404 for a ref that names no entry or no file", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await post(app, "change", { ref: "acme/game:D99", answer: "x" })).status).toBe(404);
+    expect((await post(app, "change", { ref: "acme/tool:D1", answer: "x" })).status).toBe(404);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("answers 400 the second time: the old ref is no longer current", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await post(app, "change", { ref: "acme/game:D1", answer: "April." })).status).toBe(200);
+    expect((await post(app, "change", { ref: "acme/game:D1", answer: "May." })).status).toBe(400);
+    expect(entriesOf()).toHaveLength(6);
+  });
+
+  it("answers 400 for a ref whose replacement sits in another file that the hub has read (a link still to come)", async () => {
+    seedSite();
+    // hive:D1 is replaced by an entry of acme/game whose `supersedes` names it: the old entry's own file does not say so yet
+    repo.seed(GAME_FILE, record(repo.settled(GAME_FILE), { decidedOn: "2026-12-06", question: "Do we answer players in English only?", answer: "English and French.", decidedBy: ["tk"], via: "hub", sources: ["hive:D1"], recordedBy: "tk", confirmedBy: "tk", supersedes: ["hive:D1"] }, new Date("2026-12-06T10:00:00Z")).file);
+    const r = await post(siteApp(), "change", { ref: "hive:D1", answer: "x" });
+    expect(r.status).toBe(400);
+    expect(r.json.error).toMatch(/acme\/game:D6/);
+  });
+
+  it("raises the file's FIRE and answers 502 when the commit fails, and clears it at the next good write", async () => {
+    seedSite();
+    const app = siteApp();
+    repo.failPuts = [500];
+    const bad = await post(app, "change", { ref: "acme/game:D1", answer: "April." });
+    expect(bad.status).toBe(502);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    expect(entriesOf()).toHaveLength(5);
+    expect((await post(app, "change", { ref: "acme/game:D1", answer: "April." })).status).toBe(200);
+    expect(fires()).toEqual([]);
+  });
+
+  it("retries once from a fresh read when someone committed in between", async () => {
+    seedSite();
+    repo.raceOn = GAME_FILE;
+    expect((await post(siteApp(), "change", { ref: "acme/game:D1", answer: "April." })).status).toBe(200);
+    expect(entriesOf()).toHaveLength(6);
+  });
+
+  it("answers 409 and raises the FIRE when the file changes under both attempts", async () => {
+    seedSite();
+    repo.raceOn = GAME_FILE;
+    repo.races = 2;
+    const r = await post(siteApp(), "change", { ref: "acme/game:D1", answer: "April." });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toMatch(/kept changing/);
+    expect(entriesOf()).toHaveLength(5);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+  });
+
+  it("answers 409 for a file that is not valid, and 413 above the body limit", async () => {
+    repo.set(GAME_FILE, "{ not json");
+    const app = siteApp();
+    expect((await post(app, "change", { ref: "acme/game:D1", answer: "x" })).status).toBe(409);
+    const big = await app.request("/api/settled/change", json("ann", { ref: "acme/game:D1", answer: "x".repeat(40_000) }));
+    expect(big.status).toBe(413);
+  });
+});
+
+describe("POST /api/settled/retract", () => {
+  it("sets retracted with who, when and why, in one commit as the member", async () => {
+    seedSite();
+    const app = siteApp();
+    clock = new Date("2026-12-12T15:30:00Z");
+    const r = await post(app, "retract", { ref: "acme/game:D1", why: "  We never decided this.  " }, "tk");
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ ref: "acme/game:D1" });
+    expect(entriesOf()[0]!.retracted).toEqual({ by: "tk", at: "2026-12-12T15:30:00.000Z", why: "We never decided this." });
+    expect(repo.commits.map((c) => [c.path, c.author.name, c.message])).toEqual([[GAME_FILE, "tk", "hub: tk retracted acme/game:D1 on the site"]]);
+    expect(currentRefs(GAME_FILE)).not.toContain("acme/game:D1");
+    expect(refsOf(await getSettled(app, "?q=first+march"))).toEqual([]);
+  });
+
+  it("clips a long reason and brings an older answer back when a replacement is retracted (W1)", async () => {
+    seedSite();
+    const app = siteApp();
+    await post(app, "retract", { ref: "acme/game:D4", why: "y".repeat(2500) });
+    expect(entriesOf()[3]!.retracted!.why).toHaveLength(2000);
+    expect(currentRefs(GAME_FILE)).toContain("acme/game:D3");
+  });
+
+  it("answers 400 without a reason, for an entry that is not current, and 404 for an unknown ref", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await post(app, "retract", { ref: "acme/game:D1" })).status).toBe(400);
+    expect((await post(app, "retract", { ref: "acme/game:D1", why: "  " })).status).toBe(400);
+    expect((await post(app, "retract", { ref: "acme/game:D1", why: 5 })).status).toBe(400);
+    expect((await post(app, "retract", { ref: "acme/game:D3", why: "x" })).status).toBe(400);
+    expect((await post(app, "retract", { ref: "acme/game:D5", why: "x" })).status).toBe(400);
+    expect((await post(app, "retract", { ref: "hive:D9", why: "x" })).status).toBe(404);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
+describe("POST /api/settled/confirm", () => {
+  it("sets confirmedBy to the member on one current unconfirmed entry", async () => {
+    seedSite();
+    const app = siteApp();
+    const r = await post(app, "confirm", { ref: "acme/game:D2" }, "tk");
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ refs: ["acme/game:D2"] });
+    expect(entriesOf()[1]).toMatchObject({ confirmedBy: "tk", recordedBy: "ann", decidedBy: ["tk"] });
+    expect(repo.commits.map((c) => [c.path, c.author.name, c.message])).toEqual([[GAME_FILE, "tk", "hub: tk confirmed acme/game:D2 on the site"]]);
+    expect(refsOf(await getSettled(app, "?unconfirmed=1"))).toEqual(["hive:D2"]);
+  });
+
+  it("answers 400 for an entry that is already confirmed, replaced or retracted, and 404 for an unknown one", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await post(app, "confirm", { ref: "acme/game:D1" })).status).toBe(400);
+    expect((await post(app, "confirm", { ref: "acme/game:D3" })).status).toBe(400);
+    expect((await post(app, "confirm", { ref: "acme/game:D5" })).status).toBe(400);
+    expect((await post(app, "confirm", { ref: "acme/game:D99" })).status).toBe(404);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("confirms every current entry of one import in every file that holds it, one commit per file, and leaves replaced and confirmed ones alone", async () => {
+    seedSite();
+    // a replaced member of the same batch, and one already confirmed
+    const g = repo.settled(GAME_FILE);
+    repo.seed(GAME_FILE, { ...g, entries: g.entries.map((e) => (e.id === "D3" || e.id === "D1" ? { ...e, batch: "b1" } : e)) });
+    const r = await post(siteApp(), "confirm", { batch: "b1" }, "tk");
+    expect(r.status).toBe(200);
+    expect([...r.json.refs].sort()).toEqual(["acme/game:D2", "hive:D2"]);
+    expect(entriesOf().map((e) => e.confirmedBy)).toEqual(["tk", "tk", "tk", "ann", "tk"]);
+    expect(entriesOf()[0]!.confirmedBy).toBe("tk");
+    expect(repo.settled(HIVE_FILE).entries.map((e) => e.confirmedBy)).toEqual(["tk", "tk"]);
+    expect(repo.commits.map((c) => [c.path, c.author.name]).sort()).toEqual([[GAME_FILE, "tk"], [HIVE_FILE, "tk"]]);
+    expect(repo.commits.map((c) => c.message)).toEqual(["hub: tk confirmed the entries of import b1 on the site", "hub: tk confirmed the entries of import b1 on the site"]);
+  });
+
+  it("answers 404 for an unknown batch and 400 when the whole batch is already confirmed", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await post(app, "confirm", { batch: "nope" })).status).toBe(404);
+    expect((await post(app, "confirm", { batch: "b1" })).status).toBe(200);
+    const again = await post(app, "confirm", { batch: "b1" });
+    expect(again.status).toBe(400);
+    expect(again.json.error).toMatch(/already/);
+  });
+
+  it("wants exactly one of ref and batch", async () => {
+    seedSite();
+    const app = siteApp();
+    expect((await post(app, "confirm", {})).status).toBe(400);
+    expect((await post(app, "confirm", { ref: "acme/game:D2", batch: "b1" })).status).toBe(400);
+    expect((await post(app, "confirm", { batch: "" })).status).toBe(400);
+    expect((await post(app, "confirm", { batch: 5 })).status).toBe(400);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it("names what landed when the second file's commit fails", async () => {
+    seedSite();
+    repo.failPuts = [null, 500];
+    const r = await post(siteApp(), "confirm", { batch: "b1" });
+    expect(r.status).toBe(502);
+    expect(r.json.confirmed).toHaveLength(1);
+    expect(fires()).toHaveLength(1);
   });
 });

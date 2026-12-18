@@ -1,0 +1,165 @@
+[
+  {
+    "version": 1,
+    "scope": "acme/game",
+    "entries": [
+      {
+        "id": "D1",
+        "decidedOn": "2026-11-02",
+        "recordedAt": "2026-11-02T10:00:00.000Z",
+        "question": "What is the launch date?",
+        "answer": "The first of March.",
+        "decidedBy": [
+          "alice"
+        ],
+        "via": "hub",
+        "sources": [
+          "https://github.com/acme/game/issues/7"
+        ],
+        "recordedBy": "alice",
+        "confirmedBy": "alice",
+        "supersedes": [],
+        "supersededBy": null,
+        "related": [],
+        "retracted": null
+      },
+      {
+        "id": "D2",
+        "decidedOn": "2026-11-10",
+        "recordedAt": "2026-11-10T10:00:00.000Z",
+        "question": "Which currency do we bill in?",
+        "answer": "US dollars only.",
+        "decidedBy": [
+          "bob"
+        ],
+        "via": "backfill",
+        "sources": [
+          "https://example.com/notes/billing"
+        ],
+        "recordedBy": "carol",
+        "confirmedBy": null,
+        "supersedes": [],
+        "supersededBy": null,
+        "related": [],
+        "retracted": null,
+        "tags": [
+          "billing"
+        ],
+        "batch": "import-20261201-demo"
+      },
+      {
+        "id": "D3",
+        "decidedOn": "2026-11-12",
+        "recordedAt": "2026-11-12T10:00:00.000Z",
+        "question": "What is the launch price?",
+        "answer": "Five dollars.",
+        "decidedBy": [
+          "alice"
+        ],
+        "via": "hub",
+        "sources": [
+          "acme/game#9"
+        ],
+        "recordedBy": "alice",
+        "confirmedBy": "alice",
+        "supersedes": [],
+        "supersededBy": "acme/game:D4",
+        "related": [],
+        "retracted": null
+      },
+      {
+        "id": "D4",
+        "decidedOn": "2026-12-01",
+        "recordedAt": "2026-12-01T10:00:00.000Z",
+        "question": "What is the launch price?",
+        "answer": "Six dollars, with a two week discount.",
+        "decidedBy": [
+          "bob"
+        ],
+        "via": "hub",
+        "sources": [
+          "acme/game:D3"
+        ],
+        "recordedBy": "bob",
+        "confirmedBy": "bob",
+        "supersedes": [
+          "acme/game:D3"
+        ],
+        "supersededBy": null,
+        "related": [],
+        "retracted": null
+      },
+      {
+        "id": "D5",
+        "decidedOn": "2026-12-03",
+        "recordedAt": "2026-12-03T10:00:00.000Z",
+        "question": "Do we sell gift cards?",
+        "answer": "No.",
+        "decidedBy": [
+          "alice"
+        ],
+        "via": "issue",
+        "sources": [
+          "acme/game#12"
+        ],
+        "recordedBy": "alice",
+        "confirmedBy": "alice",
+        "supersedes": [],
+        "supersededBy": null,
+        "related": [],
+        "retracted": {
+          "by": "bob",
+          "at": "2026-12-04T09:00:00.000Z",
+          "why": "We changed our minds: gift cards are fine."
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "scope": "hive",
+    "entries": [
+      {
+        "id": "D1",
+        "decidedOn": "2026-10-15",
+        "recordedAt": "2026-10-15T10:00:00.000Z",
+        "question": "Do we answer players in English only?",
+        "answer": "Yes, English only for now.",
+        "decidedBy": [
+          "alice"
+        ],
+        "via": "call",
+        "sources": [
+          "https://example.com/notes/call-1"
+        ],
+        "recordedBy": "alice",
+        "confirmedBy": "alice",
+        "supersedes": [],
+        "supersededBy": null,
+        "related": [],
+        "retracted": null
+      },
+      {
+        "id": "D2",
+        "decidedOn": "2026-11-20",
+        "recordedAt": "2026-11-20T10:00:00.000Z",
+        "question": "Do we launch on Fridays?",
+        "answer": "Never on a Friday.",
+        "decidedBy": [
+          "bob"
+        ],
+        "via": "backfill",
+        "sources": [
+          "https://example.com/notes/schedule"
+        ],
+        "recordedBy": "carol",
+        "confirmedBy": null,
+        "supersedes": [],
+        "supersededBy": null,
+        "related": [],
+        "retracted": null,
+        "batch": "import-20261201-demo"
+      }
+    ]
+  }
+]

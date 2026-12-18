@@ -34,6 +34,7 @@ import type { Parsed } from "../shared/core/protocol.js";
 import type { CallerAuth } from "./hives/caller.js";
 import type { AvailableEntry, BoardEntry } from "./work.js";
 import type { Recorder } from "./settled.js";
+import type { SettledSite } from "./settled-site.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
@@ -167,6 +168,8 @@ export interface AppDeps {
   hiveCaller?: Pick<CallerAuth, "authenticate">;
   /** the settled decisions log (#565): `POST /hives/:o/:r/settled` and `GET .../settled/info`; missing: those routes answer 404 */
   settled?: Pick<Recorder, "importEntries" | "hubLogin">;
+  /** the Settled view (#565 TD10): `GET /api/settled` and `POST /api/settled/{change,retract,confirm}`, site cookie, members only; missing: those routes answer 404 */
+  settledSite?: Pick<SettledSite, "query" | "change" | "retract" | "confirm">;
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
   /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
@@ -686,6 +689,26 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }
   });
+
+  // the Settled view (#565 TD10): the hive's settled log, read through core's search, and a member's three corrections, each one
+  // commit as that member. The /api/* check above is the whole sign-in: the site cookie of a member of the hive.
+  app.get("/api/settled", async (c) => {
+    if (!deps.settledSite) return c.json({ error: "not found" }, 404);
+    const q = c.req.query();
+    const r = await deps.settledSite.query({ project: q.project, q: q.q, history: q.history === "1", unconfirmed: q.unconfirmed === "1" });
+    return c.json(r.body, r.status as 200);
+  });
+  const correction = (what: "change" | "retract" | "confirm") =>
+    app.post(`/api/settled/${what}`, bodyLimit({ maxSize: MAX_DECIDE_BODY_BYTES, onError: (c) => c.json({ error: "the request is too large" }, 413) }), async (c) => {
+      if (!deps.settledSite) return c.json({ error: "not found" }, 404);
+      const body = await jsonBody(c);
+      if (!body.ok) return c.json({ error: "the body must be JSON" }, 400);
+      const r = await deps.settledSite[what](c.get("login"), body.body);
+      return c.json(r.body, r.status as 200);
+    });
+  correction("change");
+  correction("retract");
+  correction("confirm");
 
   /** the shared chat: one "chat" event now, then message / delta / voice as they happen */
   app.get("/api/chat/events", (c) =>

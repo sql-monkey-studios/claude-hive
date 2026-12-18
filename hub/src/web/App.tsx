@@ -2,15 +2,16 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import { Num, Reveal, useItemMotion, useT } from "./motion";
 import { PLANS, PLAN_LABEL, hiveBudget, type Plan } from "../shared/budget";
-import { DECISION_TEXT_MAX } from "../shared/types";
-import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, Ticket } from "../shared/types";
+import { DECISION_TEXT_MAX, QUESTION_CHARS_MAX } from "../shared/types";
+import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, PriorDecision, SettledEntryView, SettledReply, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
 import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, EFFORTS, MAX_ABSENT_HOURS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
+import { ANSWER_MAX } from "../shared/core/settled";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
-import { LoginRequired, ago, clock, getJson, postJson, putJson, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
+import { LoginRequired, type SettledFilters, ago, answerDecision, changeSettled, clock, confirmSettled, getJson, getSettled, postJson, putJson, retractSettled, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
 import { Chat } from "./Chat";
 import { Hex } from "./Hex";
 import { Cell, EpicTree } from "./Tree";
@@ -237,6 +238,9 @@ function Project({ id }: { id: string }) {
         </h2>
         {state.decisions.length === 0 ? <p className="calm">Nothing to decide.</p> : <DecisionList project={state.id} items={state.decisions} />}
         {state.intake && state.intake.state !== "on" && <p className="muted small">Discord intake off: {state.intake.reason}</p>}
+      </section>
+      <section className="panel settled" data-tour="settled">
+        <SettledView key={state.id} repo={state.repo} />
       </section>
       <section className="panel map" data-tour="roadmap">
         <h2>Roadmap</h2>
@@ -624,6 +628,39 @@ function useAnsweredMotion(answered: boolean) {
   };
 }
 
+/** the answer the "Same answer" button posts: the ref only, which the recorder resolves (#565 TD4) */
+export const sameAsBody = (ref: string) => ({ text: `Same as ${ref}` });
+
+/** the hint of a question that looks like one the log already settled: that answer, and one button that posts "Same as <ref>" through `onSame` (a plain function, so a test can call it) */
+export function PriorHint({ prior, number, busy, onSame }: { prior: PriorDecision; number: number; busy: boolean; onSame: (body: { text: string }) => void }) {
+  return (
+    <div className="dec-prior">
+      <p className="dec-prior-answer">
+        <span className="dec-label">{`Answered before (${prior.ref}, ${prior.date}): `}</span>
+        {prior.answer}
+      </p>
+      <p className="muted small">{`It answered “${prior.question}”.`}</p>
+      <button className="btn approve" onClick={() => onSame(sameAsBody(prior.ref))} disabled={busy} aria-label={`Same answer: post “${sameAsBody(prior.ref).text}” on #${number}`}>
+        Same answer
+      </button>
+    </div>
+  );
+}
+
+/** a block that cites `Prior decision: <ref>`: that entry as it stands now, so the member sees what answering will replace */
+function PriorShown({ p }: { p: PriorDecision }) {
+  return (
+    <div className="dec-prior shown">
+      <p className="dec-prior-answer">
+        <span className="dec-label">{`Prior decision (${p.ref}, ${p.date}): `}</span>
+        {p.answer}
+      </p>
+      <p className="muted small">{`It answered “${p.question}”.`}</p>
+      {!p.current && <p className="small dec-prior-old">This decision is no longer current: it was replaced or retracted.</p>}
+    </div>
+  );
+}
+
 /** a question with its decision block: Yes accepts the recommendation, each option is one button, Something else is free text */
 function BlockCard({ project, d, block }: { project: string; d: DecisionItem; block: DecisionBlock }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -635,7 +672,7 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
     if (busy !== null) return;
     setError(null);
     await sendOptimistic(
-      () => postJson(`/api/projects/${encodeURIComponent(project)}/decisions/${d.number}`, { verdict: "approve", ...body }),
+      () => answerDecision(project, d.number, body),
       () => setBusy(key),
       (message) => {
         setError(message);
@@ -647,6 +684,8 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
     <motion.li className="sugg" {...item}>
       <p className="dec-question">{block.question}</p>
       {block.context && <p className="dec-context">{block.context}</p>}
+      {d.priorShown && <PriorShown p={d.priorShown} />}
+      {d.prior && <PriorHint prior={d.prior} number={d.number} busy={busy !== null} onSame={(body) => void send("same", body)} />}
       <p className="dec-rec">
         <span className="dec-label">Recommended: </span>
         {block.recommended}
@@ -1302,6 +1341,9 @@ function Overview() {
         <h2>Projects</h2>
         <StudioMap state={state} />
       </section>
+      <section className="panel wide settled" data-tour="settled">
+        <SettledView repo={null} />
+      </section>
       <StudioWhatsNew />
     </main>
   );
@@ -1481,5 +1523,227 @@ function StudioMap({ state }: { state: StudioState }) {
         />
       ))}
     </div>
+  );
+}
+
+// ---- the Settled section (#565 TD10): the hive's settled log, searchable and correctable by a member ----
+
+export type SettledLoad = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; reply: SettledReply };
+export interface SettledActs {
+  confirm: (target: { ref: string } | { batch: string }) => Promise<void>;
+  change: (ref: string, answer: string) => Promise<void>;
+  retract: (ref: string, why: string) => Promise<void>;
+}
+
+/** the Settled section of a project's page (`repo`) or of the hive-wide page (`repo` null): it fetches, and SettledBody draws */
+export function SettledView({ repo }: { repo: string | null }) {
+  const [filters, setFilters] = useState<SettledFilters>({ project: repo ?? "all", q: "", history: false, unconfirmed: false });
+  const [load, setLoad] = useState<SettledLoad>({ kind: "loading" });
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(
+      () =>
+        getSettled(filters).then(
+          (reply) => live && setLoad({ kind: "ok", reply }),
+          (e) => {
+            if (e instanceof LoginRequired) location.reload();
+            else if (live) setLoad({ kind: "error", message: e instanceof Error ? e.message : String(e) });
+          },
+        ),
+      filters.q ? 250 : 0,
+    );
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [filters, tick]);
+  const refreshed = <T,>(post: Promise<T>) => post.then(() => setTick((n) => n + 1));
+  const acts: SettledActs = {
+    confirm: (target) => refreshed(confirmSettled(target)),
+    change: (ref, answer) => refreshed(changeSettled(ref, answer)),
+    retract: (ref, why) => refreshed(retractSettled(ref, why)),
+  };
+  return <SettledBody repo={repo} filters={filters} onFilters={setFilters} load={load} acts={acts} />;
+}
+
+export function SettledBody({ repo, filters, onFilters, load, acts }: { repo: string | null; filters: SettledFilters; onFilters: (f: SettledFilters) => void; load: SettledLoad; acts: SettledActs }) {
+  const set = (over: Partial<SettledFilters>) => onFilters({ ...filters, ...over });
+  const reply = load.kind === "ok" ? load.reply : null;
+  const also = new Map((reply?.groups ?? []).map((g) => [g.lead, g.also]));
+  return (
+    <>
+      <h2>
+        Settled <span className="count">{reply ? reply.total : ""}</span>
+      </h2>
+      <p className="muted small settled-note">What the hive's members have already decided, so nobody is asked twice.</p>
+      <form className="settled-controls" role="search" onSubmit={(e) => e.preventDefault()}>
+        <input type="search" className="settled-search" value={filters.q} onChange={(e) => set({ q: e.target.value })} placeholder="Search what was decided" aria-label="Search the settled log" maxLength={QUESTION_CHARS_MAX} />
+        <select value={filters.project} onChange={(e) => set({ project: e.target.value })} aria-label="Which settled log">
+          {repo && <option value={repo}>this project</option>}
+          <option value="hive">hive-wide</option>
+          <option value="all">all projects</option>
+        </select>
+        <label className="settled-check">
+          <input type="checkbox" checked={filters.history} onChange={(e) => set({ history: e.target.checked })} />
+          Show replaced answers
+        </label>
+        <label className="settled-check">
+          <input type="checkbox" checked={filters.unconfirmed} onChange={(e) => set({ unconfirmed: e.target.checked })} />
+          Unconfirmed only
+        </label>
+      </form>
+      {load.kind === "loading" && <p className="calm">Loading the settled log…</p>}
+      {load.kind === "error" && (
+        <p className="error small" role="alert">
+          Could not load the settled log: {load.message}
+        </p>
+      )}
+      {reply && (
+        <>
+          {reply.skipped.length > 0 && (
+            <div className="settled-warn" role="status">
+              <b>{`${reply.skipped.length} settled ${reply.skipped.length === 1 ? "file" : "files"} could not be read`}</b>, so their entries are missing:
+              <ul>
+                {reply.skipped.map((k) => (
+                  <li key={k.file}>
+                    <code>{k.file}</code>: {k.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {reply.readOnly && (
+            <p className="muted small" role="status">
+              This is demo data: the log is read-only here.
+            </p>
+          )}
+          {reply.partial && <p className="muted small">No entry matched every word, so these match at least half of them.</p>}
+          {reply.entries.length === 0 ? (
+            <p className="calm">{filters.q.trim() || filters.unconfirmed ? "Nothing settled matches." : "Nothing settled yet."}</p>
+          ) : (
+            <>
+              <p className="muted small settled-count" aria-live="polite">{`Showing ${reply.entries.length} of ${reply.total}`}</p>
+              <ul className="list settled-list">
+                {reply.entries.map((e) => (
+                  <SettledEntry key={e.ref} e={e} also={also.get(e.ref) ?? []} readOnly={reply.readOnly} acts={acts} />
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+const isUrl = (s: string) => /^https?:\/\//.test(s);
+
+function SettledEntry({ e, also, readOnly, acts }: { e: SettledEntryView; also: { ref: string; kind: "older" | "unconfirmed" }[]; readOnly: boolean; acts: SettledActs }) {
+  const [mode, setMode] = useState<"change" | "retract" | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const openers = { change: useRef<HTMLButtonElement>(null), retract: useRef<HTMLButtonElement>(null) };
+  const opener = useRef<"change" | "retract" | null>(null);
+  // the form unmounts on Cancel, Save and Retract: focus goes back to the button that opened it instead of dropping to the page
+  useEffect(() => {
+    if (mode === null && opener.current) openers[opener.current].current?.focus();
+    opener.current = mode ?? opener.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+  const run = async (what: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await what();
+      setMode(null);
+      setText("");
+    } catch (err) {
+      if (err instanceof LoginRequired) location.reload();
+      else setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  };
+  const acting = e.status === "current" && !readOnly;
+  return (
+    <li className={`settled-entry ${e.status}`}>
+      <p className="settled-q">{e.question}</p>
+      <p className="settled-a">
+        <span className="dec-label">Answer: </span>
+        {e.answer}
+      </p>
+      <div className="chips settled-badges">
+        <span className="chip settled-ref">{e.ref}</span>
+        {e.status === "current" && (e.confirmedBy ? <span className="chip good">{`confirmed by ${e.confirmedBy}`}</span> : <span className="chip warn">unconfirmed</span>)}
+        {e.status === "superseded" && <span className="chip">{`replaced by ${e.replacedBy ?? "a newer answer"}`}</span>}
+        {e.status === "retracted" && <span className="chip bad">{`retracted by ${e.retracted?.by ?? "a member"}`}</span>}
+      </div>
+      {e.retracted?.why && <p className="muted small">{`Why: ${e.retracted.why}`}</p>}
+      <p className="muted small settled-meta">
+        Decided by <b>{e.decidedBy.length ? e.decidedBy.join(", ") : "unknown"}</b> on {e.decidedOn} · {`via ${e.via}`} · recorded by <b>{e.recordedBy}</b>
+      </p>
+      {e.sources.length > 0 && (
+        <p className="muted small settled-sources">
+          Sources:{" "}
+          {e.sources.map((src, i) => (
+            <span key={i}>
+              {i > 0 && ", "}
+              {isUrl(src) ? (
+                <a href={src} target="_blank" rel="noreferrer">
+                  {src}
+                </a>
+              ) : (
+                src
+              )}
+            </span>
+          ))}
+        </p>
+      )}
+      {also.map((a) => (
+        <p key={a.ref} className="small settled-also">{`also current, ${a.kind}: ${a.ref}`}</p>
+      ))}
+      {acting && mode === null && (
+        <div className="sugg-actions">
+          {!e.confirmedBy && (
+            <button className="btn approve" onClick={() => void run(() => acts.confirm({ ref: e.ref }))} disabled={busy} aria-label={`Confirm ${e.ref}`}>
+              Confirm
+            </button>
+          )}
+          {!e.confirmedBy && e.batch && (
+            <button className="btn" onClick={() => void run(() => acts.confirm({ batch: e.batch! }))} disabled={busy} aria-label={`Confirm this import, which ${e.ref} came with`}>
+              Confirm this import
+            </button>
+          )}
+          <button ref={openers.change} className="btn" onClick={() => setMode("change")} disabled={busy} aria-label={`Change ${e.ref}`}>
+            Change
+          </button>
+          <button ref={openers.retract} className="btn deny" onClick={() => setMode("retract")} disabled={busy} aria-label={`Retract ${e.ref}`}>
+            Retract
+          </button>
+        </div>
+      )}
+      {acting && mode !== null && (
+        <form
+          className="sugg-deny"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            const t = text.trim();
+            if (!t) return;
+            void run(() => (mode === "change" ? acts.change(e.ref, t) : acts.retract(e.ref, t)));
+          }}
+        >
+          <input autoFocus value={text} maxLength={ANSWER_MAX} onChange={(ev) => setText(ev.target.value)} placeholder={mode === "change" ? "The new answer" : "Why it is retracted"} aria-label={`${mode === "change" ? "New answer" : "Reason"} for ${e.ref}`} />
+          <button type="submit" className={mode === "change" ? "btn approve" : "btn deny"} disabled={busy || !text.trim()} aria-label={`${mode === "change" ? "Save the new answer for" : "Retract"} ${e.ref}`}>
+            {mode === "change" ? "Save" : "Retract"}
+          </button>
+          <button type="button" className="btn ghost" onClick={() => { setMode(null); setText(""); }} disabled={busy} aria-label={`Cancel ${mode === "change" ? "changing" : "retracting"} ${e.ref}`}>
+            Cancel
+          </button>
+        </form>
+      )}
+      {error && <p className="error small" role="alert">{error}</p>}
+    </li>
   );
 }

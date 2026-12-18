@@ -588,12 +588,25 @@ export function search(items: SettledItem[], words: string[], opts: SearchOption
   const pool = items.filter((i) => opts.history || i.status === "current");
   const hay = (i: SettledItem) => `${i.entry.question}\n${i.entry.answer}\n${(i.entry.tags ?? []).join(" ")}`.toLowerCase();
   const scored = pool.map((item) => ({ item, n: ws.filter((w) => hay(item).includes(w)).length }));
-  const rank = (i: SettledItem) => (opts.project && sameScope(i.scope, opts.project) ? 0 : i.scope === "hive" ? 1 : 2);
-  const order = (list: { item: SettledItem }[]) => list.map((s) => s.item).sort((a, b) => rank(a) - rank(b) || newestFirst(a, b));
+  const order = (list: { item: SettledItem }[]) => rankedHits(list.map((s) => s.item), opts);
   const all = scored.filter((s) => s.n === ws.length);
   if (all.length) return { ...grouped(order(all)), partial: false };
   const some = scored.filter((s) => s.n > 0 && s.n * 2 >= ws.length);
   return { ...grouped(order(some)), partial: some.length > 0 };
+}
+
+/** the given project's scope first, then the hive's, then the others; newest first within each */
+function rankedHits(list: SettledItem[], opts: SearchOptions): SettledItem[] {
+  const rank = (i: SettledItem) => (opts.project && sameScope(i.scope, opts.project) ? 0 : i.scope === "hive" ? 1 : 2);
+  return [...list].sort((a, b) => rank(a) - rank(b) || newestFirst(a, b));
+}
+
+/**
+ * Every entry of the view with no words to match (the site's list): the current ones, or all with `history`, in `search`'s
+ * order and with its same-question groups.
+ */
+export function browse(items: SettledItem[], opts: SearchOptions = {}): SearchResult {
+  return { ...grouped(rankedHits(items.filter((i) => opts.history || i.status === "current"), opts)), partial: false };
 }
 
 /** the CLI's text for a search: each hit's lines, and under a group's lead one `also current, older: <ref>` line per other member (unconfirmed newer ones say so) */
@@ -725,6 +738,13 @@ function refsIn(s: string): string[] {
   return out;
 }
 
+const PRIOR_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?Prior decision:(?:\*\*)?(.*)$/i;
+
+/** whether a text has a `Prior decision:` line (a bullet and bold are allowed), whatever it cites */
+export function hasPriorLine(text: string): boolean {
+  return text.split(/\r?\n/).some((line) => PRIOR_LINE.test(line));
+}
+
 /** the refs a text cites as settled: those on `Prior decision: <ref>` lines, and a leading `Same as <ref>` */
 export function priorRefs(text: string): string[] {
   const out: string[] = [];
@@ -732,7 +752,7 @@ export function priorRefs(text: string): string[] {
   const lead = /^\s*Same as\s+(\S+)/i.exec(text);
   if (lead) add(refsIn(lead[1]!));
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*(?:[-*]\s+)?(?:\*\*)?Prior decision:(?:\*\*)?(.*)$/i.exec(line);
+    const m = PRIOR_LINE.exec(line);
     if (m) add(refsIn(m[1]!));
   }
   return out;

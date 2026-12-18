@@ -34,6 +34,7 @@ import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
 import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { FLUSH_EVERY_MS, Recorder } from "./settled.js";
+import { SettledSite } from "./settled-site.js";
 import { AUTO_UPGRADE_MS, RELEASE_REPO, autoUpgradeTick } from "./hives/autoupgrade.js";
 import { SiteHive, siteAccounts, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
@@ -98,7 +99,13 @@ const feedback = new Feedback({
   github,
   log: (line) => console.log(`hub: ${line}`),
 });
-const store: HubStore = new HubStore({ config, db, github, topics, intake: discord, machineActivity: (hive) => liveStore.activityRows(hive), ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}) });
+// the settled decisions log as the site reads it (#565 TD10): built below with the recorder, read by the Decisions panel's prior-decision guard
+let settledSite: SettledSite | undefined;
+const store: HubStore = new HubStore({
+  config, db, github, topics, intake: discord, machineActivity: (hive) => liveStore.activityRows(hive),
+  ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}),
+  settled: () => settledSite?.peek() ?? [],
+});
 setInterval(() => void discord.tick(), 60_000).unref();
 void discord.tick();
 /** read the site's hive again: the tabs follow its projects.json, and every dashboard re-reads */
@@ -285,9 +292,23 @@ relay = new Relay({
   post: (m) => void voice.post(m),
 });
 store.onChannelMessage((id, m) => relay?.onChannel(id, m));
-// the settled decisions log (#565): every answer through store.decide is recorded in the site hive's config repo, as the member who
-// gave it. Subscribed before the chat note's listener, which is unguarded: the recorder never throws, and a throw there must not skip it.
 let settledRecorder: Recorder | undefined;
+// the hub's own FIRE for a config-repo file it could not write, and its clearing: one object for the recorder and the Settled view
+const configWriteFire = hiveProtocol
+  ? { raise: (h: string, path: string, login: string, error: string) => hiveProtocol.writeFailed(h, path, login, error), clear: (h: string, path: string) => hiveProtocol.writeSucceeded(h, path) }
+  : { raise: async () => {}, clear: () => {} };
+// the Settled view's reader and corrections (#565 TD10); with the dev fixture it also runs without a hive (screenshots), read-only
+if ((siteName && hiveProtocol) || env.settledFixture) {
+  settledSite = new SettledSite({
+    gh: hiveGitHub,
+    hive: siteName ?? "fixture/hive",
+    membership: hiveMembership,
+    fire: configWriteFire,
+    committed: (path) => settledRecorder?.settledCommitted(path),
+    fixture: env.settledFixture ?? null,
+    changed: () => store.siteChanged(),
+  });
+}
 if (hiveProtocol && siteName && site && hiveWriter) {
   const recorder = new Recorder({
     db: db.raw,
@@ -298,9 +319,12 @@ if (hiveProtocol && siteName && site && hiveWriter) {
     hubLogin: () => hiveGitHub.login(),
     repoOf: (project) => store.projects().find((p) => p.id === project)?.repo ?? null,
     members: () => new Set((site.snapshot() ? siteAccounts(site.snapshot()!) : []).map((a) => a.handle.toLowerCase())),
-    fire: { raise: (h, path, login, error) => hiveProtocol.writeFailed(h, path, login, error), clear: (h, path) => hiveProtocol.writeSucceeded(h, path) },
+    fire: configWriteFire,
+    written: () => settledSite?.invalidate(),
   });
   settledRecorder = recorder;
+  // every answer through store.decide is recorded in the site hive's config repo, as the member who gave it. Subscribed before the chat
+  // note's listener, which is unguarded: the recorder never throws, and a throw there must not skip it.
   store.onDecision((d) => recorder.onDecision(d));
   setInterval(() => void recorder.flush(), FLUSH_EVERY_MS).unref();
   // rows a recorder bug marked dead are tried again at every start, so a fixed deploy lands them
@@ -447,7 +471,7 @@ if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => con
 // the `hive` CLI's board and available routes (#493): the same caller check as the recorder's, a member's own GitHub token
 const hiveCaller = hiveProtocol && siteName ? new CallerAuth({ verify: (t) => GitHub.loginOf(t), isMember: (login) => hiveMembership.isMember(siteName, login) }) : undefined;
 const app = createApp({
-  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });

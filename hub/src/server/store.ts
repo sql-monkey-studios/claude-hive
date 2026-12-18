@@ -5,6 +5,7 @@ import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, Mer
 import { newestDecision, parseDecisionBlock, type DecisionRead, type DecisionSource } from "./decision-block.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
+import type { SettledItem } from "../shared/core/settled.js";
 import type { MachineActivityRow } from "./hives/machine-activity.js";
 import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
 import { followChannel } from "./channel.js";
@@ -101,6 +102,10 @@ export interface StoreDeps {
   siteWriter?: () => SiteWriter | null;
   /** read the site's hive again after a write, so the answer shows the change */
   siteRefresh?: () => Promise<void>;
+  /** every entry of the hive's settled log as last read (`SettledSite.peek` in settled-site.ts, #565): the Decisions panel's prior-decision guard; absent: none */
+  settled?: () => SettledItem[];
+  /** for tests: where the hub's log lines go (default console.log) */
+  log?: (line: string) => void;
 }
 
 export type SiteWriter = Pick<ConfigWriter, "addProject" | "removeProject" | "orderProjects" | "updateProject" | "updateAccount" | "updateSettings">;
@@ -395,7 +400,22 @@ export class HubStore {
 
   state(id: string): ProjectState | null {
     const input = this.stateInput(id);
-    return input ? deriveState(input) : null;
+    if (!input) return null;
+    const state = deriveState(input);
+    this.noteHints(input.repo, state.decisions);
+    return state;
+  }
+
+  /** the panel's prior-decision hints already logged (`<repo>#<n> -> <ref>`): each is logged once, which is what #565's V14 counts */
+  private hinted = new Set<string>();
+  private noteHints(repo: string, items: DecisionItem[]): void {
+    for (const d of items) {
+      if (!d.prior) continue;
+      const key = `${repo}#${d.number} -> ${d.prior.ref}`;
+      if (this.hinted.has(key)) continue;
+      this.hinted.add(key);
+      (this.deps.log ?? console.log)(`hub: settled hint ${key}`);
+    }
   }
 
   /** what deriveState and the health light both read for one project */
@@ -419,6 +439,7 @@ export class HubStore {
       foreignWaiting: this.foreignWaiting(d.cfg.repo),
       gates: d.gates,
       decisionReads: new Map([...d.decisionReads].map(([n, v]) => [n, v.read])),
+      ...(this.deps.settled ? { settled: this.deps.settled() } : {}),
       recent: recent.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
       latest: this.latestFor(id),
       limits: (h) => this.limitsOf(h),
