@@ -5,10 +5,12 @@
 // from GitHub, take the answer, clip, commit through the recorder's own ConfigWriter, then (when the answer replaces an entry
 // in another file) mark that entry superseded in a second commit. A row is deleted only when everything has landed. The hub
 // database is not the record (ADR 0002): a row lives seconds, and the answers are still on their tickets.
+// What is not recorded is decided by what a block is (core's isHubRaised: the hub-raised marker or the two fixed question texts)
+// and by an `Approve?` ticket title, never by who posted the block: the hub's login also posts real questions.
 import type Database from "better-sqlite3";
 import { scrub } from "./scrub.js";
 import {
-  SETTLED_README_OLD, SETTLED_README_TEXT, QUESTION_MAX, ANSWER_MAX, allEntries, answerOf, fitsSettledSize, pairAnswer, parseRef, parseSettledFile, priorRefs, record,
+  SETTLED_README_OLD, SETTLED_README_TEXT, QUESTION_MAX, ANSWER_MAX, allEntries, answerOf, blockOf, fitsSettledSize, isHubRaised, pairSource, parseRef, parseSettledFile, priorRefs, record,
   sameScope, scopeFile, serializeSettledFile, similar,
   type EntryInput, type SettledBlock, type SettledFile, type SettledSource,
 } from "../shared/core/settled.js";
@@ -29,6 +31,8 @@ export interface RecorderDeps {
   hive: string;
   gh: ConfigWriterDeps["gh"];
   membership: ConfigWriterDeps["membership"];
+  /** the login of the hub's GitHub token (`GET /user`): for callers that need it (the token route's `settled/info`, backfill). The recorder never uses it to decide what to skip. */
+  hubLogin?: () => Promise<Parsed<string>>;
   /** the project's issues, read now from GitHub (the panel's cache may hold an older block) */
   github: { issue(repo: string, n: number): Promise<GhIssue | null>; issueComments(repo: string, n: number): Promise<GhComment[]> };
   /** a project tab's repo as projects.json lists it: the scope its entries go to; null when it is no longer listed */
@@ -87,6 +91,7 @@ type Outcome =
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+const collapse = oneLine;
 
 /** a question cut at a word to at most `max` characters, ending `…` */
 export function clipQuestion(q: string, max = QUESTION_MAX): string {
@@ -116,7 +121,8 @@ export class Recorder {
       membership: d.membership,
       // a GitHub blip is retried quietly; the flush raises the FIRE when a row is old (or the file is the problem)
       failed: async (h, path, login, error) => this.log(`${h}: settled write to ${path} as ${login} failed: ${error}`),
-      succeeded: (h, path) => this.committed(h, path),
+      // the FIRE is cleared by `clearIfQuiet`, after the row is gone: the writer's own success cannot know that no dead or overdue row remains
+      succeeded: () => {},
       written: (h) => d.written?.(h),
     });
   }
@@ -130,6 +136,8 @@ export class Recorder {
   onDecision(d: Decision): void {
     try {
       if (d.item.kind !== "question") return;
+      // an `Approve? ...` ticket binds that one ticket: its answer is not a settled decision
+      if (/^\s*Approve\?/.test(d.item.title)) return void this.log(`${d.project}#${d.item.number} is an Approve? ticket; not recorded`);
       const repo = this.d.repoOf(d.project);
       if (!repo) return void this.log(`no listed repo for ${d.project}; #${d.item.number} not recorded`);
       const answeredAt = this.now().toISOString();
@@ -145,6 +153,20 @@ export class Recorder {
       void this.flush();
     } catch (e) {
       this.log(`could not queue the answer to ${d.project}#${d.item.number}: ${errText(e)}`);
+    }
+  }
+
+  /** the hub token's login, for callers that need it; the recorder skips nothing by author */
+  hubLogin(): Promise<Parsed<string>> {
+    return this.d.hubLogin ? this.d.hubLogin() : Promise.resolve({ ok: false, error: "the recorder was given no way to read the hub token's login" });
+  }
+
+  /** the token route committed to `file` (`decisions/<scope>.json`): its FIRE ends unless a dead or overdue row still waits on it (W4) */
+  settledCommitted(file: string): void {
+    try {
+      this.clearIfQuiet(file);
+    } catch (e) {
+      this.log(`could not check the FIRE for ${file}: ${errText(e)}`);
     }
   }
 
@@ -226,6 +248,8 @@ export class Recorder {
     const db = this.d.db;
     if (step.kind === "done") {
       db.prepare("DELETE FROM settled_outbox WHERE origin = ?").run(row.origin);
+      // the row is gone: a FIRE it held (or one raised for the file) ends only if nothing dead or overdue is left behind it
+      for (const path of this.filesOf(row)) this.clearIfQuiet(path);
       return;
     }
     db.prepare("UPDATE settled_outbox SET tries = tries + 1, lastError = ? WHERE origin = ?").run(step.error, row.origin);
@@ -251,10 +275,22 @@ export class Recorder {
     }
   }
 
-  /** the file took a commit: its FIRE ends, unless a dead row still waits on it */
-  private committed(hive: string, path: string): void {
-    const dead = this.rows(1).some((r) => this.pathOf(r) === path);
-    if (!dead) this.d.fire.clear(hive, path);
+  /** the file a row writes, and the files its second phase marks */
+  private filesOf(row: Row): string[] {
+    const out = new Set<string>();
+    const own = this.pathOf(row);
+    if (own) out.add(own);
+    for (const ref of JSON.parse(row.links) as string[]) {
+      const p = parseRef(ref);
+      if (p) out.add(scopeFile(p.scope));
+    }
+    return [...out];
+  }
+
+  /** W4: a file's FIRE ends only when no dead row and no live row 15 minutes old waits on it, so one good commit never clears a FIRE another row still holds */
+  private clearIfQuiet(path: string): void {
+    const held = [...this.rows(1), ...this.rows(0).filter((r) => this.now().getTime() - r.firstAt >= FIRE_AFTER_MS)].some((r) => this.pathOf(r) === path);
+    if (!held) this.d.fire.clear(this.d.hive, path);
   }
 
   // ---- one row ----
@@ -294,33 +330,54 @@ export class Recorder {
         { text: issue?.body ?? "", at: isoToEpoch(issue?.created_at), by: issue?.user?.login ?? null },
         ...comments.map((c) => ({ text: c.body ?? "", at: isoToEpoch(c.created_at), by: c.user?.login ?? null })),
       ];
-      block = pairAnswer(sources, this.d.members(), Math.floor(Date.parse(row.answeredAt) / 1000));
+      const source = pairSource(sources, this.d.members(), Math.floor(Date.parse(row.answeredAt) / 1000));
+      // a block the hub itself raised (the quiet clock, the verifying escalation) is an operational question, whoever posted it
+      if (source && isHubRaised(source.text)) {
+        this.log(`${row.repo}#${row.n}: the block answered was raised by the hub itself; not recorded`);
+        return { step: { kind: "done" } };
+      }
+      block = source ? blockOf(source.text) : null;
     }
     // 2. the answer
     const read = answerOf({ verdict: row.verdict, reason: row.reason }, block);
     if (!read) return { step: { kind: "dead", path, error: "the answer says nothing to record" } };
     let answer = read.answer;
+    let confirmed = true;
+    const tags = [...read.tags];
     const supersedes: string[] = [];
     const related: string[] = [];
-    if (read.sameAs) {
-      const p = parseRef(read.sameAs)!;
+    // a member who clicked one of the block's own options did not type it: whatever it says, it is agent-written (B2)
+    const pickedOption = !!block?.options.some((o) => collapse(scrub(o).text) === collapse(read.answer));
+    const sameAs = pickedOption ? null : read.sameAs;
+    if (sameAs) {
+      const p = parseRef(sameAs)!;
       const f = await this.readFile(scopeFile(p.scope));
       if (!f.ok) return { step: { kind: "retry", error: f.error } };
       const it = f.value ? allEntries([f.value]).find((i) => i.entry.id === p.id) : undefined;
-      if (!it) this.log(`${row.repo}#${row.n}: "Same as ${read.sameAs}" names no entry; the answer is recorded as written`);
+      if (!it) this.log(`${row.repo}#${row.n}: "Same as ${sameAs}" names no entry; the answer is recorded as written`);
       else {
         answer = it.entry.answer;
-        (it.status === "current" ? supersedes : related).push(read.sameAs);
+        if (it.status !== "current") {
+          // a stale page: the old answer is recorded, but never as a standing answer that outranks a newer one (F2), in any scope
+          related.push(sameAs);
+          tags.push("same-as-not-current");
+          confirmed = false;
+          this.log(`${row.repo}#${row.n}: "Same as ${sameAs}" is not current; recorded unconfirmed`);
+        } else if (sameScope(p.scope, row.repo)) supersedes.push(sameAs);
+        else {
+          related.push(sameAs);
+          this.log(`${row.repo}#${row.n}: ${sameAs} is in another scope; recorded as related, it stays current`);
+        }
       }
     }
     // 3. clip, never fail
     const question = clipQuestion(scrub(oneLine(block?.question ?? row.title)).text || `${row.repo}#${row.n}`);
     answer = clipAnswer(scrub(answer).text, url);
-    const agent = priorRefs(block?.context ?? "").filter((r) => r !== read.sameAs);
+    const agent = [...new Set([...priorRefs(block?.context ?? ""), ...(pickedOption ? priorRefs(read.answer) : [])])].filter((r) => r !== sameAs);
     const input: EntryInput = {
       decidedOn: row.answeredAt.slice(0, 10), question, answer, decidedBy: [row.login], via: row.isCall ? "call" : "hub",
-      sources: row.isCall && row.notesUrl ? [url, row.notesUrl] : [url], recordedBy: row.login, confirmedBy: row.login,
-      ...(read.tags.length ? { tags: read.tags } : {}), origin: row.origin,
+      sources: row.isCall && row.notesUrl ? [url, row.notesUrl] : [url], recordedBy: row.login, confirmedBy: confirmed ? row.login : null,
+      ...(tags.length ? { tags } : {}), origin: row.origin,
     };
     // 4. commit, as the member
     let outcome: Outcome | null = null;
@@ -342,7 +399,7 @@ export class Recorder {
       for (const ref of agent) {
         const p = parseRef(ref);
         const it = p && sameScope(p.scope, row.repo) ? items.find((i) => i.entry.id === p.id) : undefined;
-        if (it && it.status === "current" && similar(question, [it]).length) sup.push(ref);
+        if (it && it.status === "current" && similar(question, [it], "strict").length) sup.push(ref);
         else {
           rel.push(ref);
           this.log(`${row.repo}#${row.n}: cited ${ref} is not current, in this scope and about the same question; recorded as related`);

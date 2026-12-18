@@ -12,9 +12,13 @@
 //   epic       an open `epic` closes once every one of its sub-issues is closed.
 // Comments name the evidence. Everything is retried by the next check; a GitHub error never stops the rest.
 import type Database from "better-sqlite3";
+import { DECISION_MARK } from "./decision-block.js";
+import { HUB_RAISED_MARK } from "../shared/core/settled.js";
 import type { GhComment, GhIssue, GhMergedPull } from "./github.js";
 import { type CheckResult, HUB_DEPLOY_SEC, type MachineReport, MACHINE_FRESH_SEC, WATCH_SEC, isMachineCode, liveKeyOf, versionOf } from "./verify.js";
 
+/** the question of the escalation block; core's `isHubRaised` matches this text for blocks posted before the marker line existed (#565), so keep the two identical */
+export const VERIFYING_QUESTION = (n: number): string => `Is #${n} done: can it be closed, or what work is left?`;
 export const ESCALATE_SEC = 24 * 3600;
 export const CLOSE_EVERY_SEC = 600;
 /** how far back the merged PRs that name a `verifying` ticket are read */
@@ -198,8 +202,9 @@ export class ClosureWatcher {
   private async escalate(repo: string, issue: GhIssue, why: string): Promise<void> {
     const n = issue.number;
     const body = [
-      "<!-- hive-decision -->",
-      `**Question:** Is #${n} done: can it be closed, or what work is left?`,
+      DECISION_MARK,
+      HUB_RAISED_MARK,
+      `**Question:** ${VERIFYING_QUESTION(n)}`,
       "**Context:**",
       `All the code for this ticket merged, and it was labelled \`verifying\` so the hub would close it once the fix is seen working live.`,
       `The hub cannot do that: ${why}.`,

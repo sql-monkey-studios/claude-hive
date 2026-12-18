@@ -1,7 +1,8 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import type { GhComment, GhIssue, GhMergedPull } from "../src/server/github.js";
-import { CLOSE_EVERY_SEC, ClosureWatcher, ESCALATE_SEC } from "../src/server/verifying.js";
+import { CLOSE_EVERY_SEC, ClosureWatcher, ESCALATE_SEC, VERIFYING_QUESTION } from "../src/server/verifying.js";
+import { HUB_RAISED_MARK, blockOf, isHubRaised } from "../src/shared/core/settled.js";
 import { type CheckResult, HUB_DEPLOY_SEC, WATCH_SEC, isMachineCode } from "../src/server/verify.js";
 
 const REPO = "o/claude-hive";
@@ -136,6 +137,11 @@ describe("ClosureWatcher: verifying tickets", () => {
     expect(r.calls).toEqual(["comment #9", "labels #9 high,ready-for-human"]);
     expect(r.bodies[0]).toContain("<!-- hive-decision -->");
     expect(r.bodies[0]).toContain("**Question:**");
+    // the marker directly under the decision marker lets the recorder skip it (#565)
+    expect(r.bodies[0]!.split("\n").slice(0, 2)).toEqual(["<!-- hive-decision -->", HUB_RAISED_MARK]);
+    expect(blockOf(r.bodies[0]!)?.question).toBe(VERIFYING_QUESTION(9));
+    expect(isHubRaised(r.bodies[0]!)).toBe(true);
+    expect(isHubRaised(r.bodies[0]!.replace(`${HUB_RAISED_MARK}\n`, ""))).toBe(true);
     expect(r.bodies[0]).toContain("**Recommended:**");
     expect(r.bodies[0]).toContain("no merged PR");
   });

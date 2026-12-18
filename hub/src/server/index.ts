@@ -294,6 +294,7 @@ if (hiveProtocol && siteName && site && hiveWriter) {
     gh: hiveGitHub,
     membership: hiveMembership,
     github,
+    hubLogin: () => hiveGitHub.login(),
     repoOf: (project) => store.projects().find((p) => p.id === project)?.repo ?? null,
     members: () => new Set((site.snapshot() ? siteAccounts(site.snapshot()!) : []).map((a) => a.handle.toLowerCase())),
     fire: { raise: (h, path, login, error) => hiveProtocol.writeFailed(h, path, login, error), clear: (h, path) => hiveProtocol.writeSucceeded(h, path) },

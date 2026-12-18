@@ -8,10 +8,12 @@ import type { Account, GhIssue, GitHub } from "../src/server/github.js";
 import { HiveGitHub, Membership } from "../src/server/hives/github.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
+import { QUIET_QUESTION } from "../src/server/quietclock.js";
 import { Recorder } from "../src/server/settled.js";
+import { VERIFYING_QUESTION } from "../src/server/verifying.js";
 import { HubStore, type Decision } from "../src/server/store.js";
 import {
-  SETTLED_README_OLD, SETTLED_README_TEXT, MAX_SETTLED_BYTES, allEntries, parseSettledFile, record, serializeSettledFile, settledBytes,
+  SETTLED_README_OLD, SETTLED_README_TEXT, MAX_SETTLED_BYTES, HUB_RAISED_MARK, allEntries, currentEntries, parseSettledFile, record, search, serializeSettledFile, settledBytes,
   type EntryInput, type SettledFile,
 } from "../src/shared/core/settled.js";
 
@@ -73,13 +75,14 @@ class FakeConfigRepo {
       if (text === undefined) return new Response("", { status: 404 });
       return Response.json({ content: Buffer.from(text, "utf8").toString("base64"), sha: String(this.shas.get(p)), encoding: "base64" });
     }
+    if (path === "/user") return Response.json({ login: "tkneeland" });
     m = /^\/users\/(.+)$/.exec(path);
     if (m) return Response.json({ login: m[1], id: 1000 + m[1]!.length });
     return new Response("unexpected", { status: 500 });
   }) as typeof fetch;
 }
 
-const accounts: Account[] = ["tk", "ann"].map((handle, i) => ({ handle, displayName: handle, rank: i + 1 }));
+const accounts: Account[] = ["tk", "ann", "tkneeland"].map((handle, i) => ({ handle, displayName: handle, rank: i + 1 }));
 const blockText = (q: string, o: { ctx?: string; rec?: string; options?: string[] } = {}) =>
   ["<!-- hive-decision -->", `**Question:** ${q}`, "**Context:**", o.ctx ?? "Some context.", "**Options:**", ...(o.options ?? ["Option A", "Option B"]).map((x) => `- ${x}`), `**Recommended:** ${o.rec ?? "Go with A."}`].join("\n");
 const issueUrl = (n: number) => `https://github.com/acme/game/issues/${n}`;
@@ -128,6 +131,7 @@ function build(opts: { recorderDb?: HubDb } = {}) {
     gh: github,
     membership,
     github: gh,
+    hubLogin: () => github.login(),
     repoOf: (project) => store.projects().find((p) => p.id === project)?.repo ?? null,
     members: () => new Set(accounts.map((a) => a.handle)),
     fire: { raise: (h, path, login, error) => protocol.writeFailed(h, path, login, error), clear: (h, path) => protocol.writeSucceeded(h, path) },
@@ -270,22 +274,158 @@ describe("prior decisions", () => {
     expect(e[1]).toMatchObject({ id: "D2", question: "What do we charge at launch?", answer: "Five dollars.", supersedes: ["acme/game:D1"] });
     expect(e[0]!.supersededBy).toBe("acme/game:D2");
   });
+});
 
-  it("keeps the row until the second commit when the replaced entry is in another file", async () => {
+/** a file where D1 was replaced by a confirmed D2 (both about the launch price), so only D2 is current */
+const replacedChain = (scope: string): SettledFile => {
+  const f = seedEntry(scope);
+  return record(f, { decidedOn: "2026-11-20", question: "What is the launch price for the game?", answer: "Six dollars.", decidedBy: ["ann"], via: "hub", sources: ["acme/game#2"], recordedBy: "ann", confirmedBy: "ann", supersedes: [`${scope}:D1`] }, new Date("2026-11-20T10:00:00Z")).file;
+};
+const currentRefs = (...paths: string[]) => currentEntries(paths.map((p) => repo.settled(p))).map((i) => i.ref);
+
+describe("`Same as <ref>` from the panel's button (B2, F2)", () => {
+  it("takes a current other-scope entry's answer as a confirmed entry with the ref in related, and leaves that entry current", async () => {
     repo.seed(HIVE_FILE, seedEntry("hive", { question: "Do we answer players in English?", answer: "Yes, English only." }));
+    const before = repo.files.get(HIVE_FILE);
     ask(53, "Which languages do we support?");
-    repo.failPuts = [null, 502];
     await answer("tk", 53, "approve", "Same as hive:D1");
-    expect(entriesOf()).toMatchObject([{ id: "D1", answer: "Yes, English only.", supersedes: ["hive:D1"] }]);
-    expect(repo.settled(HIVE_FILE).entries[0]!.supersededBy).toBeNull();
-    expect(recorder.pending()).toMatchObject([{ phase: "link", dead: false }]);
-    // between the two commits the old answer already reads as replaced
-    expect(allEntries([repo.settled(GAME_FILE), repo.settled(HIVE_FILE)]).find((i) => i.ref === "hive:D1")).toMatchObject({ status: "superseded", replacedBy: "acme/game:D1" });
-
-    await recorder.flush();
-    expect(repo.settled(HIVE_FILE).entries[0]!.supersededBy).toBe("acme/game:D1");
+    expect(entriesOf()).toMatchObject([{ id: "D1", answer: "Yes, English only.", supersedes: [], related: ["hive:D1"], confirmedBy: "tk", recordedBy: "tk" }]);
+    expect(entriesOf()[0]!.tags ?? []).toEqual([]);
+    expect(repo.files.get(HIVE_FILE)).toBe(before);
+    expect(currentRefs(GAME_FILE, HIVE_FILE)).toEqual(["acme/game:D1", "hive:D1"]);
+    expect(repo.commits.map((c) => c.path)).toEqual([GAME_FILE]);
     expect(recorder.pending()).toEqual([]);
-    expect(entriesOf()).toHaveLength(1);
+  });
+
+  it("records a not-current same-scope ref unconfirmed with same-as-not-current, so the newer confirmed answer still ranks first", async () => {
+    repo.seed(GAME_FILE, replacedChain("acme/game"));
+    ask(54, "What is the launch price for the game?");
+    await answer("ann", 54, "approve", "Same as acme/game:D1");
+    expect(entriesOf()[2]).toMatchObject({
+      id: "D3", answer: "Five dollars.", supersedes: [], related: ["acme/game:D1"], tags: ["same-as-not-current"], confirmedBy: null, recordedBy: "ann", decidedBy: ["ann"],
+    });
+    const hits = search(currentEntries([repo.settled(GAME_FILE)]), ["launch", "price"]);
+    expect(hits.hits.map((h) => h.ref)).toEqual(["acme/game:D2", "acme/game:D3"]);
+    expect(hits.groups).toEqual([{ lead: "acme/game:D2", also: [{ ref: "acme/game:D3", kind: "unconfirmed" }] }]);
+    expect(currentRefs(GAME_FILE)).toEqual(["acme/game:D2", "acme/game:D3"]);
+  });
+
+  it("records a not-current ref in another scope unconfirmed too, and does not displace the confirmed current entry there", async () => {
+    repo.seed(HIVE_FILE, replacedChain("hive"));
+    const before = repo.files.get(HIVE_FILE);
+    ask(55, "What is the launch price for the game?");
+    await answer("tk", 55, "approve", "Same as hive:D1");
+    expect(entriesOf()).toMatchObject([{ id: "D1", answer: "Five dollars.", supersedes: [], related: ["hive:D1"], tags: ["same-as-not-current"], confirmedBy: null, recordedBy: "tk" }]);
+    expect(repo.files.get(HIVE_FILE)).toBe(before);
+    expect(currentRefs(HIVE_FILE)).toEqual(["hive:D2"]);
+    expect(repo.settled(HIVE_FILE).entries[1]!.confirmedBy).toBe("ann");
+  });
+
+  it("records the literal words, confirmed, when the ref names nothing", async () => {
+    repo.seed(GAME_FILE, seedEntry("acme/game"));
+    ask(56, "What do we charge at launch?");
+    await answer("tk", 56, "approve", "Same as acme/game:D9");
+    expect(entriesOf()[1]).toMatchObject({ id: "D2", answer: "Same as acme/game:D9", supersedes: [], related: [], confirmedBy: "tk" });
+    expect(entriesOf()[1]!.tags ?? []).toEqual([]);
+    expect(entriesOf()[0]!.supersededBy).toBeNull();
+  });
+
+  it("does not resolve a `Same as <ref>` option of the block the member picked: strict similarity decides, and the answer is the option as written", async () => {
+    repo.seed(GAME_FILE, seedEntry("acme/game"));
+    ask(57, "Which port does the dev server use?", { options: ["Same as acme/game:D1", "Port 3000"] });
+    ask(58, "What launch price do we set for the game?", { options: ["Same as acme/game:D1", "Six dollars"] });
+    await answer("tk", 57, "approve", null, 0);
+    expect(entriesOf()[1]).toMatchObject({ id: "D2", answer: "Same as acme/game:D1", supersedes: [], related: ["acme/game:D1"], confirmedBy: "tk" });
+    expect(entriesOf()[1]!.tags ?? []).toEqual([]);
+    expect(entriesOf()[0]!.supersededBy).toBeNull();
+    await answer("tk", 58, "approve", null, 0);
+    expect(entriesOf()[2]).toMatchObject({ id: "D3", answer: "Same as acme/game:D1", supersedes: ["acme/game:D1"], related: [] });
+    expect(entriesOf()[0]!.supersededBy).toBe("acme/game:D3");
+  });
+});
+
+describe("`Prior decision:` in a block (B2)", () => {
+  it.each([
+    ["a plain line", "Prior decision: acme/game:D1"],
+    ["a bullet with bold", "- **Prior decision:** acme/game:D1."],
+    ["backticks", "Prior decision: `acme/game:D1`, see the launch thread"],
+  ])("supersedes a current same-scope entry about the same question (%s)", async (_name, line) => {
+    repo.seed(GAME_FILE, seedEntry("acme/game"));
+    ask(59, "What launch price do we set for the game?", { ctx: line });
+    await answer("tk", 59, "approve", "Six dollars.");
+    expect(entriesOf()[1]).toMatchObject({ supersedes: ["acme/game:D1"], related: [] });
+    expect(entriesOf()[0]!.supersededBy).toBe("acme/game:D2");
+  });
+
+  it("leaves another scope's current entry current and records the ref in related, however alike the question", async () => {
+    repo.seed(HIVE_FILE, seedEntry("hive"));
+    const before = repo.files.get(HIVE_FILE);
+    ask(91, "What launch price do we set for the game?", { ctx: "Prior decision: hive:D1" });
+    await answer("tk", 91, "approve", "Six dollars.");
+    expect(entriesOf()).toMatchObject([{ supersedes: [], related: ["hive:D1"] }]);
+    expect(repo.files.get(HIVE_FILE)).toBe(before);
+    expect(recorder.pending()).toEqual([]);
+  });
+
+  it("records a not-current cited entry in related and leaves the chain as it was", async () => {
+    repo.seed(GAME_FILE, replacedChain("acme/game"));
+    ask(92, "What launch price do we set for the game?", { ctx: "Prior decision: acme/game:D1" });
+    await answer("tk", 92, "approve", "Seven dollars.");
+    expect(entriesOf()[2]).toMatchObject({ id: "D3", supersedes: [], related: ["acme/game:D1"], confirmedBy: "tk" });
+    expect(entriesOf()[0]!.supersededBy).toBe("acme/game:D2");
+  });
+});
+
+describe("what the recorder skips (W2, F1): by what a block is, never by who posted it", () => {
+  const quiet = (marker: boolean) => blockWith(QUIET_QUESTION("mia", 12), marker, ["Keep it: I am still working on it", "Release it: let the hive take it back"], "Keep it if you are still on it.");
+  const verifying = (marker: boolean) => blockWith(VERIFYING_QUESTION(9), marker, ["Close it: the fix works", "Keep it open and say what is left"], "Close it if you have seen the fix working.");
+  /** a hub-raised block as quietclock.ts and verifying.ts post it: the marker line (or, as posted before it existed, none) under the decision marker */
+  function blockWith(q: string, marker: boolean, options: string[], rec: string): string {
+    const text = blockText(q, { options, rec });
+    return marker ? text.replace("<!-- hive-decision -->\n", `<!-- hive-decision -->\n${HUB_RAISED_MARK}\n`) : text;
+  }
+
+  it.each([
+    ["the quiet clock's block with the marker", quiet(true)],
+    ["the quiet clock's block as posted before the marker", quiet(false)],
+    ["the verifying escalation with the marker", verifying(true)],
+    ["the verifying escalation as posted before the marker", verifying(false)],
+  ])("records nothing for %s, whoever posted it", async (_name, body) => {
+    for (const [i, by] of ["tkneeland", "tk"].entries()) {
+      const n = 100 + i;
+      issues.set(n, question(n));
+      comments.set(n, [{ body, user: { login: by }, created_at: "2026-12-10T08:00:00Z" }]);
+      await answer("ann", n, "approve", null, 0);
+    }
+    expect(repo.commits).toEqual([]);
+    expect(recorder.pending()).toEqual([]);
+    expect(fires()).toEqual([]);
+  });
+
+  it("records nothing for an `Approve? ...` ticket", async () => {
+    issues.set(102, { ...question(102), title: "Approve? Ship the launch trailer" });
+    comments.set(102, [{ body: blockText("Ship the launch trailer?"), user: { login: "tk" }, created_at: "2026-12-10T08:00:00Z" }]);
+    await answer("tk", 102, "approve");
+    expect(repo.commits).toEqual([]);
+    expect(recorder.pending()).toEqual([]);
+  });
+
+  it("records a normal question block posted as a comment by the hub's own login", async () => {
+    ask(103, "What should the launch price be?", { rec: "Five dollars." }, "tkneeland");
+    await answer("tk", 103, "approve", "Six dollars, and the demo stays free.");
+    expect(entriesOf()).toMatchObject([{ question: "What should the launch price be?", answer: "Six dollars, and the demo stays free.", confirmedBy: "tk", recordedBy: "tk" }]);
+  });
+
+  it("records a block whose question merely mentions the quiet clock's words, or whose Context quotes the marker", async () => {
+    ask(104, "Should we nag claimants who are you still working on style reminders?");
+    ask(105, "Which way?", { ctx: `The hub puts this line under the marker:\n${HUB_RAISED_MARK}` });
+    await answer("tk", 104, "approve", "No.");
+    await answer("tk", 105, "approve", "That way.");
+    expect(entriesOf().map((e) => e.answer)).toEqual(["No.", "That way."]);
+  });
+
+  it("gives the hub's login to a caller that needs it (GET /user), and uses it for nothing else", async () => {
+    await expect(recorder.hubLogin()).resolves.toEqual({ ok: true, value: "tkneeland" });
   });
 });
 
@@ -376,6 +516,50 @@ describe("the write path never loses, doubles or jams an answer", () => {
     await answer("tk", 67, "approve", "A third way.");
     expect(entriesOf()).toHaveLength(2);
     expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+  });
+
+  it("keeps the FIRE while an overdue row for the file waits, whatever else lands, and clears it when the last one lands (W4)", async () => {
+    ask(93, "Which way?");
+    ask(94, "Which other way?");
+    repo.failPuts = [502];
+    await answer("tk", 93, "approve", "That way.");
+    clock = new Date(START.getTime() + 16 * 60_000);
+    // the next flush: the old row fails again and is overdue, the newer one lands
+    repo.failPuts = [502];
+    await answer("ann", 94, "approve", "The other way.");
+    expect(entriesOf().map((e) => e.answer)).toEqual(["The other way."]);
+    expect(recorder.pending()).toMatchObject([{ dead: false, tries: 2 }]);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    // a commit to the file by someone else (the token route) does not clear it either
+    recorder.settledCommitted(GAME_FILE);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    await recorder.flush();
+    expect(entriesOf().map((e) => e.answer)).toEqual(["The other way.", "That way."]);
+    expect(fires()).toEqual([]);
+  });
+
+  it("keeps the FIRE after a token-route commit while a row is dead (W4)", async () => {
+    const cited = Array.from({ length: 51 }, (_, i) => `acme/game:D${i + 1}`).join(", ");
+    ask(95, "Which way?", { ctx: `Prior decision: ${cited}` });
+    await answer("tk", 95, "approve", "That way.");
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    recorder.settledCommitted(GAME_FILE);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    // another file's commit is no business of this file's FIRE
+    recorder.settledCommitted(HIVE_FILE);
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+  });
+
+  it("clears the FIRE of a file at a token-route commit when nothing dead or overdue waits on it (W4)", async () => {
+    repo.set(GAME_FILE, "{ not json");
+    ask(96, "Which way?");
+    await answer("tk", 96, "approve", "That way.");
+    expect(fires()).toEqual([`config-write:${GAME_FILE}`]);
+    // someone repairs the file with a commit of their own, and the route tells the recorder
+    repo.set(GAME_FILE, serializeSettledFile({ version: 1, scope: "acme/game", entries: [] }));
+    recorder.settledCommitted(GAME_FILE);
+    expect(fires()).toEqual([]);
+    expect(recorder.pending()).toMatchObject([{ dead: false }]);
   });
 
   it("makes two commits for two members' answers, each authored by its member", async () => {
