@@ -93,7 +93,9 @@ describe("session runner", () => {
     const s = io.spawned[0]!;
     expect(s.cmd).toBe("claude");
     // alice's assigned ticket is a dev pass, which runs on the default dev model (#428)
-    expect(s.args).toEqual(["-p", "Start your pass now.", "--model", "sonnet", "--effort", "high", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]);
+    expect(s.args).toEqual(["-p", "Start your pass now.", "--model", "sonnet", "--effort", "high", "--append-system-prompt-file", files.prompt, "--plugin-dir", "/rel/core/plugin", "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose",
+      // the family aliases mean the newest release, even when a machine's settings pin an older one
+      "--settings", JSON.stringify({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-6", ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-6" } })]);
     expect(s.cwd).toBe(P.hive(HIVE));
     expect(s.env).toMatchObject({ GH_TOKEN: "tok-alice", CLAUDE_CONFIG_DIR: join("/home/me/.claude-alice") });
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });

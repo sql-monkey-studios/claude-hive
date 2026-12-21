@@ -31,7 +31,7 @@ import { err, ok, type Result } from "./result.js";
 import { scrub, sessionTokenEnv } from "./token.js";
 import { tokenCommand } from "./io/tokenstore.js";
 import { CHANNEL_LOOKBACK_MS, channelBlock, forAccount, readInbox } from "./channel.js";
-import { passJob, passSetting, reviewIsRisky } from "./models.js";
+import { newestModelArgs, passJob, passSetting, reviewIsRisky } from "./models.js";
 import { lastResult, recordRun } from "./runlog.js";
 import { absenceOf, absenceWords, absences, type Absence } from "./absence.js";
 import type { Issue, TrackerSnapshot } from "./tracker.js";
@@ -418,7 +418,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const run = io.start(
       "claude",
       // stream-json (#423): the pass's log holds each step as it happens, so the machine's activity can show the latest ones
-      ["-p", startMsg, "--model", setting.model, "--effort", setting.effort, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"],
+      ["-p", startMsg, "--model", setting.model, "--effort", setting.effort, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", ...newestModelArgs()],
       {
         cwd: o.cwd,
         logFile: f.log,

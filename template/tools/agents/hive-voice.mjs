@@ -101,6 +101,9 @@ if (!token) { console.error("hive-voice: no sign-in: log in with `gh auth login`
 const wsUrl = hubUrl.replace(/^http(s?):\/\//i, "ws$1://").replace(/\/+$/, "") + "/voice/ws";
 const claudeBin = process.env.HIVE_VOICE_CLAUDE || "claude";
 const model = process.env.HIVE_VOICE_MODEL || "sonnet";
+// the newest model each alias means, so "sonnet" is the newest Sonnet even before Claude Code moves its alias (core/src/models.ts
+// NEWEST_MODEL_ENV says the same; bump both together). Passed as --settings: a machine's settings.json env would beat the environment.
+const NEWEST_MODEL_ARGS = ["--settings", JSON.stringify({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-6", ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-6" } })];
 const timeoutSec = Number(process.env.HIVE_VOICE_TIMEOUT) > 0 ? Number(process.env.HIVE_VOICE_TIMEOUT) : 180;
 
 // ---- this machine's channel topics, repo -> topic (secrets: sent to the hub only, never logged) -----------------
@@ -326,7 +329,7 @@ const busyTabs = new Set();
 function askArgs(ask, code) {
   // --permission-mode default: a machine whose user settings say bypassPermissions would otherwise let the voice run any
   // tool, and the allow list would restrict nothing. In -p mode, default mode denies every tool not allowed below.
-  const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model,
+  const args = ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model, ...NEWEST_MODEL_ARGS,
     "--permission-mode", "default",
     "--append-system-prompt", voicePrompt(ask.context, code), "--allowedTools"];
   // reads only under the checkout (its own project) and the hive's scripts and docs (issue #250), the studio tab's included
@@ -434,7 +437,7 @@ function runSummary(msg, send) {
   const env = { ...process.env };
   delete env.HUB_VOICE_TOKEN;
   let child;
-  try { child = spawn(claudeBin, ["-p", "--output-format", "text", "--tools", "", "--model", model], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
+  try { child = spawn(claudeBin, ["-p", "--output-format", "text", "--tools", "", "--model", model, ...NEWEST_MODEL_ARGS], { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] }); }
   catch (e) { return finish({ error: `could not start claude: ${e.message}` }); }
   timer = setTimeout(() => { log(`summary ${id}: timed out after ${SUMMARY_SEC}s`); finish({ error: `timed out after ${SUMMARY_SEC}s` }); child.kill("SIGKILL"); }, SUMMARY_SEC * 1000);
   child.stdout.setEncoding("utf8"); child.stdout.on("data", (d) => { out = (out + d).slice(0, 20000); });

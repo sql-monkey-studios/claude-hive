@@ -6,6 +6,21 @@ import type { GhAs } from "./io/ghas.js";
 import { settingOf, type HiveConfig, type HiveSettings, type JobModel, type ModelJob } from "./shared/config.js";
 import type { TrackerSnapshot } from "./tracker.js";
 
+/**
+ * The newest model each alias should mean. The hive's settings name a family (haiku, sonnet, opus) and never a version, so
+ * every hive run passes these to claude, which then maps the alias (in --model and in a subagent's model) to the newest
+ * release even when the installed Claude Code has not moved its alias yet (Sonnet 5.6 shipped while `sonnet` still meant
+ * 5.5). Passed as --settings, not the environment: a machine's own settings.json env (an old pin) beats the environment
+ * but not --settings. Bump a line when a newer model ships; drop it once Claude Code's own alias has caught up.
+ */
+export const NEWEST_MODEL_ENV: Readonly<Record<string, string>> = {
+  ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-6",
+  ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-6",
+};
+
+/** the claude arguments that make each family alias mean its newest model (NEWEST_MODEL_ENV) */
+export const newestModelArgs = (): string[] => ["--settings", JSON.stringify({ env: NEWEST_MODEL_ENV })];
+
 /** the job a session pass runs as: a wake that is only agent-channel messages, a review of a PR, a triagemaster or a developer pass */
 export type PassJob = "wake" | "review" | "tmPass" | "devPass";
 
