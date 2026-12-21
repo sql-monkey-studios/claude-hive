@@ -288,9 +288,30 @@ export class GitHub {
     return ((await res.json()) as { private?: boolean }).private === true;
   }
 
+  private canonical = new Map<string, string>();
+
+  /**
+   * the name GitHub knows a repo by now (`full_name`). A repo that moved owner still answers REST and GraphQL under its old
+   * name (a redirect), but search does not: `repo:<old name>` is HTTP 422. Cached; a repo that cannot be read keeps the name given.
+   */
+  async canonicalName(repo: string): Promise<string> {
+    const have = this.canonical.get(repo.toLowerCase());
+    if (have) return have;
+    try {
+      const res = await this.call(`/repos/${repo}`);
+      if (!res.ok) return repo;
+      const full = ((await res.json()) as { full_name?: unknown }).full_name;
+      if (typeof full !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(full)) return repo;
+      this.canonical.set(repo.toLowerCase(), full);
+      return full;
+    } catch {
+      return repo;
+    }
+  }
+
   /** up to `n` open issues in `repo` that match `words` (GitHub's issue search, best match first) */
   async searchOpenIssues(repo: string, words: string, n = 3): Promise<{ number: number; title: string; html_url: string }[]> {
-    const q = `repo:${repo} is:issue is:open ${words.replace(/["\\:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)}`;
+    const q = `repo:${await this.canonicalName(repo)} is:issue is:open ${words.replace(/["\\:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)}`;
     const res = await this.get(`/search/issues?q=${encodeURIComponent(q)}&per_page=${n}`);
     return ((await res.json()) as { items?: { number: number; title: string; html_url: string }[] }).items?.slice(0, n) ?? [];
   }

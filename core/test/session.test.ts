@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { err, ok, type Result } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, canonicalNames, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out, slash } from "../src/io/fake.js";
@@ -229,6 +229,25 @@ describe("session runner", () => {
     expect(buildPrompt({ login: "alice", hive: plain, live, doneCmd: "d", rules: RULES })).toContain("Build mode: plain");
     expect(buildPrompt({ login: "alice", hive: { ...hive, settings: { ...hive.settings, atlas: false } }, live, doneCmd: "d", rules: RULES })).toContain("never run an /atlas-* command");
     expect(buildPrompt({ login: "alice", hive: on, live, doneCmd: "d", rules: RULES })).toContain("Build mode: Atlas");
+  });
+
+  // #577: GitHub search finds nothing under a moved repo's old name
+  it("#577: a project whose GitHub name differs is named in the prompt, but not in the fingerprint text", () => {
+    const canonical = { [PROJ]: "sql-monkey-studios/moved" };
+    const p = buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, canonical });
+    expect(p).toContain(`1. ${PROJ} (GitHub now names it sql-monkey-studios/moved: use that name`);
+    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, canonical, forFingerprint: true })).toBe(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, forFingerprint: true }));
+    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, canonical: { [PROJ]: PROJ.toUpperCase() } })).not.toContain("GitHub now names it");
+  });
+
+  it("#577: canonicalNames lists only the repos GitHub names differently, caches answers and skips unreadable repos", async () => {
+    const calls: string[] = [];
+    const gh = { api: async (_l: string, path: string) => { calls.push(path); return path === "repos/o/old" ? { ok: true as const, value: "org/old\n" } : path === "repos/o/same" ? { ok: true as const, value: "o/same\n" } : { ok: false as const, error: "HTTP 404" }; } } as unknown as GhAs;
+    const cache = new Map<string, string>();
+    expect(await canonicalNames(gh, "alice", ["o/old", "o/same", "o/gone"], cache)).toEqual({ "o/old": "org/old" });
+    await canonicalNames(gh, "alice", ["o/old", "o/same", "o/gone"], cache);
+    expect(calls.filter((c) => c === "repos/o/old").length).toBe(1);
+    expect(calls.filter((c) => c === "repos/o/gone").length).toBe(2);
   });
 
   it("#333: the max workers is pace's for this account, and each account line carries its usage words", () => {
