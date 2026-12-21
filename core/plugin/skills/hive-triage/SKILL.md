@@ -54,6 +54,10 @@ repo: check it with `gh issue view <N> -R <owner>/<repo> --json state`): its dec
 oldest first, most blocking first (the number of open issues and epics whose `Depends on:` names it, counting `owner/repo#N`
 lines in the other projects' issues that name it).
 
+A block a member has answered on the site (a `Decision (via site, …)` comment after it) is not shown again (#573), so an
+open `ready-for-human` issue whose newest block is answered is waiting on nobody there: act on the answer and relabel it
+`ready-for-agent`, or, when a person is still needed for something else, comment a new block for that.
+
 For each one:
 
 - **The project's docs, glossary, ADRs, earlier decisions, the settled log or team memory answer it:** do not ask.

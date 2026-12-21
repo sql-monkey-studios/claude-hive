@@ -72,7 +72,8 @@ owner merges"): in a hive, the merger merges.
 8. **Never fix the same thing twice.** A fix for an incident ships, in the same PR, a test that reproduces it.
 9. **The decision block (every hand-off).** Whenever a ticket goes to a person (`ready-for-human`), write one block as a
    comment on that ticket, or as the ticket's body when the ticket itself is the question. Its marker line and section
-   labels are exact; the hub reads the newest block on the ticket and ignores everything else:
+   labels are exact; the hub reads the newest block on the ticket and ignores everything else, and it never asks again a
+   block a member has answered on the site (handing the ticket over again takes a new block in a new comment):
 
    ```
    <!-- hive-decision -->

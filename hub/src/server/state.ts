@@ -296,6 +296,7 @@ export function decisionItems(
       if (has(i, "ready-for-human")) {
         const first = body.split(/\n\s*\n/).map((p) => p.trim()).find(Boolean) ?? "";
         const read = opts.reads?.get(i.number);
+        if (read?.answered) return [];
         return [{ ...base, kind: "question", author: i.user?.login ?? null, channel: null, quote: first.replace(/\s+/g, " ").slice(0, 400), discordId: null, block: read?.block ?? null, waitingSince: read?.at ?? opened, ...settledNotes(read?.block ?? null, opts.settled, opts.repo) }];
       }
       // "approved" is a report a member approved before the hub relabelled it itself: the triagemaster has it
