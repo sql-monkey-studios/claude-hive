@@ -115,3 +115,31 @@ describe("parseDecisionBlock: numbered options and fences", () => {
     expect(parseDecisionBlock(text)).toMatchObject({ options: ["Option A", "Option B"], recommended: "Option A" });
   });
 });
+
+describe("newestDecision: an answered block (#573)", () => {
+  const members = new Set(["tk", "sam", "hub-login"]);
+  const src = (text: string, by: string | null, at: number) => ({ text, by, at });
+  const asked = src(TEMPLATE, "tk", 10);
+  const answer = src("Decision (via site, sam): Keep 8080 and move the CI service", "Hub-Login", 20);
+
+  it("is not open again once the hub has posted the site answer after it", () => {
+    for (const reply of [answer, src("Decision (via site, sam):\n\n> one\n> two", "hub-login", 20), src("**Declined** by @sam.", "hub-login", 20)])
+      expect(newestDecision([asked, reply], members, "hub-login")).toEqual({ block: null, at: null, answered: true });
+  });
+
+  it("shows a newer block asked after the answer", () => {
+    const followUp = src(`${DECISION_MARK}\n**Question:** Which port now?\n**Recommended:** 8080.`, "tk", 30);
+    expect(newestDecision([asked, answer, followUp], members, "hub-login").block?.question).toBe("Which port now?");
+  });
+
+  it("counts an answer only from the hub's login: nobody else can hide a question", () => {
+    for (const by of ["sam", "mallory", null])
+      expect(newestDecision([asked, src(answer.text, by, 20)], members, "hub-login").block).not.toBeNull();
+    expect(newestDecision([asked, answer], members).block).not.toBeNull();
+  });
+
+  it("is not answered by an ordinary comment or a ticket approval from the hub", () => {
+    for (const text of ["Verified live.", "**Approved** by @sam.", "> Decision (via site, sam): quoted"])
+      expect(newestDecision([asked, src(text, "hub-login", 20)], members, "hub-login").block).not.toBeNull();
+  });
+});

@@ -152,6 +152,13 @@ describe("the plugin as shipped", () => {
     for (const s of ["hive-triage", "hive-review"]) expect(readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8")).toMatch(/decision\s+block/);
   });
 
+  // #573: the panel does not ask an answered block again, so the rules and the triage skill say what to do instead
+  it("#573: a hand-over after an answer takes a new block, and triage acts on answered tickets left with a person", () => {
+    const flat = (path: string) => readFileSync(join(plugin, path), "utf8").replace(/\s+/g, " ");
+    expect(flat("rules/hive.md")).toMatch(/never asks again a block a member has answered on the site \(handing the ticket over again takes a new block in a new comment\)/);
+    expect(flat("skills/hive-triage/SKILL.md")).toMatch(/\*\*Answered but still `ready-for-human`\.\*\*/);
+  });
+
   // #565: rules section 2 items 4 and 10 send every session to the settled log before it asks
   describe("the settled decisions rules (#565)", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");

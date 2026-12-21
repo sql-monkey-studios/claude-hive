@@ -102,7 +102,7 @@ const feedback = new Feedback({
 // the settled decisions log as the site reads it (#565 TD10): built below with the recorder, read by the Decisions panel's prior-decision guard
 let settledSite: SettledSite | undefined;
 const store: HubStore = new HubStore({
-  config, db, github, topics, intake: discord, machineActivity: (hive) => liveStore.activityRows(hive),
+  config, db, github, topics, intake: discord, hubLogin: () => hiveGitHub.login(), machineActivity: (hive) => liveStore.activityRows(hive),
   ...(site ? { site, siteWriter: () => hiveWriter, siteRefresh: () => readSite() } : {}),
   settled: () => settledSite?.peek() ?? [],
 });

@@ -6,6 +6,7 @@ import { newestDecision, parseDecisionBlock, type DecisionRead, type DecisionSou
 import { ACTIVITY_S } from "./state.js";
 import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
 import type { SettledItem } from "../shared/core/settled.js";
+import type { Parsed } from "../shared/core/protocol.js";
 import type { MachineActivityRow } from "./hives/machine-activity.js";
 import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
 import { followChannel } from "./channel.js";
@@ -86,6 +87,8 @@ export interface StoreDeps {
   topics: Record<string, string | undefined>;
   /** the Discord bug-channel intake (discord.ts): its status shows on each project; absent in tests */
   intake?: { status(project: string): IntakeStatus | null };
+  /** the login the hub's token posts as: only its answer comments close a decision block (#573) */
+  hubLogin?: () => Promise<Parsed<string>>;
   /** for tests: the fetch the channel stream uses */
   fetchImpl?: typeof fetch;
   /** for tests: the clock, epoch seconds */
@@ -367,7 +370,7 @@ export class HubStore {
   /**
    * One item as GitHub says now (#564): the issue and its comments are read again, the same reads an answer makes, so the
    * block is the current one even when the panel's 60 s read still holds an older one. Null when the project is unknown or
-   * the item is no longer waiting (closed, relabelled, never a decision). 502 when GitHub cannot be read.
+   * the item is no longer waiting (closed, relabelled, never a decision, already answered). 502 when GitHub cannot be read.
    */
   async decisionNow(project: string, n: number): Promise<DecisionItem | null> {
     const hit = this.projectOf(project);
@@ -377,7 +380,9 @@ export class HubStore {
     if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
     const item = fresh && fresh.state !== "closed" ? decisionItems([fresh])[0] : undefined;
     if (!item || !fresh) return null;
-    return { ...item, block: item.kind === "question" ? await this.freshBlock(hit.d, fresh) : null };
+    if (item.kind !== "question") return { ...item, block: null };
+    const read = await this.freshRead(hit.d, fresh, await this.closerOf(hit.d.cfg.repo, fresh));
+    return read.answered ? null : { ...item, block: read.block };
   }
 
   /** a project of the hive by its repo (owner/name, any case) */
@@ -745,6 +750,15 @@ export class HubStore {
 
   private deciding = new Set<string>();
 
+  /** `<repo>#<n>` of the answers that failed part way. Lost on a restart: the triagemaster then acts on the comment */
+  private unfinished = new Set<string>();
+
+  /** whose answer comments close this ticket's block (#573): the hub's, on a ticket handed to a person; null for nobody */
+  private async closerOf(repo: string, issue: GhIssue, login: () => Promise<string | null> = () => this.hubLogin()): Promise<string | null> {
+    if (!issue.labels.some((l) => l.name === "ready-for-human") || this.unfinished.has(`${repo}#${issue.number}`)) return null;
+    return login();
+  }
+
   private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null, expect: string | null): Promise<void> {
     const gh = this.deps.github;
     const fresh = await gh.issue(d.cfg.repo, n).catch(() => undefined);
@@ -754,11 +768,14 @@ export class HubStore {
     const note = text ? scrub(text.trim()).text.slice(0, DECISION_TEXT_MAX).trim() : "";
     // a question's answer as the comment states it: the recommendation, one option, or the member's words
     let answer = note;
+    // an answered question is not answered twice (#573); a retry of a half-finished answer is not "answered" yet
+    const read = item.kind === "question" ? await this.freshRead(d, fresh!, await this.closerOf(d.cfg.repo, fresh!)) : null;
+    if (read?.answered) throw new StudioError(404, `#${n} ${DECISION_NOT_WAITING}`);
     if (item.kind === "question" && option !== null && (verdict !== "approve" || text !== null)) throw new StudioError(400, "an option is picked alone, with approve");
     if (item.kind === "suggestion" && option !== null) throw new StudioError(400, "options are for questions");
     if (verdict === "approve" && item.kind === "question") {
       if (text !== null && !note) throw new StudioError(400, "an answer is required");
-      const block = option !== null || text === null ? await this.freshBlock(d, fresh!) : null;
+      const block = read!.block;
       if (option !== null) {
         const picked = block?.options[option];
         if (expect !== null && picked !== expect) throw new StudioError(409, `the decision ${DECISION_CHANGED}: reload and pick again`);
@@ -784,9 +801,12 @@ export class HubStore {
         await gh.closeNotPlanned(d.cfg.repo, n);
       }
     } catch (e) {
+      // the answer comment may be up while the ticket still waits: keep asking, or nobody could try again (#573)
+      this.unfinished.add(`${d.cfg.repo}#${n}`);
       void this.refreshGitHub(id, true).catch(() => {});
       throw e;
     }
+    this.unfinished.delete(`${d.cfg.repo}#${n}`);
     d.issues = verdict === "deny"
       ? d.issues.filter((i) => i.number !== n)
       : d.issues.map((i) => (i.number === n ? { ...i, labels: [...i.labels.filter((l) => l.name !== "ready-for-human" && l.name !== "needs-triage"), { name: "ready-for-agent" }] } : i));
@@ -795,13 +815,24 @@ export class HubStore {
   }
 
   /** the question's decision block as its comments say now (a decision is answered from the current block, never a cached one) */
-  private async freshBlock(d: ProjectData, issue: GhIssue): Promise<DecisionBlock | null> {
+  private async freshRead(d: ProjectData, issue: GhIssue, closer: string | null): Promise<DecisionRead> {
     const comments = await this.deps.github.issueComments(d.cfg.repo, issue.number).catch(() => undefined);
     if (!comments) throw new StudioError(502, "could not read the issue's comments from GitHub");
-    const read = newestDecision(this.decisionSources(issue, comments), this.memberLogins(d)).block;
+    const read = newestDecision(this.decisionSources(issue, comments), this.memberLogins(d), closer);
     // a decision the call settled (#537) has its block in the issue body, written by the hub, not by a member
-    return read ?? (CALL_NOTES.test(issue.body ?? "") ? parseDecisionBlock(issue.body ?? "") : null);
+    if (read.block || read.answered || !CALL_NOTES.test(issue.body ?? "")) return read;
+    return { ...read, block: parseDecisionBlock(issue.body ?? "") };
   }
+
+  /** read once it can be: the token, and so its login, is fixed for the hub's life */
+  private async hubLogin(): Promise<string | null> {
+    if (this.knownHubLogin) return this.knownHubLogin;
+    const r = await this.deps.hubLogin?.().catch((e: unknown) => ({ ok: false as const, error: String(e) }));
+    if (r && !r.ok) (this.deps.log ?? console.log)(`hub: answered decisions show again until the hub's login can be read: ${r.error}`);
+    return (this.knownHubLogin = r?.ok ? r.value : null);
+  }
+
+  private knownHubLogin: string | null = null;
 
   /** the logins whose decision blocks count: the hive's accounts (anyone else may comment, and must not reach the panel) */
   private memberLogins(d: ProjectData): Set<string> {
@@ -821,23 +852,33 @@ export class HubStore {
 
   /**
    * Each open ready-for-human question's newest decision block, from its body and comments. A question's comments are
-   * read again only when its updated_at or the member set moved, so a quiet ticket costs no call; a failed read keeps the last one.
+   * read again only when its updated_at, the member set or whose answers close it moved, so a quiet ticket costs no call;
+   * a failed read keeps the last one.
    */
   private async readDecisions(d: ProjectData): Promise<void> {
     const members = this.memberLogins(d);
     const next = new Map<number, { updated: string; members: string; read: DecisionRead }>();
     // the member set is part of what a block was read with: a roster that was empty or short at startup filled in later
     const memberKey = [...members].sort().join(",");
+    // asked at most once a read, so a login that cannot be read costs one request, not one a ticket
+    let asked: Promise<string | null> | undefined;
+    const login = () => (asked ??= this.hubLogin());
     for (const i of d.issues) {
-      if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human")) continue;
+      if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human")) {
+        this.unfinished.delete(`${d.cfg.repo}#${i.number}`);
+        continue;
+      }
       const prev = d.decisionReads.get(i.number);
-      if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === memberKey) {
+      // so is the closer: a read made while an answer was failing must not outlive the failure (#573)
+      const closer = await this.closerOf(d.cfg.repo, i, login);
+      const readWith = `${memberKey} ${closer ?? ""}`;
+      if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === readWith) {
         next.set(i.number, prev);
         continue;
       }
       try {
         const comments = await this.deps.github.issueComments(d.cfg.repo, i.number);
-        next.set(i.number, { updated: i.updated_at ?? "", members: memberKey, read: newestDecision(this.decisionSources(i, comments), members) });
+        next.set(i.number, { updated: i.updated_at ?? "", members: readWith, read: newestDecision(this.decisionSources(i, comments), members, closer) });
       } catch {
         if (prev) next.set(i.number, prev);
       }

@@ -667,3 +667,91 @@ describe("HubStore decisions for the terminal (#564)", () => {
     expect([DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_BUSY]).toEqual(["changed since you opened it", "is not waiting for a decision", "is being answered by someone else"]);
   });
 });
+
+describe("HubStore decision blocks: a question a member already answered (#573)", () => {
+  const block = ["<!-- hive-decision -->", "**Question:** Is 24600 the default port?", "**Options:**", "- Yes", "- No", "**Recommended:** Yes."].join("\n");
+
+  it("is not asked again when the ticket goes back to ready-for-human without a new block", async () => {
+    let at = 0;
+    const stamp = () => `2026-12-01T10:${String(at).padStart(2, "0")}:00Z`;
+    const comments: { body: string; user: { login: string }; created_at: string }[] = [];
+    const say = (login: string, body: string) => (at++, comments.push({ body, user: { login }, created_at: stamp() }));
+    let labels = ["ready-for-human"];
+    const issue = (): GhIssue => ({ number: 1, title: "Owner decisions", html_url: "u1", body: "A standing log.", labels: labels.map((name) => ({ name })), assignees: [], user: { login: "tk" }, state: "open", created_at: stamp(), updated_at: stamp() });
+    say("tk", block);
+    const gh = {
+      ...fakeGitHub,
+      openIssues: async () => [issue()],
+      issue: async () => issue(),
+      issueComments: async () => [...comments],
+      setLabels: async (_r: string, _n: number, next: string[]) => void (labels = next),
+      comment: async (_r: string, _n: number, text: string) => void say("hub-bot", text),
+    } as unknown as GitHub;
+    const store = new HubStore({
+      config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] },
+      db: new HubDb(":memory:"), github: gh, topics: {}, hubLogin: async () => ({ ok: true, value: "hub-bot" }),
+    });
+    stores.push(store);
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions.map((d) => d.number)).toEqual([1]);
+    await store.decide("tk", "a", 1, "approve", null);
+    expect(labels).toEqual(["ready-for-agent"]);
+
+    // a session hands the ticket back with no new block
+    at++;
+    labels = ["ready-for-human"];
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions).toEqual([]);
+    expect(await store.decisionNow("o/a", 1)).toBeNull();
+    // a tab that still shows the old card cannot answer it a second time
+    await expect(store.decide("tk", "a", 1, "approve", "Yes again")).rejects.toMatchObject({ status: 404 });
+
+    // a follow-up question is a new block, and shows
+    say("tk", block.replace("the default port", "the default port for the demo too"));
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions.map((d) => d.block?.question)).toEqual(["Is 24600 the default port for the demo too?"]);
+    expect((await store.decisionNow("o/a", 1))?.block?.question).toBe("Is 24600 the default port for the demo too?");
+  });
+
+  it("keeps the card when the answer was posted but the relabel failed, so it can be tried again", async () => {
+    const at = "2026-12-01T10:00:00Z";
+    const comments = [{ body: block, user: { login: "tk" }, created_at: at }];
+    let labels = ["ready-for-human"];
+    let updated = 0;
+    let fail = true;
+    const issue = (): GhIssue => ({ number: 1, title: "Q", html_url: "u1", body: "Which?", labels: labels.map((name) => ({ name })), assignees: [], user: { login: "tk" }, state: "open", created_at: at, updated_at: `${at}#${updated}` });
+    const gh = {
+      ...fakeGitHub,
+      openIssues: async () => [issue()],
+      issue: async () => issue(),
+      issueComments: async () => [...comments],
+      comment: async (_r: string, _n: number, text: string) => void (updated++, comments.push({ body: text, user: { login: "hub-bot" }, created_at: at })),
+      setLabels: async (_r: string, _n: number, next: string[]) => {
+        // the 60 s read may land between the answer and its failed relabel
+        if (fail) await store.refreshGitHub("a", true);
+        if (fail) throw new Error("GitHub is down");
+        labels = next;
+      },
+    } as unknown as GitHub;
+    const store = new HubStore({
+      config: { hiveName: "h", studioName: "s", projects: [{ id: "a", name: "A", repo: "o/a", topicEnv: "TA" }] },
+      db: new HubDb(":memory:"), github: gh, topics: {}, hubLogin: async () => ({ ok: true, value: "hub-bot" }),
+    });
+    stores.push(store);
+    await store.refreshGitHub("a", true);
+    await expect(store.decide("tk", "a", 1, "approve", null)).rejects.toThrow("GitHub is down");
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions.map((d) => d.block?.question)).toEqual(["Is 24600 the default port?"]);
+    expect((await store.decisionNow("o/a", 1))?.block?.question).toBe("Is 24600 the default port?");
+
+    fail = false;
+    await store.decide("tk", "a", 1, "approve", null);
+    expect(labels).toEqual(["ready-for-agent"]);
+    // once it went through, handing the ticket back does not ask again
+    await store.refreshGitHub("a", true);
+    updated++;
+    labels = ["ready-for-human"];
+    await store.refreshGitHub("a", true);
+    expect(store.state("a")!.decisions).toEqual([]);
+  });
+});

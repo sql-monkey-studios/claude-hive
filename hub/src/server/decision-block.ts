@@ -1,6 +1,7 @@
 // The hand-off block (core/plugin/rules/hive.md section 2): the marked section a session writes into a ticket or comment
 // when it gives the ticket to a person. The Decisions panel shows the newest one and answers from it. The hub only reads
 // it; the session writes it. Pure: no I/O.
+import { answerOf } from "../shared/core/settled.js";
 import type { DecisionBlock } from "../shared/types.js";
 
 /** the line that opens a block; the newest one on an issue is the one the panel shows */
@@ -71,8 +72,10 @@ export interface DecisionSource {
 
 export interface DecisionRead {
   block: DecisionBlock | null;
-  /** when the block-bearing source was written; null when no source has a marker */
+  /** when the block-bearing source was written; null when no source has a marker, or the question is answered */
   at: number | null;
+  /** a member has answered on the site since the newest block: there is nothing to ask until a new block (#573) */
+  answered?: true;
 }
 
 /**
@@ -80,13 +83,21 @@ export interface DecisionRead {
  * member counts (`members`, lowercased logins): anyone else may comment on a ticket, and their block must not reach the
  * panel. The first counted source, from the newest, that holds a marker decides: a marker whose block is incomplete
  * means "being rewritten", never an older block.
+ *
+ * An answer the hub posted (`hubLogin`, the only login it writes them as) after that marker closes the question (#573):
+ * the ticket may go back to a person later, and the old block must not be asked again. Nobody else's comment does this,
+ * and with the hub's login unknown nothing does.
  */
-export function newestDecision(sources: DecisionSource[], members: ReadonlySet<string>): DecisionRead {
+export function newestDecision(sources: DecisionSource[], members: ReadonlySet<string>, hubLogin: string | null = null): DecisionRead {
+  const hub = hubLogin?.toLowerCase();
+  let answered = false;
   for (let i = sources.length - 1; i >= 0; i--) {
     const s = sources[i]!;
+    if (hub && s.by?.toLowerCase() === hub && answerOf(s.text)) answered = true;
     if (!s.by || !members.has(s.by.toLowerCase())) continue;
     if (!s.text.split(/\r?\n/).some(isMark)) continue;
-    return { block: parseDecisionBlock(s.text), at: s.at };
+    return answered ? { block: null, at: null, answered } : { block: parseDecisionBlock(s.text), at: s.at };
   }
-  return { block: null, at: null };
+  // answered with no block that counts: a call's block sits in a body the hub wrote, whatever its login
+  return answered ? { block: null, at: null, answered } : { block: null, at: null };
 }
