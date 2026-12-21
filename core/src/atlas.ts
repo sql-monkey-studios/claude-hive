@@ -27,8 +27,47 @@ const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCas
 /** `dir` is `ancestor` or inside it */
 const covers = (ancestor: string, dir: string) => norm(dir) === norm(ancestor) || norm(dir).startsWith(norm(ancestor) + "/");
 
-/** synced folder `atlas` is generation 0; `atlas~gN` is generation N */
-const generation = (k: string) => (k === "atlas" ? 0 : Number(/^atlas~g(\d+)$/.exec(k)?.[1] ?? -1));
+/** synced folder `<name>` is generation 0; `<name>~gN` is generation N; -1 when the folder is not that plugin's */
+const generation = (k: string, name = "atlas") => (k === name ? 0 : Number(new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}~g(\\d+)$`).exec(k)?.[1] ?? -1));
+
+/** read settings.json's `enabledPlugins`; an existing file that cannot be read is not "nothing disabled" */
+function readEnabled(io: Io, configDir: string): Result<Record<string, unknown>> {
+  const settingsFile = join(configDir, "settings.json");
+  if (!io.exists(settingsFile)) return ok({});
+  const settings = readJson<{ enabledPlugins?: Record<string, unknown> }>(io, settingsFile);
+  if (!settings.ok) return err(`cannot read ${settingsFile}: ${settings.error}`);
+  return ok(settings.value?.enabledPlugins ?? {});
+}
+
+/**
+ * The folder the Claude organization synced for plugin `name` (`plugins/synced/<org>/<name>[~gN]`): the newest generation
+ * that `usable` accepts and `enabledPlugins` does not switch off; its meta file names the marketplace. null when none.
+ */
+function findSynced(io: Io, plugins: string, name: string, enabled: Record<string, unknown>, usable: (dir: string) => boolean): string | null {
+  const off = (market: string | null) =>
+    Object.entries(enabled).some(([id, v]) => {
+      if (v !== false || !id.startsWith(`${name}@`)) return false;
+      const m = id.slice(name.length + 1);
+      return market === null || m === market || m === market.split("/").pop();
+    });
+  const syncedRoot = join(plugins, "synced");
+  if (!io.exists(syncedRoot)) return null;
+  const orgs = io.list(syncedRoot);
+  if (!orgs.ok) return null;
+  for (const org of orgs.value.sort()) {
+    const kids = io.list(join(syncedRoot, org));
+    if (!kids.ok) continue;
+    for (const k of kids.value.filter((x) => generation(x, name) >= 0).sort((a, b) => generation(b, name) - generation(a, name))) {
+      const dir = join(syncedRoot, org, k);
+      if (!usable(dir)) continue;
+      const meta = readJson<{ marketplace_name?: unknown }>(io, join(syncedRoot, org, `${k}.meta.json`));
+      const market = meta.ok && typeof meta.value?.marketplace_name === "string" ? meta.value.marketplace_name : null;
+      if (off(market)) continue;
+      return dir;
+    }
+  }
+  return null;
+}
 
 /**
  * The folder of a loadable Atlas plugin for this config dir, null when there is none, or why that cannot be told.
@@ -39,39 +78,13 @@ export function findAtlas(io: Io, claudeConfigDir: string, hiveDirs: string[] = 
   const plugins = join(configDir, "plugins");
   const usable = (dir: string) => io.exists(join(dir, ATLAS_SKILL));
 
-  // settings.json: an existing file that cannot be read is not "nothing disabled"
-  const settingsFile = join(configDir, "settings.json");
-  let enabled: Record<string, unknown> = {};
-  if (io.exists(settingsFile)) {
-    const settings = readJson<{ enabledPlugins?: Record<string, unknown> }>(io, settingsFile);
-    if (!settings.ok) return err(`cannot read ${settingsFile}: ${settings.error}`);
-    enabled = settings.value?.enabledPlugins ?? {};
-  }
-  const off = (market: string | null) =>
-    Object.entries(enabled).some(([id, v]) => {
-      if (v !== false || !id.startsWith("atlas@")) return false;
-      const m = id.slice("atlas@".length);
-      return market === null || m === market || m === market.split("/").pop();
-    });
+  const en = readEnabled(io, configDir);
+  if (!en.ok) return err(en.error);
+  const enabled = en.value;
 
-  // synced by the Claude organization: the newest generation wins; its meta file names the marketplace
-  const syncedRoot = join(plugins, "synced");
-  if (io.exists(syncedRoot)) {
-    const orgs = io.list(syncedRoot);
-    if (orgs.ok)
-      for (const org of orgs.value.sort()) {
-        const kids = io.list(join(syncedRoot, org));
-        if (!kids.ok) continue;
-        for (const k of kids.value.filter((x) => generation(x) >= 0).sort((a, b) => generation(b) - generation(a))) {
-          const dir = join(syncedRoot, org, k);
-          if (!usable(dir)) continue;
-          const meta = readJson<{ marketplace_name?: unknown }>(io, join(syncedRoot, org, `${k}.meta.json`));
-          const market = meta.ok && typeof meta.value?.marketplace_name === "string" ? meta.value.marketplace_name : null;
-          if (off(market)) continue;
-          return ok(dir);
-        }
-      }
-  }
+  // synced by the Claude organization
+  const synced = findSynced(io, plugins, "atlas", enabled, usable);
+  if (synced !== null) return ok(synced);
 
   // installed from a marketplace
   const installedFile = join(plugins, "installed_plugins.json");
@@ -86,6 +99,60 @@ export function findAtlas(io: Io, claudeConfigDir: string, hiveDirs: string[] = 
       const scope = e.scope ?? "user";
       const reaches = scope === "user" || (typeof e.projectPath === "string" && hiveDirs.some((d) => covers(e.projectPath as string, d)));
       if (reaches && usable(e.installPath)) return ok(e.installPath);
+    }
+  }
+  return ok(null);
+}
+
+/**
+ * The plugin folders a pass adds with `--plugin-dir` besides the hive's own (#575). `claude -p` loads a plugin the account's
+ * organization merely shares with it ("available", not installed) only if the account installed it, and may skip an
+ * installed one: A08 passed while the pass answered `Unknown skill` to /atlas-implement. A `--plugin-dir` plugin loads for
+ * this session whatever the account's plugin state, so the pass names every plugin it needs: Atlas (the one A08 found, when
+ * the hive builds with Atlas) and `mattpocock-skills` (hive-review asks for its code-review), when installed and not disabled.
+ */
+export function passPluginDirs(io: Io, claudeConfigDir: string, hiveDirs: string[], atlasWanted: boolean): { dirs: string[]; problem: string | null } {
+  const dirs: string[] = [];
+  let problem: string | null = null;
+  if (atlasWanted) {
+    const a = findAtlas(io, claudeConfigDir, hiveDirs);
+    if (!a.ok) problem = `Atlas not loaded into this pass: ${a.error}`;
+    else if (a.value === null) problem = `Atlas not loaded into this pass: no Atlas plugin (check A08): ${atlasFix(claudeConfigDir)}`;
+    else dirs.push(a.value);
+  }
+  const m = findInstalled(io, claudeConfigDir, "mattpocock-skills", hiveDirs);
+  if (m.ok && m.value !== null) dirs.push(m.value);
+  else if (!m.ok && problem === null) problem = `mattpocock-skills not loaded into this pass: ${m.error}`;
+  return { dirs, problem };
+}
+
+/**
+ * The folder of plugin `name` (other than Atlas) this account can load: synced by its organization
+ * (`plugins/synced/<org>/<name>[~gN]`, the same generation and `enabledPlugins` rules as Atlas) or installed from a
+ * marketplace (`name@<marketplace>` in installed_plugins.json); unless settings.json switches it off. null when none.
+ */
+export function findInstalled(io: Io, claudeConfigDir: string, name: string, hiveDirs: string[] = []): Result<string | null> {
+  const configDir = expandHome(io, claudeConfigDir);
+  const plugins = join(configDir, "plugins");
+  const manifest = (dir: string) => io.exists(join(dir, ".claude-plugin", "plugin.json"));
+  const en = readEnabled(io, configDir);
+  if (!en.ok) return err(en.error);
+  const enabled = en.value;
+
+  const synced = findSynced(io, plugins, name, enabled, manifest);
+  if (synced !== null) return ok(synced);
+
+  const installedFile = join(plugins, "installed_plugins.json");
+  if (!io.exists(installedFile)) return ok(null);
+  const installed = readJson<InstalledPlugins>(io, installedFile);
+  if (!installed.ok) return err(`cannot read ${installedFile}: ${installed.error}`);
+  for (const [id, entries] of Object.entries(installed.value?.plugins ?? {})) {
+    if (!id.startsWith(`${name}@`) || enabled[id] === false || !Array.isArray(entries)) continue;
+    for (const e of entries) {
+      if (typeof e?.installPath !== "string") continue;
+      const scope = e.scope ?? "user";
+      const reaches = scope === "user" || (typeof e.projectPath === "string" && hiveDirs.some((d) => covers(e.projectPath as string, d)));
+      if (reaches && manifest(e.installPath)) return ok(e.installPath);
     }
   }
   return ok(null);

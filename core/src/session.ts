@@ -16,6 +16,7 @@
 //    pass the tick work appears; what it cannot tell (no fresh tracker snapshot) counts as work.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { passPluginDirs } from "./atlas.js";
 import { atlasOn, type HiveConfig, type HiveSettings } from "./shared/config.js";
 import type { GhAs } from "./io/ghas.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
@@ -415,10 +416,13 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     st.passWhy = wake.why;
     st.inboxSeen = passAt;
     writeJson(io, f.state, st);
+    // plugins the account's own state may not load into a `-p` session (#575): Atlas and mattpocock-skills by path
+    const extra = passPluginDirs(io, o.claudeConfigDir, [o.cwd], atlasOn(cur.hive.settings));
+    if (extra.problem) o.log(`session ${o.login}: ${extra.problem}`);
     const run = io.start(
       "claude",
       // stream-json (#423): the pass's log holds each step as it happens, so the machine's activity can show the latest ones
-      ["-p", startMsg, "--model", setting.model, "--effort", setting.effort, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", ...newestModelArgs()],
+      ["-p", startMsg, "--model", setting.model, "--effort", setting.effort, "--append-system-prompt-file", f.prompt, "--plugin-dir", o.pluginDir, ...extra.dirs.flatMap((d) => ["--plugin-dir", d]), "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", ...newestModelArgs()],
       {
         cwd: o.cwd,
         logFile: f.log,
