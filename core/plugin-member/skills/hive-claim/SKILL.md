@@ -21,7 +21,8 @@ project's `projects/` checkout.
 
 1. **Search first.** Look for an existing ticket before filing anything: `hive available`, `hive board`, then
    `gh issue list -R <owner>/<repo> --state all --search "<keywords>"` (open and recently closed). If one matches, offer it
-   and use it; never file a duplicate.
+   and use it; never file a duplicate. A search finds nothing, with no error, under the old name of a repo that moved:
+   if it is empty, check `gh repo view <owner>/<repo> --json nameWithOwner` and search again under that name.
 2. **No match: file it.** Write the ticket to a file (what, who/why, done-when, and a **Touches** list of backticked
    paths), then `hive file --title "<title>" --body-file <file> --priority <critical|high|medium|low>` (add `--bug`, with a
    `Live check: <check id>` line when the project is the hive's own repo, `--conflict-risk` or `--needs-plan` when they apply). It files the ticket

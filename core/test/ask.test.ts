@@ -87,6 +87,13 @@ describe("ask: running claude", () => {
     expect(sys).not.toContain("--dangerously");
   });
 
+  it("#577: the chat prompt names a moved project's current name for reads and keeps writes on the listed name", () => {
+    const sys = chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", undefined, undefined, { [PROJ]: "org/moved" });
+    expect(sys).toContain(`${PROJ} is now org/moved`);
+    expect(sys).toContain("Every write below still uses the name the hive lists above");
+    expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json")).not.toContain("GitHub now names these");
+  });
+
   it("the chat inbox command is an exact allow rule, with no send or wildcard variant", () => {
     const cmd = chatInboxCmd(["/usr/bin/node", "/x/cli.js"], "o/h", "alice");
     expect(cmd).toBe("/usr/bin/node /x/cli.js msg inbox --hive o/h --as alice");

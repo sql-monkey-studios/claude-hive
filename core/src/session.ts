@@ -129,6 +129,9 @@ export interface PromptInput {
    * (pace flips it with the pass's own token use), not another account's usage or stop, and not the machine throttle.
    * (audit 2026-12-09: 20 of 110 passes were killed mid-work on prompt changes) */
   forFingerprint?: boolean;
+  /** a project's canonical GitHub name (`full_name`) where it differs from the configured one (#577): GitHub search finds nothing
+   * under the old name of a moved repo, so the prompt names the one to search with. Left out of the fingerprint (it is looked up, and a failed lookup must not end a pass). */
+  canonical?: Record<string, string>;
   /** the clock, for the accounts that are absent (#458); without it no account is marked absent */
   now?: number;
   /** this pass is the account's hand-over (#458): it was turned off on the site and must give its work back */
@@ -183,13 +186,33 @@ export function teamMemorySection(hive: string, text: string): string {
   ].join("\n\n");
 }
 
+/** each project's canonical GitHub name where it differs from the configured one (#577); a repo that cannot be read is left out, and only answers are cached */
+export async function canonicalNames(gh: GhAs, login: string, repos: string[], cache: Map<string, string>): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const repo of repos) {
+    let full = cache.get(repo);
+    if (!full) {
+      const r = await gh.api(login, `repos/${repo}`, "--jq", ".full_name");
+      const v = r.ok ? r.value.trim() : "";
+      if (/^[^/\s]+\/[^/\s]+$/.test(v)) {
+        full = v;
+        cache.set(repo, v);
+      }
+    }
+    if (full && full.toLowerCase() !== repo.toLowerCase()) out[repo] = full;
+  }
+  return out;
+}
+
 /** the appended system prompt for one pass: the hive rules from the plugin, then this pass's context (spec section 9) */
 export function buildPrompt(i: PromptInput): string {
   const role = i.handover ? "hand-over" : i.live?.tm?.login === i.login ? "triagemaster" : "developer";
   const me = i.hive.accounts[i.login];
   const projects = i.hive.projects
     .map((p, n) => {
-      const head = `${n + 1}. ${p.repo}${p.paused ? " (paused: triage only, no new work; reviewed PRs still merge)" : ""}, ticket-maker mode ${p.ticketMaker}`;
+      const now = i.forFingerprint ? undefined : i.canonical?.[p.repo];
+      const moved = now && now.toLowerCase() !== p.repo.toLowerCase() ? ` (GitHub now names it ${now}: use that name in every \`-R\` of a \`gh\` command, because a search or a filtered list (\`--search\`, \`--label\`, \`--author\`, \`--assignee\`, \`--draft\`, \`--state merged\`) finds nothing under the old one; a member can update the project list on the site)` : "";
+      const head = `${n + 1}. ${p.repo}${moved}${p.paused ? " (paused: triage only, no new work; reviewed PRs still merge)" : ""}, ticket-maker mode ${p.ticketMaker}`;
       const rules = Object.entries(p.rules).map(([k, v]) => `   - ${k}: ${v}`);
       return rules.length ? `${head}\n   project rules (these win over the hive rules for this project, except section 1):\n${rules.join("\n")}` : head;
     })
@@ -379,7 +402,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const settledCmd = cmdLine([...o.cliCmd, "settled"]);
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover });
+    // looked up again each pass, so a repo moved while the runner is up is noticed by the next one
+    const canonical = await canonicalNames(o.gh, o.login, cur.hive.projects.map((x) => x.repo), new Map());
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover, canonical });
     const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
