@@ -72,7 +72,7 @@ export interface DecisionSource {
 
 export interface DecisionRead {
   block: DecisionBlock | null;
-  /** when the block-bearing source was written; null when no source has a marker */
+  /** when the block-bearing source was written; null when no source has a marker, or the question is answered */
   at: number | null;
   /** a member has answered on the site since the newest block: there is nothing to ask until a new block (#573) */
   answered?: true;
@@ -98,5 +98,6 @@ export function newestDecision(sources: DecisionSource[], members: ReadonlySet<s
     if (!s.text.split(/\r?\n/).some(isMark)) continue;
     return answered ? { block: null, at: null, answered } : { block: parseDecisionBlock(s.text), at: s.at };
   }
-  return { block: null, at: null };
+  // answered with no block that counts: a call's block sits in a body the hub wrote, whatever its login
+  return answered ? { block: null, at: null, answered } : { block: null, at: null };
 }

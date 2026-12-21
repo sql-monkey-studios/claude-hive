@@ -370,7 +370,7 @@ export class HubStore {
   /**
    * One item as GitHub says now (#564): the issue and its comments are read again, the same reads an answer makes, so the
    * block is the current one even when the panel's 60 s read still holds an older one. Null when the project is unknown or
-   * the item is no longer waiting (closed, relabelled, never a decision). 502 when GitHub cannot be read.
+   * the item is no longer waiting (closed, relabelled, never a decision, already answered). 502 when GitHub cannot be read.
    */
   async decisionNow(project: string, n: number): Promise<DecisionItem | null> {
     const hit = this.projectOf(project);
@@ -768,12 +768,14 @@ export class HubStore {
     const note = text ? scrub(text.trim()).text.slice(0, DECISION_TEXT_MAX).trim() : "";
     // a question's answer as the comment states it: the recommendation, one option, or the member's words
     let answer = note;
+    // an answered question is not answered twice (#573); a retry of a half-finished answer is not "answered" yet
+    const read = item.kind === "question" ? await this.freshRead(d, fresh!, await this.closerOf(d.cfg.repo, fresh!)) : null;
+    if (read?.answered) throw new StudioError(404, `#${n} ${DECISION_NOT_WAITING}`);
     if (item.kind === "question" && option !== null && (verdict !== "approve" || text !== null)) throw new StudioError(400, "an option is picked alone, with approve");
     if (item.kind === "suggestion" && option !== null) throw new StudioError(400, "options are for questions");
     if (verdict === "approve" && item.kind === "question") {
       if (text !== null && !note) throw new StudioError(400, "an answer is required");
-      // nobody closes it here: a retry after a failed relabel must still find the block its first try answered
-      const block = option !== null || text === null ? (await this.freshRead(d, fresh!, null)).block : null;
+      const block = read!.block;
       if (option !== null) {
         const picked = block?.options[option];
         if (expect !== null && picked !== expect) throw new StudioError(409, `the decision ${DECISION_CHANGED}: reload and pick again`);
@@ -849,27 +851,30 @@ export class HubStore {
 
   /**
    * Each open ready-for-human question's newest decision block, from its body and comments. A question's comments are
-   * read again only when its updated_at or the member set moved, so a quiet ticket costs no call; a failed read keeps the last one.
+   * read again only when its updated_at, the member set or whose answers close it moved, so a quiet ticket costs no call;
+   * a failed read keeps the last one.
    */
   private async readDecisions(d: ProjectData): Promise<void> {
     const members = this.memberLogins(d);
     const next = new Map<number, { updated: string; members: string; read: DecisionRead }>();
-    const hubLogin = await this.hubLogin();
-    // the member set and the hub's login are part of what a block was read with: either may be missing at startup
-    const memberKey = `${[...members].sort().join(",")} ${hubLogin ?? ""}`;
+    // the member set is part of what a block was read with: a roster that was empty or short at startup filled in later
+    const memberKey = [...members].sort().join(",");
     for (const i of d.issues) {
       if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human")) {
         this.unfinished.delete(`${d.cfg.repo}#${i.number}`);
         continue;
       }
       const prev = d.decisionReads.get(i.number);
-      if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === memberKey) {
+      // so is the closer: a read made while an answer was failing must not outlive the failure (#573)
+      const closer = await this.closerOf(d.cfg.repo, i);
+      const readWith = `${memberKey} ${closer ?? ""}`;
+      if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === readWith) {
         next.set(i.number, prev);
         continue;
       }
       try {
         const comments = await this.deps.github.issueComments(d.cfg.repo, i.number);
-        next.set(i.number, { updated: i.updated_at ?? "", members: memberKey, read: newestDecision(this.decisionSources(i, comments), members, await this.closerOf(d.cfg.repo, i)) });
+        next.set(i.number, { updated: i.updated_at ?? "", members: readWith, read: newestDecision(this.decisionSources(i, comments), members, closer) });
       } catch {
         if (prev) next.set(i.number, prev);
       }

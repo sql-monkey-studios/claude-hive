@@ -703,6 +703,8 @@ describe("HubStore decision blocks: a question a member already answered (#573)"
     await store.refreshGitHub("a", true);
     expect(store.state("a")!.decisions).toEqual([]);
     expect(await store.decisionNow("o/a", 1)).toBeNull();
+    // a tab that still shows the old card cannot answer it a second time
+    await expect(store.decide("tk", "a", 1, "approve", "Yes again")).rejects.toMatchObject({ status: 404 });
 
     // a follow-up question is a new block, and shows
     say("tk", block.replace("the default port", "the default port for the demo too"));
@@ -725,6 +727,8 @@ describe("HubStore decision blocks: a question a member already answered (#573)"
       issueComments: async () => [...comments],
       comment: async (_r: string, _n: number, text: string) => void (updated++, comments.push({ body: text, user: { login: "hub-bot" }, created_at: at })),
       setLabels: async (_r: string, _n: number, next: string[]) => {
+        // the 60 s read may land between the answer and its failed relabel
+        if (fail) await store.refreshGitHub("a", true);
         if (fail) throw new Error("GitHub is down");
         labels = next;
       },
