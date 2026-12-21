@@ -1,7 +1,7 @@
 // Check A08 (#397): can the account's Claude Code load Atlas?
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { atlasCheck, atlasReport, findAtlas } from "../src/atlas.js";
+import { atlasCheck, atlasReport, findAtlas, passPluginDirs } from "../src/atlas.js";
 import { fakeIo } from "../src/io/fake.js";
 import { expandHome } from "../src/io/types.js";
 import { P } from "./helpers.js";
@@ -130,5 +130,50 @@ describe("atlasCheck / atlasReport", () => {
     expect(lines[1]).toContain("bob: Atlas is missing (A08)");
     // no local copy of the hive's config: not known to be on, so not needed
     expect(atlasReport(io, P, [{ login: "carol", claudeConfigDir: DIR, hives: ["o/unsynced"] }])[0]).toContain("Atlas is off");
+  });
+});
+
+// #575: A08 found Atlas, yet the `claude -p` pass answered `Unknown skill`: the pass names the plugin folders itself
+describe("passPluginDirs", () => {
+  const synced = `${H}/.claude/plugins/synced/org_1/atlas~g2`;
+  const mp = `${H}/.claude/plugins/cache/official/mattpocock-skills/1.3.1`;
+  const MP_MANIFEST = `${mp}/.claude-plugin/plugin.json`;
+  const settingsOf = (o: Record<string, unknown>) => ({ [`${H}/.claude/settings.json`]: JSON.stringify({ enabledPlugins: o }) });
+  const installedMp = { [`${H}/.claude/plugins/installed_plugins.json`]: installed({ "mattpocock-skills@official": [{ scope: "user", installPath: mp }] }), [MP_MANIFEST]: "{}" };
+
+  it("names the very Atlas folder A08 found, so the check and the pass agree", () => {
+    const io = fakeIo({ home: H, files: { [SKILL(synced)]: "" } });
+    const found = findAtlas(io, DIR);
+    expect(found).toEqual(ok(join(synced)));
+    expect(passPluginDirs(io, DIR, [], true)).toEqual({ dirs: [join(synced)], problem: null });
+  });
+
+  it("adds mattpocock-skills when installed, after Atlas", () => {
+    const io = fakeIo({ home: H, files: { [SKILL(synced)]: "", ...installedMp } });
+    expect(passPluginDirs(io, DIR, [], true)).toEqual({ dirs: [join(synced), mp], problem: null });
+  });
+
+  it("leaves Atlas out when the hive builds without it, but still adds mattpocock-skills", () => {
+    const io = fakeIo({ home: H, files: { [SKILL(synced)]: "", ...installedMp } });
+    expect(passPluginDirs(io, DIR, [], false)).toEqual({ dirs: [mp], problem: null });
+  });
+
+  it("says Atlas is missing (never throws) when the hive wants it and none is there", () => {
+    const r = passPluginDirs(fakeIo({ home: H }), DIR, [], true);
+    expect(r.dirs).toEqual([]);
+    expect(r.problem).toContain("A08");
+  });
+
+  it("says why when Atlas cannot be looked for", () => {
+    const io = fakeIo({ home: H, files: { [`${H}/.claude/settings.json`]: "{nope" } });
+    expect(passPluginDirs(io, DIR, [], true).problem).toContain("cannot read");
+  });
+
+  it("skips a mattpocock-skills that settings.json switches off, one with no manifest, and a project install outside the hive", () => {
+    expect(passPluginDirs(fakeIo({ home: H, files: { ...installedMp, ...settingsOf({ "mattpocock-skills@official": false }) } }), DIR, [], false).dirs).toEqual([]);
+    const bare = { [`${H}/.claude/plugins/installed_plugins.json`]: installed({ "mattpocock-skills@official": [{ scope: "user", installPath: mp }] }) };
+    expect(passPluginDirs(fakeIo({ home: H, files: bare }), DIR, [], false).dirs).toEqual([]);
+    const proj = { [`${H}/.claude/plugins/installed_plugins.json`]: installed({ "mattpocock-skills@official": [{ scope: "project", projectPath: "/elsewhere", installPath: mp }] }), [MP_MANIFEST]: "{}" };
+    expect(passPluginDirs(fakeIo({ home: H, files: proj }), DIR, ["/hives/acme"], false).dirs).toEqual([]);
   });
 });

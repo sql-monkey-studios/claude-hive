@@ -101,6 +101,29 @@ describe("session runner", () => {
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false, last: { code: 0, why: null } });
   });
 
+  // #575: the pass loads the Atlas folder check A08 found, by path, so /atlas-implement exists in a `claude -p` session
+  it("names the Atlas plugin and mattpocock-skills folders with --plugin-dir when the hive builds with Atlas (#575)", async () => {
+    const io = world();
+    const atlas = "/home/me/.claude-alice/plugins/synced/org_1/atlas~g2";
+    const mp = "/home/me/.claude-alice/plugins/cache/official/mattpocock-skills/1.3.1";
+    io.writeFile(join(atlas, "skills/atlas-implement/SKILL.md"), "");
+    io.writeFile(join(mp, ".claude-plugin/plugin.json"), "{}");
+    io.writeFile("/home/me/.claude-alice/plugins/installed_plugins.json", JSON.stringify({ version: 2, plugins: { "mattpocock-skills@official": [{ scope: "user", installPath: mp }] } }));
+    const withAtlas: HiveConfig = { ...hive, settings: { ...hive.settings, atlas: true } };
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0), { current: () => ({ hive: withAtlas, live, why: null }) });
+    const args = io.spawned[0]!.args;
+    const dirs = args.flatMap((a, i) => (a === "--plugin-dir" ? [args[i + 1]] : []));
+    expect(dirs).toEqual(["/rel/core/plugin", join(atlas), mp]);
+  });
+
+  it("names no Atlas folder when the hive builds without Atlas, even when one is synced (#575)", async () => {
+    const io = world();
+    io.writeFile("/home/me/.claude-alice/plugins/synced/org_1/atlas~g2/skills/atlas-implement/SKILL.md", "");
+    await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
+    const args = io.spawned[0]!.args;
+    expect(args.filter((a) => a === "--plugin-dir")).toHaveLength(1);
+  });
+
   it("each pass has its own log: the previous pass's stream moves to <log>.1 when the next one starts (#423)", async () => {
     const io = world({ [files.log]: "the previous pass's stream\n" });
     await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));

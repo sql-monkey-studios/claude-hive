@@ -91,6 +91,53 @@ export function findAtlas(io: Io, claudeConfigDir: string, hiveDirs: string[] = 
   return ok(null);
 }
 
+/**
+ * The plugin folders a pass adds with `--plugin-dir` besides the hive's own (#575). `claude -p` loads a plugin the account's
+ * organization merely shares with it ("available", not installed) only if the account installed it, and may skip an
+ * installed one: A08 passed while the pass answered `Unknown skill` to /atlas-implement. A `--plugin-dir` plugin loads for
+ * this session whatever the account's plugin state, so the pass names every plugin it needs: Atlas (the one A08 found, when
+ * the hive builds with Atlas) and `mattpocock-skills` (hive-review asks for its code-review), when installed and not disabled.
+ */
+export function passPluginDirs(io: Io, claudeConfigDir: string, hiveDirs: string[], atlasWanted: boolean): { dirs: string[]; problem: string | null } {
+  const dirs: string[] = [];
+  let problem: string | null = null;
+  if (atlasWanted) {
+    const a = findAtlas(io, claudeConfigDir, hiveDirs);
+    if (!a.ok) problem = `Atlas not loaded into this pass: ${a.error}`;
+    else if (a.value === null) problem = `Atlas not loaded into this pass: no Atlas plugin (check A08): ${atlasFix(claudeConfigDir)}`;
+    else dirs.push(a.value);
+  }
+  const m = findInstalled(io, claudeConfigDir, "mattpocock-skills", hiveDirs);
+  if (m.ok && m.value !== null) dirs.push(m.value);
+  return { dirs, problem };
+}
+
+/** the install folder of the plugin `name@<marketplace>` in installed_plugins.json, unless settings.json switches it off; null when none */
+export function findInstalled(io: Io, claudeConfigDir: string, name: string, hiveDirs: string[] = []): Result<string | null> {
+  const configDir = expandHome(io, claudeConfigDir);
+  const installedFile = join(configDir, "plugins", "installed_plugins.json");
+  if (!io.exists(installedFile)) return ok(null);
+  const settingsFile = join(configDir, "settings.json");
+  let enabled: Record<string, unknown> = {};
+  if (io.exists(settingsFile)) {
+    const settings = readJson<{ enabledPlugins?: Record<string, unknown> }>(io, settingsFile);
+    if (!settings.ok) return err(`cannot read ${settingsFile}: ${settings.error}`);
+    enabled = settings.value?.enabledPlugins ?? {};
+  }
+  const installed = readJson<InstalledPlugins>(io, installedFile);
+  if (!installed.ok) return err(`cannot read ${installedFile}: ${installed.error}`);
+  for (const [id, entries] of Object.entries(installed.value?.plugins ?? {})) {
+    if (!id.startsWith(`${name}@`) || enabled[id] === false || !Array.isArray(entries)) continue;
+    for (const e of entries) {
+      if (typeof e?.installPath !== "string") continue;
+      const scope = e.scope ?? "user";
+      const reaches = scope === "user" || (typeof e.projectPath === "string" && hiveDirs.some((d) => covers(e.projectPath as string, d)));
+      if (reaches && io.exists(join(e.installPath, ".claude-plugin", "plugin.json"))) return ok(e.installPath);
+    }
+  }
+  return ok(null);
+}
+
 /** what the account's owner does when Atlas is missing */
 export const atlasFix = (claudeConfigDir: string) =>
   `sign this Claude login in to the organization that shares the Atlas plugin and start \`CLAUDE_CONFIG_DIR=${claudeConfigDir} claude\` once so it syncs, ` +
