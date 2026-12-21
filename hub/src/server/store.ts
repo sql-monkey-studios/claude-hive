@@ -754,9 +754,9 @@ export class HubStore {
   private unfinished = new Set<string>();
 
   /** whose answer comments close this ticket's block (#573): the hub's, on a ticket handed to a person; null for nobody */
-  private async closerOf(repo: string, issue: GhIssue): Promise<string | null> {
+  private async closerOf(repo: string, issue: GhIssue, login: () => Promise<string | null> = () => this.hubLogin()): Promise<string | null> {
     if (!issue.labels.some((l) => l.name === "ready-for-human") || this.unfinished.has(`${repo}#${issue.number}`)) return null;
-    return this.hubLogin();
+    return login();
   }
 
   private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null, expect: string | null): Promise<void> {
@@ -827,7 +827,8 @@ export class HubStore {
   /** read once it can be: the token, and so its login, is fixed for the hub's life */
   private async hubLogin(): Promise<string | null> {
     if (this.knownHubLogin) return this.knownHubLogin;
-    const r = await this.deps.hubLogin?.().catch(() => undefined);
+    const r = await this.deps.hubLogin?.().catch((e: unknown) => ({ ok: false as const, error: String(e) }));
+    if (r && !r.ok) (this.deps.log ?? console.log)(`hub: answered decisions show again until the hub's login can be read: ${r.error}`);
     return (this.knownHubLogin = r?.ok ? r.value : null);
   }
 
@@ -859,6 +860,9 @@ export class HubStore {
     const next = new Map<number, { updated: string; members: string; read: DecisionRead }>();
     // the member set is part of what a block was read with: a roster that was empty or short at startup filled in later
     const memberKey = [...members].sort().join(",");
+    // asked at most once a read, so a login that cannot be read costs one request, not one a ticket
+    let asked: Promise<string | null> | undefined;
+    const login = () => (asked ??= this.hubLogin());
     for (const i of d.issues) {
       if (i.pull_request || !i.labels.some((l) => l.name === "ready-for-human")) {
         this.unfinished.delete(`${d.cfg.repo}#${i.number}`);
@@ -866,7 +870,7 @@ export class HubStore {
       }
       const prev = d.decisionReads.get(i.number);
       // so is the closer: a read made while an answer was failing must not outlive the failure (#573)
-      const closer = await this.closerOf(d.cfg.repo, i);
+      const closer = await this.closerOf(d.cfg.repo, i, login);
       const readWith = `${memberKey} ${closer ?? ""}`;
       if (prev && i.updated_at && prev.updated === i.updated_at && prev.members === readWith) {
         next.set(i.number, prev);
