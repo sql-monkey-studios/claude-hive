@@ -62,6 +62,9 @@ export class GitHubError extends Error {
   }
 }
 
+/** how long a repo's canonical name is kept (#577) */
+const CANONICAL_TTL_MS = 60 * 60 * 1000;
+
 export class GitHub {
   /** the login a member's own token belongs to (voice runner sign-in), or null. The token is not kept. */
   static async loginOf(token: string, fetchImpl: Fetch = fetch): Promise<string | null> {
@@ -288,21 +291,21 @@ export class GitHub {
     return ((await res.json()) as { private?: boolean }).private === true;
   }
 
-  private canonical = new Map<string, string>();
+  private canonical = new Map<string, { full: string; at: number }>();
 
   /**
    * the name GitHub knows a repo by now (`full_name`). A repo that moved owner still answers REST and GraphQL under its old
-   * name (a redirect), but search does not: `repo:<old name>` is HTTP 422. Cached; a repo that cannot be read keeps the name given.
+   * name (a redirect), but search does not: `repo:<old name>` is HTTP 422. Cached for an hour, so a move is noticed; a repo that cannot be read keeps the name given.
    */
   async canonicalName(repo: string): Promise<string> {
     const have = this.canonical.get(repo.toLowerCase());
-    if (have) return have;
+    if (have && Date.now() - have.at < CANONICAL_TTL_MS) return have.full;
     try {
       const res = await this.call(`/repos/${repo}`);
       if (!res.ok) return repo;
       const full = ((await res.json()) as { full_name?: unknown }).full_name;
       if (typeof full !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(full)) return repo;
-      this.canonical.set(repo.toLowerCase(), full);
+      this.canonical.set(repo.toLowerCase(), { full, at: Date.now() });
       return full;
     } catch {
       return repo;

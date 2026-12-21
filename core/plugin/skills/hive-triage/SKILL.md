@@ -10,10 +10,10 @@ assigning, no filing).
 
 ## Triage
 
-**Search under the project's current name.** GitHub redirects a moved repo's old name for `gh issue list`, `gh pr view` and
-the like, but **not for search**: `--search`, `--label` lists and `gh pr list --state merged` find nothing under the old
-name, with no error. When this prompt's project list says "GitHub now names it <owner/repo>", use that name in `-R` for
-every search below (#577).
+**Use the project's current name.** GitHub redirects a moved repo's old name for `gh issue view`, `gh pr view` and the like,
+but **not for search**, and `gh issue list` / `gh pr list` go through search as soon as they filter (`--search`, `--label`,
+`--author`, `--assignee`, `--draft`, `--state merged`): they find nothing under the old name, with no error. When this
+prompt's project list says "GitHub now names it <owner/repo>", use that name in every `-R` below (#577).
 
 For each open issue labelled `needs-triage` or with no triage label at all
 (`gh issue list -R <owner>/<repo> --state open --json number,title,labels,body,author`):

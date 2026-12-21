@@ -211,7 +211,7 @@ export function buildPrompt(i: PromptInput): string {
   const projects = i.hive.projects
     .map((p, n) => {
       const now = i.forFingerprint ? undefined : i.canonical?.[p.repo];
-      const moved = now && now.toLowerCase() !== p.repo.toLowerCase() ? ` (GitHub now names it ${now}: use that name in every \`gh\` search, \`--search\` and \`--label\` list, which find nothing under the old one; a member can update the project list on the site)` : "";
+      const moved = now && now.toLowerCase() !== p.repo.toLowerCase() ? ` (GitHub now names it ${now}: use that name in every \`-R\` of a \`gh\` command, because a search or a filtered list (\`--search\`, \`--label\`, \`--author\`, \`--assignee\`, \`--draft\`, \`--state merged\`) finds nothing under the old one; a member can update the project list on the site)` : "";
       const head = `${n + 1}. ${p.repo}${moved}${p.paused ? " (paused: triage only, no new work; reviewed PRs still merge)" : ""}, ticket-maker mode ${p.ticketMaker}`;
       const rules = Object.entries(p.rules).map(([k, v]) => `   - ${k}: ${v}`);
       return rules.length ? `${head}\n   project rules (these win over the hive rules for this project, except section 1):\n${rules.join("\n")}` : head;
@@ -318,7 +318,6 @@ export function sessionCurrent(io: Io, p: Paths, hive: string, login: string): {
 
 export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<void> {
   const f = sessionFiles(p, o.hive, o.login);
-  const canonicalCache = new Map<string, string>();
   // read at every prompt build, so a memory.md change the daemon synced ends the running pass like any other prompt change (#385)
   const memoryOf = () => {
     const m = readTeamMemory(io, p, o.hive);
@@ -403,7 +402,8 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const settledCmd = cmdLine([...o.cliCmd, "settled"]);
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
-    const canonical = await canonicalNames(o.gh, o.login, cur.hive.projects.map((x) => x.repo), canonicalCache);
+    // looked up again each pass, so a repo moved while the runner is up is noticed by the next one
+    const canonical = await canonicalNames(o.gh, o.login, cur.hive.projects.map((x) => x.repo), new Map());
     const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover, canonical });
     const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
