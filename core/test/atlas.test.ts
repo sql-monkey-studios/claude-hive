@@ -169,6 +169,24 @@ describe("passPluginDirs", () => {
     expect(passPluginDirs(io, DIR, [], true).problem).toContain("cannot read");
   });
 
+  it("finds mattpocock-skills synced by the organization (newest generation), not only installed (review of #576)", () => {
+    const root = `${H}/.claude/plugins/synced/org_1`;
+    const files = { [`${root}/mattpocock-skills/.claude-plugin/plugin.json`]: "{}", [`${root}/mattpocock-skills~g2/.claude-plugin/plugin.json`]: "{}", [`${root}/mattpocock-skills-extra/.claude-plugin/plugin.json`]: "{}" };
+    expect(passPluginDirs(fakeIo({ home: H, files }), DIR, [], false)).toEqual({ dirs: [join(`${root}/mattpocock-skills~g2`)], problem: null });
+  });
+
+  it("skips a synced mattpocock-skills that settings.json switches off or that has no manifest", () => {
+    const root = `${H}/.claude/plugins/synced/org_1`;
+    const files = { [`${root}/mattpocock-skills/.claude-plugin/plugin.json`]: "{}", [`${root}/mattpocock-skills.meta.json`]: JSON.stringify({ marketplace_name: "official" }) };
+    expect(passPluginDirs(fakeIo({ home: H, files: { ...files, ...settingsOf({ "mattpocock-skills@official": false }) } }), DIR, [], false).dirs).toEqual([]);
+    expect(passPluginDirs(fakeIo({ home: H, files: { [`${root}/mattpocock-skills/README.md`]: "" } }), DIR, [], false).dirs).toEqual([]);
+  });
+
+  it("says why when mattpocock-skills cannot be looked for (unreadable installed_plugins.json)", () => {
+    const io = fakeIo({ home: H, files: { [`${H}/.claude/plugins/installed_plugins.json`]: "{nope" } });
+    expect(passPluginDirs(io, DIR, [], false).problem).toContain("mattpocock-skills");
+  });
+
   it("skips a mattpocock-skills that settings.json switches off, one with no manifest, and a project install outside the hive", () => {
     expect(passPluginDirs(fakeIo({ home: H, files: { ...installedMp, ...settingsOf({ "mattpocock-skills@official": false }) } }), DIR, [], false).dirs).toEqual([]);
     const bare = { [`${H}/.claude/plugins/installed_plugins.json`]: installed({ "mattpocock-skills@official": [{ scope: "user", installPath: mp }] }) };
