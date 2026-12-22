@@ -13,6 +13,7 @@ import { HiveGitHub, Membership } from "../src/server/hives/github.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { QUIET_QUESTION } from "../src/server/quietclock.js";
+import { newestDecision } from "../src/server/decision-block.js";
 import { Recorder } from "../src/server/settled.js";
 import { SETTLED_CACHE_MS, SettledReader, hiveWideHome, SettledSite } from "../src/server/settled-site.js";
 import { signSession } from "../src/server/auth.js";
@@ -1012,6 +1013,15 @@ describe("the panel's guard: DecisionItem.prior (V13)", () => {
     const read = { block: { question: q, context: ctx, options: [], recommended: "Go with A." }, at: 1_800_000_000 };
     return decisionItems([question(7)], { repo: repoName, reads: new Map([[7, read]]), settled: settled(files) })[0]!;
   };
+
+  // #595: the hub's own questions now carry ticket titles, whose words must not pull up a product decision
+  it("#595: gives the hub's own question no hint, whatever words its ticket title shares with an entry", () => {
+    const text = ["<!-- hive-decision -->", HUB_RAISED_MARK, `**Question:** ${QUIET_QUESTION("mia", "Pick the launch date")}`, "**Recommended:** Keep it."].join("\n");
+    const read = newestDecision([{ text, by: "tk", at: 1 }], new Set(["tk"]));
+    expect(read.block).not.toBeNull();
+    const shown = decisionItems([question(7)], { repo: "acme/game", reads: new Map([[7, read]]), settled: settled([launch("acme/game")]) })[0]!;
+    expect(shown).not.toHaveProperty("prior");
+  });
 
   it("hints a current entry of the project for each way of asking about the launch date, with the entry's ref, date, question and answer", () => {
     const files = [launch("acme/game")];

@@ -17,7 +17,7 @@ import { HUB_RAISED_MARK } from "../shared/core/settled.js";
 import type { GhComment, GhIssue, GhMergedPull } from "./github.js";
 import { type CheckResult, HUB_DEPLOY_SEC, type MachineReport, MACHINE_FRESH_SEC, WATCH_SEC, isMachineCode, liveKeyOf, versionOf } from "./verify.js";
 
-/** the question of the escalation block; core's `isHubRaised` matches this text for blocks posted before the marker line existed (#565), so keep the two identical */
+/** the question of the escalation block; core's `isHubRaised` knows it by the marker line (its wording patterns are only for blocks posted before the marker, which numbered the ticket) */
 export const VERIFYING_QUESTION = (title: string): string => `Is "${title}" done: can it be closed, or what work is left?`;
 export const ESCALATE_SEC = 24 * 3600;
 export const CLOSE_EVERY_SEC = 600;

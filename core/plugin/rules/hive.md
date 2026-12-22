@@ -103,7 +103,7 @@ owner merges"): in a hive, the merger merges.
      starting with a section label (either would cut the block), and text from a private source never goes on a public
      repo.
    - **No empty questions.** If nothing changes under the recommended answer and no person needs to choose, do not ask:
-     act on it and say why on the ticket.
+     act on it, say why on the ticket, and give a ticket already `ready-for-human` back as `ready-for-agent`, or close it.
 10. **Settled decisions.** Every answer a member gave is recorded in the hive's settled log (the `decisions/` folder of the
     config repo), and `hive settled` reads and adds to it; the pass section below names its exact command line. Never
     ask a person what a member has already answered.

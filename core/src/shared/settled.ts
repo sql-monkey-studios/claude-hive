@@ -801,7 +801,7 @@ const VERIFYING_QUESTION = /^Is #\d+ done: can it be closed, or what work is lef
  * Whether the hub itself raised this block (F1): an operational question (is a claim still wanted, is a ticket done) that is
  * not a product call, so its answer is not recorded. By what the block is, never by who posted it (the hub posts as a login that
  * is also a hive account): the marker line directly under the newest decision marker, or, for blocks posted before the
- * marker existed, the exact question texts quietclock.ts and verifying.ts build. A marker anywhere else, say quoted in Context,
+ * marker existed, the question texts quietclock.ts and verifying.ts built then. A marker anywhere else, say quoted in Context,
  * does not count.
  */
 export function isHubRaised(blockText: string): boolean {

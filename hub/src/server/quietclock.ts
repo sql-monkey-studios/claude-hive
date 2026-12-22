@@ -30,7 +30,7 @@ const READY_FOR_HUMAN = "ready-for-human";
 /** how the Decisions panel words an answer (store.ts decide): the comment the hub posts for a member's answer */
 const ANSWER = /^\s*Decision \(via site, ([^)]+)\):\s*([\s\S]*)$/i;
 
-/** the question of the Decision raised at 24 hours; core's `isHubRaised` matches this text for blocks posted before the marker line existed (#565), so keep the two identical */
+/** the question of the Decision raised at 24 hours; core's `isHubRaised` knows it by the marker line (its wording patterns are only for blocks posted before the marker, which numbered the ticket) */
 export const QUIET_QUESTION = (claimant: string, title: string): string => `${claimant}, are you still working on "${title}"?`;
 export const KEEP_OPTION = "Keep it: I am still working on it";
 export const RELEASE_OPTION = "Release it: let the hive take it back";
