@@ -218,7 +218,27 @@ export class ConfigWriter {
    * read `path`, apply `change`, validate with `validate`, commit as `login`. A request the change refuses is returned as
    * it is and touches nothing; everything that goes wrong talking to GitHub is a FIRE.
    */
-  async edit(hive: string, login: string, path: string, change: (cur: unknown) => WriteResult<unknown>, validate: (v: unknown) => Parsed<unknown>, what: string): Promise<WriteResult> {
+  edit(hive: string, login: string, path: string, change: (cur: unknown) => WriteResult<unknown>, validate: (v: unknown) => Parsed<unknown>, what: string): Promise<WriteResult> {
+    return this.editText(hive, login, path, (raw) => {
+      let cur: unknown = undefined;
+      if (raw !== undefined) {
+        const parsed = json(path, raw);
+        if (!parsed.ok) return stale(`${parsed.error}; fix it in git first`);
+        cur = parsed.value;
+      }
+      const next = change(cur);
+      if (!next.ok) return next;
+      const valid = validate(next.value);
+      if (!valid.ok) return stale(`the change would leave ${path} invalid: ${valid.error}`);
+      return { ok: true, value: `${JSON.stringify(next.value, null, 2)}\n` };
+    }, what);
+  }
+
+  /**
+   * `edit` for any text file: `change` gets the file's text (undefined when it does not exist) and answers the new one.
+   * `what` ends the commit message; as a function it is read after the change that is being committed.
+   */
+  async editText(hive: string, login: string, path: string, change: (cur: string | undefined) => WriteResult<string>, what: string | (() => string)): Promise<WriteResult> {
     const fail = async (status: 409 | 502, error: string): Promise<WriteResult> => {
       await this.d.failed(hive, path, login, error);
       return { ok: false, status, error };
@@ -228,22 +248,14 @@ export class ConfigWriter {
     for (let attempt = 0; attempt < 2; attempt++) {
       const f = await this.d.gh.fileWithSha(hive, path);
       if (!f.ok) return fail(502, f.error);
-      let cur: unknown = undefined;
-      if (f.value) {
-        const parsed = json(path, f.value.text);
-        if (!parsed.ok) return stale(`${parsed.error}; fix it in git first`);
-        cur = parsed.value;
-      }
-      const next = change(cur);
+      const next = change(f.value?.text);
       if (!next.ok) return next;
-      const valid = validate(next.value);
-      if (!valid.ok) return stale(`the change would leave ${path} invalid: ${valid.error}`);
-      const text = `${JSON.stringify(next.value, null, 2)}\n`;
-      if (f.value && text === f.value.text) {
+      if (f.value && next.value === f.value.text) {
         this.d.succeeded(hive, path);
         return { ok: true, value: undefined };
       }
-      const put = await this.d.gh.putFile(hive, path, text, f.value?.sha ?? null, `hub: ${login} ${what}`, author.value);
+      const message = `hub: ${login} ${typeof what === "string" ? what : what()}`;
+      const put = await this.d.gh.putFile(hive, path, next.value, f.value?.sha ?? null, message, author.value);
       if (!put.ok) return fail(502, put.error);
       if (put.value === "conflict") continue;
       this.d.succeeded(hive, path);

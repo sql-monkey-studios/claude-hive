@@ -298,3 +298,48 @@ describe("the changes, pure", () => {
     expect(updateSettings({ name: "A" }, { drill: "no" })).toMatchObject({ ok: false, status: 400 });
   });
 });
+
+describe("editText: a file that is not JSON (team memory, #596)", () => {
+  const append = (line: string) => (cur: string | undefined) => ({ ok: true as const, value: `${cur ?? "# New\n"}${line}\n` });
+
+  it("commits the changed text over the file's sha as the member, with the message asked for, and calls written", async () => {
+    gh.set("memory.md", "# Team memory\r\n- a\r\n");
+    expect(await writer.editText(HIVE, "ann", "memory.md", append("- b\r"), "added a line")).toEqual({ ok: true, value: undefined });
+    expect(gh.files.get("memory.md")).toBe("# Team memory\r\n- a\r\n- b\r\n");
+    expect(gh.commits).toEqual([{ path: "memory.md", message: "hub: ann added a line", author: { name: "ann", email: "1003+ann@users.noreply.github.com" } }]);
+  });
+
+  it("creates a missing file from what the change makes of nothing", async () => {
+    expect((await writer.editText(HIVE, "ann", "memory.md", append("- b"), "added a line")).ok).toBe(true);
+    expect(gh.files.get("memory.md")).toBe("# New\n- b\n");
+  });
+
+  it("retries once from a fresh read when someone committed in between, and reads the message after the change", async () => {
+    gh.set("memory.md", "- a\n");
+    gh.raceOn = "memory.md";
+    let seen = 0;
+    const r = await writer.editText(HIVE, "ann", "memory.md", (cur) => {
+      seen++;
+      return { ok: true, value: `${cur}- read ${seen}\n` };
+    }, () => `added after read ${seen}`);
+    expect(r.ok).toBe(true);
+    expect(gh.files.get("memory.md")).toBe("- a\n- read 2\n");
+    expect(gh.commits.map((c) => c.message)).toEqual(["hub: ann added after read 2"]);
+  });
+
+  it("commits nothing for a refused change or an unchanged text", async () => {
+    gh.set("memory.md", "- a\n");
+    expect(await writer.editText(HIVE, "ann", "memory.md", () => ({ ok: false, status: 400, error: "no" }), "x")).toEqual({ ok: false, status: 400, error: "no" });
+    expect((await writer.editText(HIVE, "ann", "memory.md", (cur) => ({ ok: true, value: cur! }), "x")).ok).toBe(true);
+    expect(gh.commits).toEqual([]);
+  });
+
+  it("a refused write is a 502 and a FIRE; a file that keeps changing is a 409", async () => {
+    gh.set("memory.md", "- a\n");
+    gh.failPuts = [500];
+    expect(await writer.editText(HIVE, "ann", "memory.md", append("- b"), "added a line")).toMatchObject({ ok: false, status: 502 });
+    expect(store.openFires(HIVE).map((f) => f.key)).toEqual(["config-write:memory.md"]);
+    gh.failPuts = [409, 409];
+    expect(await writer.editText(HIVE, "ann", "memory.md", append("- b"), "added a line")).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/kept changing/) });
+  });
+});
