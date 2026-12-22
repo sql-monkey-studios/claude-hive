@@ -129,7 +129,8 @@ EOF
 # ---- the fake claude: saves its args and stdin, streams "Hello" + " world", or fails on PLEASE FAIL --------------
 cat > "$T/claude" <<'EOF'
 #!/bin/bash
-n=1; until mkdir "$FAKE_DIR/slot.$n" 2>/dev/null; do n=$((n+1)); done   # atomic: asks on different tabs run at once
+# Claim a slot atomically with noclobber, not mkdir: uutils mkdir on ubuntu-26.04 can exit 0 for an existing dir (issue #592).
+n=1; until (set -C; : > "$FAKE_DIR/slot.$n") 2>/dev/null; do n=$((n+1)); done   # atomic: asks on different tabs run at once
 printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
 cat > "$FAKE_DIR/.stdin.$n"; mv "$FAKE_DIR/.stdin.$n" "$FAKE_DIR/stdin.$n"   # stdin.N appears last, once the whole prompt is in
 if grep -qx -- 'text' "$FAKE_DIR/args.$n"; then echo "- Fake bullet"; exit 0; fi   # a summarize run: plain text
@@ -144,6 +145,13 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello worl
 if grep -q 'HOOK FAILS' "$FAKE_DIR/stdin.$n"; then echo 'SessionEnd hook failed: Hook cancelled' >&2; exit 1; fi
 EOF
 chmod +x "$T/claude"
+# Regression for issue #592: ubuntu-26.04's uutils mkdir can exit 0 when the directory already exists, so an mkdir slot claim
+# hands two stubs the same slot and they overwrite each other's captures. A shim mkdir that always exits 0 stands in for it;
+# two stub runs must still take two slots (two stdin.N captures).
+/bin/mkdir -p "$T/racy" "$T/racy-fake"
+printf '#!/bin/bash\n/bin/mkdir "$@" 2>/dev/null; exit 0\n' > "$T/racy/mkdir"; chmod +x "$T/racy/mkdir"
+for _ in 1 2; do PATH="$T/racy:$PATH" FAKE_DIR="$T/racy-fake" "$T/claude" </dev/null >/dev/null 2>&1; done
+check "racy mkdir (issue #592): two stub runs take two slots" "$(ls "$T"/racy-fake/stdin.* 2>/dev/null | wc -l | tr -d ' ')" 2
 ST=$T/hive/example__game1/tester   # a state folder laid out like the real one (<hive>/<owner__repo>/<handle>)
 mkdir -p "$ST" "$T/fake"
 HL=$T/hub.log; : > "$HL"
