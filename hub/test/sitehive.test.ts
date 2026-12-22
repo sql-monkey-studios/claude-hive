@@ -254,7 +254,7 @@ describe("the site on the new hive", () => {
     delete issues["acme/pickfight"];
   });
 
-  it("lights health from the hive's view: no TM, open FIREs, silent machines, failing checks, an unreadable config", async () => {
+  it("lights health from the hive's view: no TM, open FIREs, no machine reporting, failing checks, an unreadable config", async () => {
     expect(store.healthFor("studio")).toMatchObject({ level: "red", reasons: [{ key: "tm-down" }] });
     await protocol.handle("tk", report("m1", [{ login: "tk" }], [{ id: "A03", scope: "account:tk", status: "FAIL", detail: "usage stale" }]));
     await read();
@@ -269,17 +269,45 @@ describe("the site on the new hive", () => {
     expect(h.level).toBe("red");
     expect(h.reasons.map((r) => r.key)).toEqual([expect.stringMatching(/^fire:/)]);
     expect(store.state("pickfight")!.fires.map((f) => [f.type, f.from])).toEqual([["FIRE", "hub"]]);
-    // the machine goes quiet: silent (red) until the hub's own FIRE for it takes over the reason
+    // the only machine goes quiet: red until the hub's own FIRE for it takes over the reason
     now += STALE_MS + 1;
     await read();
-    expect(store.healthFor("pickfight")!.reasons.map((r) => r.key)).toContain("machine-silent:m1");
+    expect(store.healthFor("pickfight")!.reasons.map((r) => r.key)).toContain("machines-silent");
     await protocol.tick();
     await read();
-    expect(store.healthFor("pickfight")!.reasons.map((r) => r.key)).not.toContain("machine-silent:m1");
+    expect(store.healthFor("pickfight")!.reasons.map((r) => r.key)).not.toContain("machines-silent");
     decisionError = "GitHub answered 502 for acme/acme-hive/hive.json";
     await read();
     expect(store.healthFor("studio")!.reasons.map((r) => r.key)).toContain("config");
     expect(store.state("pickfight")!.sources.hive).toMatchObject({ ok: false, error: decisionError });
+  });
+
+  it("shows an overloaded or silent machine on its account, not in the health light (#605)", async () => {
+    const hot = [{ id: "M07", scope: "machine", status: "FAIL" as const, detail: "throttled: heat=cpu-limit-73% load=16.04/8cpu" }];
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], hot));
+    await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+    await read();
+    const of = (login: string) => store.state("pickfight")!.accounts.find((a) => a.handle === login)!;
+    expect(of("tk")).toMatchObject({ online: true, overloaded: "hot, slowed to 73%, load 16.04 on 8 cores" });
+    expect(of("sam").overloaded).toBeNull();
+    expect(store.healthFor("studio")!.level).toBe("green");
+    // tk's machine goes to sleep: offline on its card, and what it last reported is no longer "now"
+    now += STALE_MS + 1;
+    await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+    await protocol.tick();
+    await read();
+    expect(of("tk")).toMatchObject({ online: false, overloaded: null });
+    expect(store.healthFor("studio")!.level).toBe("green");
+  });
+
+  it("puts an overload only on the accounts live on that machine, and keeps free text whole (#605)", async () => {
+    const hot = [{ id: "M07", scope: "machine", status: "FAIL" as const, detail: "throttled: cpu=99% (last known; sampling now fails: pmset exited 1)" }];
+    await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam", live: false }], hot));
+    await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+    await read();
+    const of = (login: string) => store.state("pickfight")!.accounts.find((a) => a.handle === login)!;
+    expect(of("tk").overloaded).toBe("processor at 99% (last known; sampling now fails: pmset exited 1)");
+    expect(of("sam").overloaded).toBeNull();
   });
 
   it("feeds the activity panel with merges, FIREs raised and cleared, checks failing and passing, and TM changes", async () => {

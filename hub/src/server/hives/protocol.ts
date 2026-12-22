@@ -1,6 +1,6 @@
 // The hub's side of the machine protocol (spec section 5, issue #326): takes `report`, `fire` and `claim` from
-// machines, keeps live state per hive (live-store.ts), elects each hive's TM, raises the hub's own FIREs (a machine
-// silent for 3 ticks, a check not PASS for 5 minutes, a refused claim, a config repo the hub cannot read) and builds
+// machines, keeps live state per hive (live-store.ts), elects each hive's TM, raises the hub's own FIREs (no
+// machine reporting for 3 ticks, a check not PASS for 5 minutes, a machine overloaded for hours, a refused claim, a config repo the hub cannot read) and builds
 // the `live` frames. Every hive is checked against the signed-in login's membership; nothing of one hive reaches a
 // connection that is not a member of it.
 import type { RolloutMachine } from "./autoupgrade.js";
@@ -26,6 +26,7 @@ import {
   type TmHolder,
   type UsageSnapshot,
 } from "../../shared/core/protocol.js";
+import { overloadHoursOf } from "../../shared/core/config.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./decisions.js";
 import { elect, newElectionMemory, type ElectionMemory, type LiveAccount } from "./election.js";
 import type { CheckRow, FireRow, LiveStore, MachineRow } from "./live-store.js";
@@ -261,7 +262,7 @@ export class HiveProtocol {
     s.putAccounts(key, msg.machineId, accounts);
     const gone = s.putChecks(key, msg.machineId, checks, at);
     for (const c of gone) if (s.clearFire(key, checkKey(c), at)) this.log(`${hive}: ${c.id} ${c.scope} on ${c.machineId} is no longer reported; its FIRE is cleared`);
-    if (s.clearFire(key, silentKey(msg.machineId), at)) this.log(`${hive}: machine ${msg.machineId} is reporting again`);
+    if (s.clearFire(key, NO_MACHINES_KEY, at)) this.log(`${hive}: machine ${msg.machineId} is reporting again`);
     await this.checkFires(hive, s.checks(key, msg.machineId));
     return this.elect(hive);
   }
@@ -392,17 +393,19 @@ export class HiveProtocol {
     if (at - since >= FAIL_FIRE_MS) await this.raise(hive, CONFIG_KEY, "hub", `the hub cannot read ${hive}'s config repo (for ${mins(at - since)} min): ${error}`);
   }
 
-  /** a check not PASS for 5 minutes is a FIRE; it clears when the check passes */
+  /** a check not PASS for 5 minutes (an overloaded machine, M07: for the hive's overloadHours, #605) is a FIRE; it clears when the check passes */
   private async checkFires(hive: string, checks: CheckRow[]): Promise<void> {
     const at = this.now();
     const key = lc(hive);
-    // a silent machine's checks are last known, not live: its one silent FIRE speaks for them, and nothing would clear them
+    const overloadMs = overloadHoursOf((await this.d.decisions.get(hive)).decisions) * 3600_000;
+    // a silent machine's checks are last known, not live, and nothing would clear them
     const silent = new Set(this.d.store.machines(key).filter((m) => !this.fresh(m)).map((m) => m.machineId));
     // "no TM" is told once by the site (tm-down), not once per machine and project (P02, P08)
     const noTm = !this.d.store.tm(key);
     for (const c of checks) {
       const covered = silent.has(c.machineId) || (noTm && (c.id === "P02" || c.id === "P08"));
       if (c.status === "PASS" || covered) this.d.store.clearFire(key, checkKey(c), at);
+      else if (c.id === "M07" && c.status === "FAIL" && at - c.since < overloadMs) this.d.store.clearFire(key, checkKey(c), at);
       else if (at - c.since >= FAIL_FIRE_MS && !this.firedElsewhere(key, c)) await this.raise(hive, checkKey(c), "hub", `${c.id} ${c.scope} on machine ${c.machineId} has been ${c.status} for ${mins(at - c.since)} min: ${c.detail}`);
     }
   }
@@ -414,16 +417,27 @@ export class HiveProtocol {
     return this.d.store.openFires(key).some((f) => f.key.startsWith("check:") && f.key.endsWith(tail) && f.key !== checkKey(c));
   }
 
-  /** every tick: stale machines, long-failing checks, unreadable config, and a fresh election for every hive */
+  /**
+   * one silent machine is a status on its account's card (a laptop sleeps); no machine reporting at all is one FIRE, since
+   * nobody is left to do the hive's work (#605). It clears on the next report.
+   */
+  private async silentFire(hive: string): Promise<void> {
+    const key = lc(hive);
+    const at = this.now();
+    // the FIRE per silent machine that older hubs raised
+    for (const f of this.d.store.openFires(key)) if (f.key.startsWith("machine-silent:")) this.d.store.clearFire(key, f.key, at);
+    const machines = this.d.store.machines(key);
+    if (!machines.length || machines.some((m) => this.fresh(m))) return;
+    const last = machines.reduce((a, b) => (b.reportedAt > a.reportedAt ? b : a));
+    await this.raise(hive, NO_MACHINES_KEY, "hub", `no machine is reporting, so nobody is left to do the work; the last was ${last.signedIn}'s, ${mins(at - last.reportedAt)} min ago`);
+  }
+
+  /** every tick: silent machines, long-failing checks, unreadable config, and a fresh election for every hive */
   async tick(): Promise<void> {
     const changed: string[] = [];
     for (const hive of this.served.values()) {
-      const key = lc(hive);
-      const at = this.now();
-      for (const m of this.d.store.machines(key))
-        if (!this.fresh(m))
-          await this.raise(hive, silentKey(m.machineId), "hub", `machine ${m.machineId} (signed in as ${m.signedIn}) has not reported for ${mins(at - m.reportedAt)} min`);
-      await this.checkFires(hive, this.d.store.checks(key));
+      await this.silentFire(hive);
+      await this.checkFires(hive, this.d.store.checks(lc(hive)));
       if (await this.elect(hive)) changed.push(hive);
     }
     if (changed.length) this.d.changed?.(changed);
@@ -541,7 +555,7 @@ export class HiveProtocol {
 }
 
 const CONFIG_KEY = "config-unreadable";
-const silentKey = (machineId: string) => `machine-silent:${machineId}`;
+export const NO_MACHINES_KEY = "machines-silent";
 const checkKey = (c: { machineId: string; id: string; scope: string }) => `check:${c.machineId}:${c.id}:${c.scope}`;
 const claimKey = (login: string) => `claim-refused:${lc(login)}`;
 const writeKey = (path: string) => `config-write:${path}`;

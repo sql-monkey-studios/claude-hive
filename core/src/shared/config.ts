@@ -38,6 +38,8 @@ export interface HiveSettings {
   models?: Partial<HiveModels>;
   /** hours with no fresh machine report after which an account counts as absent and the triagemaster takes its tickets (#458); absent = DEFAULT_ABSENT_HOURS */
   absentHours?: number;
+  /** hours a machine must stay overloaded (check M07) before the hub raises a FIRE (#605); absent = DEFAULT_OVERLOAD_HOURS */
+  overloadHours?: number;
   /**
    * build tickets with Atlas (#550); absent = off. Atlas reaches an account only through Jahnel Group's Claude organization,
    * so a hive outside JG builds with plain Claude Code. On, every account must have Atlas (check A08).
@@ -96,6 +98,15 @@ export const MAX_ABSENT_HOURS = 168;
 /** the hours without a machine report after which an account counts as absent (#458): the hive's setting, else the default */
 export function absentHoursOf(settings: { absentHours?: number }): number {
   return settings.absentHours ?? DEFAULT_ABSENT_HOURS;
+}
+
+/** a machine overloaded this many hours without a break is a FIRE (#605), unless hive.json sets another number */
+export const DEFAULT_OVERLOAD_HOURS = 4;
+export const MAX_OVERLOAD_HOURS = 48;
+
+/** the hours a machine may stay overloaded before it is a FIRE (#605): the hive's setting, else the default */
+export function overloadHoursOf(settings: { overloadHours?: number } | null): number {
+  return settings?.overloadHours ?? DEFAULT_OVERLOAD_HOURS;
 }
 
 /** the jobs that run on a model of the hive's choosing (#428): a pass by its start reason, a chat ask, a What's-new summary */
@@ -349,9 +360,14 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
     if (typeof raw.absentHours !== "number" || !Number.isFinite(raw.absentHours) || raw.absentHours < 1 || raw.absentHours > MAX_ABSENT_HOURS) c.bad("absentHours", `a number of hours from 1 to ${MAX_ABSENT_HOURS}`, raw.absentHours);
     else absentHours = raw.absentHours;
   }
+  let overloadHours: number | undefined;
+  if (raw.overloadHours !== undefined) {
+    if (typeof raw.overloadHours !== "number" || !Number.isInteger(raw.overloadHours) || raw.overloadHours < 1 || raw.overloadHours > MAX_OVERLOAD_HOURS) c.bad("overloadHours", `a whole number of hours from 1 to ${MAX_OVERLOAD_HOURS}`, raw.overloadHours);
+    else overloadHours = raw.overloadHours;
+  }
   const trial = c.trial(raw);
   const rollout = c.rollout(raw);
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(raw.atlas === undefined ? {} : { atlas }), ...(trial ? { trial } : {}), ...(rollout ? { rollout } : {}) });
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(overloadHours === undefined ? {} : { overloadHours }), ...(raw.atlas === undefined ? {} : { atlas }), ...(trial ? { trial } : {}), ...(rollout ? { rollout } : {}) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {

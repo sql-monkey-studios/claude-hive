@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { absenceOf, absences, absenceWords, HANDOVER_GRACE_MS, REPORT_FRESH_MS, takeable } from "../src/absence.js";
 import type { Live } from "../src/resolve.js";
-import { absentHoursOf, DEFAULT_ABSENT_HOURS, parseHiveSettings, type HiveConfig } from "../src/shared/config.js";
+import { absentHoursOf, DEFAULT_ABSENT_HOURS, overloadHoursOf, parseHiveSettings, type HiveConfig } from "../src/shared/config.js";
 import { ok } from "../src/result.js";
 import type { Issue, ProjectSnapshot, TrackerSnapshot } from "../src/tracker.js";
 import { workFor } from "../src/wake.js";
@@ -142,5 +142,14 @@ describe("the prompt's account list", () => {
     expect(p).toContain("--remove-assignee bo");
     expect(p).toContain('send RELEASE "#<n>"');
     expect(p).toContain("where it got to");
+  });
+});
+
+describe("hive.json overloadHours (#605)", () => {
+  const base = { name: "Acme", hubUrl: "https://h", release: "v2.0.0", autoUpgrade: false };
+  it("is optional, whole hours from 1 to 48", () => {
+    expect(overloadHoursOf({})).toBe(4);
+    expect(parseHiveSettings({ ...base, overloadHours: 8 })).toMatchObject({ ok: true, value: { overloadHours: 8 } });
+    for (const bad of [0, 49, 1.5, "4", null]) expect(parseHiveSettings({ ...base, overloadHours: bad }).ok).toBe(false);
   });
 });

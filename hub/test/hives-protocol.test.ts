@@ -1,13 +1,13 @@
 // The hub side of the machine protocol (issue #326): TM election from the config repo's succession and liveness from
-// reports, the hub's own FIREs (a machine silent for 3 ticks, a check not PASS for 5 minutes, a refused claim, a config
-// repo it cannot read), claim refusal, and isolation of one hive's reports from another's.
+// reports, the hub's own FIREs (no machine reporting for 3 ticks, a check not PASS for 5 minutes, a machine
+// overloaded for hours, a refused claim, a config repo it cannot read), claim refusal, and isolation of one hive's reports from another's.
 import { beforeEach, describe, expect, it } from "vitest";
 import { HubDb } from "../src/server/db.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "../src/server/hives/decisions.js";
 import { elect } from "../src/server/hives/election.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { studioActivity } from "../src/server/hives/activity.js";
-import { HiveProtocol, STALE_MS } from "../src/server/hives/protocol.js";
+import { HiveProtocol, NO_MACHINES_KEY, STALE_MS } from "../src/server/hives/protocol.js";
 import type { ActivityMsg, CheckReport, HubToMachine, MachineActivity, ReportMsg } from "../src/shared/core/protocol.js";
 import { FAIL_FIRE_MS, PROTOCOL_TICK_MS } from "../src/shared/core/protocol.js";
 
@@ -218,15 +218,15 @@ describe("TM election", () => {
 });
 
 describe("the hub's own FIREs", () => {
-  it("raises one FIRE for a machine silent for 3 ticks, and clears it when it reports again", async () => {
+  it("raises one FIRE when no machine has reported for 3 ticks, and clears it when one reports again", async () => {
     await protocol.handle("tk", report("m1", [{ login: "tk" }]));
     now += STALE_MS;
     await protocol.tick();
     expect(openKeys()).toEqual([]);
     now += PROTOCOL_TICK_MS;
     await protocol.tick();
-    expect(openKeys()).toEqual(["machine-silent:m1"]);
-    expect(store.openFires(HIVE)[0]).toMatchObject({ source: "hub", text: expect.stringMatching(/machine m1 \(signed in as tk\) has not reported for 4 min/) });
+    expect(openKeys()).toEqual([NO_MACHINES_KEY]);
+    expect(store.openFires(HIVE)[0]).toMatchObject({ source: "hub", text: expect.stringMatching(/no machine is reporting.*the last was tk's, 4 min ago/) });
     // one FIRE per episode
     now += PROTOCOL_TICK_MS;
     await protocol.tick();
@@ -235,6 +235,82 @@ describe("the hub's own FIREs", () => {
     expect(openKeys()).toEqual([]);
     // the TM went with the machine, and came back with it
     expect(store.tm(HIVE)).toMatchObject({ login: "tk" });
+  });
+
+  it("one silent machine is no FIRE while another reports; all silent is one FIRE, and an older hub's FIRE is cleared (#605)", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    store.raiseFire(HIVE, "machine-silent:m1", "hub", "machine m1 has not reported for 4 min", now);
+    now += STALE_MS + PROTOCOL_TICK_MS;
+    await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+    await protocol.tick();
+    expect(openKeys()).toEqual([]);
+    now += STALE_MS + PROTOCOL_TICK_MS;
+    await protocol.tick();
+    expect(openKeys()).toEqual([NO_MACHINES_KEY]);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }]));
+    expect(openKeys()).toEqual([]);
+  });
+
+  /** m1 reports M07 failing every tick for this long */
+  const overloadedFor = async (ms: number) => {
+    for (const end = now + ms; now < end; ) {
+      now += PROTOCOL_TICK_MS;
+      await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    }
+  };
+
+  it("an overloaded machine is a FIRE only after the hive's overloadHours (#605)", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    await overloadedFor(4 * 3600_000 - PROTOCOL_TICK_MS);
+    expect(openKeys()).toEqual([]);
+    await overloadedFor(PROTOCOL_TICK_MS);
+    expect(openKeys()).toEqual(["check:m1:M07:machine"]);
+    // a longer limit set meanwhile takes it back; a shorter one raises it again
+    decisions.set(HIVE, decide({ tk: { succession: 1, paused: false } }, { overloadHours: 8 }));
+    await protocol.tick();
+    expect(openKeys()).toEqual([]);
+    decisions.set(HIVE, decide({ tk: { succession: 1, paused: false } }, { overloadHours: 1 }));
+    await protocol.tick();
+    expect(openKeys()).toEqual(["check:m1:M07:machine"]);
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [pass("M07")]));
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("an M07 that cannot be measured is a FIRE after 5 minutes, and its time is not overload time (#605)", async () => {
+    const unknown = () => protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07", "machine", "UNKNOWN")]));
+    await unknown();
+    for (let t = 0; t < 5 * 3600_000; t += PROTOCOL_TICK_MS) {
+      now += PROTOCOL_TICK_MS;
+      await unknown();
+      expect(openKeys()).toEqual(t + PROTOCOL_TICK_MS < FAIL_FIRE_MS ? [] : ["check:m1:M07:machine"]);
+    }
+    // measured again, and overloaded: that starts its own hours
+    now += PROTOCOL_TICK_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    expect(openKeys()).toEqual([]);
+    // and an overload that becomes unmeasurable gets its own 5 minutes
+    await overloadedFor(3600_000);
+    now += PROTOCOL_TICK_MS;
+    await unknown();
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("an overloaded machine that reports late still reaches the limit (#605)", async () => {
+    for (let t = 0; t <= 4 * 3600_000; t += 10 * 60_000) {
+      await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+      now += 10 * 60_000;
+    }
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    expect(openKeys()).toEqual(["check:m1:M07:machine"]);
+  });
+
+  it("hours asleep are not hours overloaded (#605)", async () => {
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    now += 8 * 3600_000;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    expect(openKeys()).toEqual([]);
+    await overloadedFor(3 * 3600_000);
+    expect(openKeys()).toEqual([]);
   });
 
   it("gives every machine 3 ticks to report after the hub restarts", async () => {
@@ -246,7 +322,7 @@ describe("the hub's own FIREs", () => {
     expect(protocol.liveAccounts(HIVE)).toHaveLength(1);
     now += STALE_MS + 1;
     await protocol.tick();
-    expect(openKeys()).toEqual(["machine-silent:m1"]);
+    expect(openKeys()).toEqual([NO_MACHINES_KEY]);
   });
 
   it("raises a FIRE for a check not PASS for 5 minutes (UNKNOWN counts), and clears it on PASS", async () => {
@@ -267,7 +343,7 @@ describe("the hub's own FIREs", () => {
     expect(openKeys()).toEqual([]);
   });
 
-  it("tells a project's problem once across machines, and clears a silent machine's checks into its one FIRE", async () => {
+  it("tells a project's problem once across machines, and clears a silent machine's checks", async () => {
     const P = `project:${HIVE}:o/game`;
     await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("P09", P), fail("M03")]));
     await protocol.handle("sam", report("m2", [{ login: "sam" }], [fail("P09", P)]));
@@ -276,11 +352,11 @@ describe("the hub's own FIREs", () => {
     await protocol.handle("sam", report("m2", [{ login: "sam" }], [fail("P09", P)]));
     await protocol.tick();
     expect(openKeys().sort()).toEqual(["check:m1:M03:machine", `check:m1:P09:${P}`]);
-    // m1 falls silent: its checks are no longer live, so the silent FIRE stands for them and m2 tells the project's
+    // m1 falls silent: its checks are no longer live, so m2 tells the project's
     now += STALE_MS + PROTOCOL_TICK_MS;
     await protocol.handle("sam", report("m2", [{ login: "sam" }], [fail("P09", P)]));
     await protocol.tick();
-    expect(openKeys().sort()).toEqual([`check:m2:P09:${P}`, "machine-silent:m1"]);
+    expect(openKeys().sort()).toEqual([`check:m2:P09:${P}`]);
   });
 
   it("delivers a FIRE to the hive's ntfy topic and records how", async () => {
@@ -288,7 +364,7 @@ describe("the hub's own FIREs", () => {
     await protocol.handle("tk", report("m1", [{ login: "tk" }]));
     now += STALE_MS + PROTOCOL_TICK_MS;
     await protocol.tick();
-    expect(delivered).toEqual([{ hive: HIVE, topic: "acme-fires", text: expect.stringMatching(/machine m1/) }]);
+    expect(delivered).toEqual([{ hive: HIVE, topic: "acme-fires", text: expect.stringMatching(/no machine is reporting/) }]);
     expect(store.openFires(HIVE)[0]!.delivery).toBe("ntfy 200");
   });
 

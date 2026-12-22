@@ -6,6 +6,12 @@ import type Database from "better-sqlite3";
 import type { CheckReport, CheckStatus, MachineActivity, TmHolder, UsageSnapshot } from "../../shared/core/protocol.js";
 import type { MachineActivityRow } from "./machine-activity.js";
 
+/**
+ * a machine silent this long was asleep or off, so its overload clock starts over (#605). Well above a slow tick: an
+ * overloaded machine reports late, and that must not hide the overload
+ */
+export const SLEPT_MS = 15 * 60_000;
+
 export interface MachineRow {
   hive: string;
   machineId: string;
@@ -154,7 +160,9 @@ export class LiveStore {
 
   /**
    * this machine's check results in this hive, replacing what it reported before. A check keeps its `since` while it
-   * stays PASS or stays not-PASS (FAIL and UNKNOWN are one run). Returns the checks that are no longer reported.
+   * stays PASS or stays not-PASS (FAIL and UNKNOWN are one run). M07 counts FAIL (overloaded) and UNKNOWN (cannot be
+   * measured) apart, since they have their own FIRE delays, and starts over after SLEPT_MS of silence: hours asleep are not
+   * hours overloaded (#605). Returns the checks that are no longer reported.
    */
   putChecks(hive: string, machineId: string, checks: CheckReport[], at: number): CheckRow[] {
     const prev = new Map(this.checks(hive, machineId).map((c) => [`${c.id}\n${c.scope}`, c]));
@@ -165,7 +173,8 @@ export class LiveStore {
         const key = `${c.id}\n${c.scope}`;
         const was = prev.get(key);
         prev.delete(key);
-        const since = was && (was.status === "PASS") === (c.status === "PASS") ? was.since : at;
+        const same = was !== undefined && (c.id === "M07" ? was.status === c.status && at - was.reportedAt <= SLEPT_MS : (was.status === "PASS") === (c.status === "PASS"));
+        const since = was && same ? was.since : at;
         ins.run(hive, machineId, c.id, c.scope, c.status, c.detail, since, at);
       }
     });
