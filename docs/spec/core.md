@@ -240,7 +240,7 @@ Rules are not files in projects. A session for account `a` in hive `h` runs in t
 
 The plugin carries what a session loads on demand and what guards it:
 
-- **Skills** `claude-hive:hive-ticket` (build an assigned ticket: claim, worktree, Atlas, PR),
+- **Skills** `claude-hive:hive-ticket` (build an assigned ticket: claim, worktree, `cd` into it, Atlas, PR. Atlas finds `.atlas/manifest.json` from the current directory upward only, so the skill changes into the worktree first; a project with no tracked manifest is built as plain mode says, #584),
   `claude-hive:hive-review` (the TM's review and the `review-passed` / `review-blocked` mark the merger reads) and
   `claude-hive:hive-triage` (triage, filing bar, ticket-maker modes, assigning by headroom).
 - **A guard hook** (PreToolUse, `core/src/plugin/guard.ts`, compiled into the release) that refuses AskUserQuestion,
