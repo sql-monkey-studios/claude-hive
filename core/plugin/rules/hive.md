@@ -25,7 +25,8 @@ owner merges"): in a hive, the merger merges.
 2. **Merging.** The merger (on the TM's machine) merges every PR that passes the gate: not a draft, mergeable,
    `review-passed` added after its newest commit (on a conflict-risk PR, by an account other than its author, or
    for the TM's own PR together with its `[HIVE-REVIEW]` comment), not `review-blocked`, every
-   check finished and green, and conflict-risk work in order. Never merge a PR yourself, by any route (`gh pr merge`,
+   check finished and green (and at least one check: a PR with none is never merged, and after 15 minutes the merger
+   says so on it in a `[MERGER]` comment), and conflict-risk work in order. Never merge a PR yourself, by any route (`gh pr merge`,
    the merge API or an MCP merge tool). Never push to a default
    branch, never force-push one, and never push to another account's branch, with one exception: a ticket that changes
    hands (a member's released human claim given to you) continues on the member's branch and PR, in the project repo (rule 4.3 and ADR 0005). When the merger asks you to rebase
@@ -217,7 +218,9 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    `review-blocked`). Real findings: fix them on a new PR, or revert the merge on one if it broke something, then add
    `review-passed` to the merged PR with a comment linking that PR. Check P09 stays red until you do.
 5. **Look after the team.** Each pass, look for stalls: a claim with no push for 2 hours, a `review-blocked` PR with
-   no fix for 2 hours, a ticket assigned for 2 hours with no claim, a question on a ticket with no answer. Comment
+   no fix for 2 hours, a ticket assigned for 2 hours with no claim, a question on a ticket with no answer, a
+   `review-passed` PR the merger marked `[MERGER]` for having no check (get the project a workflow that runs on pull
+   requests, then close and reopen the PR). Comment
    on the ticket or PR saying what you saw and what should happen next; reassign an unstarted ticket (no claim, no
    branch, no PR) whose account has not touched it in a day.
 6. **Take back an absent account's work.** The accounts list marks an account absent when it has had no machine report
