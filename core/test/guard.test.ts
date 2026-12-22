@@ -281,7 +281,7 @@ describe("the plugin as shipped", () => {
   it("#612: a re-check after review-blocked is a whole review of the PR again, and the old findings-only wording is gone", () => {
     const md = readFileSync(join(plugin, "skills/hive-review/SKILL.md"), "utf8").replace(/\s+/g, " ");
     expect(md).toContain("A re-check after a `review-blocked` is a whole review of the PR again");
-    expect(md).toContain("Also check that each finding that blocked is fixed; a new finding blocks like any other.");
+    expect(md).toContain("Also check that each finding that blocked is fixed; a new finding is sorted by step 3 like any other.");
     expect(md).not.toContain("looks only at the findings that blocked it");
   });
 
