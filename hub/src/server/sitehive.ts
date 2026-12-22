@@ -217,8 +217,9 @@ export function toUsage(u: UsageSnapshot): Usage {
 
 /** core's throttle reason (core/src/throttle.ts) in plain words: "throttled: cpu=99% mem=5%free" -> "processor at 99%, 5% memory free" */
 export function overloadWords(detail: string): string {
-  return detail
-    .replace(/^throttled: /, "")
+  const text = detail.replace(/^throttled: /, "");
+  const note = text.indexOf(" ("); // "(last known; sampling now fails: ...)": free text, kept as it is
+  const words = (note < 0 ? text : text.slice(0, note))
     .split(" ")
     .map((w) =>
       w
@@ -229,6 +230,7 @@ export function overloadWords(detail: string): string {
         .replace(/^mem=(\d+)%free$/, "$1% memory free"),
     )
     .join(", ");
+  return note < 0 ? words : words + text.slice(note);
 }
 
 /** the stops core uses when accounts/<login>.json sets none (core/src/pace.ts LIMITS) */
@@ -268,7 +270,7 @@ export function siteAccounts(s: SiteSnapshot, roster: Account[] = [], activity: 
         paused: a.paused,
         maxWorkers: a.maxWorkers,
         machines: [...new Set(rows.map((r) => r.machineId))],
-        overloaded: rows.map((r) => overloaded.get(r.machineId)).find((w) => w !== undefined) ?? null,
+        overloaded: rows.filter((r) => r.live).map((r) => overloaded.get(r.machineId)).find((w) => w !== undefined) ?? null,
         now: accountNow(s.hive, a.login, machines),
       } satisfies AccountState;
     });

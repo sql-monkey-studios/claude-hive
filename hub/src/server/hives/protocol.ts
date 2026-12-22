@@ -405,7 +405,7 @@ export class HiveProtocol {
     for (const c of checks) {
       const covered = silent.has(c.machineId) || (noTm && (c.id === "P02" || c.id === "P08"));
       if (c.status === "PASS" || covered) this.d.store.clearFire(key, checkKey(c), at);
-      else if (c.id === "M07" && at - c.since < overloadMs) this.d.store.clearFire(key, checkKey(c), at);
+      else if (c.id === "M07" && c.status === "FAIL" && at - c.since < overloadMs) this.d.store.clearFire(key, checkKey(c), at);
       else if (at - c.since >= FAIL_FIRE_MS && !this.firedElsewhere(key, c)) await this.raise(hive, checkKey(c), "hub", `${c.id} ${c.scope} on machine ${c.machineId} has been ${c.status} for ${mins(at - c.since)} min: ${c.detail}`);
     }
   }

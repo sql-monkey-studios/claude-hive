@@ -300,6 +300,16 @@ describe("the site on the new hive", () => {
     expect(store.healthFor("studio")!.level).toBe("green");
   });
 
+  it("puts an overload only on the accounts live on that machine, and keeps free text whole (#605)", async () => {
+    const hot = [{ id: "M07", scope: "machine", status: "FAIL" as const, detail: "throttled: cpu=99% (last known; sampling now fails: pmset exited 1)" }];
+    await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam", live: false }], hot));
+    await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+    await read();
+    const of = (login: string) => store.state("pickfight")!.accounts.find((a) => a.handle === login)!;
+    expect(of("tk").overloaded).toBe("processor at 99% (last known; sampling now fails: pmset exited 1)");
+    expect(of("sam").overloaded).toBeNull();
+  });
+
   it("feeds the activity panel with merges, FIREs raised and cleared, checks failing and passing, and TM changes", async () => {
     const failing = [{ id: "A03", scope: "account:tk", status: "FAIL" as const, detail: "usage stale" }];
     await protocol.handle("tk", report("m1", [{ login: "tk" }], failing));

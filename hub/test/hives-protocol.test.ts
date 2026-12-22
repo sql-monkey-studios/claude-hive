@@ -276,6 +276,34 @@ describe("the hub's own FIREs", () => {
     expect(openKeys()).toEqual([]);
   });
 
+  it("an M07 that cannot be measured is a FIRE after 5 minutes, and its time is not overload time (#605)", async () => {
+    const unknown = () => protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07", "machine", "UNKNOWN")]));
+    await unknown();
+    for (let t = 0; t < 5 * 3600_000; t += PROTOCOL_TICK_MS) {
+      now += PROTOCOL_TICK_MS;
+      await unknown();
+      expect(openKeys()).toEqual(t + PROTOCOL_TICK_MS < FAIL_FIRE_MS ? [] : ["check:m1:M07:machine"]);
+    }
+    // measured again, and overloaded: that starts its own hours
+    now += PROTOCOL_TICK_MS;
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    expect(openKeys()).toEqual([]);
+    // and an overload that becomes unmeasurable gets its own 5 minutes
+    await overloadedFor(3600_000);
+    now += PROTOCOL_TICK_MS;
+    await unknown();
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("an overloaded machine that reports late still reaches the limit (#605)", async () => {
+    for (let t = 0; t <= 4 * 3600_000; t += 10 * 60_000) {
+      await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+      now += 10 * 60_000;
+    }
+    await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
+    expect(openKeys()).toEqual(["check:m1:M07:machine"]);
+  });
+
   it("hours asleep are not hours overloaded (#605)", async () => {
     await protocol.handle("tk", report("m1", [{ login: "tk" }], [fail("M07")]));
     now += 8 * 3600_000;

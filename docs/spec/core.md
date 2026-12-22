@@ -7,8 +7,8 @@ rebuild answers is `docs/audit/2026-12-hive-audit.md` (#320, PR #321). ADRs: `do
 ## 1. What the core must guarantee
 
 1. **Nothing degrades silently.** Every check has three results only: PASS, FAIL, or UNKNOWN, and UNKNOWN is treated
-   as FAIL. A check that did not run is FAIL. A machine that stops reporting is a FIRE raised by the hub, not by the
-   machine. No `|| true`, no swallowed promise, no empty-string default that skips work. Code that can fail either
+   as FAIL. A check that did not run is FAIL. A machine that stops reporting is shown as offline by the hub, and is a
+   FIRE raised by the hub when no other machine of the hive reports (section 5). No `|| true`, no swallowed promise, no empty-string default that skips work. Code that can fail either
    returns a typed error that a caller handles or throws to the daemon, which records it as a FAIL.
 2. **Identical treatment.** Every project of every hive gets the same desired state. There is no "repo without an
    install" path and no fallback merger. If the core cannot give a project its full treatment, that is a FAIL for
@@ -120,7 +120,8 @@ never stored):
 The hub raises a FIRE itself when no machine of the hive has reported for 3 ticks, when any check is FAIL for 5
 minutes, and when a config-repo write fails. One machine that stops reporting while another still does (a laptop asleep)
 is a status on its account's card, not a FIRE (#605). So is an overloaded machine (M07) until it has been overloaded for
-`overloadHours` in hive.json (default 4, 1 to 48, set in the hub's Settings); time it was silent does not count. The TM is elected by the hub only, from the succession order in the
+`overloadHours` in hive.json (default 4, 1 to 48, set in the hub's Settings); time it was silent for more than 15
+minutes does not count. An M07 that is UNKNOWN is a FIRE after 5 minutes, like any other check. The TM is elected by the hub only, from the succession order in the
 config repo and liveness from reports. Machines never elect; with the hub unreachable they keep the last `live` they
 have and do not start a merger they were not already running.
 
