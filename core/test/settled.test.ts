@@ -585,6 +585,16 @@ describe("recordMany: going back to an earlier answer (#588)", () => {
       expect(r.file.entries[2]).not.toHaveProperty("answeredNow");
     }
   });
+  it("goes back on one question when another question on the ticket has the same answer", () => {
+    const yesNo = after(now("Yes.", "2026-12-01"), now("No.", "2026-12-02"), { ...now("Yes.", "2026-12-03"), question: "Dark mode?" });
+    const r = run(yesNo, now("Yes.", "2026-12-04"));
+    expect(r.added).toEqual([true]);
+    expect(currentEntries([r.file]).map((i) => [i.entry.question, i.entry.answer])).toEqual([["Dark mode?", "Yes."], ["Price?", "Yes."]]);
+    const pair = run(yesNo, item("Yes.", "2026-12-04", { key: "old" }), item("Maybe.", "2026-12-04", { supersedes: ["#old"] }));
+    expect(pair.added).toEqual([false, true]);
+    expect(pair.refs[0]).toBe("acme/game:D1");
+    expect(answers(pair.file)).toContain("Yes.");
+  });
   it("hands back the standing entry when the same answer was given twice", () => {
     const r = run(after(now("Five.", "2026-12-01"), now("Six.", "2026-12-02"), now("Five.", "2026-12-03")), now("Five.", "2026-12-04"));
     expect(r.added).toEqual([false]);

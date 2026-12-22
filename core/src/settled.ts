@@ -385,7 +385,13 @@ async function importCmd(io: Io, p: Paths, args: string[], o: SettledOptions): P
   if (entries.length > MAX_IMPORT) return fail(o, `${file} holds ${entries.length} entries; at most ${MAX_IMPORT} go in one import: split it.`);
   const ctx = await context(io, p, o, ctxFlags(x.value), false);
   if (!ctx.ok) return fail(o, ctxError(ctx.error));
-  const r = await postEntries(io, ctx.value, entries);
+  // a file is a copy of older records: only `add` says an answer is being given now (#588)
+  const records = entries.map((e: unknown) => {
+    if (!e || typeof e !== "object" || Array.isArray(e)) return e;
+    const { answeredNow: _, ...rest } = e as Record<string, unknown>;
+    return rest;
+  });
+  const r = await postEntries(io, ctx.value, records);
   if (!r.ok) return fail(o, r.error);
   sayReply(o, r.value, entries.length);
   o.say(`batch ${r.value.batch}: every entry is unconfirmed: only as good as its source; a member can delete one on the hive's site.`);

@@ -411,8 +411,11 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
     let repeat = inp.origin !== undefined ? known.find((k) => k.origin === inp.origin) : undefined;
     if (!repeat) {
       const same = known.filter((k) => sameAnswer({ scope: file.scope, sources: k.sources, answer: k.answer, question: k.question }, { scope: file.scope, sources: inp.sources, answer: inp.answer, question: inp.question }));
+      // sameAnswer ignores the question for an issue source, so another question's "Yes" on the ticket must not stand in for this one's
+      const mine = same.filter((k) => fold(k.question) === fold(inp.question));
+      const pool = mine.length ? mine : same;
       // one that still stands first, so the ref handed back is current whenever one is
-      repeat = same.find((k) => !k.retracted && !k.replacedBy) ?? (inp.answeredNow && same.every((k) => inp.decidedOn >= goneSince(k, known)) ? undefined : same.at(-1));
+      repeat = pool.find((k) => !k.retracted && !k.replacedBy) ?? (inp.answeredNow && pool.every((k) => inp.decidedOn >= goneSince(k, known)) ? undefined : pool.at(-1));
     }
     if (repeat) {
       refs.push(repeat.ref);

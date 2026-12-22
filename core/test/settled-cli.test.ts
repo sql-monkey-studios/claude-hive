@@ -499,6 +499,13 @@ describe("hive settled import", () => {
     expect(r.text()).toContain("#old names a confirmed entry");
   });
 
+  it("drops answeredNow from a file's entries: only `add` gives an answer now (#588)", async () => {
+    const r = hubRig();
+    r.hub.post = { status: 200, body: { refs: ["acme/game:D3"], skipped: [], batch: "import-1" } };
+    await r.run("import", r.file("in.json", JSON.stringify([E(1, { answeredNow: true })])));
+    expect(r.hub.posts[0]).toEqual({ entries: [E(1)] });
+  });
+
   it("takes a bare list too", async () => {
     const r = hubRig();
     expect(await r.run("import", r.file("in.json", JSON.stringify([E(1)])))).toBe(0);
