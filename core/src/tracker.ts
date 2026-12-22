@@ -52,6 +52,10 @@ export interface Pr {
   fork?: boolean;
   /** when `review-passed` was last added (its newest labeled event); null when unknown or the label is not on the PR (#560) */
   reviewPassedAt?: string | null;
+  /** the head commit's committedDate (#610) */
+  headCommittedAt?: string | null;
+  /** when it was last judged blocked: the newer of the `review-blocked` labeled event and the newest `[HIVE-REVIEW]` comment; null when unknown or the label is not on the PR (#610) */
+  reviewedAt?: string | null;
 }
 
 export interface LastComment {
@@ -159,6 +163,12 @@ export const READ_RETRY_MS = 3_000;
 
 const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
 
+/** the first line of the triagemaster's findings comment on a PR */
+export const REVIEW_MARKER = "[HIVE-REVIEW]";
+
+/** a PR's newest comments: reviewedAt reads the newest REVIEW_MARKER one among them (#610) */
+const REVIEW_MARKS = `reviewMarks: comments(last: 20) { nodes { body createdAt } }`;
+
 /** the issues a PR closes (#492): the PR is tied to its ticket by this link as well as by its branch name */
 const HANDOVER = `handovers: comments(last: 30) { nodes { author { login } body } }`;
 
@@ -167,7 +177,7 @@ const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository 
 /** when labels went on a PR, newest 50 of all label events: reviewPassedAt reads the newest review-passed among them (#560) */
 const LABELED = `labeledEvents: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`;
 
-const CHECKS = `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
+const CHECKS = `commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
   nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
 
 export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
@@ -177,7 +187,7 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
-      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${LABELED} isCrossRepository ${CHECKS} } }
+      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${LABELED} ${REVIEW_MARKS} isCrossRepository ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title body createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} ${HANDOVER} } }${
     prAfter === null && issueAfter === null
@@ -195,11 +205,23 @@ function parseLastComment(n: any): LastComment | null {
   return c ? { author: c.author?.login ?? "ghost", updatedAt: c.updatedAt } : null;
 }
 
+const hasLabel = (n: any, label: string): boolean => (n.labels?.nodes ?? []).some((l: any) => l.name === label);
+
+const newest = (at: string[]): string | null => (at.length ? at.sort().pop()! : null);
+
+const labeledAt = (n: any, label: string): string[] =>
+  (n.labeledEvents?.nodes ?? []).filter((e: any) => e?.label?.name === label && e.createdAt).map((e: any) => String(e.createdAt));
+
 /** the createdAt of the newest `review-passed` labeled event, only while the label is on the PR (#560) */
 function reviewPassedAt(n: any): string | null {
-  if (!(n.labels?.nodes ?? []).some((l: any) => l.name === "review-passed")) return null;
-  const at = (n.labeledEvents?.nodes ?? []).filter((e: any) => e?.label?.name === "review-passed" && e.createdAt).map((e: any) => String(e.createdAt));
-  return at.length ? at.sort().pop()! : null;
+  return hasLabel(n, "review-passed") ? newest(labeledAt(n, "review-passed")) : null;
+}
+
+/** only while `review-blocked` is on: a re-check that stays blocked adds no new label event, only a new comment (#610) */
+function reviewedAt(n: any): string | null {
+  if (!hasLabel(n, "review-blocked")) return null;
+  const marks = (n.reviewMarks?.nodes ?? []).filter((c: any) => String(c.body ?? "").startsWith(REVIEW_MARKER) && c.createdAt).map((c: any) => String(c.createdAt));
+  return newest([...labeledAt(n, "review-blocked"), ...marks]);
 }
 
 function parsePr(n: any, repo: string): Result<Pr> {
@@ -230,6 +252,8 @@ function parsePr(n: any, repo: string): Result<Pr> {
     lastComment: parseLastComment(n),
     fork: n.isCrossRepository === true,
     reviewPassedAt: reviewPassedAt(n),
+    headCommittedAt: commit?.committedDate ?? null,
+    reviewedAt: reviewedAt(n),
     // the repo as GitHub names it (a transferred repo no longer matches the configured name)
     closes: n.isCrossRepository === true ? [] : (n.closingIssuesReferences?.nodes ?? [])
       .filter((c: any) => String(c.repository?.nameWithOwner ?? repo).toLowerCase() === repo.toLowerCase())

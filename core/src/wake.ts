@@ -6,7 +6,8 @@
 //  - events: something happened since the last pass ended (activity on the account's ticket or PR, a ticket or PR the
 //    TM has not seen, a stall threshold crossed). They wake at once.
 //  - standing work: the state says there is something to do (an assigned ticket with no PR, an own PR with failing
-//    checks, an issue to triage, a PR to review, a merge that skipped review, a ticket to assign). Its keys are kept at each pass start. It wakes at
+//    checks, an issue to triage, a PR to review, a push to a
+//    review-blocked PR (#610), a merge that skipped review, a ticket to assign). Its keys are kept at each pass start. It wakes at
 //    once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
 //    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
@@ -207,6 +208,9 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `review:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs review` });
         if (since(pr.updatedAt)) events.push(`PR ${p.repo}#${pr.number} needs review`);
       }
+      // a push after the verdict (#610): the head sha in the key wakes the TM once per head, with no event needed
+      if (!pr.isDraft && pr.labels.includes("review-blocked") && pr.headCommittedAt && pr.reviewedAt && Date.parse(pr.headCommittedAt) > Date.parse(pr.reviewedAt))
+        keys.push({ key: `recheck:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} was pushed to after it was review-blocked: re-check it` });
       if (pr.labels.includes("review-blocked") && stalled(pr.updatedAt)) events.push(`stall on ${p.repo}#${pr.number}`);
     }
     // a merge that skipped review (check P09, #519): the TM reviews it after the fact, so it is work until it is labelled

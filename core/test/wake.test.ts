@@ -339,6 +339,24 @@ describe("wake gate (#373)", () => {
       expect(tm({ tracker: blocked })).toMatchObject({ work: true, why: `stall on ${REPO}#9` });
     });
 
+    it("#610: a push to a review-blocked PR wakes the TM to re-check it", () => {
+      const blocked = pr({ number: 9, author: "bob", labels: ["review-blocked"], reviewedAt: iso(NOW - 3600_000), headCommittedAt: iso(NOW - 60_000) });
+      expect(tm({ tracker: snap({ prs: [blocked] }) })).toMatchObject({
+        work: true,
+        why: `PR ${REPO}#9 was pushed to after it was review-blocked: re-check it`,
+        keys: [`recheck:${REPO}#9:sha9`],
+      });
+    });
+
+    it("#610: no re-check for an older head, an unknown time, a draft, or a developer", () => {
+      const before = iso(NOW - 3600_000);
+      const after = iso(NOW - 60_000);
+      const blocked = (o: Partial<Pr>) => snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], reviewedAt: before, headCommittedAt: after, ...o })] });
+      for (const o of [{ reviewedAt: after, headCommittedAt: before }, { reviewedAt: null }, { headCommittedAt: null }, { isDraft: true }])
+        expect(tm({ tracker: blocked(o) })).toMatchObject({ work: false, keys: [] });
+      expect(wake({ tracker: blocked({}) })).toMatchObject({ work: false, keys: [] });
+    });
+
     it("a review it already gave up on waits RETRY_MS unless the PR got a new commit", () => {
       const t = (sha: string) => snap({ prs: [pr({ number: 2, author: "bob", labels: [], headSha: sha })] });
       const k = tm({ tracker: t("a") }).keys;

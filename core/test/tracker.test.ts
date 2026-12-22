@@ -168,6 +168,24 @@ describe("tracker", () => {
     expect(r.value.prs[0]?.checks[0]).toMatchObject({ completedAt: "2026-12-16T02:49:17Z" });
   });
 
+  it("#610: reads the head commit time and, while review-blocked is on, the newest of its label event and [HIVE-REVIEW] comment", async () => {
+    const io = world();
+    const labels = ["review-blocked"];
+    const reviewBlockedAt = "2026-12-16T02:00:00Z";
+    const verdict = (createdAt: string, body = "[HIVE-REVIEW]\nBlocking:\n- fix x") => ({ createdAt, body });
+    io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [
+      { number: 1, labels, reviewBlockedAt, headCommittedAt: "2026-12-16T01:00:00Z" },
+      { number: 2, labels, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z"), verdict("2026-12-16T04:00:00Z", "pushed a fix for [HIVE-REVIEW]")] },
+      { number: 3, labels, reviewBlockedAt, comments: [verdict("2026-12-16T01:00:00Z")] },
+      { number: 4, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z")] },
+      { number: 5, labels },
+    ] }))));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.prs.map((p) => p.reviewedAt)).toEqual([reviewBlockedAt, "2026-12-16T03:00:00Z", reviewBlockedAt, null, null]);
+    expect(r.value.prs.map((p) => p.headCommittedAt)).toEqual(["2026-12-16T01:00:00Z", null, null, null, null]);
+  });
+
   it("judges only the newest run of each check name (#432: a stale failed review-gate run blocked pickfight#1370)", () => {
     const old = { name: "review-passed", status: "COMPLETED", conclusion: "FAILURE" as const, startedAt: "2026-12-08T16:40:42Z", workflow: "7" };
     const newer = { name: "review-passed", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T16:58:18Z", workflow: "7" };
