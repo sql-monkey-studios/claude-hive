@@ -1,5 +1,9 @@
 // Team memory (#596): the pure change to memory.md that the hub commits and `hive memory` checks before it calls.
+import { resolve as resolvePath } from "node:path";
 import { describe, expect, it } from "vitest";
+import { out } from "../src/io/fake.js";
+import { memoryCommand } from "../src/memory.js";
+import { HIVE, P, hiveFiles, world } from "./helpers.js";
 import { MEMORY_LINE_MAX, TEAM_MEMORY_MAX_CHARS, TEAM_MEMORY_SEED, changeMemory, memorySourceProblem, memoryTextProblem } from "../src/shared/memory.js";
 
 const DATE = "2026-12-22";
@@ -100,5 +104,132 @@ describe("the text and source checks", () => {
     expect(memorySourceProblem("chat")).toBeNull();
     expect(memorySourceProblem("https://github.com/acme/game/issues/9#issuecomment-5")).toBeNull();
     for (const s of ["", "acme/game#9", "ftp://x/y", "https://a b", "https://a\nSource: forged", `https://x/${"y".repeat(300)}`]) expect(memorySourceProblem(s), s).toMatch(/source/);
+  });
+});
+
+// ---------- `hive memory`: what a session or a member types, against a stubbed hub ----------
+
+const CWD = "/work/game";
+const POST = `HTTP POST https://hub.example/hives/${HIVE}/memory`;
+const URL = "https://github.com/acme/game/issues/9#issuecomment-5";
+const ADDED = "- 2026-12-22 (mia): Ship on Fridays.";
+
+function rig(reply: { status?: number; body?: unknown } | "down" = {}) {
+  const io = world(hiveFiles());
+  const posts: unknown[] = [];
+  const headers: Record<string, string>[] = [];
+  io.on(`git -C ${CWD} remote get-url origin`, out("https://github.com/acme/game.git\n"))
+    .on("gh auth token --user mia", out("tok-mia\n"))
+    .on("gh api user --jq .login", out("mia\n"))
+    .on(POST, (_a, opts) => {
+      headers.push(opts.env ?? {});
+      posts.push(JSON.parse(opts.input ?? "null"));
+      if (reply === "down") return { ok: false as const, error: "ECONNREFUSED" };
+      const body = reply.body ?? { added: ADDED };
+      return out(typeof body === "string" ? body : JSON.stringify(body), reply.status === undefined || reply.status === 200 ? 0 : reply.status);
+    });
+  const said: string[] = [];
+  const run = (...args: string[]) => memoryCommand(io, P, args, { say: (l) => said.push(l), cwd: CWD });
+  const file = (name: string, text: string) => {
+    io.files.set(resolvePath(CWD, name), text);
+    return name;
+  };
+  return { run, file, posts, headers, said, text: () => said.join("\n") };
+}
+
+const ADD = ["add", "--text", "Ship on Fridays.", "--by", "mia", "--source", URL];
+
+describe("hive memory add", () => {
+  it("posts one line to the hive's memory route, signed in as the gh login, and prints what landed", async () => {
+    const r = rig();
+    expect(await r.run(...ADD)).toBe(0);
+    expect(r.posts).toEqual([{ add: { text: "Ship on Fridays.", by: "mia", source: URL } }]);
+    expect(r.headers[0]).toMatchObject({ Authorization: "GitHub tok-mia" });
+    expect(r.said).toEqual([`added: ${ADDED}`]);
+  });
+
+  it("--text-file arrives as written, one trailing newline (the heredoc's) dropped, and takes --source chat and --in", async () => {
+    const r = rig();
+    const f = r.file("t.txt", "Price it at $5 and run `make`.\n");
+    expect(await r.run("add", "--text-file", f, "--by", "mia", "--source", "chat", "--in", HIVE)).toBe(0);
+    expect(r.posts).toEqual([{ add: { text: "Price it at $5 and run `make`.", by: "mia", source: "chat" } }]);
+  });
+
+  it("--replaces swaps a whole line, and says both", async () => {
+    const r = rig({ body: { added: ADDED, removed: "- 2026-12-07 (bo): ship on Mondays." } });
+    expect(await r.run(...ADD, "--replaces", "- 2026-12-07 (bo): ship on Mondays.")).toBe(0);
+    expect(r.posts).toEqual([{ add: { text: "Ship on Fridays.", by: "mia", source: URL }, remove: "- 2026-12-07 (bo): ship on Mondays." }]);
+    expect(r.said).toEqual(["removed: - 2026-12-07 (bo): ship on Mondays.", `added: ${ADDED}`]);
+  });
+
+  it("exits 0 on a line that was already there", async () => {
+    const r = rig({ body: { already: ADDED } });
+    expect(await r.run(...ADD)).toBe(0);
+    expect(r.said).toEqual([`already there: ${ADDED} (nothing was changed)`]);
+  });
+
+  it("refuses bad usage before any call: no source, no name, two texts, a long or two-line text, an unknown option", async () => {
+    const r = rig();
+    const f = r.file("two.txt", "one\ntwo\n");
+    for (const [args, why] of [
+      [["add", "--text", "x", "--by", "mia"], /--source/],
+      [["add", "--text", "x", "--source", URL], /--by/],
+      [["add", "--by", "mia", "--source", URL], /--text or --text-file/],
+      [[...ADD, "--text-file", f], /not both/],
+      [["add", "--text-file", "missing.txt", "--by", "mia", "--source", URL], /cannot read/],
+      [["add", "--text-file", f, "--by", "mia", "--source", URL], /one line/],
+      [["add", "--text", "x".repeat(301), "--by", "mia", "--source", URL], /301 characters/],
+      [["add", "--text", "x", "--by", "mia", "--source", "acme/game#9"], /source must be/],
+      [[...ADD, "--date", "2026-01-01"], /unknown option --date/],
+      [[...ADD, "stray"], /usage/],
+      [["remove"], /--line/],
+      [["list"], /usage/],
+      [[...ADD, "--in", "other/hive"], /does not serve other\/hive/],
+    ] as const) {
+      r.said.length = 0;
+      expect(await r.run(...args), args.join(" ")).toBe(1);
+      expect(r.text()).toMatch(why);
+    }
+    expect(r.posts).toEqual([]);
+  });
+});
+
+describe("hive memory remove", () => {
+  it("posts the whole line to take out", async () => {
+    const r = rig({ body: { removed: ADDED } });
+    expect(await r.run("remove", "--line", ADDED)).toBe(0);
+    expect(r.posts).toEqual([{ remove: ADDED }]);
+    expect(r.said).toEqual([`removed: ${ADDED}`]);
+  });
+});
+
+describe("hive memory: a refusal says why and that nothing was changed, and exits 1", () => {
+  it.each([
+    [400, "mallory is not a member of this hive", /mallory is not a member/],
+    [401, "", /gh auth login/],
+    [403, "", /mia is not a member of acme\/acme-hive/],
+    [404, "not found", /older hub release/],
+    [409, "memory.md would be 8100 characters", /8100 characters/],
+    [413, "the request is too large", /too large/],
+    [429, "mia has made 3 team memory changes in the last 24 hours", /3 team memory changes/],
+    [502, "GitHub answered 500", /GitHub answered 500/],
+    [500, "", /answered 500/],
+  ])("%i", async (status, error, why) => {
+    const r = rig({ status, body: { error } });
+    expect(await r.run(...ADD)).toBe(1);
+    expect(r.text()).toMatch(why);
+    expect(r.text()).toMatch(/[Nn]othing was changed/);
+  });
+
+  it("a hub that cannot be reached", async () => {
+    const r = rig("down");
+    expect(await r.run(...ADD)).toBe(1);
+    expect(r.text()).toContain("nothing was changed");
+  });
+
+  it("a 200 that is not the memory route's does not claim the line landed", async () => {
+    const r = rig({ body: "<html>" });
+    expect(await r.run(...ADD)).toBe(1);
+    expect(r.text()).toMatch(/may or may not/);
   });
 });
