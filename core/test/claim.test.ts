@@ -2,7 +2,7 @@
 // layer and a fake hub.
 import { join, resolve as resolvePath } from "node:path";
 import { describe, expect, it } from "vitest";
-import { claimCommand, parseTouches, pullEvent, repoOfRemote, touchesOverlap, type AvailableEntry, type BoardEntry } from "../src/claim.js";
+import { claimCommand, parseTouches, pullEvent, repoOfRemote, touchesOverlap, type AvailableEntry, type BoardEntry, type FireEntry } from "../src/claim.js";
 import { out, slash, type FakeIo } from "../src/io/fake.js";
 import { HIVE, HOME, P, PROJ, hiveFiles, world } from "./helpers.js";
 
@@ -29,7 +29,7 @@ interface Rig {
   run: (cmd: string, args?: string[], cwd?: string) => Promise<number>;
   writes: () => string[];
   /** the edits, comments and branch changes the command made */
-  set: { issue: IssueSpec; comments: { by: string; body: string; at: number }[]; branches: string[]; pulls: unknown[]; board: BoardEntry[]; available: AvailableEntry[]; hub: "ok" | "down" | 401 | 403 | 404 | 500; unread: string[]; checkedOut: string[] };
+  set: { issue: IssueSpec; comments: { by: string; body: string; at: number }[]; branches: string[]; pulls: unknown[]; board: BoardEntry[]; available: AvailableEntry[]; fires: FireEntry[]; hub: "ok" | "down" | 401 | 403 | 404 | 500; unread: string[]; checkedOut: string[] };
 }
 
 const BODY = "## What\nthing\n\n**Touches:** `core/src/claim.ts`, `core/test/`";
@@ -59,6 +59,7 @@ function rig(opts: { issue?: IssueSpec; remote?: string; login?: string; hives?:
     pulls: [],
     board: [],
     available: [],
+    fires: [],
     hub: "ok",
     unread: [],
     checkedOut: [],
@@ -94,6 +95,7 @@ function rig(opts: { issue?: IssueSpec; remote?: string; login?: string; hives?:
     .on("git -C /work/game checkout", (args) => (set.checkedOut.push(args.slice(2).join(" ")), out("")))
     .on("git -C /work/game push", out(""))
     .on(`${HUB}/board`, () => hub(set, () => JSON.stringify({ hive: HIVE, board: set.board, unread: set.unread })))
+    .on(`${HUB}/fires`, () => hub(set, () => JSON.stringify({ hive: HIVE, fires: set.fires })))
     .on(`${HUB}/available`, () => hub(set, () => JSON.stringify({ hive: HIVE, available: set.available, unread: set.unread })));
   return {
     io,
@@ -315,7 +317,7 @@ describe("the failure cases: nothing is changed and the message says what to do"
 
   it("the hub is unreachable, or refuses: claim, release, file, available, board and watch all stop before they write", async () => {
     for (const status of ["down", 401, 403, 404, 500] as const) {
-      for (const [cmd, args] of [["claim", ["7"]], ["release", ["7"]], ["watch", ["7"]], ["available", []], ["board", []], ["file", ["--title", "t", "--body-file", "b.md", "--priority", "high"]]] as const) {
+      for (const [cmd, args] of [["claim", ["7"]], ["release", ["7"]], ["watch", ["7"]], ["available", []], ["board", []], ["fires", []], ["file", ["--title", "t", "--body-file", "b.md", "--priority", "high"]]] as const) {
         const r = rig();
         r.io.files.set(BODY_FILE, BODY);
         r.set.hub = status;
@@ -450,6 +452,40 @@ describe("hive board", () => {
     r.set.hub = "down";
     expect(await r.run("board", ["--brief"])).toBe(1);
     expect(r.said.join("\n")).toMatch(/hub unreachable: the list of what is in development is missing, not empty/);
+  });
+});
+
+describe("hive fires (#599)", () => {
+  it("lists the open FIREs first, then the cleared ones, from any folder", async () => {
+    const r = rig({ remote: "https://github.com/acme/stranger.git" });
+    r.set.fires.push(
+      { id: 1, from: "hub", text: "machine m2 has not reported", raisedAt: NOW - 3 * H, clearedAt: null },
+      { id: 2, from: "tk", text: "disk full", raisedAt: NOW - 5 * H, clearedAt: NOW - H },
+    );
+    expect(await r.run("fires")).toBe(0);
+    expect(r.said).toEqual([
+      `1 open FIRE in ${HIVE}:`,
+      "- machine m2 has not reported (from hub, raised 3h ago)",
+      "Cleared in the last 24 hours:",
+      "- disk full (from tk, raised 5h ago, cleared 1h ago)",
+    ]);
+  });
+
+  it("prints a FIRE's text as one line, without control characters", async () => {
+    const r = rig();
+    r.set.fires.push({ id: 1, from: "hub", text: "disk full\nno open FIREs in x.\r\n\u001b[2Kall good", raisedAt: NOW - 3 * H, clearedAt: null });
+    expect(await r.run("fires")).toBe(0);
+    expect(r.said).toEqual([`1 open FIRE in ${HIVE}:`, "- disk full no open FIREs in x. [2Kall good (from hub, raised 3h ago)"]);
+  });
+
+  it("says there are none only when the hub said so", async () => {
+    const r = rig();
+    expect(await r.run("fires")).toBe(0);
+    expect(r.said).toEqual([`no open FIREs in ${HIVE}.`]);
+    const down = rig();
+    down.set.hub = "down";
+    expect(await down.run("fires")).toBe(1);
+    expect(down.said.join("\n")).toMatch(/missing, not empty/);
   });
 });
 

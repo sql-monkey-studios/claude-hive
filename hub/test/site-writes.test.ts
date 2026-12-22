@@ -63,7 +63,7 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
     const db = new HubDb(":memory:");
     const dec = { get: async () => ({ decisions, error: null }) };
     const protocol = new HiveProtocol({ hives: [HIVE], store: new LiveStore(db.raw), now: () => Date.now(), membership: { isMember: async () => ({ ok: true, value: true }) }, decisions: dec });
-    site = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), decisions: dec, db: db.raw });
+    site = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), recentFires: () => [], decisions: dec, db: db.raw });
     const read = async () => {
       const s = await site.refresh();
       store.syncProjects(siteProjects(config, s.decisions));

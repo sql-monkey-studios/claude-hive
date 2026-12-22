@@ -8,6 +8,7 @@ import type Database from "better-sqlite3";
 import type { HubConfig, ProjectConfig } from "./config.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./hives/decisions.js";
 import { successionOrder } from "./hives/election.js";
+import type { FireRow } from "./hives/live-store.js";
 import type { HiveView } from "./hives/protocol.js";
 import type { Account } from "./github.js";
 import type { HealthReason } from "../shared/health.js";
@@ -33,11 +34,15 @@ export interface SiteReader {
   snapshot(): SiteSnapshot | null;
   /** the hive's own events since epoch s, oldest first */
   events(sinceS: number): ChannelMessage[];
+  /** every open FIRE, then the ones cleared since epoch ms (#599) */
+  fires(since: number): FireEntry[];
 }
 
 export interface SiteHiveDeps {
   hive: string;
   view(hive: string): Promise<HiveView>;
+  /** LiveStore.recentFires; the hive's name in lower case */
+  recentFires(hive: string, since: number): FireRow[];
   decisions: { get(hive: string): Promise<{ decisions: HiveDecisions | null; error: string | null }> };
   db: Database.Database;
   /** epoch ms */
@@ -116,6 +121,10 @@ export class SiteHive implements SiteReader {
     this.d.db.prepare("INSERT INTO site_hive_event (hive, at, kind, who, text) VALUES (?, ?, ?, ?, ?)").run(lc(this.d.hive), Math.floor(atMs / 1000), kind, who, text);
   }
 
+  fires(since: number): FireEntry[] {
+    return this.d.recentFires(lc(this.d.hive), since).map(fireEntry);
+  }
+
   events(sinceS: number): ChannelMessage[] {
     const rows = this.d.db
       .prepare("SELECT id, at, kind, who, text FROM site_hive_event WHERE hive = ? AND at >= ? ORDER BY at, id")
@@ -142,6 +151,17 @@ export function openFires(s: SiteSnapshot): ChannelMessage[] {
     .map((f) => ({ id: `fire-${f.id}`, time: Math.floor(f.raisedAt / 1000), from: fireFrom(f.source), type: "FIRE", text: f.text }))
     .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
 }
+
+/** a FIRE as the terminal's `hive fires` reads it (#599); times are epoch ms */
+export interface FireEntry {
+  id: number;
+  from: string;
+  text: string;
+  raisedAt: number;
+  clearedAt: number | null;
+}
+
+export const fireEntry = (f: FireRow): FireEntry => ({ id: f.id, from: fireFrom(f.source), text: f.text, raisedAt: f.raisedAt, clearedAt: f.clearedAt });
 
 /** the config repo read, as a source status */
 export function siteSource(s: SiteSnapshot | null): SourceStatus {
