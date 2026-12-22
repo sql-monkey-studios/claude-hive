@@ -117,6 +117,9 @@ describe("hive cutover", () => {
       "bash /Users/me/code/game/tools/agents/hive-msg.sh listen /tmp/hive-log.a1B2c3/out",
       "TMPDIR=/tmp/x.a1B2c3/y bash /Users/me/.claude/hive/watch.sh",
       "bash /tmp/game/tools/agents/hive-msg.sh listen",
+      "bash /Users/me/tmp/site.studio/tools/agents/hive-msg.sh listen",
+      "bash /Users/me/private/tmp/site.studio/tools/agents/hive-msg.sh listen",
+      "bash D:\\work\\Temp\\my.project\\tools\\agents\\hive-pace.sh",
     ].map((command, pid) => ({ pid, ppid: 0, command }));
     expect(oldProcesses(cmds)).toEqual(cmds);
   });

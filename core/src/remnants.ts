@@ -13,9 +13,10 @@ const TEST_RUN_RE = /[\\/]hive-allrun\.[A-Za-z0-9]+[\\/]/;
 
 /**
  * a path inside a `mktemp -d` folder (name.XXXXXX) of the system temp folder: a template test run by itself copies the old
- * scripts there (#617). The old system is never installed in one.
+ * scripts there (#617). The old system is never installed in one. Only the system's own: /tmp or /var/folders at the start of
+ * a path, or AppData\Local\Temp; a person's own tmp folder may hold a real checkout.
  */
-const TEST_FIXTURE_RE = /(\/tmp|\/var\/folders\/[^\s"'\\/]+\/[^\s"'\\/]+\/T|[\\/]Temp)[\\/]+([^\s"'\\/]+[\\/]+)*[\w-]+\.[A-Za-z0-9]{6,}[\\/][^\s"']*/g;
+const TEST_FIXTURE_RE = /((?<![^\s"'=])(\/private)?(\/tmp|\/var\/folders\/[^\s"'\\/]+\/[^\s"'\\/]+\/T)|[\\/]AppData[\\/]Local[\\/]Temp)[\\/]+([^\s"'\\/]+[\\/]+)*[\w-]+\.[A-Za-z0-9]{6,}[\\/][^\s"']*/g;
 
 export function oldProcesses(procs: ProcessInfo[]): ProcessInfo[] {
   // claude-hive's own source (template/tools/agents) being read or tested is not the old system running, and neither is
