@@ -66,8 +66,17 @@ export function memorySourceProblem(source: string): string | null {
 
 const bare = (line: string) => line.replace(/\r?\n$/, "");
 const isBullet = (line: string) => /^\s*[-*]\s/.test(line);
-/** whether the line after a bullet carries that bullet on: indented, not blank and not a bullet of its own */
-const carriesOn = (next: string | undefined) => next !== undefined && /^\s+\S/.test(bare(next)) && !isBullet(next);
+/**
+ * whether the entry at `at` goes on below its first line. The line right after it may only be blank, another top-level bullet
+ * or a heading: anything else (indented or not, a sub-bullet too) is read as part of it. After a blank line, only an indented
+ * line is.
+ */
+function carriesOn(lines: readonly string[], at: number): boolean {
+  const rest = lines.slice(at + 1).map(bare);
+  const first = rest.findIndex((l) => l.trim());
+  if (first < 0) return false;
+  return first === 0 ? !/^([-*]|#{1,6})\s/.test(rest[0]!) : /^\s/.test(rest[first]!);
+}
 /** a line as it is matched: both sides trimmed, `* ` the same as `- ` */
 const norm = (line: string) => bare(line).trim().replace(/^[-*]\s+/, "- ");
 const fold = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
@@ -95,7 +104,7 @@ export function changeMemory(cur: string | undefined, change: MemoryChange, date
     const at = lines.flatMap((l, i) => (isBullet(l) && norm(l) === target ? [i] : []));
     if (!at.length) return { ok: false, status: 400, error: `no line in ${TEAM_MEMORY_FILE} is "${change.remove!.trim()}": give the whole bullet line as the file has it, in a file (--replaces-file or --line-file)` };
     if (at.length > 1) return { ok: false, status: 400, error: `${at.length} lines in ${TEAM_MEMORY_FILE} are "${change.remove!.trim()}": a member has to take the copies out in git` };
-    if (carriesOn(lines[at[0]! + 1]))
+    if (carriesOn(lines, at[0]!))
       return { ok: false, status: 400, error: `the entry "${change.remove!.trim()}" in ${TEAM_MEMORY_FILE} wraps onto the next line: a member has to edit that entry in git` };
     const old = lines[at[0]!]!;
     removed = bare(old).trim();

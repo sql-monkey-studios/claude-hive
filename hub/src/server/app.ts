@@ -122,6 +122,7 @@ export const DECISION_FRESH_PER_WINDOW = 30;
 export const DECISION_FRESH_WINDOW_MS = 60_000;
 /** a decision answer is at most DECISION_TEXT_MAX characters of text, so a few KB; the token route's body limit */
 export const MAX_DECIDE_BODY_BYTES = 16 * 1024;
+export const MAX_MEMORY_BODY_BYTES = 16 * 1024;
 /** the settled-log import's body limit (TD5): 200 entries of a few KB each */
 export const MAX_SETTLED_BODY_BYTES = 256 * 1024;
 
@@ -450,7 +451,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   // team memory (#596, ADR 0007): one change to the config repo's memory.md, committed as the caller
-  app.post("/hives/:owner/:repo/memory", hiveRoute, bodyLimit({ maxSize: MAX_DECIDE_BODY_BYTES, onError: (c) => c.json({ error: "the request is too large (16 KB at most)" }, 413) }), async (c) => {
+  app.post("/hives/:owner/:repo/memory", hiveRoute, bodyLimit({ maxSize: MAX_MEMORY_BODY_BYTES, onError: (c) => c.json({ error: "the request is too large (16 KB at most)" }, 413) }), async (c) => {
     if (!deps.memory) return c.json({ error: "not found" }, 404);
     const b = await jsonBody(c);
     if (!b.ok) return c.json({ error: "the body must be JSON: {add?: {text, by, source}, remove?}" }, 400);

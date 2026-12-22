@@ -270,7 +270,7 @@ GitHub could not say whether the caller is a member).
 - `200 {added?, removed?}`: committed to the default branch. `200 {already}`: a line says the same thing (case, spacing, date and
   name aside), so nothing is written, not even the remove. A missing `memory.md` is created with the seed header first.
 - 400: a bad body, text, source or name; text or source the scrubber would redact (refused, never stored redacted); `remove`
-  matching no bullet line or more than one, or a bullet that wraps (the next line is indented, not blank and not a bullet of
+  matching no bullet line or more than one, or an entry that goes on below its first line (the next line is not blank, a top-level bullet or a heading, or an indented line follows a blank one; a nested bullet counts as
   its own): a member edits that entry in git. 409: the file would grow past 8000 characters (a remove, or a replace that does not
   grow it, is never refused for size), or kept changing under both attempts. 429: at most 6 changes a hive and 3 a caller in any
   24 hours, counted in memory (a restart forgets them); a refused or failed write does not count. 502: GitHub could not say whether

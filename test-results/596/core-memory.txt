@@ -6,12 +6,12 @@ $ npm --prefix core test -- memory
 
  RUN  v2.1.8 ./core
 
- ✓ test/memory.test.ts (53 tests) 23ms
+ ✓ test/memory.test.ts (56 tests) 24ms
 
  Test Files  1 passed (1)
-      Tests  53 passed (53)
-   Start at  15:25:36
-   Duration  722ms (transform 356ms, setup 0ms, collect 439ms, tests 23ms, environment 0ms, prepare 60ms)
+      Tests  56 passed (56)
+   Start at  15:43:10
+   Duration  709ms (transform 350ms, setup 0ms, collect 439ms, tests 24ms, environment 0ms, prepare 76ms)
 
 exit 0
 

@@ -108,6 +108,21 @@ describe("the text and source checks", () => {
 });
 
 describe("changeMemory: a bullet that wraps onto the next line is edited in git", () => {
+  const line = "- 2026-12-07 (Bob): keep PRs small and";
+  const change = (cur: string) => [changeMemory(cur, { remove: line }, DATE), changeMemory(cur, { remove: line, add: { text: "other", by: "mia" } }, DATE)];
+
+  it("refuses an unindented continuation, a nested sub-bullet and a second paragraph", () => {
+    for (const tail of ["squash them.\n", "  - except hotfixes\n", "\n  and squash them.\n"]) {
+      for (const r of change(`# Team memory\n\n${line}\n${tail}`)) expect(r).toMatchObject({ ok: false, status: 400, error: expect.stringContaining("wraps") });
+    }
+  });
+
+  it("lets an entry followed by a blank line, a top-level bullet, a heading or nothing be changed", () => {
+    for (const tail of ["", "\nA closing note.\n", "- next\n", "* next\n", "## More\n"]) {
+      for (const r of change(`# Team memory\n\n${line}\n${tail}`)) expect(r).toMatchObject({ ok: true, removed: line });
+    }
+  });
+
   const wrapped = "# Team memory\n\n- 2026-12-07 (Bob): reviews go to Alice\n  first, then Carol.\n- next\n";
   const first = "- 2026-12-07 (Bob): reviews go to Alice";
 
@@ -119,8 +134,8 @@ describe("changeMemory: a bullet that wraps onto the next line is edited in git"
     }
   });
 
-  it("still takes out a bullet followed by a nested bullet, a blank line or an unindented line", () => {
-    for (const next of ["  - nested", "  * nested", "", "   ", "Outro text."]) {
+  it("still takes out a bullet followed by a blank line", () => {
+    for (const next of ["", "   "]) {
       expect(changed(changeMemory(`- old\n${next}\n`, { remove: "- old" }, DATE)).text, JSON.stringify(next)).toBe(`${next}\n`);
     }
   });
@@ -194,9 +209,9 @@ describe("hive memory add", () => {
     expect(r.posts).toEqual([{ add: { text: "Price it at $5 and run `make`.", by: "mia", source: "chat" } }]);
   });
 
-  it("--replaces swaps a whole line, and says both", async () => {
+  it("--replaces-file swaps a whole line, and says both", async () => {
     const r = rig({ body: { added: ADDED, removed: "- 2026-12-07 (bo): ship on Mondays." } });
-    expect(await r.run(...ADD, "--replaces", "- 2026-12-07 (bo): ship on Mondays.")).toBe(0);
+    expect(await r.run(...ADD, "--replaces-file", r.file("mondays.txt", "- 2026-12-07 (bo): ship on Mondays.\n"))).toBe(0);
     expect(r.posts).toEqual([{ add: { text: "Ship on Fridays.", by: "mia", source: URL }, remove: "- 2026-12-07 (bo): ship on Mondays." }]);
     expect(r.said).toEqual(["removed: - 2026-12-07 (bo): ship on Mondays.", `added: ${ADDED}`]);
   });
@@ -214,6 +229,12 @@ describe("hive memory add", () => {
     expect(r.said).toEqual([`already there: ${ADDED} (nothing was changed)`]);
   });
 
+  it("says the old line may still be there when the new one was already there", async () => {
+    const r = rig({ body: { already: ADDED } });
+    expect(await r.run(...ADD, "--replaces-file", r.file("old.txt", "- old\n"))).toBe(0);
+    expect(r.text()).toContain("drop it with `hive memory remove --line-file <f>`");
+  });
+
   it("refuses bad usage before any call: no source, no name, two texts, a long or two-line text, an unknown option", async () => {
     const r = rig();
     const f = r.file("two.txt", "one\ntwo\n");
@@ -229,10 +250,10 @@ describe("hive memory add", () => {
       [[...ADD, "--date", "2026-01-01"], /unknown option --date/],
       [[...ADD, "stray"], /usage/],
       [["remove"], /--line-file/],
-      [["remove", "--line", "- a", "--line-file", f], /not both/],
+      [["remove", "--line", "- a"], /unknown option --line/],
       [["remove", "--line-file", "missing.txt"], /cannot read/],
       [["remove", "--line-file", r.file("blank.txt", "\n")], /--line-file/],
-      [[...ADD, "--replaces", "- a", "--replaces-file", f], /not both/],
+      [[...ADD, "--replaces", "- a"], /unknown option --replaces/],
       [[...ADD, "--replaces-file", "missing.txt"], /cannot read/],
       [[...ADD, "--replaces-file", r.file("blank2.txt", "\n")], /empty/],
       [["list"], /usage/],
@@ -264,7 +285,7 @@ describe("hive memory remove", () => {
 
   it("posts the whole line to take out", async () => {
     const r = rig({ body: { removed: ADDED } });
-    expect(await r.run("remove", "--line", ADDED)).toBe(0);
+    expect(await r.run("remove", "--line-file", r.file("added.txt", ADDED))).toBe(0);
     expect(r.posts).toEqual([{ remove: ADDED }]);
     expect(r.said).toEqual([`removed: ${ADDED}`]);
   });
@@ -291,7 +312,7 @@ describe("hive memory: a refusal says why and that nothing was changed, and exit
   it("a hub that cannot be reached", async () => {
     const r = rig("down");
     expect(await r.run(...ADD)).toBe(1);
-    expect(r.text()).toContain("nothing was changed");
+    expect(r.text()).toContain("may or may not have been made: check memory.md");
   });
 
   it("a 200 that is not the memory route's does not claim the line landed", async () => {

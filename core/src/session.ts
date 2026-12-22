@@ -180,7 +180,7 @@ export function memoryText(text: string, max = TEAM_MEMORY_MAX_CHARS): string {
 }
 
 /** how a session adds one preference with the command `cmd` (#596) */
-const memoryAdd = (cmd: string, hive: string) => `\`${cmd} add --in ${hive} --text-file <f> --by <who said it> --source <the comment's URL, or chat>\``;
+const memoryAdd = (cmd: string, hive: string) => `\`${cmd} add --in ${hive} --text-file <f> --by <the GitHub login of the member who said it> --source <the comment's URL, or chat>\``;
 
 /** the team memory section of a pass's prompt, and how a session changes it (#385, #596); `cmd` is the `hive memory` command line */
 export function teamMemorySection(hive: string, text: string, cmd = "hive memory"): string {
