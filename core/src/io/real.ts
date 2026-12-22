@@ -1,7 +1,7 @@
 import { execFile, spawn as nodeSpawn } from "node:child_process";
-import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { err, errorText, ok, type Result } from "../result.js";
 import type { Io, Platform, ProcessInfo, RunOptions, RunOutput, SpawnOptions } from "./types.js";
 
@@ -44,10 +44,32 @@ export function realIo(): Io {
     writeFile: (p, data) =>
       attempt(() => {
         mkdirSync(dirname(p), { recursive: true });
+        // an existing file keeps its mode, and a linked one stays linked: the write goes to what the link points to (a
+        // person's settings.json may be 0600, or a link into their dotfiles, #579)
+        let target = p;
+        let mode: number | undefined;
+        if (existsSync(p)) {
+          target = realpathSync(p);
+          mode = statSync(target).mode & 0o777;
+        } else {
+          // a link whose target is not there yet stays a link too
+          try {
+            target = resolve(dirname(p), readlinkSync(p));
+          } catch {
+            /* not a link: a new file */
+          }
+        }
         // write then rename, so a reader never sees half a file
-        const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync(tmp, data);
-        renameSync(tmp, p);
+        const tmp = `${target}.tmp-${process.pid}`;
+        try {
+          writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
+          if (mode !== undefined) chmodSync(tmp, mode);
+          renameSync(tmp, target);
+        } catch (e) {
+          // a temp file left behind would keep its mode and could block the next write
+          rmSync(tmp, { force: true });
+          throw e;
+        }
       }, `write ${p}`),
     writeSecret: (p, data) =>
       attempt(() => {

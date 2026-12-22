@@ -49,12 +49,19 @@ Everything new lives under `~/.claude-hive/` (Windows: `%USERPROFILE%\.claude-hi
     projects/<owner>__<repo>/        # one main checkout per project, never worked in
     work/<account>/<owner>__<repo>/  # per-account worktrees agents work in
   cache/                             # hub live-state cache, last tracker snapshot; every file carries its fetched-at
+    models.json                      # the newest model id per family (haiku, sonnet, opus, fable), from GET /v1/models
+                                     # with an account's sign-in, at most every 6 h (15 min after a failed read)
     token.<login>.json               # a long-lived Claude token's dates (fetchedAt, issuedAt, estimated endsAt), never the token
   secrets/<login>.token|.dpapi       # the long-lived token itself where the OS has no keychain: Linux file 0600 (folder 0700),
                                      # Windows DPAPI ciphertext; on macOS it is a Keychain item instead (#426)
   logs/daemon.log                    # rotated at 10 MB, 5 kept
   daemon.pid, children.json
 ```
+
+The one thing the core writes outside that folder for models: the four `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` values in
+the `env` of each account's Claude Code `settings.json`, so the person's own sessions run the newest models too. Every
+other setting, the file's mode and a link are kept; a file that is not JSON, or one set to Bedrock or Vertex, is left
+alone. Passes and asks are given the same values as `--settings` (`core/src/newest.ts`).
 
 `machine.json` is written only by `hive install`, `hive join`, `hive account` and the hub's per-account controls
 (through the daemon). Its schema:

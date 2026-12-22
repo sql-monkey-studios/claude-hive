@@ -19,6 +19,7 @@ import type { UpgradeOutcome } from "./release.js";
 import { drillStep, type DrillDeps } from "./drill.js";
 import { tickThrottle } from "./throttle.js";
 import { refreshUsage, writePeerUsage } from "./usage.js";
+import { refreshNewest, syncUserSettings } from "./newest.js";
 import { accessDue, syncAccess } from "./access.js";
 import { GhAs } from "./io/ghas.js";
 import { rerunMainSetupFailures } from "./mainrerun.js";
@@ -100,6 +101,16 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
         if (!u.ok) extra.push({ id: "D05", scope: `account:${a.login}`, status: "FAIL", detail: u.error });
         // a failed read keeps the last good numbers; A03 FAILs once they are 30 min old
         else if (u.value.error && u.value.attempted) actions.push(`usage ${a.login}: ${u.value.error}`);
+      }
+      // the newest model per family: hive runs pass it, and each account's own Claude Code settings get it
+      const nm = await refreshNewest(io, p, machine.value.accounts);
+      // a failed read is said on the tick that made it; runs then use the last list, or claude's own aliases
+      if (!nm.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: nm.error });
+      else if (nm.value.attempted && nm.value.error) actions.push(`models: ${nm.value.error}`);
+      for (const a of machine.value.accounts) {
+        const s = syncUserSettings(io, p, a);
+        if (!s.ok) actions.push(`models ${a.login}: ${s.error}`);
+        else if (s.value.length) actions.push(`models ${a.login}: newest set in Claude Code settings: ${s.value.join(", ")}`);
       }
       // Windows keeps the machine awake through a setting, not a child (#375): put it back if someone changed it
       if (io.platform === "win32") {
