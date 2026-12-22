@@ -46,7 +46,9 @@ owner merges"): in a hive, the merger merges.
    Haiku for mechanical work (test fixes, renames, config), Sonnet by default, Opus only for a genuinely hard design
    ticket. Running workers always finish.
 3. **Build, sized to the ticket.** The pass section names the hive's build mode.
-   - **Atlas**: every ticket is built with `/atlas-implement`, so Atlas review and verification always run. Run
+   - **Atlas**: every ticket is built with `/atlas-implement`, run from inside the ticket's worktree (Atlas finds its setup from the
+     current directory upward, never from the hive folder; a project with no tracked `.atlas/manifest.json` is built as
+     plain mode says, and the PR says so), so Atlas review and verification always run. Run
      `/atlas-plan` first only for an epic or a ticket labelled `needs-plan`. Run `/atlas-red-team` on the risky work
      below.
    - **Plain** (Atlas is off for this hive): never run an `/atlas-*` command. For an epic or a `needs-plan` ticket,

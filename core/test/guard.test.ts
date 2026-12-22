@@ -133,6 +133,27 @@ describe("the plugin as shipped", () => {
     }
   });
 
+  // #584: Atlas looks for .atlas/manifest.json in the current directory and its ancestors only, so a pass in the hive
+  // folder stopped with ATLAS_SETUP_REQUIRED. The skill and the rules must say to cd into the worktree first.
+  it("hive-ticket changes into the worktree before any /atlas-* command, and says what a project without a tracked Atlas setup does", () => {
+    const md = readFileSync(join(plugin, "skills/hive-ticket/SKILL.md"), "utf8");
+    const from = md.indexOf("4. **Build it**");
+    const to = md.indexOf("5. **Open the PR**");
+    expect(from).toBeGreaterThan(-1);
+    expect(to).toBeGreaterThan(from);
+    const build = md.slice(from, to).replace(/\s+/g, " ");
+    expect(build).toContain("**Change into the worktree first.**");
+    expect(build).toContain("Before any `/atlas-*` command, `cd` into the worktree");
+    expect(build).toContain("<hive folder>/work/<your login>/<owner>__<repo>/<n> && pwd && ls .atlas/manifest.json");
+    expect(build).toContain("ATLAS_SETUP_REQUIRED");
+    expect(build).toContain("a worker in a subagent does not inherit it");
+    expect(build).toMatch(/If the `ls` finds none, run no `\/atlas-\*` command: comment on the ticket that the project has no tracked Atlas setup/);
+    expect(build.indexOf("Change into the worktree first")).toBeLessThan(build.indexOf("If the `ls` finds none"));
+    const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");
+    expect(rules).toContain("`/atlas-implement`, run from inside the ticket's worktree");
+    expect(rules).toContain("a project with no tracked `.atlas/manifest.json` is built as plain mode says");
+  });
+
   // #547: the absence sweep runs every pass, and an absent account's PR stays open, so its note was posted every pass.
   it("hive-triage posts an absent author's PR note once, under a fixed marker it checks for first", () => {
     const md = readFileSync(join(plugin, "skills/hive-triage/SKILL.md"), "utf8");
