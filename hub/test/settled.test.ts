@@ -832,6 +832,19 @@ describe("the token route: what it writes", () => {
     expect(entriesOf()).toHaveLength(1);
   });
 
+  it("says a ref it hands back is not current, and records a later return to that answer (#588)", async () => {
+    const app = routeApp();
+    await importAs(app, { entries: [item({ answer: "Five.", decidedOn: "2026-12-01" })] });
+    await importAs(app, { entries: [item({ answer: "Six.", decidedOn: "2026-12-02" })] });
+    const again = await importAs(app, { entries: [item({ answer: "Five.", decidedOn: "2026-12-01" })] });
+    expect(again.json.skipped).toEqual([{ entry: 1, ref: "acme/game:D1" }]);
+    expect(again.json.notes).toEqual(["entry 1: acme/game:D1 is not current (superseded by acme/game:D2, which is what stands)"]);
+    expect(entriesOf()).toHaveLength(2);
+    const back = await importAs(app, { entries: [item({ answer: "Five.", decidedOn: "2026-12-03" })] });
+    expect(back.json.refs).toEqual(["acme/game:D3"]);
+    expect(back.json.notes).toBeUndefined();
+  });
+
   it("keeps two different questions answered the same from one file URL, and skips the same question twice (W7)", async () => {
     const url = "https://example.com/notes.md#L10";
     const r = await importAs(routeApp(), {

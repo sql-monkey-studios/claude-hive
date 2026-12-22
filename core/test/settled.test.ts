@@ -565,6 +565,74 @@ describe("isHubRaised (F1)", () => {
   });
 });
 
+describe("recordMany: going back to an earlier answer (#588)", () => {
+  const item = (answer: string, decidedOn: string, over: Partial<BatchInput> = {}): BatchInput => ({
+    ...input({ question: "Price?", sources: ["acme/game#7"], confirmedBy: null }), answer, decidedOn, ...over,
+  });
+  const run = (f: SettledFile, ...inputs: BatchInput[]) => recordMany(f, inputs, NOW);
+  const answers = (f: SettledFile) => currentEntries([f]).map((i) => i.entry.answer);
+  const fiveThenSix = () => run(run(file(GAME, []), item("Five.", "2026-12-01")).file, item("Six.", "2026-12-02")).file;
+
+  it("records Five, Six, Five and ends with Five current", () => {
+    const r = run(fiveThenSix(), item("Five.", "2026-12-03"));
+    expect(r.added).toEqual([true]);
+    expect(r.refs).toEqual(["acme/game:D3"]);
+    expect(r.notCurrent).toEqual([null]);
+    expect(answers(r.file)).toEqual(["Five."]);
+  });
+  it("does the same within one batch", () => {
+    const r = run(file(GAME, []), item("Five.", "2026-12-01"), item("Six.", "2026-12-02"), item("Five.", "2026-12-03"));
+    expect(r.added).toEqual([true, true, true]);
+    expect(answers(r.file)).toEqual(["Five."]);
+  });
+  it("changes nothing when an old batch is imported again, before or after going back", () => {
+    const batch = [item("Five.", "2026-12-01"), item("Six.", "2026-12-02")];
+    const first = run(file(GAME, []), ...batch).file;
+    const again = run(first, ...batch);
+    expect(again.added).toEqual([false, false]);
+    expect(again.file).toEqual(first);
+    const back = run(first, item("Five.", "2026-12-03")).file;
+    const third = run(back, ...batch, item("Five.", "2026-12-03"));
+    expect(third.added).toEqual([false, false, false]);
+    expect(third.file).toEqual(back);
+  });
+  it("says the ref it returns for a skipped repeat is not current, and what replaced it", () => {
+    const r = run(fiveThenSix(), item("Five.", "2026-12-01"));
+    expect(r.added).toEqual([false]);
+    expect(r.refs).toEqual(["acme/game:D1"]);
+    expect(r.notCurrent).toEqual([{ replacedBy: "acme/game:D2" }]);
+  });
+  it("does not bring back an answer dated between the old one and its replacement", () => {
+    const six = run(run(file(GAME, []), item("Five.", "2026-12-01")).file, item("Six.", "2026-12-05")).file;
+    const r = run(six, item("Five.", "2026-12-03"));
+    expect(r.added).toEqual([false]);
+    expect(answers(r.file)).toEqual(["Six."]);
+  });
+  it("records a same-day return that names the standing answer in supersedes", () => {
+    const six = run(run(file(GAME, []), item("Five.", "2026-12-01")).file, item("Six.", "2026-12-01")).file;
+    expect(run(six, item("Five.", "2026-12-01")).added).toEqual([false]);
+    const r = run(six, item("Five.", "2026-12-01", { supersedes: ["acme/game:D2"] }));
+    expect(r.added).toEqual([true]);
+    expect(answers(r.file)).toEqual(["Five."]);
+  });
+  it("records a new origin even on the same day, and keeps a repeated origin a no-op", () => {
+    const six = run(run(file(GAME, []), item("Five.", "2026-12-01", { origin: "o1" })).file, item("Six.", "2026-12-01", { origin: "o2" })).file;
+    expect(run(six, item("Five.", "2026-12-01", { origin: "o1" })).added).toEqual([false]);
+    const r = run(six, item("Five.", "2026-12-01", { origin: "o3" }));
+    expect(r.added).toEqual([true]);
+    expect(answers(r.file)).toEqual(["Five."]);
+  });
+  it("leaves a deleted answer deleted on re-import, and records it when given again later", () => {
+    const gone = file(GAME, [entry({ question: "Price?", answer: "Five.", sources: ["acme/game#7"], retracted: { by: "alice", at: "2026-12-02T10:00:00.000Z", why: "wrong" } })]);
+    const same = run(gone, item("Five.", "2026-12-01"));
+    expect(same.added).toEqual([false]);
+    expect(same.notCurrent).toEqual([{ replacedBy: null }]);
+    const later = run(gone, item("Five.", "2026-12-03"));
+    expect(later.added).toEqual([true]);
+    expect(answers(later.file)).toEqual(["Five."]);
+  });
+});
+
 describe("recordMany (B3)", () => {
   const item = (over: Partial<BatchInput> = {}): BatchInput => ({ ...input({ sources: ["acme/game#7"] }), ...over });
   const many = (inputs: BatchInput[], f: SettledFile = file(GAME, [])) => recordMany(f, inputs, NOW);

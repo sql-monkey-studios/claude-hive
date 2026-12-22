@@ -280,6 +280,9 @@ export class Recorder {
       for (const i of t.indexes) {
         if (res.added[i]) refs[i] = res.refs[i]!;
         else if (res.refs[i]) skipped.push({ entry: i + 1, ref: res.refs[i]! });
+        // never hand back a ref without saying it no longer stands (#588); every CLI prints the notes
+        const old = res.notCurrent[i];
+        if (old) notes.push(`entry ${i + 1}: ${res.refs[i]} is not current (${old.replacedBy ? `superseded by ${old.replacedBy}, which is what stands` : "it was deleted"})`);
       }
       notes.push(...res.dropped.filter((n) => n.includes("#")));
     }
