@@ -212,7 +212,7 @@ describe("the Settled section (#565 TD10)", () => {
   const reply = (over: Partial<SettledReply> = {}): SettledReply => ({ entries: [entry({})], groups: [], partial: false, total: 1, scopes: ["acme/game", "hive"], skipped: [], readOnly: false, ...over });
   const removed: string[] = [];
   const acts: SettledActs = { remove: async (ref) => void removed.push(ref) };
-  const body = (load: SettledLoad) => renderToStaticMarkup(createElement(SettledBody, { load, acts }));
+  const body = (load: SettledLoad) => renderToStaticMarkup(createElement(SettledBody, { q: "", onQ: () => {}, load, acts }));
   const ok = (r: SettledReply) => body({ kind: "ok", reply: r });
 
   it("shows each decision compactly: question, answer, who and when, its ref, and one Delete button", () => {
@@ -224,9 +224,16 @@ describe("the Settled section (#565 TD10)", () => {
     expect(html.match(/<button/g)).toHaveLength(1);
   });
 
+  it("has a search box and no other filter", () => {
+    const html = ok(reply());
+    expect(html).toContain('aria-label="Search settled decisions"');
+    expect(html.match(/<input/g)).toHaveLength(1);
+    expect(html).not.toContain("<select");
+  });
+
   it("has no filters, badges, sources or per-entry answer buttons", () => {
     const html = ok(reply({ entries: [entry({ confirmedBy: null, batch: "import-1" })] }));
-    for (const gone of ["Search the settled log", "Which settled log", "Show replaced answers", "Unconfirmed only", "Confirm", "Change", "Retract", "Sources", "unconfirmed", "issues/7"])
+    for (const gone of ["Which settled log", "Show replaced answers", "Unconfirmed only", "Confirm", "Change", "Retract", "Sources", "unconfirmed", "issues/7"])
       expect(html, gone).not.toContain(gone);
   });
 

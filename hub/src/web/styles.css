@@ -626,6 +626,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
 .dec-prior .btn { margin-top: 2px; }
 .dec-prior-old { color: var(--warn); font-weight: 600; }
 .settled h2 .count:empty { display: none; }
+.settled-search { width: 100%; padding: 8px 10px; margin: 0 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
 .settled-list { display: flex; flex-direction: column; gap: 8px; }
 .settled-entry { border-left: 3px solid var(--line); padding: 4px 0 4px 12px; min-width: 0; }
 .settled-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }

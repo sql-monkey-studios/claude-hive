@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import { Num, Reveal, useItemMotion, useT } from "./motion";
 import { PLANS, PLAN_LABEL, hiveBudget, type Plan } from "../shared/budget";
-import { DECISION_TEXT_MAX } from "../shared/types";
+import { DECISION_TEXT_MAX, QUESTION_CHARS_MAX } from "../shared/types";
 import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, PriorDecision, SettledEntryView, SettledReply, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
@@ -1538,22 +1538,29 @@ export const SETTLED_DELETE_WHY = "Deleted on the site";
 /** the Settled section of a project's page (`repo`) or of the hive-wide page (`repo` null): collapsed, and fetched once opened */
 export function SettledView({ repo }: { repo: string | null }) {
   const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
   const [load, setLoad] = useState<SettledLoad>({ kind: "loading" });
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!open) return;
     let live = true;
-    getSettled({ project: repo ?? "all", q: "", history: false, unconfirmed: false }).then(
-      (reply) => live && setLoad({ kind: "ok", reply }),
-      (e) => {
-        if (e instanceof LoginRequired) location.reload();
-        else if (live) setLoad({ kind: "error", message: e instanceof Error ? e.message : String(e) });
-      },
+    // typing waits a moment before asking, so each key press is not its own request
+    const t = setTimeout(
+      () =>
+        getSettled({ project: repo ?? "all", q, history: false, unconfirmed: false }).then(
+          (reply) => live && setLoad({ kind: "ok", reply }),
+          (e) => {
+            if (e instanceof LoginRequired) location.reload();
+            else if (live) setLoad({ kind: "error", message: e instanceof Error ? e.message : String(e) });
+          },
+        ),
+      q ? 250 : 0,
     );
     return () => {
       live = false;
+      clearTimeout(t);
     };
-  }, [open, repo, tick]);
+  }, [open, repo, q, tick]);
   const acts: SettledActs = { remove: (ref) => retractSettled(ref, SETTLED_DELETE_WHY).then(() => setTick((n) => n + 1)) };
   return (
     <>
@@ -1563,16 +1570,17 @@ export function SettledView({ repo }: { repo: string | null }) {
         </h2>
       </button>
       <Reveal open={open}>
-        <SettledBody load={load} acts={acts} />
+        <SettledBody q={q} onQ={setQ} load={load} acts={acts} />
       </Reveal>
     </>
   );
 }
 
-export function SettledBody({ load, acts }: { load: SettledLoad; acts: SettledActs }) {
+export function SettledBody({ q, onQ, load, acts }: { q: string; onQ: (q: string) => void; load: SettledLoad; acts: SettledActs }) {
   const reply = load.kind === "ok" ? load.reply : null;
   return (
     <>
+      <input type="search" className="settled-search" value={q} onChange={(e) => onQ(e.target.value)} placeholder="Search settled decisions" aria-label="Search settled decisions" maxLength={QUESTION_CHARS_MAX} />
       {load.kind === "loading" && <p className="calm">Loading…</p>}
       {load.kind === "error" && (
         <p className="error small" role="alert">
@@ -1587,7 +1595,7 @@ export function SettledBody({ load, acts }: { load: SettledLoad; acts: SettledAc
       )}
       {reply &&
         (reply.entries.length === 0 ? (
-          <p className="calm">Nothing settled yet.</p>
+          <p className="calm">{q.trim() ? "Nothing settled matches." : "Nothing settled yet."}</p>
         ) : (
           <ul className="list settled-list">
             {reply.entries.map((e) => (
