@@ -11,11 +11,18 @@ export const OLD_PROCESS_RE = /\.claude[\\/]hive[\\/]|tools[\\/]agents[\\/](hive
 /** a fixture of claude-hive's template tests: all.sh runs every test under one hive-allrun.XXXXXX dir (#518) */
 const TEST_RUN_RE = /[\\/]hive-allrun\.[A-Za-z0-9]+[\\/]/;
 
+/**
+ * a path inside a `mktemp -d` folder (name.XXXXXX) of the system temp folder: a template test run by itself copies the old
+ * scripts there (#617). The old system is never installed in one. Only the system's own: /tmp or /var/folders at the start of
+ * a path, or AppData\Local\Temp; a person's own tmp folder may hold a real checkout.
+ */
+const TEST_FIXTURE_RE = /((?<![^\s"'=])(\/private)?(\/tmp|\/var\/folders\/[^\s"'\\/]+\/[^\s"'\\/]+\/T)|[\\/]AppData[\\/]Local[\\/]Temp)[\\/]+([^\s"'\\/]+[\\/]+)*[\w-]+\.[A-Za-z0-9]{6,}[\\/][^\s"']*/g;
+
 export function oldProcesses(procs: ProcessInfo[]): ProcessInfo[] {
   // claude-hive's own source (template/tools/agents) being read or tested is not the old system running, and neither is
-  // a test's copy of the old scripts in a temp repo (#518: a test run on a hive machine stopped its daemon)
+  // a test's copy of the old scripts in a temp repo (#518, #617: a test run on a hive machine stopped its daemon)
   return procs.filter(
-    (p) => OLD_PROCESS_RE.test(p.command) && !/\bgrep\b/.test(p.command) && !/template[\\/]tools[\\/]agents/.test(p.command) && !TEST_RUN_RE.test(p.command),
+    (p) => OLD_PROCESS_RE.test(p.command.replace(TEST_FIXTURE_RE, "")) && !/\bgrep\b/.test(p.command) && !/template[\\/]tools[\\/]agents/.test(p.command) && !TEST_RUN_RE.test(p.command),
   );
 }
 

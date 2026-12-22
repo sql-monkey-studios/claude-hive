@@ -100,4 +100,27 @@ describe("hive cutover", () => {
     const real = { pid: 4, ppid: 0, command: "bash /Users/me/code/game/tools/agents/hive-msg.sh listen" };
     expect(oldProcesses([...test, real])).toEqual([real]);
   });
+
+  it("nor is one test run by itself, outside all.sh (#617)", () => {
+    const cmds = [
+      "bash /var/folders/zt/cz4y9pwj5hv6w9pv7ndxzh840000gp/T//hive-beacon-test.rEvAMi/repo/tools/agents/hive-succession.sh",
+      "bash /var/folders/zt/cz4y9pwj5hv6w9pv7ndxzh840000gp/T//hive-beacon-test.KvyQxm/repo/tools/agents/hive-reserve.sh --dry",
+      "bash /private/tmp/claude-501/s/hive-wake-test.1yRxlX/repo/tools/agents/hive-msg.sh listen",
+      "bash /tmp/tmp.a1B2c3D4e5/home/.claude/hive/daemon.sh",
+      '"C:\\Program Files\\Git\\usr\\bin\\bash.exe" C:\\Users\\a\\AppData\\Local\\Temp\\hive-pace-test.Qg21Nx\\repo\\tools\\agents\\hive-pace.sh start',
+    ];
+    expect(oldProcesses(cmds.map((command, pid) => ({ pid, ppid: 0, command })))).toEqual([]);
+  });
+
+  it("the old system is still found when its command names a temp path (#617)", () => {
+    const cmds = [
+      "bash /Users/me/code/game/tools/agents/hive-msg.sh listen /tmp/hive-log.a1B2c3/out",
+      "TMPDIR=/tmp/x.a1B2c3/y bash /Users/me/.claude/hive/watch.sh",
+      "bash /tmp/game/tools/agents/hive-msg.sh listen",
+      "bash /Users/me/tmp/site.studio/tools/agents/hive-msg.sh listen",
+      "bash /Users/me/private/tmp/site.studio/tools/agents/hive-msg.sh listen",
+      "bash D:\\work\\Temp\\my.project\\tools\\agents\\hive-pace.sh",
+    ].map((command, pid) => ({ pid, ppid: 0, command }));
+    expect(oldProcesses(cmds)).toEqual(cmds);
+  });
 });
