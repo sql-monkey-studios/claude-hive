@@ -18,6 +18,25 @@ pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: got '$2', want '$3'"; fi; }
 # wait_for <pattern> <file> [tenths]: until a line matches (default 10 s)
 wait_for() { for _ in $(seq 1 "${3:-100}"); do grep -q "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+# slot_of <ask id> <text the ask carries>: the fake claude's slot number for that ask, found by its prompt (issue #592). The slot
+# is the order the stubs started in, so only the prompt says which ask a capture belongs to. When no capture holds the text, say
+# which ask it was and why (the hub's last word on it, the runner's log lines, what the stub did capture) instead of letting every
+# check on its empty capture fail with "got ''": the runner answered that ask without its stub getting the prompt, or never ran it.
+slot_of() {
+  local id=$1 text=$2 f k d; SLOT=""
+  for _ in $(seq 1 50); do
+    f=$(grep -l "$text" "$T"/fake/stdin.* 2>/dev/null | head -n 1)
+    [ -n "$f" ] && { SLOT=${f##*.}; return 0; }
+    sleep 0.1
+  done
+  fail=$((fail+1))
+  echo "FAIL ask $id: no fake claude capture holds its prompt ('$text')" >&2
+  echo "FAIL ask $id: hub's lines: $(grep -E "^(DELTA|DONE|ERROR) [0-9]+ $id( |$)" "$HL" | cut -c1-160 | tr '\n' '|')" >&2
+  echo "FAIL ask $id: runner's lines: $(grep -E "ask $id[ :]" "$ST/voice.log" 2>/dev/null | cut -c1-200 | tr '\n' '|')" >&2
+  echo "FAIL ask $id: runner stderr: $(head -c 600 "$T/runner.err" | tr '\n' '|')" >&2
+  echo "FAIL ask $id: stub slots: $(for d in "$T"/fake/slot.*; do k=${d##*.}; echo -n "$k(args:$([ -s "$T/fake/args.$k" ] && echo y || echo n) cwd:$(sed 's|.*/||' "$T/fake/cwd.$k" 2>/dev/null) stdin:$(wc -c < "$T/fake/stdin.$k" 2>/dev/null | tr -d ' ')) "; done)" >&2
+  return 1
+}
 
 # ---- the fake hub: logs one line per event to $HUB_LOG ----------------------------------------------------------
 cat > "$T/hub.mjs" <<'EOF'
@@ -111,8 +130,8 @@ EOF
 cat > "$T/claude" <<'EOF'
 #!/bin/bash
 n=1; until mkdir "$FAKE_DIR/slot.$n" 2>/dev/null; do n=$((n+1)); done   # atomic: asks on different tabs run at once
-printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; cat > "$FAKE_DIR/stdin.$n"
-env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
+printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
+cat > "$FAKE_DIR/.stdin.$n"; mv "$FAKE_DIR/.stdin.$n" "$FAKE_DIR/stdin.$n"   # stdin.N appears last, once the whole prompt is in
 if grep -qx -- 'text' "$FAKE_DIR/args.$n"; then echo "- Fake bullet"; exit 0; fi   # a summarize run: plain text
 if grep -q 'PLEASE FAIL' "$FAKE_DIR/stdin.$n"; then echo "fake claude: boom" >&2; exit 3; fi
 if grep -q 'PLEASE HANG' "$FAKE_DIR/stdin.$n"; then exec sleep 120; fi
@@ -162,6 +181,8 @@ check "retried after 401" "$(grep -c '^REFUSED$' "$HL")" 1
 check "hello first" "$(grep -E '^(HELLO|DELTA|DONE|ERROR|OTHER) 1 ' "$HL" | head -n 1)" "HELLO 1 tester v1"
 # 3 deltas then done with the full text, in order, for a1
 check "a1 stream" "$(grep -E '^(DELTA|DONE) 1 a1 ' "$HL" | tr '\n' '|')" "DELTA 1 a1 Hello|DELTA 1 a1  world|DONE 1 a1 Hello world|"
+# 3b a5 and a6 (the project asks) finish with done too: their captures are only worth reading when the runner really ran their stubs
+for a in a5 a6; do check "$a done" "$(grep -E "^(DONE|ERROR) 1 $a " "$HL" | cut -c1-120 | tr '\n' '|')" "DONE 1 $a Hello world|"; done
 # 4 the failing claude gives error for a2, after a1 finished (one at a time)
 check "a2 error" "$(grep -c '^ERROR 1 a2 claude exited 3: fake claude: boom$' "$HL")" 1
 l1=$(grep -n '^DONE 1 a1' "$HL" | cut -d: -f1); l2=$(grep -n '^ERROR 1 a2' "$HL" | cut -d: -f1)
@@ -177,7 +198,7 @@ check "a4 done despite exit 1" "$(grep -c '^DONE 1 a4 Hello world$' "$HL")" 1
 # 5 ping answered (undici replies at protocol level)
 check "pong" "$(grep -c '^PONG 1 are-you-there$' "$HL")" 1
 # 6 the claude run: flags, scratch cwd (removed after), prompt content, trimmed stream, no token in its env
-N=$(grep -l 'how is this game going' "$T"/fake/stdin.* 2>/dev/null | head -n 1 | sed 's/.*\.//')   # a1's run (tabs start in any order)
+slot_of a1 'how is this game going'; N=$SLOT   # a1's run (tabs start in any order)
 A=$T/fake/args.$N
 check "model flag" "$(grep -A1 -x -- '--model' "$A" | tail -n 1)" sonnet
 check "stream-json" "$(grep -A1 -x -- '--output-format' "$A" | tail -n 1)" stream-json
@@ -204,10 +225,10 @@ check "stream trimmed to 60" "$(grep -o 'STREAM-ENTRY-[0-9]*\.' "$S" | wc -l | t
 check "oldest dropped" "$(grep -c 'STREAM-ENTRY-9\.' "$S")" 0
 check "newest kept" "$(grep -c 'STREAM-ENTRY-69\.' "$S")" 1
 check "token not in claude env" "$(cat "$T/fake/tokenenv.$N")" 0
-kind() { case $(cat "$1") in */hive-voice-*) echo scratch;; *) echo other;; esac; }
+kind() { case $(cat "$1" 2>/dev/null) in "") echo none;; "$(cd "$T/otherag" && pwd -P)") echo checkout;; "$(cd "$T" && pwd -P)"/*) echo under-test-dir;; */hive-voice-*) echo scratch;; *) echo other;; esac; }
 # 6b issue #168: a project ask with a checkout here runs in it with read-only tools; the studio ask is unchanged; a missing
 # checkout falls back to the scratch dir and the old tool list; a stand-in host is told to say so
-N5=$(grep -l 'CODE QUESTION' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A5=$T/fake/args.$N5
+slot_of a5 'CODE QUESTION'; N5=$SLOT; A5=$T/fake/args.$N5
 check "project ask cwd is the checkout" "$(cat "$T/fake/cwd.$N5")" "$(cd "$T/otherag" && pwd -P)"
 check "project ask allows Read Grep Glob under the checkout only" "$(grep -c -e '^Read(//.*otherag/\*\*)$' -e '^Grep(//.*otherag/\*\*)$' -e '^Glob(//.*otherag/\*\*)$' "$A5")" 3
 # issue #250 (security): --add-dir does not restrict reads, so no ask may carry a bare Read/Grep/Glob; secrets are denied outright
@@ -224,7 +245,7 @@ check "studio ask pins --permission-mode default" "$(NS=$(grep -l 'PLEASE HANG' 
 check "project ask prompt: cite path:line, from the code" "$(grep -c 'path:line' "$A5")" 1
 check "project ask from the TM host: no stand-in note" "$(grep -c 'not the one answering' "$A5")" 0
 check "checkout dir untouched" "$(ls -A "$T/otherag" | sort | tr '\n' ' ')" ".git hive-control.sh "
-N6=$(grep -l 'NO CHECKOUT' "$T"/fake/stdin.* | head -n 1 | sed 's/.*\.//'); A6=$T/fake/args.$N6
+slot_of a6 'NO CHECKOUT'; N6=$SLOT; A6=$T/fake/args.$N6
 check "missing checkout falls back to scratch" "$(kind "$T/fake/cwd.$N6")" scratch
 # issue #250: with no checkout the ask still reads the hive's own scripts and docs (--add-dir), read only
 check "missing checkout: reads only the hive's files (scoped Read), edits denied" "$(grep -c -e '^Read(//.*tools/agents/\*\*)$' "$A6")$(grep -cx -e '--disallowedTools' "$A6")" 11
