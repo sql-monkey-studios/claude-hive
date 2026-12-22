@@ -18,7 +18,8 @@ STUB
 cat > "$T/bin/gh" <<'STUB'
 #!/bin/bash
 echo "gh $*" >> "$HIVE_TEST_LOG"
-case "$*" in *432*) exit 1;; "issue list"*|"pr list"*|"api --paginate repos/"*"/issues?"*) echo '[]';; *) exit 1;; esac
+case " $* " in *"/432 "*|*"/432/"*|*" 432 "*) exit 1;; esac
+case "$*" in "issue list"*|"pr list"*|"api --paginate repos/"*"/issues?"*) echo '[]';; *) exit 1;; esac
 STUB
 # A date shim freezes the clock: `date +%s` / `date -u +%s` answer HIVE_NOW (every script that reads the time through `date`, hive-succession.sh
 # included), anything else goes to the real date. Without it the ages here ran on real time, so a test slowed by load (a 2 min run) moved
@@ -36,7 +37,7 @@ git -C "$T/repo" branch -M main; git -C "$T/repo" remote add origin "$T/origin.g
 export HUB_URL=http://hub.test PATH="$T/bin:$PATH" HIVE_STATE_DIR=$T/state REPO_PATH=$T/repo HIVE_TEST_LOG=$T/calls.log HIVE_TEST_NTFY=$T/ntfy.json
 HIVE_ACCOUNT=alice . "$AG/hive-env.sh" || exit 1
 echo "HIVE_MSG_TOPIC=hive-testtopic" > "$T/state/msg.conf"
-now=$($REAL_DATE +%s); export HIVE_NOW=$now; iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
+now=${BEACON_TEST_NOW:-$($REAL_DATE +%s)}; export HIVE_NOW=$now; iso() { TZ=UTC hive_epoch_fmt "$1" +%Y-%m-%dT%H:%M:%SZ; }
 far=$(iso $((now + 4 * 86400))); soon=$(iso $((now + 3600)))   # weekly resets: outside / inside the 24h grace window
 INBOX=$T/state/msg-inbox.log
 usage() { echo "$1|$2|USAGE|$3% $4% $5 r5=${6:-$soon} agents=1"; }   # usage <epoch> <handle> <5h> <7d> <7d reset> [5h reset]
@@ -132,7 +133,13 @@ check "B2 merged" "$(wc -l < "$INBOX" | tr -d ' ')" 6
 { usage $fresh bob 12 34 "$far"; usage $stale carol 5 10 "$far"; } > "$INBOX"
 HIVE_ACCOUNT=alice bash "$AG/hive-status-refresh.sh"
 check "status peers" "$(sed -n 2p "$T/state/status-cache.txt")" "peers bob 5h 12% 7d 34% · carol 5h 5% 7d 10% (7h old) · dave ?"
-check "no #432 call" "$(grep -c 432 "$HIVE_TEST_LOG")" 0
+# only a gh or curl call that names the ticket counts: the log also holds clock times, and 1797961432 ends in 432 (a red main, 2026-12-22)
+calls432() { grep -cE '(issues/|issue [a-z]+ |#)432([^0-9]|$)' "$1"; }
+check "no #432 call" "$(calls432 "$HIVE_TEST_LOG")" 0
+{ echo "curl -s | url = http://hub.test/x?since=1797961432"; echo "gh api repos/o/r/issues/4321"; } > "$T/432.log"
+check "a clock time is not a #432 call" "$(calls432 "$T/432.log")" 0
+{ echo "gh api repos/o/r/issues/432/comments"; echo "gh issue view 432 --json body"; echo "gh issue comment 432"; } > "$T/432.log"
+check "a #432 call is seen" "$(calls432 "$T/432.log")" 3
 # 13 issues #129/#185: the role follows the TM loop's ticks (hive-tm-tick.sh -> hub -> peer-ticks.txt, in this machine's clock;
 # no ntfy). A holder whose newest tick is 30 min old loses it though its beacon is fresh; the role returns on its first tick back.
 PT=$T/state/peer-ticks.txt
