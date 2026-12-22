@@ -349,6 +349,8 @@ async function addCmd(io: Io, p: Paths, args: string[], o: SettledOptions): Prom
   const entry = {
     decidedOn: date, question: q.value, answer: a.value, decidedBy: by, via, sources, scope: hiveScope ? "hive" : ctx.value.project!,
     ...(supersedes.length ? { supersedes } : {}), ...(tags.length ? { tags } : {}),
+    // given now, not copied from an older record: going back to an earlier answer is recorded (#588)
+    answeredNow: true,
   };
   const r = await postEntries(io, ctx.value, [entry]);
   if (!r.ok) return fail(o, r.error);
@@ -588,7 +590,7 @@ async function backfillCmd(io: Io, p: Paths, args: string[], o: SettledOptions):
       `${c.project}: ${c.issues} issues read, ${c.entries} entr${c.entries === 1 ? "y" : "ies"}${c.forged ? `, ${c.forged} forged answer comment${c.forged === 1 ? "" : "s"} ignored` : ""}${skipped.length ? `; skipped ${skipped.join(", ")}` : ""}`,
     );
   }
-  if (alreadyRecorded.length) o.say(`${alreadyRecorded.length} already in the log (import skips a repeat, unless it is a later return to a replaced answer): ${alreadyRecorded.map((a) => `entry ${a.entry} is ${a.ref}`).join("; ")}`);
+  if (alreadyRecorded.length) o.say(`${alreadyRecorded.length} already in the log (import will skip them): ${alreadyRecorded.map((a) => `entry ${a.entry} is ${a.ref}`).join("; ")}`);
 
   const doc = { generatedAt: new Date(io.now()).toISOString(), hive: ctx.value.hive, hubLogin, days, summary, alreadyRecorded, entries };
   const w = io.writeFile(resolvePath(o.cwd, out), `${JSON.stringify(doc, null, 2)}\n`);

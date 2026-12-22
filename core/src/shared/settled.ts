@@ -338,15 +338,17 @@ function withLinks(entries: SettledEntry[], links: { ref: string; by: string }[]
 export interface BatchInput extends EntryInput {
   key?: string;
   scope?: string;
+  /** the answer is being given now (`hive settled add`), not copied from an older record (an import): only this can go back to an earlier answer (#588). Never stored. */
+  answeredNow?: boolean;
 }
 
 export interface BatchResult {
   file: SettledFile;
   /** one per input: its ref (the existing entry's when it was skipped), null for an input of another scope */
   refs: (string | null)[];
-  /** false: skipped as a repeat (origin, or sameAnswer of an answer that stands or is not an earlier one than this) or for another scope */
+  /** false: skipped as a repeat (origin or sameAnswer) or for another scope */
   added: boolean[];
-  /** one per input: null when its ref is current in the returned file (or it has none), else what replaced it (null: it was deleted) */
+  /** one per input: null when its ref is current in the returned file (or it has none), else what replaced it (`replacedBy` null: it is retracted) */
   notCurrent: ({ replacedBy: string | null } | null)[];
   /** refs the batch could not use: same-file refs naming no entry, and `#key`s resolved to a confirmed entry that stays current */
   dropped: string[];
@@ -360,8 +362,9 @@ const BATCH_KEY = /^[a-z0-9-]{1,40}$/;
  * they only take part in the key check (a `#key` may name only an entry of its own scope). An input that repeats an `origin`
  * or is `sameAnswer` as an entry already there (or earlier in the batch) is skipped, and a `#key` naming it resolves to that
  * entry's ref (superseding it only when that entry is unconfirmed). The exception is going back to an earlier answer (#588):
- * when every entry it matches has been replaced or deleted, it is recorded if it is a later answer (`goesBack`), so an import
- * run twice still changes nothing. Throws on a bad or duplicate key, an unknown key, a cycle,
+ * an `answeredNow` input whose matches have all been replaced or retracted is recorded, unless it is dated before that
+ * happened. Without the flag every match is a repeat: a skipped input leaves no trace, so its date cannot tell a later
+ * answer from an import run twice. Throws on a bad or duplicate key, an unknown key, a cycle,
  * a cross-scope key, or an entry that would not parse; the file is never changed.
  */
 export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): BatchResult {
@@ -393,9 +396,7 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
   inputs.forEach((_, i) => visit(i, []));
 
   // pass 1: which inputs are written, and their ids
-  const known: Known[] = allEntries([file]).map((i) => ({
-    ...i.entry, ref: refOf(file.scope, i.entry.id), fresh: false, deleted: i.status === "retracted", replacedBy: i.replacedBy,
-  }));
+  const known: Known[] = allEntries([file]).map((i) => ({ ...i.entry, ref: i.ref, replacedBy: i.replacedBy }));
   let next = Number(nextId(file).slice(1));
   const refs: (string | null)[] = [];
   const added: boolean[] = [];
@@ -410,7 +411,8 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
     let repeat = inp.origin !== undefined ? known.find((k) => k.origin === inp.origin) : undefined;
     if (!repeat) {
       const same = known.filter((k) => sameAnswer({ scope: file.scope, sources: k.sources, answer: k.answer, question: k.question }, { scope: file.scope, sources: inp.sources, answer: inp.answer, question: inp.question }));
-      repeat = same.find((k) => stands(k, known)) ?? (same.length && !goesBack(inp, same, known) ? same.at(-1) : undefined);
+      // one that still stands first, so the ref handed back is current whenever one is
+      repeat = same.find((k) => !k.retracted && !k.replacedBy) ?? (inp.answeredNow && same.every((k) => inp.decidedOn >= goneSince(k, known)) ? undefined : same.at(-1));
     }
     if (repeat) {
       refs.push(repeat.ref);
@@ -422,8 +424,8 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
     refs.push(refOf(file.scope, id));
     added.push(true);
     known.push({
-      ref: refOf(file.scope, id), fresh: true, deleted: false, replacedBy: null, question: inp.question, answer: inp.answer, sources: inp.sources, decidedOn: inp.decidedOn,
-      confirmedBy: inp.confirmedBy, supersedes: inp.supersedes ?? [], ...(inp.origin !== undefined ? { origin: inp.origin } : {}), ...(inp.key !== undefined ? { key: inp.key } : {}),
+      ref: refOf(file.scope, id), replacedBy: null, retracted: null, question: inp.question, answer: inp.answer, sources: inp.sources, decidedOn: inp.decidedOn,
+      confirmedBy: inp.confirmedBy, ...(inp.origin !== undefined ? { origin: inp.origin } : {}),
     });
   });
 
@@ -462,64 +464,21 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
   return { file: result, refs, added, notCurrent, dropped };
 }
 
-/** what `recordMany` needs to know of an entry in the file, or of one the batch is about to write (`fresh`) */
-interface Known {
-  ref: string;
-  fresh: boolean;
-  /** retracted in the file */
-  deleted: boolean;
-  /** what replaced it in the file, or null */
-  replacedBy: string | null;
-  question: string;
-  answer: string;
-  sources: string[];
-  decidedOn: string;
-  confirmedBy: string | null;
-  /** refs, and for a batch entry `#key`s */
-  supersedes: string[];
-  origin?: string;
-  key?: string;
-}
+/** what `recordMany` needs to know of an entry in the file, or of one the batch is about to write */
+type Known = Pick<SettledEntry, "question" | "answer" | "sources" | "decidedOn" | "confirmedBy" | "origin" | "retracted"> & { ref: string; replacedBy: string | null };
 
-const names = (supersedes: string[], k: Known): boolean => supersedes.includes(k.ref) || (k.key !== undefined && supersedes.includes(`#${k.key}`));
-
-/** what answered after `k`: what replaced it in the file, else a batch entry that will (`supersedes`, or foldRepeats' rule) */
-function replacerOf(k: Known, known: Known[]): Known | undefined {
-  if (k.replacedBy) return known.find((x) => x.ref === k.replacedBy);
-  const at = known.indexOf(k);
-  return known.find((x, i) => {
-    if (x === k || x.deleted || !(x.fresh || k.fresh)) return false;
-    if (names(x.supersedes, k)) return true;
-    const newer = x.decidedOn > k.decidedOn || (x.decidedOn === k.decidedOn && i > at);
-    return newer && !(k.confirmedBy !== null && x.confirmedBy === null) && sameQuestion(k, x);
-  });
-}
-
-/** still the answer: not deleted, and nothing replaced it */
-const stands = (k: Known, known: Known[]): boolean => !k.deleted && !k.replacedBy && !replacerOf(k, known);
-
-/** the date of the answer that stands where `k` once did (k's own when nothing replaced it) */
-function latestDate(k: Known, known: Known[]): string {
+/** the date `k` stopped being the answer: when it was retracted, else the date of the answer at the end of its replacements */
+function goneSince(k: Known, known: Known[]): string {
+  if (k.retracted) return k.retracted.at.slice(0, 10);
   const seen = new Set<Known>();
   let cur = k;
   while (!seen.has(cur)) {
     seen.add(cur);
-    const next = replacerOf(cur, known);
+    const next = known.find((x) => x.ref === cur.replacedBy);
     if (!next) break;
     cur = next;
   }
   return cur.decidedOn;
-}
-
-/**
- * Whether an answer already in the log, but only as replaced or deleted entries (`same`), is being given again rather than
- * imported again: it carries a new origin (a new hub answer), it names in `supersedes` the answer that stands now, or it is
- * newer than every entry it repeats and not older than what replaced them.
- */
-function goesBack(inp: BatchInput, same: Known[], known: Known[]): boolean {
-  if (inp.origin !== undefined) return true;
-  if (known.some((k) => names(inp.supersedes ?? [], k) && stands(k, known))) return true;
-  return same.every((k) => inp.decidedOn > k.decidedOn && inp.decidedOn >= latestDate(k, known));
 }
 
 /**

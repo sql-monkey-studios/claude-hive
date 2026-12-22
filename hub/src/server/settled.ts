@@ -282,7 +282,7 @@ export class Recorder {
         else if (res.refs[i]) skipped.push({ entry: i + 1, ref: res.refs[i]! });
         // never hand back a ref without saying it no longer stands (#588); every CLI prints the notes
         const old = res.notCurrent[i];
-        if (old) notes.push(`entry ${i + 1}: ${res.refs[i]} is not current (${old.replacedBy ? `superseded by ${old.replacedBy}, which is what stands` : "it was deleted"})`);
+        if (old) notes.push(`entry ${i + 1}: ${res.refs[i]} is not current (${old.replacedBy ? `superseded by ${old.replacedBy}` : "it was deleted"})`);
       }
       notes.push(...res.dropped.filter((n) => n.includes("#")));
     }
@@ -317,6 +317,7 @@ export class Recorder {
       decidedOn: raw.decidedOn, question: scrub(raw.question).text, answer: scrub(raw.answer).text, decidedBy: raw.decidedBy.map(scrubbed), via: raw.via as SettledVia,
       sources: raw.sources.map(scrubbed), recordedBy: login, confirmedBy: null, batch, scope,
       ...(supersedes.length ? { supersedes } : {}), ...(raw.tags !== undefined ? { tags: raw.tags.map(scrubbed) } : {}), ...(raw.key !== undefined ? { key: raw.key } : {}),
+      ...(raw.answeredNow === true ? { answeredNow: true } : {}),
     };
     try {
       // the entry alone, on an empty file: every field is checked the way the file will check it, and the error names this entry
