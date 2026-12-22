@@ -1,3 +1,0 @@
- Test Files  62 passed (62)
-      Tests  900 passed (900)
-   Duration  16.08s (transform 4.53s, setup 0ms, collect 21.41s, tests 16.98s, environment 46ms, prepare 15.72s)

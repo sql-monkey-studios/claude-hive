@@ -166,6 +166,13 @@ export const HISTORY = 30;
 /** on the studio tab each game's state comes with only its newest channel messages */
 export const STUDIO_STREAM = 20;
 
+/** the studio state without what only the site's members may see (#607): a chat reply can end up outside the site */
+function withoutPrivate(state: StudioState): StudioState {
+  if (!state.hive) return state;
+  const { costTrackerUrl: _, ...hive } = state.hive;
+  return { ...state, hive };
+}
+
 /**
  * what a voice host gets with an ask: the open tab's state, the studio, and that tab's last 30 messages (the reply itself
  * left out). A game tab sees its game; the studio tab sees every game (`projects`), so it can talk about the whole hive.
@@ -218,7 +225,7 @@ export function askContext(
     tab,
     project: studio ? null : store.state(tab),
     ...(projects ? { projects } : {}),
-    studio: store.studioState(),
+    studio: withoutPrivate(store.studioState()),
     ...(studio ? { tms } : { tm }),
     sessions,
     ...(health ? { health } : {}),

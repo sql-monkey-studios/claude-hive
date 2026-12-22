@@ -3,7 +3,7 @@
 // reads the file and its blob sha, applies one change, validates the result by the core's rules and commits over that
 // sha, retrying once from a fresh read if someone committed in between. A bad request is a 400 and changes nothing. A
 // write GitHub refuses or cannot take is a 502 or 409 and a FIRE, which clears on the next good write of that file.
-import { EFFORTS, MAX_ABSENT_HOURS, MAX_OVERLOAD_HOURS, MODEL_JOBS, MODEL_RE, PLANS, ROLLOUT_RANGE, fileSetting, type Effort, type ModelJob, type ReleaseTrial, type Rollout } from "../../shared/core/config.js";
+import { EFFORTS, MAX_ABSENT_HOURS, MAX_OVERLOAD_HOURS, MODEL_JOBS, MODEL_RE, PLANS, ROLLOUT_RANGE, costTrackerUrlProblem, fileSetting, type Effort, type ModelJob, type ReleaseTrial, type Rollout } from "../../shared/core/config.js";
 import type { Parsed } from "../../shared/core/protocol.js";
 import { PROJECT_RE, RELEASE_RE, json, parseAccount, parseHive, parseProjects } from "./decisions.js";
 import type { HiveGitHub } from "./github.js";
@@ -62,6 +62,8 @@ export interface SettingsUpdate {
   rollout?: Partial<Rollout>;
   /** the jobs to change (#428): each job's model, effort or both; the other jobs the file names are kept as they are */
   models?: Partial<Record<ModelJob, JobChange>>;
+  /** where the cost tracker is (#607), an https:// address; empty removes it. Private (see HiveSettings) */
+  costTrackerUrl?: string;
 }
 
 /** one job's change (#428): its model, its effort, or both */
@@ -154,10 +156,10 @@ export const modelsChangeOk = (v: unknown): boolean =>
   isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([job, change]) => (MODEL_JOBS as readonly string[]).includes(job) && jobChangeOk(change));
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, atlas?, ntfyTopic?, drill?, absentHours?, overloadHours?, models?, rollout?}");
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, atlas?, ntfyTopic?, drill?, absentHours?, overloadHours?, models?, rollout?, costTrackerUrl?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["release", "autoUpgrade", "atlas", "ntfyTopic", "drill", "absentHours", "overloadHours", "models", "trial", "rollout"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  for (const k of keys) if (!["release", "autoUpgrade", "atlas", "ntfyTopic", "drill", "absentHours", "overloadHours", "models", "trial", "rollout", "costTrackerUrl"].includes(k)) return bad(`${k} cannot be changed from the hub`);
   if (update.models !== undefined && !modelsChangeOk(update.models))
     return bad(`models must name jobs (${MODEL_JOBS.join(", ")}), each with a model (haiku, sonnet, opus or a claude-* id), an effort (${EFFORTS.join(", ")}) or both`);
   if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
@@ -178,10 +180,20 @@ export function updateSettings(cur: unknown, update: unknown): WriteResult<unkno
   }
   if (update.ntfyTopic !== undefined && update.ntfyTopic !== null && (typeof update.ntfyTopic !== "string" || !NTFY_TOPIC_RE.test(update.ntfyTopic)))
     return bad("ntfyTopic must be letters, digits, _ or - (at most 64), or null to turn it off");
+  let costTrackerUrl: string | undefined;
+  if (update.costTrackerUrl !== undefined) {
+    costTrackerUrl = typeof update.costTrackerUrl === "string" ? update.costTrackerUrl.trim() : undefined;
+    if (costTrackerUrl !== "") {
+      const problem = costTrackerUrlProblem(costTrackerUrl);
+      if (problem) return bad(problem);
+    }
+  }
   if (cur === undefined) return stale("hive.json does not exist in the config repo");
   if (!isObj(cur)) return stale("hive.json is not a JSON object; fix it in git first");
   const next: Obj = { ...cur, ...update };
   if (next.trial === null) delete next.trial;
+  if (costTrackerUrl === "") delete next.costTrackerUrl;
+  else if (costTrackerUrl !== undefined) next.costTrackerUrl = costTrackerUrl;
   if (isObj(update.rollout)) next.rollout = { ...(isObj(cur.rollout) ? cur.rollout : {}), ...update.rollout };
   // a models change lands job by job: each named job takes its change on what the file has for it; the other jobs stay as they are
   if (isObj(update.models)) {
@@ -193,6 +205,21 @@ export function updateSettings(cur: unknown, update: unknown): WriteResult<unkno
     next.models = models;
   }
   return { ok: true, value: next };
+}
+
+/**
+ * a settings change in words, for the commit message and the hub's announcement: each value as `show` writes it, except
+ * the cost tracker address, which is private (#607) and only said to be set or removed
+ */
+export function describeSettings(update: Record<string, unknown>, show: (v: unknown) => string = (v) => JSON.stringify(v)): string {
+  const values = Object.entries(update)
+    .filter(([k]) => k !== "costTrackerUrl")
+    .map(([k, v]) => `${k}=${show(v)}`);
+  const set = values.length ? `set ${values.join(" ")}` : "";
+  const url = update.costTrackerUrl;
+  if (url === undefined) return set;
+  const tracker = typeof url === "string" && !url.trim() ? "removed the cost tracker address" : "set the cost tracker address";
+  return set ? `${tracker}, ${set}` : tracker;
 }
 
 // ---- the writer ----
@@ -315,7 +342,7 @@ export class ConfigWriter {
 
   /** `read`: what the caller decided from; when hive.json says otherwise by now, nothing is written (#593) */
   updateSettings(hive: string, login: string, update: unknown, read?: { release: string; autoUpgrade: boolean }): Promise<WriteResult> {
-    const what = isObj(update) ? `set ${Object.entries(update).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ")}` : "changed settings";
+    const what = isObj(update) ? describeSettings(update) : "changed settings";
     return this.edit(hive, login, "hive.json", (cur) => {
       if (read && isObj(cur) && (cur.release !== read.release || (cur.autoUpgrade ?? false) !== read.autoUpgrade)) return stale("the release or auto-upgrade changed meanwhile");
       return updateSettings(cur, update);

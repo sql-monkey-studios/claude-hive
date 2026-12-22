@@ -1,8 +1,0 @@
-   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > keeps the same test and the same asking modes as the release's mayDecide and ASKING_MODES 2504ms
-   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > with no release, or one that fails or lacks decide-confirm, a decide-looking call asks (deny where an ask may not stop the member) 419ms
-
- Test Files  45 passed (45)
-      Tests  1209 passed (1209)
-   Start at  05:01:13
-   Duration  5.77s (transform 3.57s, setup 0ms, collect 10.60s, tests 11.81s, environment 100ms, prepare 11.10s)
-

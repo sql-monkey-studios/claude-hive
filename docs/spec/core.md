@@ -95,6 +95,9 @@ memory.md            team memory (#385, #596): the hive's standing preferences, 
 Membership is collaborator access on the config repo (round 8 item 8). The core reads the collaborator list through
 `gh`; there is no roster file. A member with no `accounts/<login>.json` gets the defaults in `hive.json`.
 
+`costTrackerUrl` (#607, absent = no link) is the address of the studio's cost tracker: an `https://` URL the hub links
+to from Overview, set in its Settings. It is private; a value the hub would refuse reads as absent and fails nothing.
+
 `atlas` (#550, absent = off) makes the hive build tickets with Atlas, which only accounts in Jahnel Group's Claude
 organization have; off, sessions build with plain Claude Code and checks A08 and P04 pass. `hive create` sets it from
 the creator's Atlas detection, and hub Settings switches it.

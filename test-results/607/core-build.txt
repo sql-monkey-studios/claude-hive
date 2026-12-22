@@ -1,0 +1,6 @@
+$ npm --prefix core run build
+
+> claude-hive-core@2.0.0-alpha.0 build
+> tsc -p tsconfig.json
+
+exit code: 0
