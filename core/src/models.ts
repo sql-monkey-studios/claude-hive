@@ -4,7 +4,7 @@
 // pass checks.
 import type { GhAs } from "./io/ghas.js";
 import { settingOf, type HiveConfig, type HiveSettings, type JobModel, type ModelJob } from "./shared/config.js";
-import type { TrackerSnapshot } from "./tracker.js";
+import { pushedSinceBlock, type TrackerSnapshot } from "./tracker.js";
 
 /** the job a session pass runs as: a wake that is only agent-channel messages, a review of a PR, a triagemaster or a developer pass */
 export type PassJob = "wake" | "review" | "tmPass" | "devPass";
@@ -12,7 +12,7 @@ export type PassJob = "wake" | "review" | "tmPass" | "devPass";
 /** the job of a pass, from its start reason (wake.ts) and the account's role this pass */
 export function passJob(role: "triagemaster" | "developer", why: string, messagesOnly: boolean): PassJob {
   if (messagesOnly) return "wake";
-  if (/^PR [^ #]+#\d+ needs review/.test(why)) return "review";
+  if (/^PR [^ #]+#\d+ (needs review|was pushed to after it was review-blocked)/.test(why)) return "review";
   return role === "triagemaster" ? "tmPass" : "devPass";
 }
 
@@ -53,7 +53,7 @@ export const clearPathsCache = (): void => pathsCache.clear();
 /**
  * true when the PRs this pass will review touch a risky area (their labels, or the paths they change). A review pass
  * reviews its start reason's PR and the triagemaster pass reviews every unreviewed PR, so both check the same set: the
- * open PRs that are not drafts and carry neither review label. A PR whose paths cannot be read counts as risky; so does
+ * open PRs that are not drafts and carry neither review label, plus the review-blocked ones pushed to since (#610). A PR whose paths cannot be read counts as risky; so does
  * an unreadable tracker for a review pass (a triagemaster pass with nothing known to review is not risky).
  */
 export async function reviewIsRisky(
@@ -72,7 +72,7 @@ export async function reviewIsRisky(
       continue;
     }
     for (const pr of s.value.prs) {
-      if (pr.isDraft || pr.labels.includes("review-passed") || pr.labels.includes("review-blocked")) continue;
+      if (pr.isDraft || pr.labels.includes("review-passed") || (pr.labels.includes("review-blocked") && !pushedSinceBlock(pr))) continue;
       if (pr.labels.some(isRiskyName)) return true;
       const key = `${p.repo}#${pr.number}@${pr.headSha}`;
       let paths = pathsCache.get(key);

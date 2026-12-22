@@ -79,6 +79,14 @@ export interface FakePr {
   checks?: { name: string; status: string; conclusion: string | null; startedAt?: string | null; completedAt?: string | null; workflow?: string }[];
   /** when review-passed went on (a labeled event); the label itself is in `labels` */
   reviewPassedAt?: string;
+  /** when review-blocked went on (a labeled event) */
+  reviewBlockedAt?: string;
+  /** the head commit's committedDate */
+  headCommittedAt?: string;
+  /** when the head commit's check suites were opened */
+  checkSuitesAt?: string[];
+  /** the PR's comments, as the `[HIVE-REVIEW]` read sees them */
+  comments?: { body: string; createdAt: string }[];
   lastComment?: { author: string; updatedAt: string };
 }
 
@@ -113,7 +121,8 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
             author: { login: p.author ?? "alice" },
             labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
             isCrossRepository: !!p.fork,
-            labeledEvents: { nodes: p.reviewPassedAt ? [{ createdAt: p.reviewPassedAt, label: { name: "review-passed" } }] : [] },
+            labeledEvents: { nodes: [["review-passed", p.reviewPassedAt], ["review-blocked", p.reviewBlockedAt]].flatMap(([name, createdAt]) => (createdAt ? [{ createdAt, label: { name } }] : [])) },
+            reviewMarks: { nodes: p.comments ?? [] },
             closingIssuesReferences: { nodes: (p.closes ?? []).map((c) => ({ number: c, repository: { nameWithOwner: "acme/game-renamed" } })) },
             comments: { nodes: p.lastComment ? [{ author: { login: p.lastComment.author }, updatedAt: p.lastComment.updatedAt }] : [] },
             commits: {
@@ -121,6 +130,8 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
                 {
                   commit: {
                     oid: `sha${p.number}`,
+                    committedDate: p.headCommittedAt ?? null,
+                    checkSuites: { nodes: (p.checkSuitesAt ?? []).map((createdAt) => ({ createdAt })) },
                     statusCheckRollup: {
                       state: "SUCCESS",
                       contexts: {

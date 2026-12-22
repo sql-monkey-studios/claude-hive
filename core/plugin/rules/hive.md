@@ -210,6 +210,8 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    `claimed-by-human` ticket, and never chase one as a stall or take it back.
 4. **Review** every open PR that has neither `review-passed` nor `review-blocked`, your own included, with the
    `claude-hive:hive-review` skill. Never wait on someone else to review your own PRs.
+   **Re-check:** a `review-blocked` PR pushed to since its newest `[HIVE-REVIEW]` comment is reviewed again, the same
+   way, at once.
    **After the fact:** a PR merged into the default branch in the last 24 hours without `review-passed` (or with
    `review-blocked`) is reviewed too: run the same skill on its merged diff. Clean: add `review-passed` (and take off
    `review-blocked`). Real findings: fix them on a new PR, or revert the merge on one if it broke something, then add

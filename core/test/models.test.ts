@@ -53,6 +53,7 @@ describe("passJob: the job from the pass's start reason", () => {
     expect(passJob("triagemaster", "PR acme/game#12 needs review", false)).toBe("review");
     expect(passJob("triagemaster", "PR acme/game#12 needs review (trying again)", false)).toBe("review");
     expect(passJob("triagemaster", "PR acme/game#12 needs review (the last pass did not end cleanly)", false)).toBe("review");
+    expect(passJob("triagemaster", "PR acme/game#12 was pushed to after it was review-blocked: re-check it", false)).toBe("review");
   });
 
   it("any other reason is the triagemaster pass for the triagemaster and the dev pass for a developer", () => {
@@ -99,6 +100,9 @@ describe("the risky-review rule", () => {
     const gh = fakeGh({});
     expect(await reviewIsRisky(gh, "bob", hive, snap([pr({ number: 5, labels: ["networking"] })]))).toBe(true);
     expect(await reviewIsRisky(gh, "bob", hive, snap([pr({ number: 6, isDraft: true }), pr({ number: 7, labels: ["review-passed"] }), pr({ number: 8, labels: ["review-blocked"] })]))).toBe(false);
+    // #610: a blocked PR pushed to since its verdict is reviewed again, so its risk counts again
+    const pushed = pr({ number: 9, labels: ["review-blocked", "networking"], reviewedAt: "2026-01-01T00:00:00Z", headPushedAt: "2026-01-01T00:01:00Z" });
+    expect(await reviewIsRisky(gh, "bob", hive, snap([pushed]))).toBe(true);
     expect(gh.calls).toEqual([]);
   });
 
