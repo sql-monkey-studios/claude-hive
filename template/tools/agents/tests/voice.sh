@@ -130,7 +130,7 @@ EOF
 cat > "$T/claude" <<'EOF'
 #!/bin/bash
 # Claim a slot atomically with noclobber, not mkdir: with uutils mkdir on ubuntu-26.04 two concurrent callers can both exit 0 (issue #592).
-n=1; until (set -C; : > "$FAKE_DIR/slot.$n") 2>/dev/null; do n=$((n+1)); done   # atomic: asks on different tabs run at once
+n=1; until (set -C; : > "$FAKE_DIR/slot.$n") 2>/dev/null; do n=$((n+1)); done   # asks on different tabs run at once
 printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
 cat > "$FAKE_DIR/.stdin.$n"; mv "$FAKE_DIR/.stdin.$n" "$FAKE_DIR/stdin.$n"   # stdin.N appears last, once the whole prompt is in
 if grep -qx -- 'text' "$FAKE_DIR/args.$n"; then echo "- Fake bullet"; exit 0; fi   # a summarize run: plain text
