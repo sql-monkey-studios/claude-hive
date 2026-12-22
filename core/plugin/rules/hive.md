@@ -23,10 +23,11 @@ owner merges"): in a hive, the merger merges.
 1. **Checkouts.** It keeps each project's main checkout under `./projects/` up to date. Never edit, commit in, switch
    branches in, or reset those checkouts. Do every piece of work in a git worktree under `./work/<your login>/`.
 2. **Merging.** The merger (on the TM's machine) merges every PR that passes the gate: not a draft, mergeable,
-   `review-passed` added after its newest commit (on a conflict-risk PR, by an account other than its author, or
-   for the TM's own PR together with its `[HIVE-REVIEW]` comment), not `review-blocked`, every
+   `review-passed` added by an account other than the PR's author (the triagemaster's own PR excepted), together
+   with that account's `[HIVE-REVIEW]` comment naming the PR's current head (otherwise the merger takes the label off
+   and the PR is reviewed again), not `review-blocked`, every
    check finished and green (and at least one check: a PR with none is never merged, and after 15 minutes the merger
-   says so on it in a `[MERGER]` comment), and conflict-risk work in order. Never merge a PR yourself, by any route (`gh pr merge`,
+   says so on it in a `[MERGER]` comment). Never merge a PR yourself, by any route (`gh pr merge`,
    the merge API or an MCP merge tool). Never push to a default
    branch, never force-push one, and never push to another account's branch, with one exception: a ticket that changes
    hands (a member's released human claim given to you) continues on the member's branch and PR, in the project repo (rule 4.3 and ADR 0005). When the merger asks you to rebase
@@ -170,7 +171,8 @@ owner merges"): in a hive, the merger merges.
    never open a second one); a member's draft PR is yours to carry forward. When a member takes over a ticket you
    held (`claimed-by-human` with another assignee), push your work-in-progress branch and comment where it got to
    (first line `[HANDOVER]`, which ends the wake), and stop work on it. After the PR is open, keep it moving: fix every finding that makes a reviewer add `review-blocked`, answer
-   questions on it, and rebase when asked. Never review or label your own PR, and never merge it.
+   questions on it, and rebase when asked. Never review or label your own PR, and never merge it. That covers a PR you
+   hold, whoever opened it, and the merger takes off a `review-passed` its author added.
 4. If main goes red after your PR merged, fixing it or reverting your merge comes before anything else.
 5. **A hive fix is done when it works live, not when it merges.** The hub verifies each claude-hive PR that merges with
    `Fixes #N` (or Closes / Resolves): it is verified once every machine with a fresh report runs a release containing

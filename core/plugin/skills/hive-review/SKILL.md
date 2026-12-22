@@ -11,7 +11,7 @@ never ships.
 1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,headRefOid,labels,closingIssuesReferences,body`.
    Skip a draft (a member's draft too). A member's ready PR is reviewed like any other; the review only marks it, never edits it. Read the ticket it closes, and that ticket's epic when it has one.
 2. **Review it in a worktree of the PR's head** (`gh pr checkout` in a fresh worktree under `./work/<your login>/`,
-   never in `./projects/`):
+   never in `./projects/`). After the checkout, note `git rev-parse HEAD`: that is the commit under review.
    - Always run `/code-review medium` (correctness).
    - Also run `mattpocock-skills:code-review` (standards, and spec against the ticket) when the ticket or PR is
      `critical`, `high`, `conflict-risk` or `needs-plan`.
@@ -27,13 +27,26 @@ never ships.
      on the PR. In `full` ticket-maker mode file it as a `ready-for-agent` ticket (search for a duplicate first;
      source: this PR). In `suggestions` mode file it as `ready-for-human`, titled `Approve? <one line>`, with its decision
      block (hive.md section 2, item 9), for a member to approve. In `off` mode leave it on the PR.
-4. **Post the findings** as one PR comment whose first line is exactly `[HIVE-REVIEW]`, then one line per finding,
-   or `No blocking findings.` The merger needs this comment for the TM's own conflict-risk PRs; post it on every PR
-   so each review leaves the same trail.
-5. **Mark it**, after the comment, at the PR's current head (if the head moved while you reviewed, start again):
+4. **Post the findings** as one PR comment. Its first line is exactly `[HIVE-REVIEW]` and its second line is exactly
+   `Head:` and the full sha from step 2, the commit you reviewed:
+
+   ```
+   [HIVE-REVIEW]
+   Head: <full 40-character sha>
+   <one line per finding, or: No blocking findings.>
+   ```
+
+   The merger merges only the commit named there, and otherwise takes `review-passed` off the PR. Every PR needs this
+   comment.
+5. **Mark it**, after the comment. First read `headRefOid` again: if it is not the sha in your comment, the head moved
+   while you reviewed, so start again at the new head and never just change the sha.
    - Blocking findings: `gh pr edit <pr> -R <owner>/<repo> --add-label review-blocked`.
    - None: `gh pr edit <pr> -R <owner>/<repo> --add-label review-passed`.
    Remove the other of the two labels if the PR carries it (`--remove-label`). Create a missing label with `gh label create <name> -R <owner>/<repo>`. Never mark a PR you have not reviewed at
    its current head.
+   The merger reads the label together with the comment: both come from the same account, comment first, and you do not
+   edit the comment after marking (post nothing more under the `[HIVE-REVIEW]` marker either: that also voids the mark).
+   If the PR already carries `review-passed`, take it off first, then add it: adding a label that is already on makes no
+   new event, so the comment would be newer than the label and the PR would be reviewed twice.
 6. **Hand it on.** Done: the merger merges a passed PR once every check is green (it needs at least one; with none it says `[MERGER]` on the PR). When a blocked PR's author pushes a
    fix, re-check it (step 2's re-check rule); if the author has not pushed in 2 hours, comment saying so.
