@@ -307,6 +307,7 @@ if ((siteName && hiveProtocol) || env.settledFixture) {
     committed: (path) => settledRecorder?.settledCommitted(path),
     fixture: env.settledFixture ?? null,
     changed: () => store.siteChanged(),
+    projects: () => store.projects().map((p) => p.repo),
   });
 }
 if (hiveProtocol && siteName && site && hiveWriter) {
