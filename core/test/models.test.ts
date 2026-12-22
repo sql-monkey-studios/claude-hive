@@ -99,6 +99,9 @@ describe("the risky-review rule", () => {
     const gh = fakeGh({});
     expect(await reviewIsRisky(gh, "bob", hive, snap([pr({ number: 5, labels: ["networking"] })]))).toBe(true);
     expect(await reviewIsRisky(gh, "bob", hive, snap([pr({ number: 6, isDraft: true }), pr({ number: 7, labels: ["review-passed"] }), pr({ number: 8, labels: ["review-blocked"] })]))).toBe(false);
+    // #610: a blocked PR pushed to since its verdict is reviewed again, so its risk counts again
+    const pushed = pr({ number: 9, labels: ["review-blocked", "networking"], reviewedAt: "2026-01-01T00:00:00Z", headCommittedAt: "2026-01-01T00:01:00Z" });
+    expect(await reviewIsRisky(gh, "bob", hive, snap([pushed]))).toBe(true);
     expect(gh.calls).toEqual([]);
   });
 

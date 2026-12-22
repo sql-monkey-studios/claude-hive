@@ -1,6 +1,6 @@
 ---
 name: hive-review
-description: Review one PR as the hive's triagemaster and mark it review-passed or review-blocked for the merger. Use in a Claude Hive session holding the TM role, for every open PR without a review label, the TM's own PRs included.
+description: Review one PR as the hive's triagemaster and mark it review-passed or review-blocked for the merger. Use in a Claude Hive session holding the TM role, for every open PR without a review label and every review-blocked PR pushed to since its review, the TM's own PRs included.
 ---
 
 # Review a PR for the hive

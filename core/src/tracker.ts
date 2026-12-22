@@ -163,11 +163,18 @@ export const READ_RETRY_MS = 3_000;
 
 const LAST_COMMENT = `comments(last: 1) { nodes { author { login } updatedAt } }`;
 
-/** the first line of the triagemaster's findings comment on a PR */
+/** the first line of the triagemaster's findings comment on a PR (rule 12 audit trail) */
 export const REVIEW_MARKER = "[HIVE-REVIEW]";
 
+/** is this a findings comment: its first line is exactly the marker, so a reply that only quotes it is not one */
+export const isReviewComment = (body: string): boolean => body.split("\n")[0]!.replace(/\r$/, "") === REVIEW_MARKER;
+
+/** a review-blocked PR, not a draft, whose head is newer than the verdict: the triagemaster has to re-check it (#610) */
+export const pushedSinceBlock = (pr: Pick<Pr, "isDraft" | "labels" | "headCommittedAt" | "reviewedAt">): boolean =>
+  !pr.isDraft && pr.labels.includes("review-blocked") && !!pr.headCommittedAt && !!pr.reviewedAt && Date.parse(pr.headCommittedAt) > Date.parse(pr.reviewedAt);
+
 /** a PR's newest comments: reviewedAt reads the newest REVIEW_MARKER one among them (#610) */
-const REVIEW_MARKS = `reviewMarks: comments(last: 20) { nodes { body createdAt } }`;
+const REVIEW_MARKS = `reviewMarks: comments(last: 50) { nodes { body createdAt } }`;
 
 /** the issues a PR closes (#492): the PR is tied to its ticket by this link as well as by its branch name */
 const HANDOVER = `handovers: comments(last: 30) { nodes { author { login } body } }`;
@@ -220,7 +227,7 @@ function reviewPassedAt(n: any): string | null {
 /** only while `review-blocked` is on: a re-check that stays blocked adds no new label event, only a new comment (#610) */
 function reviewedAt(n: any): string | null {
   if (!hasLabel(n, "review-blocked")) return null;
-  const marks = (n.reviewMarks?.nodes ?? []).filter((c: any) => String(c.body ?? "").startsWith(REVIEW_MARKER) && c.createdAt).map((c: any) => String(c.createdAt));
+  const marks = (n.reviewMarks?.nodes ?? []).filter((c: any) => isReviewComment(String(c.body ?? "")) && c.createdAt).map((c: any) => String(c.createdAt));
   return newest([...labeledAt(n, "review-blocked"), ...marks]);
 }
 

@@ -6,7 +6,7 @@ import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import { mergerStateFile } from "../src/merge.js";
-import { checksDoneAndGreen, fetchProject, readTracker, trackerFor, type Pr } from "../src/tracker.js";
+import { checksDoneAndGreen, fetchProject, readTracker, trackerFor, type Pr, projectQuery } from "../src/tracker.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/c.js", logFile: "/l" };
@@ -175,7 +175,7 @@ describe("tracker", () => {
     const verdict = (createdAt: string, body = "[HIVE-REVIEW]\nBlocking:\n- fix x") => ({ createdAt, body });
     io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [
       { number: 1, labels, reviewBlockedAt, headCommittedAt: "2026-12-16T01:00:00Z" },
-      { number: 2, labels, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z"), verdict("2026-12-16T04:00:00Z", "pushed a fix for [HIVE-REVIEW]")] },
+      { number: 2, labels, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z"), verdict("2026-12-16T04:00:00Z", "pushed a fix for [HIVE-REVIEW]"), verdict("2026-12-16T05:00:00Z", "[HIVE-REVIEW] findings fixed")] },
       { number: 3, labels, reviewBlockedAt, comments: [verdict("2026-12-16T01:00:00Z")] },
       { number: 4, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z")] },
       { number: 5, labels },
@@ -184,6 +184,9 @@ describe("tracker", () => {
     if (!r.ok) throw new Error(r.error);
     expect(r.value.prs.map((p) => p.reviewedAt)).toEqual([reviewBlockedAt, "2026-12-16T03:00:00Z", reviewBlockedAt, null, null]);
     expect(r.value.prs.map((p) => p.headCommittedAt)).toEqual(["2026-12-16T01:00:00Z", null, null, null, null]);
+    // the fake answers whatever is asked, so check the query asks for both
+    expect(projectQuery("o", "n", null, null)).toContain("committedDate");
+    expect(projectQuery("o", "n", null, null)).toContain("reviewMarks: comments(");
   });
 
   it("judges only the newest run of each check name (#432: a stale failed review-gate run blocked pickfight#1370)", () => {

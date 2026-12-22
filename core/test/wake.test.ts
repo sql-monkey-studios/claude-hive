@@ -348,6 +348,13 @@ describe("wake gate (#373)", () => {
       });
     });
 
+    it("#610: once per head: the same head waits, a new head wakes", () => {
+      const at = (headSha: string) => snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], headSha, reviewedAt: iso(NOW - 3600_000), headCommittedAt: iso(NOW - 60_000) })] });
+      const seen = lastPass([`recheck:${REPO}#9:a`]);
+      expect(tm({ tracker: at("a"), last: seen }).work).toBe(false);
+      expect(tm({ tracker: at("b"), last: seen })).toMatchObject({ work: true, keys: [`recheck:${REPO}#9:b`] });
+    });
+
     it("#610: no re-check for an older head, an unknown time, a draft, or a developer", () => {
       const before = iso(NOW - 3600_000);
       const after = iso(NOW - 60_000);

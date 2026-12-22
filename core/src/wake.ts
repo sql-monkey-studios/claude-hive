@@ -6,9 +6,8 @@
 //  - events: something happened since the last pass ended (activity on the account's ticket or PR, a ticket or PR the
 //    TM has not seen, a stall threshold crossed). They wake at once.
 //  - standing work: the state says there is something to do (an assigned ticket with no PR, an own PR with failing
-//    checks, an issue to triage, a PR to review, a push to a
-//    review-blocked PR (#610), a merge that skipped review, a ticket to assign). Its keys are kept at each pass start. It wakes at
-//    once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
+//    checks, an issue to triage, a PR to review, a push to a review-blocked PR (#610), a merge that skipped review, a
+//    ticket to assign). Its keys are kept at each pass start. It wakes at once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
 //    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
 //
@@ -18,7 +17,7 @@
 // waits on an open issue of the hive's projects: there is nothing to assign until that closes, and then its key appears.
 import type { HiveConfig } from "./shared/config.js";
 import { agentWork, humanClaimed, type Pace } from "./pace.js";
-import { checksDoneAndGreen, unreviewedMerges, type Issue, type LastComment, type TrackerSnapshot } from "./tracker.js";
+import { checksDoneAndGreen, pushedSinceBlock, unreviewedMerges, type Issue, type LastComment, type TrackerSnapshot } from "./tracker.js";
 import { READY_FRESH_MS } from "./usage.js";
 import { takeable, type Absence } from "./absence.js";
 import { prHolders, prTickets } from "./holder.js";
@@ -209,7 +208,7 @@ export function workFor(i: WakeInput): Wake {
         if (since(pr.updatedAt)) events.push(`PR ${p.repo}#${pr.number} needs review`);
       }
       // a push after the verdict (#610): the head sha in the key wakes the TM once per head, with no event needed
-      if (!pr.isDraft && pr.labels.includes("review-blocked") && pr.headCommittedAt && pr.reviewedAt && Date.parse(pr.headCommittedAt) > Date.parse(pr.reviewedAt))
+      if (pushedSinceBlock(pr))
         keys.push({ key: `recheck:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} was pushed to after it was review-blocked: re-check it` });
       if (pr.labels.includes("review-blocked") && stalled(pr.updatedAt)) events.push(`stall on ${p.repo}#${pr.number}`);
     }

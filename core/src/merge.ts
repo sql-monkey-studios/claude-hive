@@ -9,7 +9,7 @@ import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 import type { Launcher } from "./resolve.js";
-import { checksDoneAndGreen, REVIEW_MARKER, type Pr } from "./tracker.js";
+import { checksDoneAndGreen, isReviewComment, REVIEW_MARKER, type Pr } from "./tracker.js";
 
 export const MERGE_PASS_MS = 3 * 60_000;
 /** a skip that holds with the same reason is logged again only this often (#561) */
@@ -144,7 +144,7 @@ export function githubReads(gh: GhAs, login: string, repo: string, pr: Pr): Gate
       if (!r.ok) return r;
       try {
         const all = (JSON.parse(r.value) as any[][]).flat();
-        return ok(all.some((c) => String(c.body ?? "").split("\n")[0]!.replace(/\r$/, "") === REVIEW_MARKER));
+        return ok(all.some((c) => isReviewComment(String(c.body ?? ""))));
       } catch {
         return err("comments are not JSON");
       }
