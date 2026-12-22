@@ -107,7 +107,7 @@ owner merges"): in a hive, the merger merges.
       (`--source <comment URL>`). Text goes in files, never inline: write the question and the answer with a quoted
       heredoc (`<<'EOF'`, so the shell never expands a `$` or a backtick) and pass `--question-file` and `--answer-file`.
       Add `--by <login>` (who decided), `--project <owner/repo>` or `--hive` (the scope), and `--in <owner/repo>` when
-      the machine serves several hives. Every entry you add is unconfirmed until a member presses Confirm on the site:
+      the machine serves several hives. Every entry you add stays unconfirmed (only as good as its source; a member can delete it on the site):
       say so on the ticket. Answers that came through the hub (`Decision (via site, <login>): ...`, `**Approved**` and
       `**Declined** by`) are recorded by the hub: never add them.
     - A member's answer `Decision (via site, <login>): Same as <ref>` means that entry's answer: read it with

@@ -35,8 +35,8 @@ project's `projects/` checkout.
    question and the answer to files with a quoted heredoc (`<<'EOF'`, never inline, so the shell cannot expand a `$`), then
    `hive settled add --question-file <f> --answer-file <f> --by <the member's login> --source <url> --project <owner/repo>`
    (`--via chat` when there is no URL; `--hive` is the hive-wide scope, never a way to pick a hive: that is `--in <owner/repo>`).
-   Every entry added this way is unconfirmed: tell the member to press Confirm on the hive's site (Settled) to make it
-   stand.
+   Every entry added this way stays unconfirmed, so the hive checks its source before acting on it; tell the member
+   they can delete it on the hive's site (Settled decisions) if it is wrong.
 4. **Ask:** "send it to the hive, or start it here?"
    - *Send it to the hive:* stop after filing; the triagemaster assigns it.
    - *Start it here:* `hive claim <n>` (add `--take-over` only when the member says to take a ticket an account already

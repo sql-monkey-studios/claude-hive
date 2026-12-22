@@ -6,7 +6,7 @@
 //       one entry and its chain: what it replaced and what replaced it.
 //   add (--question <q> | --question-file <f>) (--answer <a> | --answer-file <f>) --by <login>[,<login>] [--source <url|ref>] …
 //       (--project <owner/repo> | --hive) [--date YYYY-MM-DD] [--via issue|chat|grill] [--supersedes <ref>] [--tag <t>]
-//       one entry through the hub's token route; always unconfirmed until a member confirms it on the site.
+//       one entry through the hub's token route; always unconfirmed (only as good as its source; a member can delete it on the site).
 //   import <file.json>
 //       up to 200 entries through the same route (the backfill).
 //   backfill [--days 90] --out <file.json>
@@ -354,7 +354,7 @@ async function addCmd(io: Io, p: Paths, args: string[], o: SettledOptions): Prom
   if (!r.ok) return fail(o, r.error);
   const skipped = r.value.skipped[0];
   if (skipped) o.say(`already recorded as ${skipped.ref}: nothing was added.`);
-  else o.say(`recorded ${r.value.refs[0]} (unconfirmed: a member confirms it on the hive's site).`);
+  else o.say(`recorded ${r.value.refs[0]} (unconfirmed: only as good as its source; a member can delete it on the hive's site).`);
   for (const f of r.value.failed ?? []) o.say(`FAILED ${f.file}: ${f.error}`);
   for (const n of r.value.notes ?? []) o.say(`note: ${n}`);
   return r.value.failed?.length ? 1 : 0;
@@ -386,7 +386,7 @@ async function importCmd(io: Io, p: Paths, args: string[], o: SettledOptions): P
   const r = await postEntries(io, ctx.value, entries);
   if (!r.ok) return fail(o, r.error);
   sayReply(o, r.value, entries.length);
-  o.say(`batch ${r.value.batch}: every entry is unconfirmed until a member confirms it (or the whole batch) on the hive's site.`);
+  o.say(`batch ${r.value.batch}: every entry is unconfirmed: only as good as its source; a member can delete one on the hive's site.`);
   if (r.value.failed?.length) {
     o.say(`${r.value.refs.length} of ${entries.length} entries landed; the files above failed: fix them and run the same import again (what landed is skipped).`);
     return 1;

@@ -29,7 +29,7 @@ For each open issue labelled `needs-triage` or with no triage label at all
   record it): record it before you relabel it `ready-for-agent`. Write the question and the answer to files with a quoted
   heredoc (`<<'EOF'`), then `hive settled add --question-file <f> --answer-file <f> --by <the member's login> --source <comment URL> --project <owner/repo>`
   (add `--in <owner/repo>` of the config repo on a machine that serves several hives; `--hive` is the hive-wide scope,
-  never a way to pick a hive). The entry is unconfirmed until a member presses Confirm on the site: say so in your comment.
+  never a way to pick a hive). The entry stays unconfirmed (only as good as its source); a member can delete it on the site.
 - **Otherwise:** label `ready-for-agent` and one priority (`critical` only for a true outage). Every ticket in
   `sql-monkey-studios/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
   edits a file another open ticket lists, `needs-plan` when it has several deliverables or an open design question.
