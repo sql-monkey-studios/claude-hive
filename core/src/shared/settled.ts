@@ -468,7 +468,10 @@ function foldRepeats(file: SettledFile, fresh: Set<string>): SettledFile {
   return { ...file, entries };
 }
 
-/** the ids of an entry and of every older answer behind it in the file, however many replacements back */
+/**
+ * The ids of an entry and of every older answer behind it in the file, however many replacements back. An entry already
+ * retracted replaces nothing, so the walk stops there: what it once replaced stands (or fell) on its own.
+ */
 export function chainIds(file: SettledFile, id: string): Set<string> {
   const ids = new Set([id]);
   const inFile = (ref: string): string | null => {
@@ -477,6 +480,7 @@ export function chainIds(file: SettledFile, id: string): Set<string> {
   };
   // a Set visits what is added while it is walked, so this follows the whole chain and ends on a cycle
   for (const cur of ids) {
+    if (cur !== id && file.entries.find((e) => e.id === cur)?.retracted) continue;
     for (const e of file.entries) {
       if (e.id === cur) for (const r of e.supersedes) { const o = inFile(r); if (o) ids.add(o); }
       else if (e.supersededBy && inFile(e.supersededBy) === cur) ids.add(e.id);

@@ -622,6 +622,15 @@ describe("recordMany (B3)", () => {
     expect([...chainIds(f, "D3")].sort()).toEqual(["D1", "D2", "D3"]);
     expect([...chainIds(f, "D4")].sort()).toEqual(["D1", "D2", "D3", "D4"]);
   });
+  it("chainIds does not reach past an entry that was already retracted: what that one replaced is current again", () => {
+    const f = file(GAME, [
+      entry({ id: "D1", supersededBy: "acme/game:D2" }),
+      entry({ id: "D2", supersedes: ["acme/game:D1"], retracted: { by: "bob", at: "2026-12-02T00:00:00Z", why: "wrong" } }),
+      entry({ id: "D3", supersedes: ["acme/game:D2"], confirmedBy: null }),
+    ]);
+    expect(currentEntries([f]).map((i) => i.ref).sort()).toEqual(["acme/game:D1", "acme/game:D3"]);
+    expect(chainIds(f, "D3").has("D1")).toBe(false);
+  });
   it("refuses an unknown key, a cycle, a self-reference, a duplicate or malformed key, and a key naming another scope", () => {
     expect(() => many([item({ supersedes: ["#nope"] })])).toThrow(/unknown key "nope"/);
     expect(() => many([item({ key: "a", supersedes: ["#b"] }), item({ key: "b", supersedes: ["#a"], answer: "x" })])).toThrow(/cycle/);

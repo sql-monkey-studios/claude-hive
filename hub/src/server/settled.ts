@@ -127,6 +127,12 @@ export type ImportReply =
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
+/** whether an entry was answered after `at` (ISO): by the time in its `origin` when the recorder wrote it, else by its day alone */
+function answeredAfter(e: { origin?: string; decidedOn: string }, at: string): boolean {
+  const t = Date.parse(e.origin?.split("@").pop() ?? "");
+  return Number.isNaN(t) ? e.decidedOn > at.slice(0, 10) : t > Date.parse(at);
+}
+
 export class Recorder {
   private readonly writer: ConfigWriter;
   private current: Promise<void> | null = null;
@@ -575,14 +581,26 @@ export class Recorder {
           this.log(`${row.repo}#${row.n}: cited ${ref} is not current, in this scope and about the same question; recorded as related`);
         }
       }
-      // the same question answered again on this ticket: the new answer replaces every one still current, cited or not
-      if (block && confirmed) for (const it of items) if (it.status === "current" && !sup.includes(it.ref) && sameQuestion(it.entry, input)) sup.push(it.ref);
+      // the same question answered again on this ticket: this answer replaces every earlier one still current, cited or not. A row
+      // that waited in the outbox can land after a newer answer: it never replaces that one, it is recorded as already replaced by it
+      let late: string | null = null;
+      if (block && confirmed) {
+        for (const it of items) {
+          if (it.status !== "current" || sup.includes(it.ref) || !sameQuestion(it.entry, input)) continue;
+          if (!answeredAfter(it.entry, row.answeredAt)) sup.push(it.ref);
+          else if (it.entry.confirmedBy !== null) late = it.ref;
+        }
+      }
       let res;
       try {
         res = record(file, { ...input, ...(sup.length ? { supersedes: sup } : {}), ...(rel.length ? { related: rel.filter((r) => !sup.includes(r)) } : {}) }, this.now());
       } catch (e) {
         outcome = { kind: "entry", error: errText(e) };
         return { ok: false, status: 400, error: outcome.error };
+      }
+      if (late && res.added) {
+        const id = parseRef(res.ref)!.id;
+        res = { ...res, file: { ...res.file, entries: res.file.entries.map((e) => (e.id === id ? { ...e, supersededBy: late } : e)) } };
       }
       if (res.dropped.length) this.log(`${row.repo}#${row.n}: dropped refs that name no entry: ${res.dropped.join(", ")}`);
       const added = res.file.entries.find((e) => e.id === parseRef(res.ref)!.id)!;

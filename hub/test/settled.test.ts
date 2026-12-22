@@ -387,6 +387,23 @@ describe("the same question answered again", () => {
     expect(entriesOf()[3]!.supersedes).toEqual(["acme/game:D1", "acme/game:D2"]);
     expect(currentRefs(GAME_FILE)).toEqual(["acme/game:D3", "acme/game:D4"]);
   });
+
+  it("records an answer that lands late as already replaced by the newer one, which stays current", async () => {
+    // the older answer waits (its commit fails) while a newer one on the same ticket lands
+    repo.seed(GAME_FILE, { version: 1, scope: "acme/game", entries: [] });
+    ask(59, Q);
+    repo.failPuts = [502];
+    await answer("tk", 59, "approve", "Yes.");
+    expect(recorder.pending()).toHaveLength(1);
+    const [e] = seedEntry("acme/game").entries;
+    const at = (id: string, time: string) => ({ ...e!, id, question: Q, answer: `At ${time}`, sources: [issueUrl(59)], decidedOn: "2026-12-10", origin: `acme/game#59@2026-12-10T${time}:00.000Z` });
+    repo.seed(GAME_FILE, { version: 1, scope: "acme/game", entries: [at("D1", "08:30"), at("D2", "09:05")] });
+    clock = new Date(START.getTime() + 10 * 60_000);
+    await recorder.flush();
+    expect(recorder.pending()).toEqual([]);
+    expect(entriesOf()[2]).toMatchObject({ answer: "Yes.", supersedes: ["acme/game:D1"], supersededBy: "acme/game:D2" });
+    expect(currentRefs(GAME_FILE)).toEqual(["acme/game:D2"]);
+  });
 });
 
 describe("`Prior decision:` in a block (B2)", () => {
