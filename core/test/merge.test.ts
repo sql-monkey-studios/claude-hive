@@ -296,7 +296,7 @@ describe("merge pass", () => {
       const r = await runPass(io);
       expect(r.errors).toEqual([]);
       expect(posted(io)).toHaveLength(1);
-      expect(posted(io)[0]).toContain("[MERGER] review-passed was taken off: the [HIVE-REVIEW] comment by carol names no Head: commit.");
+      expect(posted(io)[0]).toContain("[MERGER] review-passed does not count, so the merger takes it off: the [HIVE-REVIEW] comment by carol names no Head: commit.");
       expect(posted(io)[0]).toContain("Head: <full 40-character sha>");
       expect(posted(io)[0]).toContain(HEAD);
     });
@@ -310,12 +310,12 @@ describe("merge pass", () => {
       expect(posted(again)).toEqual([]);
     });
 
-    it("says nothing when the label could not be taken off", async () => {
+    it("leaves the label for the next pass when it cannot say why, so the reason is never lost", async () => {
       const io = selfReview();
-      io.on(`gh pr edit 9 -R ${PROJ}`, out("", 1, "HTTP 502"));
+      io.on("gh pr comment", out("", 1, "HTTP 502"));
       const r = await runPass(io);
-      expect(r.errors[0]).toMatch(/could not drop the stale review-passed/);
-      expect(posted(io)).toEqual([]);
+      expect(r.errors[0]).toMatch(/could not say on the PR why/);
+      expect(io.calls.some((c) => c.startsWith("gh pr edit"))).toBe(false);
     });
   });
 
@@ -376,7 +376,7 @@ describe("merge pass", () => {
 
     it("another comment naming the head, or a [MERGER] one about another head, does not stand in for it", async () => {
       const io = late();
-      comments(io, `[HIVE-REVIEW]\nReviewed ${HEAD}: no findings.`, `A note: [MERGER] ${HEAD}`, `[MERGER] No check has reported on head ${HEAD.slice(0, 8)}.`, `[MERGER] review-passed was taken off: an earlier reason.\nThe head is ${HEAD}.`);
+      comments(io, `[HIVE-REVIEW]\nReviewed ${HEAD}: no findings.`, `A note: [MERGER] ${HEAD}`, `[MERGER] No check has reported on head ${HEAD.slice(0, 8)}.`, `[MERGER] review-passed does not count, so the merger takes it off: an earlier reason.\nThe head is ${HEAD}.`);
       await pass(io);
       expect(posts(io)).toHaveLength(1);
     });

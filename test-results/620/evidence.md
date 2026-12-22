@@ -18,7 +18,7 @@ The parser tests (V4) were written before `reviewedHead` but first run after it.
 
 ## Final run (V1 to V6)
 
-- `npm --prefix core test`: 49 files, 1387 tests passed
+- `npm --prefix core test`: 49 files, 1388 tests passed
 - `npm --prefix core run typecheck`: exit 0
 - `npm --prefix core run build`: exit 0
 

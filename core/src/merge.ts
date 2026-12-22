@@ -187,14 +187,15 @@ export async function mergePass(
       if (v.kind === "stale") {
         // the TM wakes only for a PR with no review label (wake.ts): left on, a stale review-passed parks the PR for good
         res.skipped.push({ pr: pr.number, why: v.why });
-        const d = await gh.run(o.account, ["pr", "edit", String(pr.number), "-R", o.repo, "--remove-label", "review-passed"]);
-        if (!d.ok) {
-          res.errors.push(`#${pr.number}: could not drop the stale review-passed: ${d.error}`);
+        // the reason is otherwise only in this machine's log, and a reviewer who never sees it writes the same review again
+        // (#620). Said before the label comes off: once it is off, nothing brings the merger back here to say it
+        const said = await tellStale(gh, o.account, o.repo, pr.number, v.sha, v.why);
+        if (!said.ok) {
+          res.errors.push(`#${pr.number}: could not say on the PR why review-passed does not count: ${said.error}`);
           continue;
         }
-        // the reason is otherwise only in this machine's log, and a reviewer who never sees it writes the same review again (#620)
-        const said = await tellStale(gh, o.account, o.repo, pr.number, v.sha, v.why);
-        if (!said.ok) res.errors.push(`#${pr.number}: could not say on the PR why review-passed was taken off: ${said.error}`);
+        const d = await gh.run(o.account, ["pr", "edit", String(pr.number), "-R", o.repo, "--remove-label", "review-passed"]);
+        if (!d.ok) res.errors.push(`#${pr.number}: could not drop the stale review-passed: ${d.error}`);
         continue;
       }
       if (v.kind === "conflict") {
@@ -254,13 +255,13 @@ async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Pr
   return r.ok ? ok(undefined) : r;
 }
 
-/** how the merger's comment about a label it took off starts; tellNoChecks must not count one as its own */
-const STALE_NOTICE = `${MERGER_MARKER} review-passed was taken off`;
+/** how the merger's comment about a label that does not count starts; tellNoChecks must not count one as its own */
+const STALE_NOTICE = `${MERGER_MARKER} review-passed does not count`;
 
 /** one comment per head and reason, also across TM machines */
 async function tellStale(gh: GhAs, login: string, repo: string, n: number, sha: string, why: string): Promise<Result<void>> {
   const body = [
-    `${STALE_NOTICE}: ${why}.`,
+    `${STALE_NOTICE}, so the merger takes it off: ${why}.`,
     "",
     `The head is ${sha}. review-passed counts only when the account that adds it first posts a comment whose first two lines are exactly these, naming the commit it reviewed:`,
     "",

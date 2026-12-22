@@ -8,8 +8,8 @@ description: Review one PR as the hive's triagemaster and mark it review-passed 
 Only the triagemaster runs this. The merger merges a PR only once this review has marked it, so a PR nobody reviews
 never ships.
 
-1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,headRefOid,labels,closingIssuesReferences,body`.
-   Skip a draft (a member's draft too). A `[MERGER]` comment saying `review-passed` was taken off says why: do not repeat that. A member's ready PR is reviewed like any other; the review only marks it, never edits it. Read the ticket it closes, and that ticket's epic when it has one.
+1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,headRefOid,labels,closingIssuesReferences,body,comments`.
+   Skip a draft (a member's draft too). A `[MERGER]` comment saying `review-passed` does not count says why: do not repeat that. A member's ready PR is reviewed like any other; the review only marks it, never edits it. Read the ticket it closes, and that ticket's epic when it has one.
 2. **Review it in a worktree of the PR's head** (`gh pr checkout` in a fresh worktree under `./work/<your login>/`,
    never in `./projects/`). After the checkout, note `git rev-parse HEAD`: that is the commit under review.
    - Always run `/code-review medium` (correctness).
