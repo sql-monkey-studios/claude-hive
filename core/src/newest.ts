@@ -7,7 +7,7 @@
 //     Claude Code sessions on the machine use the newest models too.
 // A machine that has never read the list passes nothing extra and runs on Claude Code's aliases.
 import { join } from "node:path";
-import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
+import { expandHome, readJson, stripBom, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import type { MachineAccount } from "./shared/config.js";
 import { err, ok, type Result } from "./result.js";
@@ -17,6 +17,8 @@ import { accessToken, readCredentials } from "./usage.js";
 export const MODELS_URL = "https://api.anthropic.com/v1/models?limit=1000";
 /** how often the list is read; a release reaches every machine within this */
 export const NEWEST_REFRESH_MS = 6 * 60 * 60_000;
+/** how soon a failed read is tried again */
+export const NEWEST_RETRY_MS = 15 * 60_000;
 /** the families an alias names, each with the Claude Code variable that says which model the alias means */
 export const FAMILIES = ["haiku", "sonnet", "opus", "fable"] as const;
 export type Family = (typeof FAMILIES)[number];
@@ -33,7 +35,7 @@ export interface NewestFile {
 
 export const newestFile = (p: Paths) => join(p.cache, "models.json");
 
-/** the newest id per family in a Models API answer: the latest created_at among ids named claude-<family>-<version> */
+/** the newest id per family in a Models API answer: the latest created_at among ids named claude-<family>-<numbers> */
 export function newestFrom(body: string): Result<Partial<Record<Family, string>>> {
   let data: unknown;
   try {
@@ -48,7 +50,7 @@ export function newestFrom(body: string): Result<Partial<Record<Family, string>>
     const at = Date.parse(m.created_at);
     if (!Number.isFinite(at)) continue;
     for (const f of FAMILIES) {
-      if (!new RegExp(`^claude-${f}-[0-9][0-9a-z-]*$`).test(m.id)) continue;
+      if (!new RegExp(`^claude-${f}(-[0-9]+)+$`).test(m.id)) continue;
       const b = best[f];
       if (!b || at > b.at) best[f] = { id: m.id, at };
     }
@@ -88,13 +90,15 @@ async function listModels(io: Io, token: string): Promise<Result<Partial<Record<
 }
 
 /**
- * Read the newest models when the last attempt is NEWEST_REFRESH_MS old, with the first account whose sign-in works (its
- * normal login, else its long-lived token). A failure keeps the last good list and records why.
+ * Read the newest models when the last attempt is NEWEST_REFRESH_MS old (NEWEST_RETRY_MS after a failed one), with the
+ * first account whose sign-in works (its normal login, else its long-lived token). A failure keeps the last good list and
+ * records why; a family a new list leaves out keeps its last id.
  */
 export async function refreshNewest(io: Io, p: Paths, accounts: MachineAccount[], everyMs = NEWEST_REFRESH_MS): Promise<Result<NewestFile & { attempted: boolean }>> {
   const prev = readNewest(io, p);
   const now = io.now();
-  if (prev && now - prev.attemptedAt < everyMs && now >= prev.attemptedAt) return ok({ ...prev, attempted: false });
+  const wait = prev?.error ? Math.min(NEWEST_RETRY_MS, everyMs) : everyMs;
+  if (prev && now - prev.attemptedAt < wait && now >= prev.attemptedAt) return ok({ ...prev, attempted: false });
   const why: string[] = [];
   let found: Partial<Record<Family, string>> | null = null;
   for (const a of accounts) {
@@ -115,7 +119,7 @@ export async function refreshNewest(io: Io, p: Paths, accounts: MachineAccount[]
     }
     if (found) break;
   }
-  const file: NewestFile = { version: 1, attemptedAt: now, newest: found ?? prev?.newest ?? {}, error: found ? null : `cannot list the models: ${why.join("; ") || "no account"}` };
+  const file: NewestFile = { version: 1, attemptedAt: now, newest: { ...prev?.newest, ...found }, error: found ? null : `cannot list the models: ${why.join("; ") || "no account"}` };
   const m = io.mkdirp(p.cache);
   if (!m.ok) return err(`models: ${m.error}`);
   const w = writeJson(io, newestFile(p), file);
@@ -125,7 +129,8 @@ export async function refreshNewest(io: Io, p: Paths, accounts: MachineAccount[]
 /**
  * Put the newest models into an account's Claude Code settings.json env, so the person's own sessions on this machine
  * use them too. Only the family variables change and only when they differ; every other setting is kept. A settings
- * file that is not JSON is left alone and said. Returns what changed (empty when nothing did).
+ * file that is not JSON is left alone and said, and so is one set to Bedrock or Vertex, whose model ids differ. Returns
+ * what changed (empty when nothing did).
  */
 export function syncUserSettings(io: Io, p: Paths, a: MachineAccount): Result<string[]> {
   const env = newestEnv(io, p);
@@ -136,7 +141,7 @@ export function syncUserSettings(io: Io, p: Paths, a: MachineAccount): Result<st
     const r = io.readFile(file);
     if (!r.ok) return err(`cannot read ${file}: ${r.error}`);
     try {
-      const v = JSON.parse(r.value) as unknown;
+      const v = JSON.parse(stripBom(r.value)) as unknown;
       if (typeof v !== "object" || v === null || Array.isArray(v)) return err(`${file} is not a JSON object; left alone`);
       settings = v as Record<string, unknown>;
     } catch {
@@ -144,6 +149,7 @@ export function syncUserSettings(io: Io, p: Paths, a: MachineAccount): Result<st
     }
   }
   const cur = typeof settings.env === "object" && settings.env !== null && !Array.isArray(settings.env) ? (settings.env as Record<string, unknown>) : {};
+  if (cur.CLAUDE_CODE_USE_BEDROCK || cur.CLAUDE_CODE_USE_VERTEX) return ok([]);
   const changed = Object.entries(env).filter(([k, v]) => cur[k] !== v);
   if (!changed.length) return ok([]);
   settings.env = { ...cur, ...env };

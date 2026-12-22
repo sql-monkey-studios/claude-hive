@@ -13,6 +13,7 @@ import { ok } from "../src/result.js";
 import { supervise } from "../src/supervise.js";
 import { AWAKE_ID } from "../src/awake.js";
 import { refreshUsage } from "../src/usage.js";
+import { MODELS_URL, refreshNewest, syncUserSettings } from "../src/newest.js";
 import { tickThrottle } from "../src/throttle.js";
 import { HIVE, P, PROJ, claudeCreds, hiveFiles, SYNCED_ATLAS_SKILL, world } from "./helpers.js";
 
@@ -42,6 +43,10 @@ async function healthy() {
   await refreshUsage(io, P, m.value.accounts[0]!);
   // the daemon has sampled the machine (M07)
   await tickThrottle(io, P);
+  // the daemon has read the newest models and set them in the account's settings
+  io.on(`HTTP GET ${MODELS_URL}`, out(JSON.stringify({ data: [{ id: "claude-sonnet-5-6", created_at: "2026-12-21T00:00:00Z" }] })));
+  await refreshNewest(io, P, m.value.accounts);
+  syncUserSettings(io, P, m.value.accounts[0]!);
   return io;
 }
 

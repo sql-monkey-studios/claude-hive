@@ -104,8 +104,9 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       }
       // the newest model per family: hive runs pass it, and each account's own Claude Code settings get it
       const nm = await refreshNewest(io, p, machine.value.accounts);
-      // a failed read is kept in cache/models.json, not said each tick: runs then use the last list, or claude's own aliases
+      // a failed read is said on the tick that made it; runs then use the last list, or claude's own aliases
       if (!nm.ok) extra.push({ id: "D05", scope: "machine", status: "FAIL", detail: nm.error });
+      else if (nm.value.attempted && nm.value.error) actions.push(`models: ${nm.value.error}`);
       for (const a of machine.value.accounts) {
         const s = syncUserSettings(io, p, a);
         if (!s.ok) actions.push(`models ${a.login}: ${s.error}`);

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { out } from "../src/io/fake.js";
 import type { MachineAccount } from "../src/shared/config.js";
-import { MODELS_URL, NEWEST_REFRESH_MS, newestFrom, newestModelArgs, readNewest, refreshNewest, syncUserSettings } from "../src/newest.js";
+import { MODELS_URL, NEWEST_REFRESH_MS, NEWEST_RETRY_MS, newestFrom, newestModelArgs, readNewest, refreshNewest, syncUserSettings } from "../src/newest.js";
 import { HOME, P, world } from "./helpers.js";
 
 const ALICE: MachineAccount = { login: "alice", claudeConfigDir: "~/.claude", hives: [] };
@@ -78,5 +78,33 @@ describe("newest models", () => {
     await refreshNewest(io, P, [ALICE]);
     expect(syncUserSettings(io, P, ALICE).ok).toBe(false);
     expect(io.files.get(SETTINGS)).toBe("{ not json");
+  });
+
+  it("tries again sooner after a failed read, and keeps a family a new list leaves out", async () => {
+    const io = world();
+    io.on(`HTTP GET ${MODELS_URL}`, out("", 500));
+    await refreshNewest(io, P, [ALICE]);
+    io.on(`HTTP GET ${MODELS_URL}`, out(LIST));
+    io.setNow(io.now() + NEWEST_RETRY_MS);
+    await refreshNewest(io, P, [ALICE]);
+    expect(readNewest(io, P)?.newest.sonnet).toBe("claude-sonnet-5-6");
+    io.on(`HTTP GET ${MODELS_URL}`, out(JSON.stringify({ data: [{ id: "claude-sonnet-6", created_at: "2027-01-01T00:00:00Z" }, { id: "claude-opus-9-preview", created_at: "2027-01-01T00:00:00Z" }] })));
+    io.setNow(io.now() + NEWEST_REFRESH_MS);
+    await refreshNewest(io, P, [ALICE]);
+    expect(readNewest(io, P)?.newest).toMatchObject({ sonnet: "claude-sonnet-6", opus: "claude-opus-5-6", fable: "claude-fable-5-2" });
+  });
+
+  it("reads a settings file with a byte-order mark, and leaves a Bedrock or Vertex one alone", async () => {
+    const io = world({ [SETTINGS]: "\uFEFF" + JSON.stringify({ model: "opus" }) });
+    io.on(`HTTP GET ${MODELS_URL}`, out(LIST));
+    await refreshNewest(io, P, [ALICE]);
+    expect(syncUserSettings(io, P, ALICE).ok).toBe(true);
+    expect(JSON.parse(io.files.get(SETTINGS)!).env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-5-6");
+    for (const flag of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]) {
+      const theirs = JSON.stringify({ env: { [flag]: "1", ANTHROPIC_DEFAULT_SONNET_MODEL: "theirs" } });
+      io.files.set(SETTINGS, theirs);
+      expect(syncUserSettings(io, P, ALICE)).toEqual({ ok: true, value: [] });
+      expect(io.files.get(SETTINGS)).toBe(theirs);
+    }
   });
 });
