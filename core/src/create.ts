@@ -19,6 +19,7 @@ import type { GhAs } from "./io/ghas.js";
 import type { Io } from "./io/types.js";
 import { TAG_RE } from "./release.js";
 import { SETTLED_README_TEXT } from "./shared/settled.js";
+import { TEAM_MEMORY_FILE, TEAM_MEMORY_SEED } from "./shared/memory.js";
 import { err, ok, type Result } from "./result.js";
 
 export const PENDING_MARKER = ".hive-create-pending";
@@ -94,7 +95,7 @@ export function seedFiles(o: { login: string; name: string }): [string, string][
   return [
     ["README.md", `# ${o.name}\n\nThe config repo of a Claude Hive. Change it through the hub, not by hand.\n`],
     ["projects.json", "[]\n"],
-    ["memory.md", "# Team memory\n\nStanding preferences every hive session should know. Add a dated line with who said it, in a small PR to this repo. Answers to Decisions go in the settled log (the decisions/ folder), not here.\n"],
+    [TEAM_MEMORY_FILE, TEAM_MEMORY_SEED],
     ["decisions/README.md", SETTLED_README_TEXT],
     [`accounts/${o.login}.json`, json({ succession: 1, paused: false, maxWorkers: 3, limits: { fiveHourStop: 95, weeklyStop: 90 } })],
   ];

@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { passPluginDirs } from "./atlas.js";
+import { TEAM_MEMORY_FILE, TEAM_MEMORY_MAX_CHARS } from "./shared/memory.js";
 import { atlasOn, type HiveConfig, type HiveSettings } from "./shared/config.js";
 import type { GhAs } from "./io/ghas.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
@@ -124,6 +125,8 @@ export interface PromptInput {
   msgCmd?: string;
   /** the `hive settled` command line (#565), named once and statically, never with log content, so the fingerprint never moves with the log; absent: the prompt names no settled command */
   settledCmd?: string;
+  /** the `hive memory` command line (#596), static like the others; absent: the team memory section says `hive memory` */
+  memoryCmd?: string;
   /** build the text a running pass is fingerprinted on (#512): only what changes the session's job (rules, config, team memory, role,
    * hand-over) and this account's own weekly, 5-hour or paused stop. Headroom does not end a pass: not this account's max workers
    * (pace flips it with the pass's own token use), not another account's usage or stop, and not the machine throttle.
@@ -152,10 +155,7 @@ const usageWords = (i: PromptInput, login: string) => {
   return u ? promptUsage(u.pace, u.usage) : "usage not reported yet (unknown)";
 };
 
-/** the team's memory file, at the root of the hive's config repo (#385) */
-export const TEAM_MEMORY_FILE = "memory.md";
-/** the most characters of memory.md a session's prompt carries (about 2,000 tokens); the rest is cut, with a note */
-export const TEAM_MEMORY_MAX_CHARS = 8000;
+export { TEAM_MEMORY_FILE, TEAM_MEMORY_MAX_CHARS };
 
 /** memory.md from the config clone: null when the file is missing or blank, so the prompt gets no team memory section */
 export function readTeamMemory(io: Io, p: Paths, hive: string): Result<string | null> {
@@ -173,16 +173,19 @@ export function memoryText(text: string, max = TEAM_MEMORY_MAX_CHARS): string {
   const cut = body.slice(0, max);
   const lastLine = cut.lastIndexOf("\n");
   const shown = (lastLine > 0 ? cut.slice(0, lastLine) : cut).trimEnd();
-  return `${shown}\n\n[${TEAM_MEMORY_FILE} is ${body.length} characters, over the ${max}-character cap: the rest is not in any session's prompt. Shorten it: remove stale lines in the PR that adds one.]`;
+  return `${shown}\n\n[${TEAM_MEMORY_FILE} is ${body.length} characters, over the ${max}-character cap: the rest is not in any session's prompt. Shorten it: replace or remove stale lines with \`hive memory\`.]`;
 }
 
-/** the team memory section of a pass's prompt, and how a session adds a line to it (#385) */
-export function teamMemorySection(hive: string, text: string): string {
+/** how a session adds one preference with the command `cmd` (#596) */
+const memoryAdd = (cmd: string, hive: string) => `\`${cmd} add --in ${hive} --text-file <f> --by <who said it> --source <the comment's URL, or chat>\``;
+
+/** the team memory section of a pass's prompt, and how a session changes it (#385, #596); `cmd` is the `hive memory` command line */
+export function teamMemorySection(hive: string, text: string, cmd = "hive memory"): string {
   return [
     `# Team memory (${TEAM_MEMORY_FILE} in the config repo ${hive})`,
     "The team's standing preferences for how the hive works, learned from the devs' feedback. Follow them unless the hive rules or a project's rules say otherwise. Keep this file to standing preferences: answers to Decisions and members' product calls go in the settled log (rules, section 2, item 10), not here, and when a line here and a settled entry disagree, the newer confirmed settled entry wins.",
     memoryText(text),
-    `To add a line: when a dev gives feedback that applies to the whole team, add one dated line to ${TEAM_MEMORY_FILE} with who said it, in a small PR to the config repo ${hive} that you carry through to merged. Change or remove a line when it goes stale. Make that change in a fresh checkout under ./work/<your login>/, never in ./config, which the runner resets on every sync. Do not keep a private copy that contradicts it.`,
+    `To add a line: when a member gives feedback that applies to the whole team, write the preference (one line, no date or name) to a file under ./work/<your login>/ with a quoted heredoc (\`<<'EOF'\`) and run ${memoryAdd(cmd, hive)}. The hub adds the dated line to ${TEAM_MEMORY_FILE} on the config repo's default branch for you and tells the team in the studio chat: never open a PR to the config repo and never edit ./config. To change a stale line, add its replacement with \`--replaces '<the whole old line>'\`; to drop one, run \`${cmd} remove --in ${hive} --line '<the whole line>'\`. Each change ends every running pass in the hive and the hub allows only a few a day, so change it rarely, and as the last step of your pass. Do not keep a private copy that contradicts it.`,
   ].join("\n\n");
 }
 
@@ -226,7 +229,7 @@ export function buildPrompt(i: PromptInput): string {
       return `- ${login}${state}${words ? `; ${words}` : ""}`;
     })
     .join("\n");
-  const memory = i.memory && i.memory.trim() ? teamMemorySection(i.hive.id, i.memory) : null;
+  const memory = i.memory && i.memory.trim() ? teamMemorySection(i.hive.id, i.memory, i.memoryCmd) : null;
   return [
     i.rules.trim(),
     "---",
@@ -251,6 +254,10 @@ export function buildPrompt(i: PromptInput): string {
     `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change, or your own account reaches its weekly or 5-hour stop (your max workers, other accounts' usage and stops, and the machine throttle moving do not end it); the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
     ...(i.msgCmd
       ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
+      : []),
+    // with no memory yet there is no Team memory section to say how the first line is added (#596)
+    ...(i.memoryCmd && !memory
+      ? [`There is no team memory yet (${TEAM_MEMORY_FILE} in the config repo). When a member gives feedback that applies to the whole team, add the first line: write it to a file with a quoted heredoc and run ${memoryAdd(i.memoryCmd, i.hive.id)}; never open a PR to the config repo.`]
       : []),
     ...(i.settledCmd
       ? [`The settled decisions log (rules, section 2, item 10): search it before you ask a member anything, with \`${i.settledCmd} search <words…> --in ${i.hive.id}\` (add \`--project <owner/repo>\`); \`${i.settledCmd} show <ref>\` reads one entry. Record an answer that reached the hive outside the hub with \`${i.settledCmd} add --question-file <f> --answer-file <f> --by <login> --source <url> --project <owner/repo> --in ${i.hive.id}\`, the files written with a quoted heredoc.`]
@@ -401,12 +408,13 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const doneCmd = cmdLine([...o.cliCmd, "pass-done", o.hive, o.login]);
     const msgCmd = cmdLine([...o.cliCmd, "msg"]);
     const settledCmd = cmdLine([...o.cliCmd, "settled"]);
+    const memoryCmd = cmdLine([...o.cliCmd, "memory"]);
     const memory = readTeamMemory(io, p, o.hive);
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
     // looked up again each pass, so a repo moved while the runner is up is noticed by the next one
     const canonical = await canonicalNames(o.gh, o.login, cur.hive.projects.map((x) => x.repo), new Map());
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover, canonical });
-    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover, canonical });
+    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
     const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
@@ -479,7 +487,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           const rulesNow = loadPlugin(io, o.pluginDir);
           if (now.why) why = `stopping: ${now.why}`;
           else if (!rulesNow.ok) why = `stopping: ${rulesNow.error}`;
-          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, settledCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true, now: io.now(), handover: !!now.hive.accounts[o.login]?.paused })) !== fp0)
+          else if (now.hive && fingerprint(buildPrompt({ login: o.login, hive: now.hive, live: now.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: rulesNow.value, usage: promptUsages(io, p, now.hive, o.login), memory: memoryOf(), forFingerprint: true, now: io.now(), handover: !!now.hive.accounts[o.login]?.paused })) !== fp0)
             why = "the hive's rules, config or role changed";
         }
         if (why) {

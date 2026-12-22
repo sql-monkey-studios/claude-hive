@@ -106,6 +106,8 @@ describe("hive create", () => {
     expect(w.repo!.get("decisions/README.md")).toContain("hive settled search");
     expect(w.repo!.get("memory.md")).toMatch(/^# Team memory\n\nStanding preferences/);
     expect(w.repo!.get("memory.md")).toContain("settled log");
+    expect(w.repo!.get("memory.md")).toContain("hive memory add");
+    expect(w.repo!.get("memory.md")).not.toMatch(/\bPR\b/);
     expect(w.topics).toEqual(["claude-hive-config"]);
     expect(w.apps.has(APP) && w.volumes.has("hub_data")).toBe(true);
     expect(w.io.calls.some((c) => c.startsWith("flyctl volumes create hub_data --size 1 --region ams"))).toBe(true);

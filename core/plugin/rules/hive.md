@@ -132,6 +132,7 @@ owner merges"): in a hive, the merger merges.
       An unconfirmed entry never outranks a confirmed one, newer or not. `hive settled search` prints such entries
       together under the line `also current, older: <ref>`.
     - When team memory and the settled log disagree, the newer confirmed settled entry wins.
+    - Change team memory only with `hive memory` (the prompt says how), never by a PR or a commit to the config repo.
     - Never edit `decisions/` by hand: the hub writes it. On a public repo, cite refs, not answers from private sources
       (call notes, chat, the config repo).
 

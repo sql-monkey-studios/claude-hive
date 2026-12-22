@@ -201,6 +201,13 @@ describe("the plugin as shipped", () => {
     expect(flat("skills/hive-triage/SKILL.md")).toMatch(/\*\*Answered but still `ready-for-human`\.\*\*/);
   });
 
+  // #596: the rules name the one way team memory changes, so a pass with no memory section still knows it
+  it("rules section 2 item 10 changes team memory only with `hive memory`, never by a PR or a commit", () => {
+    const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");
+    const item = rules.slice(rules.indexOf("10. **Settled decisions.**"), rules.indexOf("## 3. Tickets and labels"));
+    expect(item).toContain("Change team memory only with `hive memory` (the prompt says how), never by a PR or a commit to the config repo.");
+  });
+
   // #565: rules section 2 items 4 and 10 send every session to the settled log before it asks
   describe("the settled decisions rules (#565)", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");
