@@ -99,22 +99,35 @@ describe("upgrading to the pin", () => {
   const idle = () => false;
 
   it("the hives on a machine must pin one release", () => {
-    expect(pinOf(configs("v2.0.0", "v2.0.0"))).toEqual({ ok: true, value: "v2.0.0" });
-    const r = pinOf(configs("v2.0.0", "v2.1.0"));
+    expect(pinOf(configs("v2.0.0", "v2.0.0"), "m-1")).toEqual({ ok: true, value: "v2.0.0" });
+    const r = pinOf(configs("v2.0.0", "v2.1.0"), "m-1");
     expect(!r.ok && r.error).toMatch(/pin different releases \(a\/h0 → v2.0.0, a\/h1 → v2.1.0\)/);
+  });
+
+  it("only the machine named in the trial runs its release, until it stops or auto-upgrade is off (#593)", () => {
+    const t = { release: "v2.1.0", machineId: "m-1", since: 1 };
+    const pin = (settings: object, id: string) => {
+      const c = cfg("v2.0.0");
+      if (!c.ok) throw new Error("cfg");
+      return pinOf(new Map([["a/h", ok({ ...c.value, settings: { ...c.value.settings, ...settings } })]]), id);
+    };
+    expect(pin({ autoUpgrade: true, trial: t }, "m-1")).toEqual(ok("v2.1.0"));
+    expect(pin({ autoUpgrade: true, trial: t }, "m-2")).toEqual(ok("v2.0.0"));
+    expect(pin({ autoUpgrade: true, trial: { ...t, stopped: "broke" } }, "m-1")).toEqual(ok("v2.0.0"));
+    expect(pin({ autoUpgrade: false, trial: t }, "m-1")).toEqual(ok("v2.0.0"));
   });
 
   it("does nothing on the pinned release; a dev build is never upgraded by itself", async () => {
     const io = machine();
-    expect(await maybeUpgrade(io, P, { release: "v2.0.0", configs: configs("v2.0.0"), node: NODE, passesRunning: idle })).toEqual({ action: null, problem: null, restart: false });
-    const dev = await maybeUpgrade(io, P, { release: "dev@abc123", configs: configs("v2.0.0"), node: NODE, passesRunning: idle });
+    expect(await maybeUpgrade(io, P, { release: "v2.0.0", configs: configs("v2.0.0"), machineId: "m-1", node: NODE, passesRunning: idle })).toEqual({ action: null, problem: null, restart: false });
+    const dev = await maybeUpgrade(io, P, { release: "dev@abc123", configs: configs("v2.0.0"), machineId: "m-1", node: NODE, passesRunning: idle });
     expect(dev.problem).toMatch(/development build/);
     expect(io.calls.some((c) => c.startsWith("git clone"))).toBe(false);
   });
 
   it("waits for running passes, up to a pass's cap, then upgrades and asks for a restart", async () => {
     const io = machine();
-    const o = { release: "v2.0.0", configs: configs("v2.0.1"), node: NODE, passesRunning: () => true };
+    const o = { release: "v2.0.0", configs: configs("v2.0.1"), machineId: "m-1", node: NODE, passesRunning: () => true };
     const w = await maybeUpgrade(io, P, o);
     expect(w).toEqual({ action: "upgrade to v2.0.1 waits for running session passes to end", problem: null, restart: false });
     io.setNow(io.now() + WAIT_FOR_PASSES_MS);
@@ -128,7 +141,7 @@ describe("upgrading to the pin", () => {
 
   it("a pin that moves again while the machine waits does not restart the wait for passes (#531)", async () => {
     const io = machine();
-    const busy = { release: "v2.0.0", node: NODE, passesRunning: () => true };
+    const busy = { release: "v2.0.0", machineId: "m-1", node: NODE, passesRunning: () => true };
     await maybeUpgrade(io, P, { ...busy, configs: configs("v2.0.1") });
     // 1 h 50 min later the pin moves on to v2.0.2: the machine has been behind for 1 h 50 min, not for 0
     io.setNow(io.now() + WAIT_FOR_PASSES_MS - 10 * 60_000);
@@ -150,7 +163,7 @@ describe("upgrading to the pin", () => {
   it("a member plugin that cannot be registered never holds the upgrade back, and the action says so", async () => {
     const io = machine();
     io.on("claude ", out("", 1, "claude: command not found"));
-    const u = await maybeUpgrade(io, P, { release: "v2.0.0", configs: configs("v2.0.1"), node: NODE, passesRunning: () => false });
+    const u = await maybeUpgrade(io, P, { release: "v2.0.0", configs: configs("v2.0.1"), machineId: "m-1", node: NODE, passesRunning: () => false });
     expect(u.restart).toBe(true);
     expect(u.action).toMatch(/switched to release v2.0.1; restarting \(member plugin not registered for ~\/\.claude/);
     expect(currentRelease(io, P)).toEqual({ ok: true, value: "v2.0.1" });
@@ -158,7 +171,7 @@ describe("upgrading to the pin", () => {
 
   it("a failed upgrade stays on the old release, says why, and retries after RETRY_MS, not every tick", async () => {
     const io = machine("build");
-    const o = { release: "v2.0.0", configs: configs("v2.0.1"), node: NODE, passesRunning: idle };
+    const o = { release: "v2.0.0", configs: configs("v2.0.1"), machineId: "m-1", node: NODE, passesRunning: idle };
     const f = await maybeUpgrade(io, P, o);
     expect(f.restart).toBe(false);
     expect(f.problem).toMatch(/upgrade to v2.0.1 failed, still on the old release: .*npm run build exited 2/);

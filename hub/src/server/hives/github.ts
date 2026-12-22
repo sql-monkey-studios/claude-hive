@@ -62,12 +62,12 @@ export class HiveGitHub {
     }
   }
 
-  /** a repo's tag names, newest pages first (auto-upgrade, #521): up to 300 */
+  /** every tag name of a repo (auto-upgrade, #521): GitHub's order is not semver's, so a cut list could miss the newest */
   async tags(repo: string): Promise<Parsed<string[]>> {
     if (!REPO_RE.test(repo)) return { ok: false, error: `${repo} is not owner/name` };
     const out: string[] = [];
     try {
-      for (let page = 1; page <= 3; page++) {
+      for (let page = 1; ; page++) {
         const res = await this.call(`/repos/${repo}/tags?per_page=100&page=${page}`);
         if (!res.ok) return { ok: false, error: `GitHub answered ${res.status} listing ${repo}'s tags` };
         const j = (await res.json()) as { name?: unknown }[];
@@ -79,6 +79,63 @@ export class HiveGitHub {
     } catch (e) {
       return { ok: false, error: `GitHub unreachable listing ${repo}'s tags: ${errorText(e)}` };
     }
+  }
+
+  /** a JSON answer, or why there is none */
+  private async json<T>(path: string, what: string, init?: { method: string; body: unknown }): Promise<Parsed<T>> {
+    try {
+      const res = await this.call(path, undefined, init);
+      if (res.ok) return { ok: true, value: (await res.json()) as T };
+      const why = ((await res.json().catch(() => ({}))) as { message?: unknown }).message;
+      return { ok: false, error: `GitHub answered ${res.status} ${what}${typeof why === "string" ? `: ${why}` : ""}` };
+    } catch (e) {
+      return { ok: false, error: `GitHub unreachable ${what}: ${errorText(e)}` };
+    }
+  }
+
+  // ---- cutting releases (#593) ----
+
+  async canPush(repo: string): Promise<Parsed<boolean>> {
+    const r = await this.json<{ permissions?: { push?: unknown } }>(`/repos/${repo}`, `reading ${repo}`);
+    return r.ok ? { ok: true, value: r.value.permissions?.push === true } : r;
+  }
+
+  /** when a tag was made, epoch ms: an annotated tag's own date, a plain tag's commit date */
+  async tagDate(repo: string, tag: string): Promise<Parsed<number>> {
+    const what = `reading ${repo}'s tag ${tag}`;
+    const ref = await this.json<{ object: { type: string; sha: string } }>(`/repos/${repo}/git/ref/tags/${encodeURIComponent(tag)}`, what);
+    if (!ref.ok) return ref;
+    const { type, sha } = ref.value.object;
+    const o = await this.json<{ tagger?: { date?: string }; committer?: { date?: string } }>(`/repos/${repo}/git/${type === "tag" ? "tags" : "commits"}/${sha}`, what);
+    if (!o.ok) return o;
+    const at = Date.parse((type === "tag" ? o.value.tagger?.date : o.value.committer?.date) ?? "");
+    return Number.isNaN(at) ? { ok: false, error: `${repo}'s tag ${tag} has no date` } : { ok: true, value: at };
+  }
+
+  /** the newest commit of main whose CI run finished green, or null */
+  async greenHead(repo: string): Promise<Parsed<string | null>> {
+    const r = await this.json<{ workflow_runs?: { head_sha: string }[] }>(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1`, `reading ${repo}'s CI runs`);
+    return r.ok ? { ok: true, value: r.value.workflow_runs?.[0]?.head_sha ?? null } : r;
+  }
+
+  /** what `head` has over `base`: whether it is strictly ahead, the files changed (GitHub gives at most 300) and the titles of the merged PRs */
+  async compare(repo: string, base: string, head: string): Promise<Parsed<{ ahead: boolean; files: string[]; merged: string[] }>> {
+    const r = await this.json<{ status: string; files?: { filename: string }[]; commits?: { commit: { message: string } }[] }>(`/repos/${repo}/compare/${encodeURIComponent(base)}...${head}`, `comparing ${base} with ${head} in ${repo}`);
+    if (!r.ok) return r;
+    const merged = (r.value.commits ?? []).flatMap((c) => {
+      const m = /^Merge pull request (#\d+) [^\n]*\n+([^\n]+)/.exec(c.commit.message);
+      return m ? [`${m[2]} (${m[1]})`] : [];
+    });
+    return { ok: true, value: { ahead: r.value.status === "ahead", files: (r.value.files ?? []).map((f) => f.filename), merged } };
+  }
+
+  /** an annotated tag on `sha`; a tag that exists is an error, never moved */
+  async createTag(repo: string, tag: string, sha: string, message: string): Promise<Parsed<null>> {
+    const what = `tagging ${repo}`;
+    const o = await this.json<{ sha: string }>(`/repos/${repo}/git/tags`, what, { method: "POST", body: { tag, message, object: sha, type: "commit" } });
+    if (!o.ok) return o;
+    const ref = await this.json<unknown>(`/repos/${repo}/git/refs`, what, { method: "POST", body: { ref: `refs/tags/${tag}`, sha: o.value.sha } });
+    return ref.ok ? { ok: true, value: null } : ref;
   }
 
   /** the login the hub's own token belongs to */

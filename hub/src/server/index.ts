@@ -30,7 +30,7 @@ import { HiveGitHub, Membership } from "./hives/github.js";
 import { Decisions, readDecisions } from "./hives/decisions.js";
 import { LiveStore } from "./hives/live-store.js";
 import { studioActivity } from "./hives/activity.js";
-import { HiveProtocol, ntfyDeliver } from "./hives/protocol.js";
+import { HiveProtocol, ntfyDeliver, STALE_MS } from "./hives/protocol.js";
 import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { FLUSH_EVERY_MS, Recorder } from "./settled.js";
@@ -429,23 +429,29 @@ if (hiveProtocol)
       .then(readSite)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
-// auto-upgrade (#521): with the site hive's setting on, a newer claude-hive release tag moves its pin; machines follow
-if (hiveWriter && siteName) {
+// automatic releases (#521, #593): with the site hive's setting on, green main becomes a release, one machine tries it, then the pin moves
+if (hiveWriter && siteName && hiveProtocol) {
   const w = hiveWriter;
+  const proto = hiveProtocol;
   const autoUpgrade = () =>
     void autoUpgradeTick({
       hive: siteName,
       settingsText: () => hiveGitHub.file(siteName, "hive.json"),
       tags: () => hiveGitHub.tags(RELEASE_REPO),
+      releases: hiveGitHub,
+      live: () => proto.rolloutView(siteName),
+      fire: (what, text) => proto.releaseFire(siteName, what, text),
+      now: Date.now,
       hubLogin: () => hiveGitHub.login(),
-      write: async (login, release) => {
-        const r = await w.updateSettings(siteName, login, { release });
+      write: async (login, change, read) => {
+        const r = await w.updateSettings(siteName, login, change, read);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       },
       log: (line) => console.log(`hub: ${line}`),
     }).catch((e: unknown) => console.log(`hub: auto-upgrade failed: ${e instanceof Error ? e.message : String(e)}`));
   setInterval(autoUpgrade, AUTO_UPGRADE_MS).unref();
-  setTimeout(autoUpgrade, 30_000).unref();
+  // not before every machine has had time to report to this hub again
+  setTimeout(autoUpgrade, STALE_MS + 30_000).unref();
 }
 // recorded Discord calls (#483): the recorder POSTs a finished call, the hub files its notes in a private repo, the
 // triagemaster's machine reads them with no tools, and the hub files what it proposes as needs-triage issues

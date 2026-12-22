@@ -162,7 +162,16 @@ describe("config-repo writes", () => {
     expect(gh.json("hive.json")).toEqual({ name: "Acme", hubUrl: "https://hub.example", release: "v2.1.0", autoUpgrade: true, ntfyTopic: "acme-fires", extra: "kept" });
     expect((await writer.updateSettings(HIVE, "ann", { ntfyTopic: null })).ok).toBe(true);
     expect((gh.json("hive.json") as { ntfyTopic: unknown }).ntfyTopic).toBeNull();
-    for (const bad of [{ release: "latest" }, { autoUpgrade: "yes" }, { ntfyTopic: "has spaces" }, { name: "Renamed" }, {}]) {
+    // a trial (#593) ends with null; a rollout number keeps the others
+    const trial = { release: "v2.2.0", machineId: "m", since: 1 };
+    expect((await writer.updateSettings(HIVE, "ann", { trial, rollout: { everyHours: 6 } })).ok).toBe(true);
+    expect((await writer.updateSettings(HIVE, "ann", { trial: null, rollout: { healthyMinutes: 45 } })).ok).toBe(true);
+    expect(gh.json("hive.json")).not.toHaveProperty("trial");
+    expect(gh.json("hive.json")).toMatchObject({ rollout: { everyHours: 6, healthyMinutes: 45 } });
+    // a run that decided from an older pin writes nothing
+    expect(await writer.updateSettings(HIVE, "ann", { release: "v2.3.0" }, { release: "v2.0.0", autoUpgrade: true })).toMatchObject({ ok: false, status: 409 });
+    expect((await writer.updateSettings(HIVE, "ann", { release: "v2.1.0" }, { release: "v2.1.0", autoUpgrade: true })).ok).toBe(true);
+    for (const bad of [{ rollout: {} }, { rollout: { everyHours: 0 } }, { rollout: { limitHours: 2 } }, { rollout: { nope: 1 } }, { release: "latest" }, { autoUpgrade: "yes" }, { ntfyTopic: "has spaces" }, { name: "Renamed" }, {}]) {
       expect(await writer.updateSettings(HIVE, "ann", bad), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
     }
   });

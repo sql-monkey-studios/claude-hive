@@ -12,7 +12,7 @@ Secrets come from the environment only. Never commit them, and never log the top
 
 | Var | What |
 | --- | --- |
-| `GITHUB_TOKEN` | Reads issues, PRs and the rosters |
+| `GITHUB_TOKEN` | Reads issues, PRs and the rosters, and writes the config repo. With push access to claude-hive it also tags the releases (#593) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app for login. Callback URL: `<HUB_BASE_URL>/auth/callback` |
 | `SESSION_SECRET` | Signs the session cookie (`openssl rand -hex 32`) |
 | `HUB_BASE_URL` | Public URL, e.g. `https://hive-hub.fly.dev` |

@@ -177,7 +177,7 @@ scope) and drives the health light from them.
 | M02 | machine | exactly one daemon process, and it is the boot entry's |
 | M03 | machine | no old-system remnant (section 11 list), checked every tick for good |
 | M04 | machine | `gh auth status` ok for every account on the machine |
-| M05 | machine | the daemon's release equals every served hive's pin (or the upgrade is in progress < 10 min); a FAIL says why the machine is behind: the last upgrade error, the wait for passes, or that none was tried (#531) |
+| M05 | machine | the daemon's release equals every served hive's pin (or the trial it runs, #593), or the machine only waits, up to 2 h, for running passes to end before it moves; a FAIL says why the machine is behind: the last upgrade error, a wait past its cap, or that none was tried (#531) |
 | M06 | machine | no child restarted ≥ 5 times in 30 min |
 | M07 | machine | load, memory and disk under thresholds from the hive settings (round 7 item 1) |
 | M08 | machine | sleep is prevented while the hive runs: a `caffeinate -is` child holding PreventUserIdleSystemSleep (macOS), a `systemd-inhibit` child (Linux), AC standby and hibernate off (Windows; the daemon sets them back, D08 if it cannot) (#375) |
@@ -292,9 +292,33 @@ moves it to `releases/<tag>/` and switches `current` in one rename. It then stop
 launchd and systemd start it again on the new release; on Windows the old daemon starts the new one with
 `daemon --after <pid>`. On any failure the link stays on the old release, D06 FAILs with the reason (M05 keeps
 failing) and the upgrade is retried after 30 min. A development build (`dev@…`) is never upgraded by itself:
-`hive upgrade [<tag>]` does it by hand. Auto-upgrade (a hive setting) makes the hub bump the pin when a new tag
-appears. A step of the tick that throws (D00) never skips the upgrade or the report: the configs are loaded first, the
+`hive upgrade [<tag>]` does it by hand. A step of the tick that throws (D00) never skips the upgrade or the report: the configs are loaded first, the
 other steps run guarded, and an upgrade that throws is a D06 FAIL.
+
+**Automatic releases (#593).** With auto-upgrade on (a hive setting), nobody cuts or pins a release. Every 10 min the hub:
+
+1. **Cuts.** When the newest commit of claude-hive's `main` whose CI finished green changes machine code (`core/` or
+   `template/`, not their tests) since the newest release tag, and that tag is at least `rollout.everyHours` (3) old, it
+   tags the commit as the next release. Only a hub whose token can push to claude-hive does this; others follow its tags.
+   A tag it cannot write is a FIRE.
+2. **Tries it on one machine.** It writes `trial` to `hive.json`: `{release, machineId, since}`. That machine runs the
+   trial's release instead of the pin (M05 and H04 compare with it); the others stay on the pin. It picks a reporting
+   machine that serves only this hive: one on the pin first, then not the one the last release stopped on, then not the
+   triagemaster's. `runningSince` is when the hub first
+   saw it report the release.
+3. **Moves the pin** once the machine has run it for `rollout.healthyMinutes` (30) with nothing newly failing, and has
+   itself reported at the end of that time. A check counts when it broke after the trial began (`baseline`, kept when a
+   trial starts over) and no other reporting machine has it too; one that only just recovered holds the pin back. M07 (a
+   busy machine) never counts.
+4. **Or stops**: a check that fails there for `healthyMinutes`, or a machine not there after `rollout.limitHours` (4). The
+   trial gets `stopped: <why>`, a FIRE says so, the machine goes back to the pin and the others never move. The next
+   release starts a new trial and clears the FIRE. A machine that goes silent is a FIRE too, but the trial starts over when it
+   reports again: from the hub, asleep and broken look the same.
+
+Releases up to v2.0.0-alpha.20 do not know `trial`, so from those the pin moves for every machine at once; so it does when
+every machine serves another hive too. Turning auto-upgrade off ends the trial, and a change a member makes to the pin or the switch during a run wins over it.
+A machine that only waits for its running passes to end before it moves passes M05 for those 2 h. The three numbers and
+the trial's state are on the hub's Settings page.
 
 ## 11. Cutover
 

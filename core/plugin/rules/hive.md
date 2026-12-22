@@ -161,7 +161,9 @@ owner merges"): in a hive, the merger merges.
    `Fixes #N` (or Closes / Resolves): it is verified once every machine with a fresh report runs a release containing
    the merge (a PR that touches only the hub or docs counts once the hub redeploys), then it is commented with the
    releases seen and labelled `verified`. If the live check named below fires again after that, the issue is reopened
-   as `fix-failed`, and a root-cause ticket is filed. A bug ticket names its live check as a line
+   as `fix-failed`, and a root-cause ticket is filed. Releases need nobody (#593): the hub tags green main, one machine tries
+   the release, then every machine moves. Never file a ticket or a decision asking someone to cut, pin or approve a release;
+   a release that stops is a FIRE naming the check that broke, and the fix for that is an ordinary bug ticket. A bug ticket names its live check as a line
    `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 6. **Waiting on live verification:** a ticket whose code has all merged but that stays open until the fix works live
    is labelled `verifying` by its developer. It is not work to start: no pass wakes for it, and the TM does not chase it

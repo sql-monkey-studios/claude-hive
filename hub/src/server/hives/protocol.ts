@@ -3,6 +3,7 @@
 // silent for 3 ticks, a check not PASS for 5 minutes, a refused claim, a config repo the hub cannot read) and builds
 // the `live` frames. Every hive is checked against the signed-in login's membership; nothing of one hive reaches a
 // connection that is not a member of it.
+import type { RolloutMachine } from "./autoupgrade.js";
 import {
   FAIL_FIRE_MS,
   PROTOCOL_TICK_MS,
@@ -435,6 +436,26 @@ export class HiveProtocol {
 
   writeSucceeded(hive: string, path: string): void {
     if (this.d.store.clearFire(lc(hive), writeKey(path), this.now())) this.log(`${hive}: ${path} written again; its FIRE is cleared`);
+  }
+
+  /** the FIRE about cutting a release or rolling one out (#593): raised with a text (a new text replaces the old one), cleared with null */
+  async releaseFire(hive: string, what: "cut" | "rollout", text: string | null): Promise<void> {
+    const key = `release:${what}`;
+    if (text !== null && this.d.store.openFires(lc(hive)).some((f) => f.key === key && f.text === text)) return;
+    this.d.store.clearFire(lc(hive), key, this.now());
+    if (text !== null) await this.raise(hive, key, "hub", text);
+  }
+
+  /** the hive's machines, checks and TM machine as a rollout reads them (#593) */
+  rolloutView(hive: string): { machines: RolloutMachine[]; checks: CheckRow[]; tmMachine: string | null } {
+    const key = lc(hive);
+    const at = this.now();
+    return {
+      // by the report itself: fresh() is lenient after a hub restart, and a dead machine must not pass for a live one
+      machines: this.d.store.machines(key).map((m) => ({ machineId: m.machineId, login: m.signedIn, release: m.release, reportedAt: m.reportedAt, fresh: at - m.reportedAt <= STALE_MS, shared: this.d.store.machineHives(m.machineId).length > 1 })),
+      checks: this.d.store.checks(key),
+      tmMachine: this.d.store.tm(key)?.machineId ?? null,
+    };
   }
 
   private async raise(hive: string, key: string, source: string, text: string): Promise<void> {
