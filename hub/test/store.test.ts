@@ -585,7 +585,7 @@ describe("HubStore decisions for the terminal (#564)", () => {
       db: new HubDb(":memory:"),
       github: gh,
       topics: {},
-      ...(opts.withSite === false ? {} : { site: { snapshot: () => snapshot, events: () => [] } }),
+      ...(opts.withSite === false ? {} : { site: { snapshot: () => snapshot, events: () => [], fires: () => [] } }),
     });
     stores.push(store);
     return store;

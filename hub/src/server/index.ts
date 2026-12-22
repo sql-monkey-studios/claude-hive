@@ -79,7 +79,7 @@ const hiveProtocol: HiveProtocol | null = config.hives?.length
 // writes to a hive's config repo (#327), committed as the signed-in member; a failed write is a FIRE
 // the hive the site at / shows: its projects.json gives the tabs, its machines the live account data
 const siteName = hiveProtocol ? siteHive(config) : null;
-const site = hiveProtocol && siteName ? new SiteHive({ hive: siteName, view: (h) => hiveProtocol.view(h), decisions: hiveDecisions, db: db.raw }) : null;
+const site = hiveProtocol && siteName ? new SiteHive({ hive: siteName, view: (h) => hiveProtocol.view(h), recentFires: (h, since) => liveStore.recentFires(h, since), decisions: hiveDecisions, db: db.raw }) : null;
 // store and voice reference each other; the explicit types break the inference cycle
 // the Discord bug-channel intake (issue #377): off without DISCORD_BOT_TOKEN and DISCORD_GUILD_ID, and the site says so
 const discord = new DiscordIntake({

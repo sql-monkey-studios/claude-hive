@@ -229,6 +229,18 @@ export class LiveStore {
     return this.db.prepare(`${FIRE_SELECT} WHERE hive = ? ORDER BY (cleared_at IS NULL) DESC, raised_at DESC, id DESC LIMIT ?`).all(hive, limit) as FireRow[];
   }
 
+  /**
+   * Every open FIRE, oldest first, then every one cleared at or after `since` (epoch ms), newest first (#599). No row limit:
+   * a FIRE raised long ago and cleared just now is still in it. One whose problem is burning again under the same key (a FIRE
+   * whose wording changed is cleared and raised again) is left out: it is not over.
+   */
+  recentFires(hive: string, since: number): FireRow[] {
+    const cleared = this.db
+      .prepare(`${FIRE_SELECT} AS f WHERE hive = ? AND cleared_at >= ? AND NOT EXISTS (SELECT 1 FROM hive_fire o WHERE o.hive = f.hive AND o.key = f.key AND o.cleared_at IS NULL) ORDER BY cleared_at DESC, id DESC`)
+      .all(hive, since) as FireRow[];
+    return [...this.openFires(hive), ...cleared];
+  }
+
   openFires(hive: string): FireRow[] {
     return this.db.prepare(`${FIRE_SELECT} WHERE hive = ? AND cleared_at IS NULL ORDER BY raised_at, id`).all(hive) as FireRow[];
   }

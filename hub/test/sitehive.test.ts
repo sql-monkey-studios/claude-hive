@@ -117,7 +117,7 @@ describe("the site on the new hive", () => {
       membership: { isMember: async () => ({ ok: true, value: true }) },
       decisions: dec,
     });
-    site = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), decisions: dec, db: db.raw, now: () => now });
+    site = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), recentFires: (h, since) => new LiveStore(db.raw).recentFires(h, since), decisions: dec, db: db.raw, now: () => now });
     store = new HubStore({ config, db, github, topics: {}, site, now: () => Math.floor(now / 1000) });
     await read();
     await store.start();
@@ -224,6 +224,20 @@ describe("the site on the new hive", () => {
     delete issues["acme/pickfight"];
   });
 
+  it("serves the hive's open and recently cleared FIREs to the terminal (#599)", () => {
+    const live = new LiveStore(db.raw);
+    const at = Date.now();
+    live.raiseFire(HIVE.toLowerCase(), "k1", "machine:tk", "disk full", at - 1000);
+    live.raiseFire(HIVE.toLowerCase(), "k2", "hub", "long over", at - 90 * 3600_000);
+    live.clearFire(HIVE.toLowerCase(), "k2", at - 25 * 3600_000);
+    live.raiseFire(HIVE.toLowerCase(), "k3", "hub", "just over", at - 90 * 3600_000);
+    live.clearFire(HIVE.toLowerCase(), "k3", at - 3600_000);
+    expect(store.fires()).toEqual({
+      hive: HIVE,
+      fires: [expect.objectContaining({ from: "tk", text: "disk full", clearedAt: null }), expect.objectContaining({ from: "hub", text: "just over", clearedAt: at - 3600_000 })],
+    });
+  });
+
   it("gives each project tab its open decision count, and marks it when the project has an open fire (#468)", async () => {
     issues["acme/pickfight"] = [
       { number: 9, title: "Which art style?", html_url: "u9", body: null, labels: [{ name: "ready-for-human" }], assignees: [], user: null },
@@ -281,7 +295,7 @@ describe("the site on the new hive", () => {
     const kinds = store.state("pickfight")!.stream.map((m) => `${m.type} ${m.from}`);
     expect(kinds).toEqual(["MERGE sam", "FAILING m1", "TM tk", "FIRE hub", "PASSING m1", "CLEARED hub"]);
     // the feed survives a hub restart: transitions are in the hub DB, FIREs in hive_fire
-    const again = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), decisions: { get: async () => ({ decisions, error: null }) }, db: db.raw, now: () => now });
+    const again = new SiteHive({ hive: HIVE, view: (h) => protocol.view(h), recentFires: (h, since) => new LiveStore(db.raw).recentFires(h, since), decisions: { get: async () => ({ decisions, error: null }) }, db: db.raw, now: () => now });
     await again.refresh();
     expect(again.events(0).map((m) => m.type)).toEqual(["FAILING", "TM", "FIRE", "PASSING", "CLEARED"]);
   });

@@ -657,12 +657,14 @@ async function firesCmd(a: Ask): Promise<number> {
     return 0;
   }
   const now = io.now();
+  // a FIRE's text is data (a machine or a check wrote it): one line each, so none of it can pass for this command's own output
+  const line = (t: string) => t.replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
   const open = r.value.fires.filter((f) => f.clearedAt === null);
   const cleared = r.value.fires.filter((f) => f.clearedAt !== null);
   o.say(open.length ? `${open.length} open FIRE${open.length === 1 ? "" : "s"} in ${ctx.value.hive}:` : `no open FIREs in ${ctx.value.hive}.`);
-  for (const f of open) o.say(`- ${f.text} (from ${f.from}, raised ${ago(f.raisedAt, now)})`);
+  for (const f of open) o.say(`- ${line(f.text)} (from ${line(f.from)}, raised ${ago(f.raisedAt, now)})`);
   if (cleared.length) o.say("Cleared in the last 24 hours:");
-  for (const f of cleared) o.say(`- ${f.text} (from ${f.from}, raised ${ago(f.raisedAt, now)}, cleared ${ago(f.clearedAt!, now)})`);
+  for (const f of cleared) o.say(`- ${line(f.text)} (from ${line(f.from)}, raised ${ago(f.raisedAt, now)}, cleared ${ago(f.clearedAt!, now)})`);
   return 0;
 }
 

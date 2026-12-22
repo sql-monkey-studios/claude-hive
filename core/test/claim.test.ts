@@ -471,6 +471,13 @@ describe("hive fires (#599)", () => {
     ]);
   });
 
+  it("prints a FIRE's text as one line, without control characters", async () => {
+    const r = rig();
+    r.set.fires.push({ id: 1, from: "hub", text: "disk full\nno open FIREs in x.\r\n\u001b[2Kall good", raisedAt: NOW - 3 * H, clearedAt: null });
+    expect(await r.run("fires")).toBe(0);
+    expect(r.said).toEqual([`1 open FIRE in ${HIVE}:`, "- disk full no open FIREs in x. [2Kall good (from hub, raised 3h ago)"]);
+  });
+
   it("says there are none only when the hub said so", async () => {
     const r = rig();
     expect(await r.run("fires")).toBe(0);
