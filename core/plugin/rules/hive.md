@@ -24,8 +24,8 @@ owner merges"): in a hive, the merger merges.
    branches in, or reset those checkouts. Do every piece of work in a git worktree under `./work/<your login>/`.
 2. **Merging.** The merger (on the TM's machine) merges every PR that passes the gate: not a draft, mergeable,
    `review-passed` added by an account other than the PR's author (the triagemaster's own PR excepted), together
-   with that account's `[HIVE-REVIEW]` comment naming the PR's current head (otherwise the merger takes the label off
-   and the PR is reviewed again), not `review-blocked`, every
+   with that account's `[HIVE-REVIEW]` comment naming the PR's current head (otherwise the merger takes the label off,
+   says why in a `[MERGER]` comment, and the PR is reviewed again), not `review-blocked`, every
    check finished and green (and at least one check: a PR with none is never merged, and after 15 minutes the merger
    says so on it in a `[MERGER]` comment). Never merge a PR yourself, by any route (`gh pr merge`,
    the merge API or an MCP merge tool). Never push to a default

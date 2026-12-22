@@ -188,7 +188,13 @@ export async function mergePass(
         // the TM wakes only for a PR with no review label (wake.ts): left on, a stale review-passed parks the PR for good
         res.skipped.push({ pr: pr.number, why: v.why });
         const d = await gh.run(o.account, ["pr", "edit", String(pr.number), "-R", o.repo, "--remove-label", "review-passed"]);
-        if (!d.ok) res.errors.push(`#${pr.number}: could not drop the stale review-passed: ${d.error}`);
+        if (!d.ok) {
+          res.errors.push(`#${pr.number}: could not drop the stale review-passed: ${d.error}`);
+          continue;
+        }
+        // the reason is otherwise only in this machine's log, and a reviewer who never sees it writes the same review again (#620)
+        const said = await tellStale(gh, o.account, o.repo, pr.number, v.sha, v.why);
+        if (!said.ok) res.errors.push(`#${pr.number}: could not say on the PR why review-passed was taken off: ${said.error}`);
         continue;
       }
       if (v.kind === "conflict") {
@@ -248,6 +254,34 @@ async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Pr
   return r.ok ? ok(undefined) : r;
 }
 
+/** how the merger's comment about a label it took off starts; tellNoChecks must not count one as its own */
+const STALE_NOTICE = `${MERGER_MARKER} review-passed was taken off`;
+
+/** one comment per head and reason, also across TM machines */
+async function tellStale(gh: GhAs, login: string, repo: string, n: number, sha: string, why: string): Promise<Result<void>> {
+  const body = [
+    `${STALE_NOTICE}: ${why}.`,
+    "",
+    `The head is ${sha}. review-passed counts only when the account that adds it first posts a comment whose first two lines are exactly these, naming the commit it reviewed:`,
+    "",
+    "```",
+    REVIEW_MARKER,
+    "Head: <full 40-character sha>",
+    "```",
+    "",
+    "That account must not be the PR's author (the triagemaster's own PR excepted). Review the head again before marking it.",
+  ].join("\n");
+  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
+  if (!c.ok) return c;
+  try {
+    if ((JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => x.body === body)) return ok(undefined);
+  } catch {
+    return err("comments are not JSON");
+  }
+  const r = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", body]);
+  return r.ok ? ok(undefined) : r;
+}
+
 /** one comment per head, also across TM machines: a MERGER_MARKER comment naming the full sha counts as said */
 async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sha: string): Promise<Result<void>> {
   const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
@@ -256,7 +290,7 @@ async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sh
   try {
     already = (JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => {
       const body = String(x.body ?? "");
-      return body.startsWith(MERGER_MARKER) && body.includes(sha);
+      return body.startsWith(MERGER_MARKER) && !body.startsWith(STALE_NOTICE) && body.includes(sha);
     });
   } catch {
     return err("comments are not JSON");

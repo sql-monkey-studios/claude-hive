@@ -281,6 +281,44 @@ describe("merge pass", () => {
     expect(passLogLine("acme/game", broken)).toContain("errors:");
   });
 
+  describe("#620: a label the merger takes off is explained on the PR", () => {
+    const posted = (io: ReturnType<typeof gh>) => io.calls.filter((c) => c.startsWith(`gh pr comment 9 -R ${PROJ}`));
+    const runPass = (io: ReturnType<typeof gh>) => mergePass(io, P, new GhAs(io), { ...o, prs: ok([pr()]) });
+    const selfReview = (extra: object[] = []) => {
+      const io = gh();
+      io.on("gh pr edit", out(""));
+      io.on(`gh api repos/${PROJ}/issues/9/comments`, commentPage({ ...review(), body: "[HIVE-REVIEW]\nNo blocking findings." }, ...extra));
+      return io;
+    };
+
+    it("says why, with the form a review needs", async () => {
+      const io = selfReview();
+      const r = await runPass(io);
+      expect(r.errors).toEqual([]);
+      expect(posted(io)).toHaveLength(1);
+      expect(posted(io)[0]).toContain("[MERGER] review-passed was taken off: the [HIVE-REVIEW] comment by carol names no Head: commit.");
+      expect(posted(io)[0]).toContain("Head: <full 40-character sha>");
+      expect(posted(io)[0]).toContain(HEAD);
+    });
+
+    it("does not repeat the same head and reason", async () => {
+      const first = selfReview();
+      await runPass(first);
+      const body = posted(first)[0]!.split("--body ")[1]!;
+      const again = selfReview([{ body }]);
+      await runPass(again);
+      expect(posted(again)).toEqual([]);
+    });
+
+    it("says nothing when the label could not be taken off", async () => {
+      const io = selfReview();
+      io.on(`gh pr edit 9 -R ${PROJ}`, out("", 1, "HTTP 502"));
+      const r = await runPass(io);
+      expect(r.errors[0]).toMatch(/could not drop the stale review-passed/);
+      expect(posted(io)).toEqual([]);
+    });
+  });
+
   describe("#613: a passed head with no check", () => {
     const none = pr({ checks: [] });
     const late = () => {
@@ -338,7 +376,7 @@ describe("merge pass", () => {
 
     it("another comment naming the head, or a [MERGER] one about another head, does not stand in for it", async () => {
       const io = late();
-      comments(io, `[HIVE-REVIEW]\nReviewed ${HEAD}: no findings.`, `A note: [MERGER] ${HEAD}`, `[MERGER] No check has reported on head ${HEAD.slice(0, 8)}.`);
+      comments(io, `[HIVE-REVIEW]\nReviewed ${HEAD}: no findings.`, `A note: [MERGER] ${HEAD}`, `[MERGER] No check has reported on head ${HEAD.slice(0, 8)}.`, `[MERGER] review-passed was taken off: an earlier reason.\nThe head is ${HEAD}.`);
       await pass(io);
       expect(posts(io)).toHaveLength(1);
     });

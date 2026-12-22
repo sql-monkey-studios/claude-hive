@@ -127,6 +127,9 @@ One deliverable, in this order, one PR (`Closes #620`). Test-first: write step 1
    ordered anything; ordering is the triagemaster's (section 3).
 6. **Spec row**, then full verification and evidence.
 
+**Added after the code review.** When the merger takes `review-passed` off, it says why in a `[MERGER]` comment on the
+PR (once per head and reason), so a reviewer whose comment the gate refused can see what to fix.
+
 ## 4. Rollout
 
 - Merger, skill and rules ship in one release, so a machine moves to all three together.
