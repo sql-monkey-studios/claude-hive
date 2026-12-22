@@ -565,6 +565,88 @@ describe("isHubRaised (F1)", () => {
   });
 });
 
+describe("recordMany: going back to an earlier answer (#588)", () => {
+  const item = (answer: string, decidedOn: string, over: Partial<BatchInput> = {}): BatchInput => ({
+    ...input({ question: "Price?", sources: ["acme/game#7"], confirmedBy: null }), answer, decidedOn, ...over,
+  });
+  const now = (answer: string, decidedOn: string): BatchInput => item(answer, decidedOn, { answeredNow: true });
+  const run = (f: SettledFile, ...inputs: BatchInput[]) => recordMany(f, inputs, NOW);
+  const answers = (f: SettledFile) => currentEntries([f]).map((i) => i.entry.answer);
+  const after = (...inputs: BatchInput[]) => inputs.reduce((f, i) => run(f, i).file, file(GAME, []));
+  const retracted = (at: string) => file(GAME, [entry({ question: "Price?", answer: "Five.", sources: ["acme/game#7"], retracted: { by: "alice", at, why: "wrong" } })]);
+
+  it("records Five, Six, Five and ends with Five current, on a later day or the same one", () => {
+    for (const [six, five] of [["2026-12-02", "2026-12-03"], ["2026-12-01", "2026-12-01"]] as const) {
+      const r = run(after(now("Five.", "2026-12-01"), now("Six.", six)), now("Five.", five));
+      expect(r.added).toEqual([true]);
+      expect(r.refs).toEqual(["acme/game:D3"]);
+      expect(r.notCurrent).toEqual([null]);
+      expect(answers(r.file)).toEqual(["Five."]);
+      expect(r.file.entries[2]).not.toHaveProperty("answeredNow");
+    }
+  });
+  it("goes back on one question when another question on the ticket has the same answer", () => {
+    const yesNo = after(now("Yes.", "2026-12-01"), now("No.", "2026-12-02"), { ...now("Yes.", "2026-12-03"), question: "Dark mode?" });
+    const r = run(yesNo, now("Yes.", "2026-12-04"));
+    expect(r.added).toEqual([true]);
+    expect(currentEntries([r.file]).map((i) => [i.entry.question, i.entry.answer])).toEqual([["Dark mode?", "Yes."], ["Price?", "Yes."]]);
+    const pair = run(yesNo, item("Yes.", "2026-12-04", { key: "old" }), item("Maybe.", "2026-12-04", { supersedes: ["#old"] }));
+    expect(pair.added).toEqual([false, true]);
+    expect(pair.refs[0]).toBe("acme/game:D1");
+    expect(answers(pair.file)).toContain("Yes.");
+  });
+  it("hands back the standing entry when the same answer was given twice", () => {
+    const r = run(after(now("Five.", "2026-12-01"), now("Six.", "2026-12-02"), now("Five.", "2026-12-03")), now("Five.", "2026-12-04"));
+    expect(r.added).toEqual([false]);
+    expect(r.refs).toEqual(["acme/game:D3"]);
+    expect(r.notCurrent).toEqual([null]);
+  });
+  it.each([
+    ["the batch was all new", [], [item("Five.", "2026-12-01"), item("Six.", "2026-12-02")]],
+    ["part of it was skipped as a repeat", [item("Five.", "2026-12-02")], [item("Five.", "2026-12-03"), item("Seven.", "2026-12-03")]],
+    ["it repeats itself", [], [item("Five.", "2026-12-01"), item("Five.", "2026-12-02"), item("Six.", "2026-12-02")]],
+  ])("changes nothing when an old batch is imported again: %s", (_name, before, batch) => {
+    const first = run(after(...before), ...batch).file;
+    const again = run(first, ...batch);
+    expect(again.added).toEqual(batch.map(() => false));
+    expect(again.file).toEqual(first);
+  });
+  it("leaves a retracted answer retracted when an import that skipped it runs again", () => {
+    const gone = retracted("2026-12-02T10:00:00.000Z");
+    const r = run(gone, item("Five.", "2026-12-03"));
+    expect(r.added).toEqual([false]);
+    expect(r.notCurrent).toEqual([{ replacedBy: null }]);
+    expect(r.file).toEqual(gone);
+  });
+  it("says the ref it returns for a skipped repeat is not current, and what replaced it", () => {
+    const r = run(after(item("Five.", "2026-12-01"), item("Six.", "2026-12-02")), item("Five.", "2026-12-03"));
+    expect(r.added).toEqual([false]);
+    expect(r.refs).toEqual(["acme/game:D1"]);
+    expect(r.notCurrent).toEqual([{ replacedBy: "acme/game:D2" }]);
+  });
+  it("does not bring back an answer dated before what stands now, however many replacements on", () => {
+    const seven = after(now("Five.", "2026-12-01"), now("Six.", "2026-12-02"), now("Seven.", "2026-12-05"));
+    const r = run(seven, now("Five.", "2026-12-03"));
+    expect(r.added).toEqual([false]);
+    expect(answers(r.file)).toEqual(["Seven."]);
+  });
+  it("takes the comment an entry came from, added again, as the old answer and not a new one", () => {
+    const from = (answer: string, comment: number) => ({ ...now(answer, "2026-12-03"), sources: [`https://github.com/acme/game/issues/7#issuecomment-${comment}`] });
+    const six = after({ ...from("Five.", 1), decidedOn: "2026-12-01" }, { ...from("Six.", 2), decidedOn: "2026-12-02" });
+    const again = run(six, from("Five.", 1));
+    expect(again.added).toEqual([false]);
+    expect(again.notCurrent).toEqual([{ replacedBy: "acme/game:D2" }]);
+    expect(run(six, from("Five.", 3)).added).toEqual([true]);
+  });
+  it("records a retracted answer given again, unless it is dated before the retraction", () => {
+    const gone = retracted("2026-12-04T10:00:00.000Z");
+    expect(run(gone, now("Five.", "2026-12-03")).added).toEqual([false]);
+    const r = run(gone, now("Five.", "2026-12-04"));
+    expect(r.added).toEqual([true]);
+    expect(answers(r.file)).toEqual(["Five."]);
+  });
+});
+
 describe("recordMany (B3)", () => {
   const item = (over: Partial<BatchInput> = {}): BatchInput => ({ ...input({ sources: ["acme/game#7"] }), ...over });
   const many = (inputs: BatchInput[], f: SettledFile = file(GAME, [])) => recordMany(f, inputs, NOW);

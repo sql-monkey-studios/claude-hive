@@ -214,12 +214,14 @@ another terminal's grill, or found by `hive settled backfill`) reaches the log t
   answer can be sent together in either order; an unknown key, a cycle or a key naming an entry of another scope is a 400. The older
   entry of such a pair is committed already superseded.
 - Each file is one commit authored by the caller, `hub: <login> recorded <k> settled decision(s)`. An entry the log already holds
-  (the same answer from the same source) is skipped, so a re-run adds nothing. A bad input is a 400 naming the entry (`entry 3: ...`)
-  and changes nothing.
+  (the same answer from the same source) is skipped, so a re-run adds nothing. The one exception: an entry with `answeredNow: true`
+  (`hive settled add` sends it; the answer is being given now) is recorded when the answer it repeats has since been replaced or
+  retracted, unless it is dated before that happened or cites the very comment URL the old entry came from. A bad input is a 400 naming the entry (`entry 3: ...`) and changes nothing.
 - The answer is `200 {refs, skipped, batch}`: `refs` the new entries' refs in request order, `skipped` `[{entry, ref}]` (the 1-based
   entry and the ref already holding its answer), and one `batch` id for the whole request. When one file's commit fails after another
-  landed, the answer also carries `failed: [{file, error}]` (and `notes` for a `#key` that named a confirmed entry and so superseded
-  nothing); the caller knows exactly what landed. GitHub failing before any file landed is a 502 and nothing is recorded.
+  landed, the answer also carries `failed: [{file, error}]`, so the caller knows exactly what landed. `notes`, when present, are lines
+  to show the caller: a `#key` that named a confirmed entry and so superseded nothing, and a ref in the answer that is not current
+  (superseded or retracted). GitHub failing before any file landed is a 502 and nothing is recorded.
 - `GET /hives/<owner>/<repo>/settled/info` answers `{hubLogin}`: the login of the hub's GitHub token (`backfill` needs it to tell
   the hub's own comments from members').
 

@@ -303,7 +303,7 @@ describe("hive settled add", () => {
     expect(await r.run(...ADD)).toBe(0);
     expect(r.hub.posts).toHaveLength(1);
     expect(r.hub.posts[0]).toEqual({
-      entries: [{ decidedOn: "2026-12-04", question: "What is the price?", answer: "Five dollars.", decidedBy: ["mia"], via: "issue", sources: ["https://github.com/acme/game/issues/9#issuecomment-5"], scope: PROJ }],
+      entries: [{ decidedOn: "2026-12-04", question: "What is the price?", answer: "Five dollars.", decidedBy: ["mia"], via: "issue", sources: ["https://github.com/acme/game/issues/9#issuecomment-5"], scope: PROJ, answeredNow: true }],
     });
     expect(r.hub.headers[0]).toMatchObject({ Authorization: "GitHub tok-mia" });
     expect(r.text()).toContain("recorded acme/game:D3");
@@ -337,7 +337,7 @@ describe("hive settled add", () => {
   it("sends only what the route reads: never recordedBy, confirmedBy, recordedAt, id or origin", async () => {
     const r = hubRig();
     await r.run(...ADD);
-    expect(Object.keys(r.sent()).sort()).toEqual(["answer", "decidedBy", "decidedOn", "question", "scope", "sources", "via"]);
+    expect(Object.keys(r.sent()).sort()).toEqual(["answer", "answeredNow", "decidedBy", "decidedOn", "question", "scope", "sources", "via"]);
   });
 
   describe("text that goes through a shell (W3)", () => {
@@ -497,6 +497,13 @@ describe("hive settled import", () => {
     expect(r.text()).toContain("entry 3: acme/game:D4");
     expect(r.text()).toContain("batch import-1");
     expect(r.text()).toContain("#old names a confirmed entry");
+  });
+
+  it("drops answeredNow from a file's entries: only `add` gives an answer now (#588)", async () => {
+    const r = hubRig();
+    r.hub.post = { status: 200, body: { refs: ["acme/game:D3"], skipped: [], batch: "import-1" } };
+    await r.run("import", r.file("in.json", JSON.stringify([E(1, { answeredNow: true })])));
+    expect(r.hub.posts[0]).toEqual({ entries: [E(1)] });
   });
 
   it("takes a bare list too", async () => {

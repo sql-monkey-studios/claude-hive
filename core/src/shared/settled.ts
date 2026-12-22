@@ -338,6 +338,8 @@ function withLinks(entries: SettledEntry[], links: { ref: string; by: string }[]
 export interface BatchInput extends EntryInput {
   key?: string;
   scope?: string;
+  /** the answer is being given now (`hive settled add`), not copied from an older record (an import): only this can go back to an earlier answer (#588). Never stored. */
+  answeredNow?: boolean;
 }
 
 export interface BatchResult {
@@ -346,6 +348,8 @@ export interface BatchResult {
   refs: (string | null)[];
   /** false: skipped as a repeat (origin or sameAnswer) or for another scope */
   added: boolean[];
+  /** one per input: null when its ref is current in the returned file (or it has none), else what replaced it (`replacedBy` null: it is retracted) */
+  notCurrent: ({ replacedBy: string | null } | null)[];
   /** refs the batch could not use: same-file refs naming no entry, and `#key`s resolved to a confirmed entry that stays current */
   dropped: string[];
 }
@@ -357,7 +361,10 @@ const BATCH_KEY = /^[a-z0-9-]{1,40}$/;
  * either order. A pair lands in one commit with the older entry already superseded. Inputs for another scope are not written;
  * they only take part in the key check (a `#key` may name only an entry of its own scope). An input that repeats an `origin`
  * or is `sameAnswer` as an entry already there (or earlier in the batch) is skipped, and a `#key` naming it resolves to that
- * entry's ref (superseding it only when that entry is unconfirmed). Throws on a bad or duplicate key, an unknown key, a cycle,
+ * entry's ref (superseding it only when that entry is unconfirmed). The exception is going back to an earlier answer (#588):
+ * an `answeredNow` input whose matches have all been replaced or retracted (as the file was, not counting this batch) is
+ * recorded, unless it is dated before that happened or cites the very comment a match came from. Without the flag every match is a repeat: a skipped input leaves no trace, so its date cannot tell a later
+ * answer from an import run twice. Throws on a bad or duplicate key, an unknown key, a cycle,
  * a cross-scope key, or an entry that would not parse; the file is never changed.
  */
 export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): BatchResult {
@@ -389,8 +396,7 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
   inputs.forEach((_, i) => visit(i, []));
 
   // pass 1: which inputs are written, and their ids
-  type Known = { id: string; origin?: string; question: string; answer: string; sources: string[]; confirmedBy: string | null };
-  const known: Known[] = file.entries.map((e) => ({ id: e.id, ...(e.origin !== undefined ? { origin: e.origin } : {}), question: e.question, answer: e.answer, sources: e.sources, confirmedBy: e.confirmedBy }));
+  const known: Known[] = allEntries([file]).map((i) => ({ ...i.entry, ref: i.ref, replacedBy: i.replacedBy }));
   let next = Number(nextId(file).slice(1));
   const refs: (string | null)[] = [];
   const added: boolean[] = [];
@@ -402,11 +408,20 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
       added.push(false);
       return;
     }
-    const repeat =
-      (inp.origin !== undefined ? known.find((k) => k.origin === inp.origin) : undefined) ??
-      known.find((k) => sameAnswer({ scope: file.scope, sources: k.sources, answer: k.answer, question: k.question }, { scope: file.scope, sources: inp.sources, answer: inp.answer, question: inp.question }));
+    let repeat = inp.origin !== undefined ? known.find((k) => k.origin === inp.origin) : undefined;
+    if (!repeat) {
+      const same = known.filter((k) => sameAnswer({ scope: file.scope, sources: k.sources, answer: k.answer, question: k.question }, { scope: file.scope, sources: inp.sources, answer: inp.answer, question: inp.question }));
+      // sameAnswer ignores the question for an issue source, so another question's "Yes" on the ticket must not stand in for this one's
+      const mine = same.filter((k) => fold(k.question) === fold(inp.question));
+      const pool = mine.length ? mine : same;
+      // the comment an entry already came from, added again, is that old answer read again, not a new one
+      const reread = COMMENT_URL.test(inp.sources[0] ?? "") && same.some((k) => k.sources[0] === inp.sources[0]);
+      const back = inp.answeredNow && !reread && pool.every((k) => inp.decidedOn >= goneSince(k, known));
+      // one that still stands first, so the ref handed back is current whenever one is
+      repeat = pool.find((k) => !k.retracted && !k.replacedBy) ?? (back ? undefined : pool.at(-1));
+    }
     if (repeat) {
-      refs.push(refOf(file.scope, repeat.id));
+      refs.push(repeat.ref);
       added.push(false);
       return;
     }
@@ -414,7 +429,10 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
     ids[i] = id;
     refs.push(refOf(file.scope, id));
     added.push(true);
-    known.push({ id, ...(inp.origin !== undefined ? { origin: inp.origin } : {}), question: inp.question, answer: inp.answer, sources: inp.sources, confirmedBy: inp.confirmedBy });
+    known.push({
+      ref: refOf(file.scope, id), replacedBy: null, retracted: null, question: inp.question, answer: inp.answer, sources: inp.sources, decidedOn: inp.decidedOn,
+      confirmedBy: inp.confirmedBy, ...(inp.origin !== undefined ? { origin: inp.origin } : {}),
+    });
   });
 
   // pass 2: resolve the keys now that every id exists, build the entries, set the old ones' supersededBy
@@ -432,7 +450,7 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
       }
       const j = keyAt.get(r.slice(1))!;
       const ref = refs[j]!;
-      if (!added[j] && known.find((k) => k.id === parseRef(ref)!.id)!.confirmedBy !== null) {
+      if (!added[j] && known.find((k) => k.ref === ref)!.confirmedBy !== null) {
         dropped.push(`${r} names ${ref}, which is confirmed and stays current`);
         continue;
       }
@@ -443,7 +461,33 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
     for (const r of sup) links.push({ ref: r, by: refs[i]! });
   });
   const linkedFile = { ...file, entries: [...withLinks(file.entries, links, file.scope), ...withLinks(built, links, file.scope)] };
-  return { file: foldRepeats(linkedFile, new Set(built.map((e) => e.id))), refs, added, dropped };
+  const result = foldRepeats(linkedFile, new Set(built.map((e) => e.id)));
+  const status = new Map(allEntries([result]).map((i) => [i.ref, i]));
+  const notCurrent = refs.map((ref) => {
+    const item = ref === null ? undefined : status.get(ref);
+    return item && item.status !== "current" ? { replacedBy: item.replacedBy } : null;
+  });
+  return { file: result, refs, added, notCurrent, dropped };
+}
+
+/** a URL that points at one comment (or one place) rather than a whole issue */
+const COMMENT_URL = /^https?:\/\/[^#\s]+#\S+$/;
+
+/** what `recordMany` needs to know of an entry in the file, or of one the batch is about to write */
+type Known = Pick<SettledEntry, "question" | "answer" | "sources" | "decidedOn" | "confirmedBy" | "origin" | "retracted"> & { ref: string; replacedBy: string | null };
+
+/** the date `k` stopped being the answer: when it was retracted, else the date of the answer at the end of its replacements */
+function goneSince(k: Known, known: Known[]): string {
+  if (k.retracted) return k.retracted.at.slice(0, 10);
+  const seen = new Set<Known>();
+  let cur = k;
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    const next = known.find((x) => x.ref === cur.replacedBy);
+    if (!next) break;
+    cur = next;
+  }
+  return cur.decidedOn;
 }
 
 /**
