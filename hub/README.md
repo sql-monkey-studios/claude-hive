@@ -163,7 +163,8 @@ PR (read from the PR's timeline), and the hub's "Keep it" answer. The PR's `upda
 merger's rebase requests move it. The clock is paused while the next move is the hive's: the PR is ready with neither `review-passed`
 nor `review-blocked`, or it is `review-passed`, or its checks are pending. A paused claim raises no Decision, releases nothing, and has
 an open Decision withdrawn; quiet time counts from the later of the last activity and the end of the last pause. After 24 wall-clock
-hours without activity the hub posts a decision block on the ticket for the claimant (keep or release) and labels it
+hours without activity the hub posts a decision block on the ticket for the claimant (keep or release), naming the ticket
+by its title, and labels it
 `ready-for-human`, so the Decisions panel shows it. "Keep" resets the clock; an answer that starts with "release" releases at once;
 activity after the Decision was raised withdraws it. After 48 hours the hub unassigns the member, removes `claimed-by-human` (and the
 Decision's `ready-for-human`) and comments with the branch, the PR and the last activity; the ticket returns to the triagemaster's

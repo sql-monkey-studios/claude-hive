@@ -81,7 +81,7 @@ owner merges"): in a hive, the merger merges.
    <!-- hive-decision -->
    **Question:** <one line, ending in a question mark>
    **Context:**
-   <two to four plain lines that assume no knowledge of the ticket>
+   <two to four plain lines that assume no knowledge of the ticket, then any text to approve>
    **Options:**
    - <option>
    - <option>
@@ -92,6 +92,18 @@ owner merges"): in a hive, the merger merges.
    not seen the ticket can answer it. **Options** is left out when the answer is open. **Recommended** is required: the
    hive's own answer, which "Yes" accepts. A follow-up question is a new block as a new comment. Text in the block is
    plain text: no HTML.
+
+   **Write it for a member who sees only the block:**
+   - **Names, not numbers.** Name a thing by its name, with no ticket, PR, plan or question numbers in the question,
+     context, options or recommendation: "the live raid plan", never "epic 81". The one exception is item 10's
+     `Prior decision: <ref>` line.
+   - **Say what is at stake,** what changes under each answer, in words someone who never saw the ticket understands.
+   - **Asking to approve text?** The block carries the text itself in **Context**, in plain words, however many lines it
+     takes: a file path or a link is not the text. One document per question. The text holds no code fence and no line
+     starting with a section label (either would cut the block), and text from a private source never goes on a public
+     repo.
+   - **No empty questions.** If nothing changes under the recommended answer and no person needs to choose, do not ask:
+     act on it, say why on the ticket, and give a ticket already `ready-for-human` back as `ready-for-agent`, or close it.
 10. **Settled decisions.** Every answer a member gave is recorded in the hive's settled log (the `decisions/` folder of the
     config repo), and `hive settled` reads and adds to it; the pass section below names its exact command line. Never
     ask a person what a member has already answered.

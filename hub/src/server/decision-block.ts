@@ -1,7 +1,7 @@
 // The hand-off block (core/plugin/rules/hive.md section 2): the marked section a session writes into a ticket or comment
 // when it gives the ticket to a person. The Decisions panel shows the newest one and answers from it. The hub only reads
 // it; the session writes it. Pure: no I/O.
-import { answerOf } from "../shared/core/settled.js";
+import { answerOf, isHubRaised } from "../shared/core/settled.js";
 import type { DecisionBlock } from "../shared/types.js";
 
 /** the line that opens a block; the newest one on an issue is the one the panel shows */
@@ -76,6 +76,8 @@ export interface DecisionRead {
   at: number | null;
   /** a member has answered on the site since the newest block: there is nothing to ask until a new block (#573) */
   answered?: true;
+  /** the block is one the hub raised itself (an operational question): no settled answer is hinted beside it (#595) */
+  hubRaised?: true;
 }
 
 /**
@@ -96,7 +98,8 @@ export function newestDecision(sources: DecisionSource[], members: ReadonlySet<s
     if (hub && s.by?.toLowerCase() === hub && answerOf(s.text)) answered = true;
     if (!s.by || !members.has(s.by.toLowerCase())) continue;
     if (!s.text.split(/\r?\n/).some(isMark)) continue;
-    return answered ? { block: null, at: null, answered } : { block: parseDecisionBlock(s.text), at: s.at };
+    if (answered) return { block: null, at: null, answered };
+    return { block: parseDecisionBlock(s.text), at: s.at, ...(isHubRaised(s.text) ? { hubRaised: true as const } : {}) };
   }
   // answered with no block that counts: a call's block sits in a body the hub wrote, whatever its login
   return answered ? { block: null, at: null, answered } : { block: null, at: null };

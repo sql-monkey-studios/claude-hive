@@ -13,6 +13,7 @@ import { HiveGitHub, Membership } from "../src/server/hives/github.js";
 import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { QUIET_QUESTION } from "../src/server/quietclock.js";
+import { newestDecision } from "../src/server/decision-block.js";
 import { Recorder } from "../src/server/settled.js";
 import { SETTLED_CACHE_MS, SettledReader, hiveWideHome, SettledSite } from "../src/server/settled-site.js";
 import { signSession } from "../src/server/auth.js";
@@ -439,8 +440,9 @@ describe("`Prior decision:` in a block (B2)", () => {
 });
 
 describe("what the recorder skips (W2, F1): by what a block is, never by who posted it", () => {
-  const quiet = (marker: boolean) => blockWith(QUIET_QUESTION("mia", 12), marker, ["Keep it: I am still working on it", "Release it: let the hive take it back"], "Keep it if you are still on it.");
-  const verifying = (marker: boolean) => blockWith(VERIFYING_QUESTION(9), marker, ["Close it: the fix works", "Keep it open and say what is left"], "Close it if you have seen the fix working.");
+  // the blocks posted before the marker existed named the ticket by number; the marked ones name it by title (#595)
+  const quiet = (marker: boolean) => blockWith(marker ? QUIET_QUESTION("mia", "Keep the loot") : "mia, are you still working on #12?", marker, ["Keep it: I am still working on it", "Release it: let the hive take it back"], "Keep it if you are still on it.");
+  const verifying = (marker: boolean) => blockWith(marker ? VERIFYING_QUESTION("Keep the loot") : "Is #9 done: can it be closed, or what work is left?", marker, ["Close it: the fix works", "Keep it open and say what is left"], "Close it if you have seen the fix working.");
   /** a hub-raised block as quietclock.ts and verifying.ts post it: the marker line (or, as posted before it existed, none) under the decision marker */
   function blockWith(q: string, marker: boolean, options: string[], rec: string): string {
     const text = blockText(q, { options, rec });
@@ -1011,6 +1013,15 @@ describe("the panel's guard: DecisionItem.prior (V13)", () => {
     const read = { block: { question: q, context: ctx, options: [], recommended: "Go with A." }, at: 1_800_000_000 };
     return decisionItems([question(7)], { repo: repoName, reads: new Map([[7, read]]), settled: settled(files) })[0]!;
   };
+
+  // #595: the hub's own questions now carry ticket titles, whose words must not pull up a product decision
+  it("#595: gives the hub's own question no hint, whatever words its ticket title shares with an entry", () => {
+    const text = ["<!-- hive-decision -->", HUB_RAISED_MARK, `**Question:** ${QUIET_QUESTION("mia", "Pick the launch date")}`, "**Recommended:** Keep it."].join("\n");
+    const read = newestDecision([{ text, by: "tk", at: 1 }], new Set(["tk"]));
+    expect(read.block).not.toBeNull();
+    const shown = decisionItems([question(7)], { repo: "acme/game", reads: new Map([[7, read]]), settled: settled([launch("acme/game")]) })[0]!;
+    expect(shown).not.toHaveProperty("prior");
+  });
 
   it("hints a current entry of the project for each way of asking about the launch date, with the entry's ref, date, question and answer", () => {
     const files = [launch("acme/game")];

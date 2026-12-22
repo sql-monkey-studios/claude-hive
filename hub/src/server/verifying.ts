@@ -17,8 +17,8 @@ import { HUB_RAISED_MARK } from "../shared/core/settled.js";
 import type { GhComment, GhIssue, GhMergedPull } from "./github.js";
 import { type CheckResult, HUB_DEPLOY_SEC, type MachineReport, MACHINE_FRESH_SEC, WATCH_SEC, isMachineCode, liveKeyOf, versionOf } from "./verify.js";
 
-/** the question of the escalation block; core's `isHubRaised` matches this text for blocks posted before the marker line existed (#565), so keep the two identical */
-export const VERIFYING_QUESTION = (n: number): string => `Is #${n} done: can it be closed, or what work is left?`;
+/** the question of the escalation block; core's `isHubRaised` knows it by the marker line (its wording patterns are only for blocks posted before the marker, which numbered the ticket) */
+export const VERIFYING_QUESTION = (title: string): string => `Is "${title}" done: can it be closed, or what work is left?`;
 export const ESCALATE_SEC = 24 * 3600;
 export const CLOSE_EVERY_SEC = 600;
 /** how far back the merged PRs that name a `verifying` ticket are read */
@@ -116,7 +116,7 @@ export class ClosureWatcher {
     const stuck = (why: string, since: number) => (now - since >= ESCALATE_SEC ? this.escalate(repo, issue, why) : hold(why));
 
     const last = pulls.filter((p) => mentions(p.body, n) || mentions(p.title, n)).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0];
-    if (!last) return stuck(`no merged PR in the last ${TICKET_PR_DAYS} days names #${n}, so the hub cannot tell what has to run`, w.first_seen);
+    if (!last) return stuck(`no merged PR in the last ${TICKET_PR_DAYS} days names this ticket, so the hub cannot tell what has to run`, w.first_seen);
 
     // is the newest merged PR running?
     const mergedAt = Math.floor(Date.parse(last.merged_at) / 1000);
@@ -204,7 +204,7 @@ export class ClosureWatcher {
     const body = [
       DECISION_MARK,
       HUB_RAISED_MARK,
-      `**Question:** ${VERIFYING_QUESTION(n)}`,
+      `**Question:** ${VERIFYING_QUESTION(issue.title)}`,
       "**Context:**",
       `All the code for this ticket merged, and it was labelled \`verifying\` so the hub would close it once the fix is seen working live.`,
       `The hub cannot do that: ${why}.`,

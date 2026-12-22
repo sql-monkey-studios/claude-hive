@@ -30,8 +30,8 @@ const READY_FOR_HUMAN = "ready-for-human";
 /** how the Decisions panel words an answer (store.ts decide): the comment the hub posts for a member's answer */
 const ANSWER = /^\s*Decision \(via site, ([^)]+)\):\s*([\s\S]*)$/i;
 
-/** the question of the Decision raised at 24 hours; core's `isHubRaised` matches this text for blocks posted before the marker line existed (#565), so keep the two identical */
-export const QUIET_QUESTION = (claimant: string, n: number): string => `${claimant}, are you still working on #${n}?`;
+/** the question of the Decision raised at 24 hours; core's `isHubRaised` knows it by the marker line (its wording patterns are only for blocks posted before the marker, which numbered the ticket) */
+export const QUIET_QUESTION = (claimant: string, title: string): string => `${claimant}, are you still working on "${title}"?`;
 export const KEEP_OPTION = "Keep it: I am still working on it";
 export const RELEASE_OPTION = "Release it: let the hive take it back";
 
@@ -231,9 +231,9 @@ export class QuietClock {
     const body = [
       DECISION_MARK,
       HUB_RAISED_MARK,
-      `**Question:** ${QUIET_QUESTION(claimant, n)}`,
+      `**Question:** ${QUIET_QUESTION(claimant, issue.title)}`,
       "**Context:**",
-      `#${n} (${issue.title}) is claimed by ${claimant} to build themselves, outside the hive. Nothing has happened on it since ${when(last)}: no push to its branch, no comment or other action from ${claimant} on the ticket or its PR.`,
+      `"${issue.title}" is claimed by ${claimant} to build themselves, outside the hive. Nothing has happened on it since ${when(last)}: no push to its branch, no comment or other action from ${claimant} on the ticket or its PR.`,
       `If it stays quiet for ${hours(QUIET_RELEASE_SEC)} hours in all, the hub releases the claim and the hive continues on the branch and PR.`,
       "**Options:**",
       `- ${KEEP_OPTION}`,

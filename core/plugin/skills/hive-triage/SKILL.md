@@ -51,6 +51,14 @@ For each open issue labelled `needs-triage` or with no triage label at all
 
 ## Decision blocks (the backlog)
 
+Every block this skill writes, here and in Triage above, follows hive.md section 2, item 9. A member sees only the block:
+
+- Name a thing by its name: no ticket, PR, plan or question numbers in the question, context, options or recommendation.
+- Say what is at stake in words someone who never saw the ticket understands.
+- A block that asks a member to approve text carries the text itself, in plain words, however many lines it takes; open
+  the file and copy it in. One document per question; text from a private source never goes on a public repo.
+- If nothing changes under the recommended answer and no person needs to choose, do not ask: act and say why on the ticket.
+
 Each pass, after triage, rewrite up to ten open `ready-for-human` issues that have no decision block yet. The
 Decisions panel shows such an issue as "being rewritten". Check each issue's body and comments for the marker
 `<!-- hive-decision -->`; the newest marker decides, and a marker with no **Question:** or no **Recommended:** is not a
@@ -64,8 +72,10 @@ For each one:
 - **The project's docs, glossary, ADRs, earlier decisions, the settled log or team memory answer it:** do not ask.
   Search the log first (`hive settled search <the question's key words> --project <owner/repo>`). Comment the answer
   and the source that settles it (`Settled: <ref>` for a log entry), relabel it `ready-for-agent` and give it one priority. Triage assigns it as usual.
+- **Nothing changes under the recommended answer and no person needs to choose:** do not ask. Say why in a comment, then
+  relabel it `ready-for-agent` with one priority, or close it when no work is left.
 - **Otherwise:** comment the decision block (hive.md section 2, item 9) as a new comment, and keep `ready-for-human`.
-  The question must be the one the ticket asks: rewrite it, do not invent a new one.
+  The question must be the one the ticket asks: rewrite it in names and plain words, do not invent a new one.
 
 Writing blocks is the backlog's only work: file nothing new for it.
 
