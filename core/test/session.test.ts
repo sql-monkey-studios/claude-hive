@@ -735,8 +735,36 @@ describe("team memory in the prompt (#385)", () => {
     expect(at).toBeGreaterThan(prompt.indexOf("Never run gh pr merge"));
     expect(at).toBeLessThan(prompt.indexOf("# This pass"));
     expect(prompt).toContain(`# Team memory (memory.md in the config repo ${HIVE})`);
-    expect(prompt).toContain("add one dated line to memory.md");
-    expect(prompt).toContain("never in ./config");
+  });
+
+  it("the section describes the route a session can complete: hive memory, through the hub, never a config-repo PR (#596)", () => {
+    const prompt = buildPrompt({ ...base, memory: MEMORY });
+    const section = prompt.slice(prompt.indexOf("# Team memory"), prompt.indexOf("# This pass"));
+    for (const words of [`hive memory add --in ${HIVE}`, "--text-file", "--by", "--source", "--replaces-file <f>", `hive memory remove --in ${HIVE} --line-file <f>`, "./work/<your login>/", "<<'EOF'", "never open a PR to the config repo", "never edit ./config"]) {
+      expect(section, words).toContain(words);
+    }
+    expect(prompt).not.toContain("carry through to merged");
+    expect(prompt).not.toContain("small PR");
+    // a whole line is only ever passed in a file: quoting one breaks on an apostrophe, and its backticks then run
+    expect(prompt).not.toMatch(/--(replaces|line|text)(?![-\w])/);
+  });
+
+  it("an existing hive's old header no longer tells a session to open a PR (#596)", () => {
+    const old = "# Team memory\n\nStanding preferences every hive session should know. Add a dated line with who said it, in a small PR to this repo. Answers to Decisions go in the settled log (the decisions/ folder), not here.\n";
+    const prompt = buildPrompt({ ...base, memory: `${old}${MEMORY}` });
+    expect(prompt).not.toContain("small PR");
+    expect(prompt).toContain("Standing preferences every hive session should know. Lines are added with `hive memory add` and replaced or removed with `hive memory`, through the hub. Answers to Decisions go in the settled log");
+    expect(prompt).toContain("- 2026-12-07 (Bob): reviews go to Alice first.");
+  });
+
+  it("names the command line the runner gives, and where there is no memory yet says how to add the first line (#596)", () => {
+    const memoryCmd = "/usr/bin/node /rel/cli.js memory";
+    expect(buildPrompt({ ...base, memoryCmd, memory: MEMORY })).toContain(`${memoryCmd} add --in ${HIVE}`);
+    const none = buildPrompt({ ...base, memoryCmd });
+    expect(none).not.toContain("# Team memory");
+    expect(none).toContain(`${memoryCmd} add --in ${HIVE} --text-file`);
+    expect(none.indexOf(memoryCmd)).toBeGreaterThan(none.indexOf("# This pass"));
+    expect(buildPrompt(base)).not.toContain("memory add");
   });
 
   it("a missing or blank memory.md gives no section", () => {
@@ -756,6 +784,8 @@ describe("team memory in the prompt (#385)", () => {
     expect(kept!.length).toBeLessThanOrEqual(TEAM_MEMORY_MAX_CHARS);
     expect(lines).toContain(kept!.split("\n").at(-1));
     expect(shown).toContain(`[memory.md is ${big.length} characters, over the ${TEAM_MEMORY_MAX_CHARS}-character cap`);
+    expect(shown).toContain("replace or remove stale lines with `hive memory`");
+    expect(shown).not.toContain("the PR");
     const prompt = buildPrompt({ ...base, memory: big });
     expect(prompt).toContain("- line 0:");
     expect(prompt).not.toContain("- line 1999:");
@@ -767,6 +797,7 @@ describe("team memory in the prompt (#385)", () => {
     await loop(io, 1, (_n, t, end) => t >= 5 * 60_000 && end(0));
     const sent = io.readFile(files.prompt);
     expect(sent.ok && sent.value).toContain("- 2026-12-07 (Bob): reviews go to Alice first.");
+    expect(sent.ok && sent.value).toMatch(new RegExp(`cli\\.js\\S* memory add --in ${HIVE} `));
   });
 
   it("with no memory.md, the pass's prompt has no team memory section", async () => {

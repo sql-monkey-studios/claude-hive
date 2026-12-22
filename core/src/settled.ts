@@ -35,14 +35,14 @@ export const STALE_SYNC_MS = 5 * 60_000;
 
 // ---------- arguments ----------
 
-interface Parsed {
+export interface Parsed {
   words: string[];
   /** every value a flag was given, in order (a repeated flag keeps all) */
   flags: Map<string, string[]>;
   bools: Set<string>;
 }
 
-function parseArgs(args: string[], values: string[], bools: string[]): Result<Parsed> {
+export function parseArgs(args: string[], values: string[], bools: string[]): Result<Parsed> {
   const flags = new Map<string, string[]>();
   const set = new Set<string>();
   const words: string[] = [];
@@ -297,7 +297,7 @@ const USAGE_ADD =
 const ADD_VIAS = ["issue", "chat", "grill"];
 
 /** a text file's words: one trailing newline (the heredoc's) dropped, nothing else touched */
-function readText(io: Io, cwd: string, file: string, what: string): Result<string> {
+export function readText(io: Io, cwd: string, file: string, what: string): Result<string> {
   const r = io.readFile(resolvePath(cwd, file));
   if (!r.ok) return err(`cannot read ${what} ${file}: ${r.error}`);
   return ok(r.value.replace(/\r?\n$/, ""));
