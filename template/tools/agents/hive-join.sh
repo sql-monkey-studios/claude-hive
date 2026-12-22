@@ -62,12 +62,12 @@ fi
 case ${HIVE_JOIN_OS:-$(uname -s)} in MINGW*|MSYS*|CYGWIN*|windows) WIN=1;; *) WIN=0;; esac
 age() { local m; m=$(hive_mtime "$1") || { echo 999999; return; }; echo $(( $(date +%s) - m )); }
 restarted=""
-# one restarter at a time: sessions opened together (AT, workers, reserve) race otherwise. mkdir is atomic everywhere.
+# one restarter at a time: sessions opened together (AT, workers, reserve) race otherwise.
 LOCK=$HIVE_STATE/.hive-join.lock
-if ! mkdir "$LOCK" 2>/dev/null; then
-  [ $(( $(date +%s) - $(hive_mtime "$LOCK" || echo 0) )) -gt 60 ] && { rmdir "$LOCK" 2>/dev/null; mkdir "$LOCK" 2>/dev/null; } || LOCKED=1
+if ! hive_lock "$LOCK"; then
+  [ $(( $(date +%s) - $(hive_mtime "$LOCK" || echo 0) )) -gt 60 ] && { hive_unlock "$LOCK"; hive_lock "$LOCK"; } || LOCKED=1
 fi
-[ -z "${LOCKED:-}" ] && trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+[ -z "${LOCKED:-}" ] && trap 'hive_unlock "$LOCK"' EXIT
 # start_unix <kind>: macOS/Linux supervisor in a detached screen named by hive_screen. Only this repo's name counts: a
 # hive-<kind>-<account> from before is another game's (or an old one, whose supervisor then loses the pid lock and exits).
 start_unix() {

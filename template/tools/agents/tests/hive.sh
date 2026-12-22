@@ -116,8 +116,13 @@ touch -t 202001010000 "$S/hive-status-short.txt"; t0=$(date +%s)
 c=$(HIVE_TEST_GH_SLEEP=20 bash "$AG/hive.sh" status --short --cached); el=$(( $(date +%s) - t0 ))
 [ "$el" -lt 12 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL cached: a captured call waited ${el}s for the refresh"; }
 has "cached: stale one still printed" "$c" "$s"
-i=0; while [ -d "$S/.hive-refresh.lock" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done   # let the refresh finish
+i=0; while [ -e "$S/.hive-refresh.lock" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done   # let the refresh finish
 has "cached: the refresh ran" "$(grep -c 'api --paginate' "$T/calls.log")" 1
+# a crashed refresh's old lock is reclaimed
+: > "$T/calls.log"; : > "$S/.hive-refresh.lock"; touch -t 202001010000 "$S/.hive-refresh.lock" "$S/hive-status-short.txt"
+bash "$AG/hive.sh" status --short --cached >/dev/null
+i=0; while [ -e "$S/.hive-refresh.lock" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done
+has "cached: an old refresh lock is reclaimed" "$(grep -c 'api --paginate' "$T/calls.log")" 1
 rm -f "$S/hive-status-short.txt"; HIVE_DRY_RUN=1 bash "$AG/hive.sh" status --short --cached >/dev/null
 has "nothing cached: exit 3" "$?" 3
 

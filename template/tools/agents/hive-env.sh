@@ -20,6 +20,10 @@ hive_mtime()     { if [ "$HIVE_GNU" = 1 ]; then stat -c %Y "$1" 2>/dev/null; els
 # 2026-10-22T15:00:42Z -> epoch. hive_iso2epoch prints 0 on bad input; hive_iso_to_epoch fails instead.
 hive_iso_to_epoch() { if [ "$HIVE_GNU" = 1 ]; then date -u -d "$1" +%s 2>/dev/null; else date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null; fi; }
 hive_iso2epoch() { hive_iso_to_epoch "$1" || echo 0; }
+# hive_lock <path>: take a lock by creating <path> as a file (noclobber makes the create atomic); non-zero when it is held. Not
+# mkdir: ubuntu-26.04's uutils mkdir lets two racers both succeed (#616). hive_unlock <path> also removes a leftover lock directory.
+hive_lock()      { ( set -C; : > "$1" ) 2>/dev/null; }
+hive_unlock()    { rm -f "$1" 2>/dev/null || rmdir "$1" 2>/dev/null; }
 hive_sed_i()     { if [ "$HIVE_OS" = Darwin ]; then sed -i '' "$@"; else sed -i "$@"; fi; }
 hive_desktop_notify() {  # title message; best effort
   if command -v osascript >/dev/null 2>&1; then osascript -e "display notification \"$2\" with title \"$1\"" 2>/dev/null

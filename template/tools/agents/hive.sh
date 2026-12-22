@@ -35,10 +35,10 @@ shift; short=""; cached=""
 for a in "$@"; do case $a in --short) short=1;; --cached) cached=1;; *) echo "hive: unknown option $a" >&2; exit 2;; esac; done
 if [ -n "$cached" ]; then   # never waits on the network: prints the cache (exit 0) or nothing (exit 3), then refreshes
   age=$(( $(date +%s) - $(hive_mtime "$CACHE" 2>/dev/null || echo 0) )); L=$HIVE_STATE/.hive-refresh.lock
-  [ -d "$L" ] && [ $(( $(date +%s) - $(hive_mtime "$L" || echo 0) )) -gt 120 ] && rmdir "$L" 2>/dev/null
-  if [ -z "${HIVE_DRY_RUN:-}" ] && [ "$age" -ge 60 ] && mkdir "$L" 2>/dev/null; then
+  [ -e "$L" ] && [ $(( $(date +%s) - $(hive_mtime "$L" || echo 0) )) -gt 120 ] && hive_unlock "$L"
+  if [ -z "${HIVE_DRY_RUN:-}" ] && [ "$age" -ge 60 ] && hive_lock "$L"; then
     # detached from the caller's stdout/stderr too, so $(...) or a pipe never waits for the refresh
-    (bash "$0" status --short; rmdir "$L") >/dev/null 2>&1 </dev/null &
+    (bash "$0" status --short; hive_unlock "$L") >/dev/null 2>&1 </dev/null &
     [ -n "${HIVE_JOIN_KEEP:-}" ] && echo $! >> "$HIVE_JOIN_KEEP"   # hive-join's watchdog spares this refresh
   fi
   [ -s "$CACHE" ] || exit 3
