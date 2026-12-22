@@ -3,7 +3,7 @@
 // reads the file and its blob sha, applies one change, validates the result by the core's rules and commits over that
 // sha, retrying once from a fresh read if someone committed in between. A bad request is a 400 and changes nothing. A
 // write GitHub refuses or cannot take is a 502 or 409 and a FIRE, which clears on the next good write of that file.
-import { EFFORTS, MAX_ABSENT_HOURS, MODEL_JOBS, MODEL_RE, PLANS, ROLLOUT_RANGE, fileSetting, type Effort, type ModelJob, type ReleaseTrial, type Rollout } from "../../shared/core/config.js";
+import { EFFORTS, MAX_ABSENT_HOURS, MAX_OVERLOAD_HOURS, MODEL_JOBS, MODEL_RE, PLANS, ROLLOUT_RANGE, fileSetting, type Effort, type ModelJob, type ReleaseTrial, type Rollout } from "../../shared/core/config.js";
 import type { Parsed } from "../../shared/core/protocol.js";
 import { PROJECT_RE, RELEASE_RE, json, parseAccount, parseHive, parseProjects } from "./decisions.js";
 import type { HiveGitHub } from "./github.js";
@@ -54,6 +54,8 @@ export interface SettingsUpdate {
   drill?: boolean;
   /** hours with no machine report after which an account is absent and the triagemaster takes its tickets (#458) */
   absentHours?: number;
+  /** hours a machine stays overloaded before it is a FIRE (#605) */
+  overloadHours?: number;
   /** the release one machine is trying (#593): written by the hub's own rollout, never by a member; null ends it */
   trial?: ReleaseTrial | null;
   /** how releases roll out (#593): the numbers to change; the others the file names are kept */
@@ -152,10 +154,10 @@ export const modelsChangeOk = (v: unknown): boolean =>
   isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([job, change]) => (MODEL_JOBS as readonly string[]).includes(job) && jobChangeOk(change));
 
 export function updateSettings(cur: unknown, update: unknown): WriteResult<unknown> {
-  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, atlas?, ntfyTopic?, drill?, absentHours?, models?, rollout?}");
+  if (!isObj(update)) return bad("the change must be {release?, autoUpgrade?, atlas?, ntfyTopic?, drill?, absentHours?, overloadHours?, models?, rollout?}");
   const keys = Object.keys(update);
   if (!keys.length) return bad("nothing to change");
-  for (const k of keys) if (!["release", "autoUpgrade", "atlas", "ntfyTopic", "drill", "absentHours", "models", "trial", "rollout"].includes(k)) return bad(`${k} cannot be changed from the hub`);
+  for (const k of keys) if (!["release", "autoUpgrade", "atlas", "ntfyTopic", "drill", "absentHours", "overloadHours", "models", "trial", "rollout"].includes(k)) return bad(`${k} cannot be changed from the hub`);
   if (update.models !== undefined && !modelsChangeOk(update.models))
     return bad(`models must name jobs (${MODEL_JOBS.join(", ")}), each with a model (haiku, sonnet, opus or a claude-* id), an effort (${EFFORTS.join(", ")}) or both`);
   if (update.release !== undefined && (typeof update.release !== "string" || !RELEASE_RE.test(update.release))) return bad("release must be a release tag like v2.0.0");
@@ -164,6 +166,8 @@ export function updateSettings(cur: unknown, update: unknown): WriteResult<unkno
   if (update.atlas !== undefined && typeof update.atlas !== "boolean") return bad("atlas must be true or false");
   if (update.absentHours !== undefined && (typeof update.absentHours !== "number" || !Number.isInteger(update.absentHours) || update.absentHours < 1 || update.absentHours > MAX_ABSENT_HOURS))
     return bad(`absentHours must be a whole number of hours from 1 to ${MAX_ABSENT_HOURS}`);
+  if (update.overloadHours !== undefined && (typeof update.overloadHours !== "number" || !Number.isInteger(update.overloadHours) || update.overloadHours < 1 || update.overloadHours > MAX_OVERLOAD_HOURS))
+    return bad(`overloadHours must be a whole number of hours from 1 to ${MAX_OVERLOAD_HOURS}`);
   if (update.rollout !== undefined) {
     if (!isObj(update.rollout) || !Object.keys(update.rollout).length) return bad(`rollout must name ${Object.keys(ROLLOUT_RANGE).join(", ")}`);
     for (const [k, v] of Object.entries(update.rollout)) {

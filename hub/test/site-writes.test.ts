@@ -127,6 +127,10 @@ describe("the site's controls write to the hive's config repo (#379)", () => {
     expect(store.studioState().hive).toMatchObject({ absentHours: 16 });
     await store.setHiveSettings("tk", { absentHours: 6 });
     expect(store.studioState().hive).toMatchObject({ absentHours: 6 });
+    expect(store.studioState().hive).toMatchObject({ overloadHours: 4 });
+    await store.setHiveSettings("tk", { overloadHours: 6 });
+    expect(store.studioState().hive).toMatchObject({ overloadHours: 6, absentHours: 6 });
+    for (const bad of [0, 49, 1.5, "4"]) await expect(store.setHiveSettings("tk", { overloadHours: bad })).rejects.toMatchObject({ status: 400 });
     await expect(store.setHiveSettings("tk", { absentHours: 0 })).rejects.toMatchObject({ status: 400 });
     expect(store.studioState().hive).toMatchObject({ absentHours: 6 });
   });

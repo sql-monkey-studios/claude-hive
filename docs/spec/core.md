@@ -117,8 +117,10 @@ never stored):
 | `channel` | machine → hub | one agent-channel message a session wrote (`hive msg`, #383): ASK, ANSWER, CLAIM, RELEASE or INFO, `to` a login, `tm` or everyone; sent on the writing account's own connection, answered by `channel-ack` on it |
 | `channel` | hub → machines of the hive's members | the relayed message with the sender's login and the hub's clock; each machine keeps it in the hive's inbox and wakes the addressed account's pass |
 
-The hub raises a FIRE itself when a machine that was reporting stops for 3 ticks, when any check is FAIL for 5
-minutes, and when a config-repo write fails. The TM is elected by the hub only, from the succession order in the
+The hub raises a FIRE itself when no machine of the hive has reported for 3 ticks, when any check is FAIL for 5
+minutes, and when a config-repo write fails. One machine that stops reporting while another still does (a laptop asleep)
+is a status on its account's card, not a FIRE (#605). So is an overloaded machine (M07) until it has been overloaded for
+`overloadHours` in hive.json (default 4, 1 to 48, set in the hub's Settings); time it was silent does not count. The TM is elected by the hub only, from the succession order in the
 config repo and liveness from reports. Machines never elect; with the hub unreachable they keep the last `live` they
 have and do not start a merger they were not already running.
 
@@ -159,8 +161,8 @@ config), keepalive plists, systemd keepalive service, `hive-drift.sh` and `MANIF
 
 ## 7. FIRE
 
-A FIRE is raised when a person must act and the hive cannot fix it. Sources: the hub (stale machine, check FAIL for
-5 minutes, write failure) and machines (daemon cannot reach the hub for 5 minutes, crash loop, cutover blocked). One
+A FIRE is raised when a person must act and the hive cannot fix it. Sources: the hub (no machine reporting, check FAIL
+for 5 minutes, machine overloaded for `overloadHours`, write failure) and machines (daemon cannot reach the hub for 5 minutes, crash loop, cutover blocked). One
 FIRE per problem per episode; it clears when the check passes. Delivery: hub chat FIRE + the hive's ntfy topic if
 set. A machine that cannot reach the hub sends to ntfy directly if the hive has a topic, and always writes
 `~/.claude-hive/logs/fires.log`; `hive status` shows undelivered FIREs first.

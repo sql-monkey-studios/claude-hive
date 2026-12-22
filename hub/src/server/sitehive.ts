@@ -9,7 +9,7 @@ import type { HubConfig, ProjectConfig } from "./config.js";
 import { DEFAULT_ACCOUNT, type HiveDecisions } from "./hives/decisions.js";
 import { successionOrder } from "./hives/election.js";
 import type { FireRow } from "./hives/live-store.js";
-import type { HiveView } from "./hives/protocol.js";
+import { NO_MACHINES_KEY, type HiveView } from "./hives/protocol.js";
 import type { Account } from "./github.js";
 import type { HealthReason } from "../shared/health.js";
 import { etStamp } from "../shared/pace.js";
@@ -215,6 +215,22 @@ export function toUsage(u: UsageSnapshot): Usage {
   };
 }
 
+/** core's throttle reason (core/src/throttle.ts) in plain words: "throttled: cpu=99% mem=5%free" -> "processor at 99%, 5% memory free" */
+export function overloadWords(detail: string): string {
+  return detail
+    .replace(/^throttled: /, "")
+    .split(" ")
+    .map((w) =>
+      w
+        .replace(/^cpu=(.+)$/, "processor at $1")
+        .replace(/^heat=cpu-limit-(.+)$/, "hot, slowed to $1")
+        .replace(/^heat=(\d+)C$/, "hot, $1°C")
+        .replace(/^load=([\d.]+)\/(\d+)cpu$/, "load $1 on $2 cores")
+        .replace(/^mem=(\d+)%free$/, "$1% memory free"),
+    )
+    .join(", ");
+}
+
 /** the stops core uses when accounts/<login>.json sets none (core/src/pace.ts LIMITS) */
 export const CORE_LIMIT_DEFAULTS = { fiveHourStop: 90, weeklyStop: 100 };
 
@@ -228,6 +244,7 @@ export function siteAccounts(s: SiteSnapshot, roster: Account[] = [], activity: 
   const stale = new Map(view.machines.map((m) => [m.machineId, m.stale]));
   // what the machines are doing (#423): a machine the hub hears from counts; a silent one's activity is no longer "now"
   const machines = activity.map((r) => ({ machineId: r.machineId, fresh: stale.get(r.machineId) === false, reportedAt: r.reportedAt, activity: r.activity }));
+  const overloaded = new Map(view.failing.filter((c) => c.id === "M07" && c.status === "FAIL" && stale.get(c.machineId) === false).map((c) => [c.machineId, overloadWords(c.detail)]));
   const logins = new Map<string, string>();
   for (const k of Object.keys(decisions?.accounts ?? {})) logins.set(k, k);
   for (const a of view.accounts) logins.set(lc(a.login), a.login);
@@ -251,6 +268,7 @@ export function siteAccounts(s: SiteSnapshot, roster: Account[] = [], activity: 
         paused: a.paused,
         maxWorkers: a.maxWorkers,
         machines: [...new Set(rows.map((r) => r.machineId))],
+        overloaded: rows.map((r) => overloaded.get(r.machineId)).find((w) => w !== undefined) ?? null,
         now: accountNow(s.hive, a.login, machines),
       } satisfies AccountState;
     });
@@ -268,8 +286,9 @@ export function siteLimits(s: SiteSnapshot, login: string): AccountLimits {
 }
 
 /**
- * The hive's own health reasons: the config repo unreadable, no TM, every open FIRE (red), a silent machine (red) and a
- * failing check (amber). A machine or check that already has an open FIRE is told once, by the FIRE.
+ * The hive's own health reasons: the config repo unreadable, no TM, every open FIRE (red), no machine reporting (red) and a
+ * failing check (amber). What already has an open FIRE is told once, by the FIRE. One silent machine or an overloaded one
+ * is a status on its account's card, not a reason (#605).
  */
 export function siteReasons(s: SiteSnapshot, nowMs: number): HealthReason[] {
   const { view } = s;
@@ -280,14 +299,14 @@ export function siteReasons(s: SiteSnapshot, nowMs: number): HealthReason[] {
   if (s.error) out.push({ level: "red", key: "config", text: `the hub cannot read ${s.hive}'s config repo: ${s.error}` });
   if (!view.tm) out.push({ level: "red", key: "tm-down", text: "no triagemaster is alive" });
   for (const f of open) out.push({ level: "red", key: `fire:${f.id}`, text: `FIRE from ${fireFrom(f.source)}: ${f.text.length > 100 ? `${f.text.slice(0, 99).trimEnd()}…` : f.text}` });
-  for (const m of view.machines)
-    if (m.stale && !fired.has(`machine-silent:${m.machineId}`))
-      out.push({ level: "red", key: `machine-silent:${m.machineId}`, text: `machine ${m.machineId} (${m.signedIn}) is silent since ${etStamp(Math.floor(m.reportedAt / 1000), now)}` });
-  // as the hub's FIREs: a silent machine is told once, and "no TM" once (above), not per check
+  if (view.machines.length && view.machines.every((m) => m.stale) && !fired.has(NO_MACHINES_KEY))
+    out.push({ level: "red", key: NO_MACHINES_KEY, text: `no machine is reporting since ${etStamp(Math.floor(Math.max(...view.machines.map((m) => m.reportedAt)) / 1000), now)}` });
+  // as the hub's FIREs: a silent machine's checks are not live, and "no TM" once (above), not per check
   const silent = new Set(view.machines.filter((m) => m.stale).map((m) => m.machineId));
   const told = new Set<string>();
   for (const c of view.failing) {
     if (silent.has(c.machineId) || (!view.tm && (c.id === "P02" || c.id === "P08"))) continue;
+    if (c.id === "M07" && c.status === "FAIL") continue;
     const wide = c.scope.startsWith("project:") || c.scope.startsWith("hive:");
     if (wide && told.has(`${c.id}:${c.scope}`)) continue;
     told.add(`${c.id}:${c.scope}`);

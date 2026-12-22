@@ -93,6 +93,8 @@ export interface AccountState {
   maxWorkers?: number | null;
   /** the new hive: the machines it reports from; absent from the old hive */
   machines?: string[];
+  /** why its machine is overloaded and starts no new work (#605); null when it is fine or not reporting */
+  overloaded?: string | null;
   /** what its session is doing now (#423); null or absent when no machine has reported a session for it */
   now?: AccountNow | null;
 }
@@ -307,7 +309,7 @@ export interface StudioState {
    * the new hive the site shows (#379): when set, every control on the page writes to its config repo (accounts in/out,
    * stops, order, ticket-maker, project priority, projects, release). Absent from an older hub.
    */
-  hive?: { id: string; release: string; autoUpgrade: boolean; /** tickets are built with Atlas (#550); false: plain Claude Code */ atlas: boolean; /** hours with no machine report after which an account is absent (#458) */ absentHours: number; /** how releases roll out (#593) */ rollout: Rollout; /** the release one machine is trying before the others get it (#593) */ trial?: ReleaseTrialView; models: Record<ModelJob, JobModel>; projects: { repo: string; name: string; paused: boolean }[] };
+  hive?: { id: string; release: string; autoUpgrade: boolean; /** tickets are built with Atlas (#550); false: plain Claude Code */ atlas: boolean; /** hours with no machine report after which an account is absent (#458) */ absentHours: number; /** hours a machine stays overloaded before it is a FIRE (#605); absent from an older hub */ overloadHours?: number; /** how releases roll out (#593) */ rollout: Rollout; /** the release one machine is trying before the others get it (#593) */ trial?: ReleaseTrialView; models: Record<ModelJob, JobModel>; projects: { repo: string; name: string; paused: boolean }[] };
   /** who is building what (#493): one lane per switched-in account, then Humans; absent from an older hub and the old hive */
   lanes?: Lane[];
   /** each game's ticket-maker mode, in stack order ("full" when the file names none) */

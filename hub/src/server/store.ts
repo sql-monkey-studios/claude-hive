@@ -23,7 +23,7 @@ import { beaconIsStale, beaconSeen } from "../shared/pace.js";
 import { board, available, lanes, type BoardEntry, type AvailableEntry, type WorkProject } from "./work.js";
 import { deriveState, tmFacts, type StateInput, type Dep, epicTickets, gateNumbers, foreignGates, foreignDepsOf, foreignKey, sameRepo, progressOf, decisionItems, toEpics, CALL_NOTES } from "./state.js";
 import { DEFAULT_ACCOUNT } from "./hives/decisions.js";
-import { absentHoursOf, atlasOn, hiveModels, rolloutOf } from "../shared/core/config.js";
+import { absentHoursOf, atlasOn, hiveModels, overloadHoursOf, rolloutOf } from "../shared/core/config.js";
 import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING } from "../shared/core/decisions.js";
 import { stopLimits } from "../shared/core/stops.js";
 import { PLANS, PLAN_LABEL, type Plan } from "../shared/budget.js";
@@ -300,6 +300,7 @@ export class HubStore {
               atlas: atlasOn(site.decisions),
               models: hiveModels(site.decisions),
               absentHours: absentHoursOf(site.decisions),
+              overloadHours: overloadHoursOf(site.decisions),
               rollout: rolloutOf(site.decisions),
               ...(site.decisions.trial
                 ? { trial: { release: site.decisions.trial.release, on: site.view.machines.find((m) => m.machineId === site.decisions!.trial!.machineId)?.signedIn ?? null, running: site.decisions.trial.runningSince !== undefined, silent: site.decisions.trial.silent === true, stopped: site.decisions.trial.stopped ?? null } }
@@ -1192,8 +1193,8 @@ export class HubStore {
     return true;
   }
 
-  /** the site's hive's settings (#379, #428, #458, #550): {release?, autoUpgrade?, atlas?, models?, absentHours?, rollout?} */
-  async setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown; rollout?: unknown }): Promise<void> {
+  /** the site's hive's settings (#379, #428, #458, #550): {release?, autoUpgrade?, atlas?, models?, absentHours?, overloadHours?, rollout?} */
+  async setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown; overloadHours?: unknown; rollout?: unknown }): Promise<void> {
     this.requireMember(login, "change the hive's settings");
     const change: Record<string, unknown> = {};
     if (update.release !== undefined) change.release = update.release;
@@ -1201,8 +1202,9 @@ export class HubStore {
     if (update.atlas !== undefined) change.atlas = update.atlas;
     if (update.models !== undefined) change.models = update.models;
     if (update.absentHours !== undefined) change.absentHours = update.absentHours;
+    if (update.overloadHours !== undefined) change.overloadHours = update.overloadHours;
     if (update.rollout !== undefined) change.rollout = update.rollout;
-    if (!Object.keys(change).length) throw new StudioError(400, "send release, autoUpgrade, atlas, absentHours, rollout or models");
+    if (!Object.keys(change).length) throw new StudioError(400, "send release, autoUpgrade, atlas, absentHours, overloadHours, rollout or models");
     if (!(await this.siteWrite((w, hive) => w.updateSettings(hive, login, change)))) throw noHive();
     this.announce(login, `set ${Object.entries(change).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : String(v)}`).join(" ")}`);
   }

@@ -158,6 +158,7 @@ describe("siteAccounts: each account row carries its now (#423)", () => {
       tm: null,
       machines: [{ machineId: "m1", signedIn: "tk", reportedAt: NOW, stale: false }],
       accounts: [{ login: "tk", machineId: "m1", live: true, usage: null, reportedAt: NOW }],
+      failing: [],
     },
   } as unknown as SiteSnapshot;
 

@@ -3,7 +3,7 @@
 // decisions are never stored here; they are read from the config repo (decisions.ts). Lost rows are rebuilt from the
 // next reports. Times are epoch ms on the hub's clock.
 import type Database from "better-sqlite3";
-import type { CheckReport, CheckStatus, MachineActivity, TmHolder, UsageSnapshot } from "../../shared/core/protocol.js";
+import { PROTOCOL_TICK_MS, STALE_TICKS, type CheckReport, type CheckStatus, type MachineActivity, type TmHolder, type UsageSnapshot } from "../../shared/core/protocol.js";
 import type { MachineActivityRow } from "./machine-activity.js";
 
 export interface MachineRow {
@@ -154,7 +154,8 @@ export class LiveStore {
 
   /**
    * this machine's check results in this hive, replacing what it reported before. A check keeps its `since` while it
-   * stays PASS or stays not-PASS (FAIL and UNKNOWN are one run). Returns the checks that are no longer reported.
+   * stays PASS or stays not-PASS (FAIL and UNKNOWN are one run). An overload (M07) starts over when the machine was silent
+   * in between: hours asleep are not hours overloaded (#605). Returns the checks that are no longer reported.
    */
   putChecks(hive: string, machineId: string, checks: CheckReport[], at: number): CheckRow[] {
     const prev = new Map(this.checks(hive, machineId).map((c) => [`${c.id}\n${c.scope}`, c]));
@@ -165,7 +166,8 @@ export class LiveStore {
         const key = `${c.id}\n${c.scope}`;
         const was = prev.get(key);
         prev.delete(key);
-        const since = was && (was.status === "PASS") === (c.status === "PASS") ? was.since : at;
+        const slept = was !== undefined && c.id === "M07" && at - was.reportedAt > STALE_TICKS * PROTOCOL_TICK_MS;
+        const since = was && !slept && (was.status === "PASS") === (c.status === "PASS") ? was.since : at;
         ins.run(hive, machineId, c.id, c.scope, c.status, c.detail, since, at);
       }
     });

@@ -26,6 +26,15 @@ describe("Hive settings: absent after N hours (#458)", () => {
   });
 });
 
+describe("Hive settings: an overloaded machine is a fire after N hours (#605)", () => {
+  it("members get a number field with the current hours, everyone else reads them", () => {
+    const show = (editable: boolean) => renderToStaticMarkup(createElement(HiveRelease, { hive: { ...hive, overloadHours: 7 }, editable, busy: false, disabled: false, onSave: () => {} }));
+    expect(show(true)).toMatch(/max="48"[^>]*value="7"|value="7"[^>]*max="48"/);
+    expect(show(true)).toContain("Default 4 h");
+    expect(show(false)).toContain("overload is a fire after <b>7</b> h");
+  });
+});
+
 describe("Hive settings: build with Atlas (#550)", () => {
   it("members get a switch, off by default, explaining that Atlas comes through Jahnel Group", () => {
     const html = render(true);

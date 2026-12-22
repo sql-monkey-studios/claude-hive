@@ -8,7 +8,7 @@ import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { recommendedOption } from "../shared/core/decisions";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
-import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, DEFAULT_ROLLOUT, EFFORTS, MAX_ABSENT_HOURS, ROLLOUT_RANGE, type Effort, type JobModel, type ModelJob, type Rollout } from "../shared/core/config";
+import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, DEFAULT_OVERLOAD_HOURS, DEFAULT_ROLLOUT, EFFORTS, MAX_ABSENT_HOURS, MAX_OVERLOAD_HOURS, ROLLOUT_RANGE, type Effort, type JobModel, type ModelJob, type Rollout } from "../shared/core/config";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, answerDecision, clock, getJson, getSettled, postJson, putJson, retractSettled, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -305,7 +305,7 @@ type StudioAccount = StudioState["accounts"][number];
  * One account, once (#467): name, role and switch on top; what it is doing and its usage in the middle; its stops read-only
  * in an always-open form for members (#478). Pills only for states (#464): Triagemaster, Paused / Switched out, pace. Everything else reads as text.
  */
-function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, onUp, onDown, onSave, drag }: {
+export function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, onUp, onDown, onSave, drag }: {
   a: StudioAccount;
   rank: number;
   now: number;
@@ -336,6 +336,7 @@ function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, o
         </span>
         {tmGames !== null && <span className="chip honey">Triagemaster{tmGames ? ` · ${tmGames}` : ""}</span>}
         {!a.active && <span className="chip warn">{c?.paused ? "Paused" : "Switched out"}</span>}
+        {c?.overloaded && <span className="chip warn" title="Its machine starts no new work until this clears">Overloaded</span>}
         {pc && <span className={pc.cls}>{pc.label}</span>}
         <span className="acct-controls">
           <span className="arrows">
@@ -368,6 +369,7 @@ function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onToggle, o
           {c.lastSeen ? `Seen ${ago(now - c.lastSeen)}` : "Never heard from"}
           {c.machines && c.machines.length > 0 && ` · on ${c.machines.join(", ")}`}
           {stale && u?.at && ` · usage ${ago(now - u.at)}`}
+          {c.overloaded && ` · overloaded: ${c.overloaded}`}
         </div>
       )}
     </li>
@@ -949,9 +951,14 @@ const ROLLOUT_ROWS: { key: keyof Rollout; label: string; hint: string }[] = [
 ];
 
 function RolloutField({ row, value, disabled, onSave }: { row: (typeof ROLLOUT_ROWS)[number]; value: number; disabled: boolean; onSave: (v: number) => void }) {
+  const [min, max] = ROLLOUT_RANGE[row.key];
+  return <NumberField label={row.label} hint={`${row.hint} Default ${DEFAULT_ROLLOUT[row.key]}.`} min={min} max={max} value={value} disabled={disabled} onSave={onSave} />;
+}
+
+/** one whole-number setting with its own Save */
+function NumberField({ label, hint, min = 1, max, value, disabled, onSave }: { label: string; hint: string; min?: number; max: number; value: number; disabled: boolean; onSave: (v: number) => void }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
-  const [min, max] = ROLLOUT_RANGE[row.key];
   const n = Number(text.trim());
   const ok = /^\d+$/.test(text.trim()) && n >= min && n <= max;
   return (
@@ -963,8 +970,8 @@ function RolloutField({ row, value, disabled, onSave }: { row: (typeof ROLLOUT_R
       }}
     >
       <label>
-        <span className="setting-label" title={`${row.hint} Default ${DEFAULT_ROLLOUT[row.key]}.`}>{row.label}</span>
-        <input type="number" min={min} max={max} step={1} value={text} onChange={(e) => setText(e.target.value)} aria-label={row.label} />
+        <span className="setting-label" title={hint}>{label}</span>
+        <input type="number" min={min} max={max} step={1} value={text} onChange={(e) => setText(e.target.value)} aria-label={label} />
         <button className="btn" type="submit" disabled={disabled || !ok || n === value}>Save</button>
       </label>
     </form>
@@ -977,8 +984,9 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number; rollout?: Partial<Rollout> }) => void;
+  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number; overloadHours?: number; rollout?: Partial<Rollout> }) => void;
 }) {
+  const overloadHours = hive.overloadHours ?? DEFAULT_OVERLOAD_HOURS;
   const trial = trialText(hive);
   const [release, setRelease] = useState(hive.release);
   useEffect(() => setRelease(hive.release), [hive.release]);
@@ -990,7 +998,7 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   if (!editable)
     return (
       <p className="small">
-        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"} · builds with {hive.atlas ? "Atlas" : "plain Claude Code"} · absent after <b>{hive.absentHours}</b> h
+        Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"} · builds with {hive.atlas ? "Atlas" : "plain Claude Code"} · absent after <b>{hive.absentHours}</b> h · overload is a fire after <b>{overloadHours}</b> h
         {trial && <> · {trial}</>}
       </p>
     );
@@ -1054,6 +1062,14 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
           </button>
         </label>
       </form>
+      <NumberField
+        label="Overloaded machine is a fire after (hours)"
+        hint={`A busy or hot machine shows as overloaded on its account and starts no new work until it recovers. Only one that stays that way this long raises a fire. Default ${DEFAULT_OVERLOAD_HOURS} h.`}
+        max={MAX_OVERLOAD_HOURS}
+        value={overloadHours}
+        disabled={disabled}
+        onSave={(v) => onSave({ overloadHours: v })}
+      />
     </div>
   );
 }

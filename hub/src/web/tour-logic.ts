@@ -105,7 +105,7 @@ export const TOUR_STEPS: TourStep[] = [
     target: "hive-settings",
     chapter: "Settings",
     title: "Hive settings",
-    body: "The version every computer runs and whether they upgrade on their own, whether to build with Atlas (Jahnel Group only), and how long a silent computer waits before its tickets go to others.",
+    body: "The version every computer runs and whether they upgrade on their own, whether to build with Atlas (Jahnel Group only), and how long a silent or overloaded computer is left before the hive acts.",
   },
   {
     tab: "settings",

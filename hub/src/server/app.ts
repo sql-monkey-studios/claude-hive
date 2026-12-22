@@ -52,7 +52,7 @@ export interface StoreView {
   healthFor(scope: string): Health | null;
   setActive(login: string, handle: string, on: boolean): Promise<void>;
   setStack(login: string, repos: string[]): Promise<void>;
-  setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown }): Promise<void>;
+  setHiveSettings(login: string, update: { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown; overloadHours?: unknown; rollout?: unknown }): Promise<void>;
   changeProject(login: string, action: "add" | "remove" | "pause", repo: unknown, paused?: unknown): Promise<void>;
   /** an account's ticket limits; 403 unless the login is a studio member */
   setLimits(login: string, handle: string, update: LimitsUpdate): Promise<void>;
@@ -641,8 +641,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
 
   /** the site's hive's settings (#379): {release?, autoUpgrade?, models?} (models #428: the jobs to change); any member */
   app.put("/api/studio/hive", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown; rollout?: unknown } | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be {release?, autoUpgrade?, atlas?, absentHours?, rollout?, models?}" }, 400);
+    const body = (await c.req.json().catch(() => null)) as { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown; overloadHours?: unknown; rollout?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be {release?, autoUpgrade?, atlas?, absentHours?, overloadHours?, rollout?, models?}" }, 400);
     try {
       await store.setHiveSettings(c.get("login"), body);
       return c.json(store.studioState());
