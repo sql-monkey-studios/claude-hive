@@ -14,15 +14,20 @@ import { checksDoneAndGreen, type Pr } from "./tracker.js";
 export const MERGE_PASS_MS = 3 * 60_000;
 /** a skip that holds with the same reason is logged again only this often (#561) */
 export const SKIP_LOG_REPEAT_MS = 60 * 60_000;
+/** checks can register late: a head with none is reported on the PR only this long after review-passed (#613) */
+export const NO_CHECKS_GRACE_MS = 15 * 60_000;
 /** first line of a PR comment carrying the TM reviewer's findings (rule 12 audit trail) */
 export const REVIEW_MARKER = "[HIVE-REVIEW]";
 export const INTEGRATOR_MARKER = "[INTEGRATOR]";
+/** starts the first line of what the merger says on a PR it cannot merge; not INTEGRATOR_MARKER, which reads as a rebase request */
+export const MERGER_MARKER = "[MERGER]";
 
 export type MergeMethod = "merge" | "squash" | "rebase";
 
 export type Verdict =
   | { kind: "merge"; sha: string }
-  | { kind: "skip"; why: string }
+  /** tell: the head sha to report on the PR as having no check, so the stall does not go unseen (#613) */
+  | { kind: "skip"; why: string; tell?: string }
   /** review-passed predates the head: the merger drops the label so the PR reads as unreviewed and wakes the TM */
   | { kind: "stale"; sha: string; why: string }
   /** conflicts with the default branch: the author is asked once to rebase */
@@ -43,13 +48,15 @@ export interface GateReads {
 export interface GateContext {
   /** the account this merger runs as (the TM) */
   account: string;
+  now: number;
 }
 
 /**
  * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; the review is not older than the
  * head (a push after the review needs a new one); conflict-risk PRs need a review-passed added by someone other than
  * the author, or the TM's own findings comment on the TM's own PR (grill R2 Q6, #118); every check finished and green,
- * and at least one check exists.
+ * and at least one check exists. A head with no check is never merged; NO_CHECKS_GRACE_MS after review-passed was added
+ * its skip also carries `tell`, and the pass says so on the PR (#613).
  */
 export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise<Verdict> {
   if (pr.isDraft) return { kind: "skip", why: "draft" };
@@ -76,7 +83,10 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
     if (!f.value) return { kind: "skip", why: `conflict-risk: the TM's own PR needs a ${REVIEW_MARKER} findings comment` };
   }
 
-  if (pr.checks.length === 0) return { kind: "skip", why: "no CI checks" };
+  if (pr.checks.length === 0) {
+    const overdue = ctx.now - Date.parse(rp.value.at) >= NO_CHECKS_GRACE_MS;
+    return { kind: "skip", why: "no CI checks", ...(overdue ? { tell: pr.headSha } : {}) };
+  }
   const c = checksDoneAndGreen(pr);
   if (!c.green) return { kind: "skip", why: `checks failed: ${c.failed.join(", ")}` };
   if (!c.done) return { kind: "skip", why: `checks still running: ${c.pending.join(", ")}` };
@@ -166,6 +176,8 @@ export interface PassResult {
 export interface MergerState {
   /** PR number -> the head sha we last asked the author to rebase, so a new push re-arms the request */
   asked: Record<string, string>;
+  /** PR number -> the head sha the PR already says has no check (#613) */
+  told?: Record<string, string>;
   last: PassResult | null;
   /** PR number -> the skip reason last logged and when, so an unchanged reason is not logged every pass (#561) */
   logged?: Record<string, { why: string; at: number }>;
@@ -200,10 +212,16 @@ export async function mergePass(
   } else {
     const open = new Set(o.prs.value.map((x) => String(x.number)));
     for (const k of Object.keys(state.asked)) if (!open.has(k)) delete state.asked[k];
+    for (const k of Object.keys(state.told ?? {})) if (!open.has(k)) delete state.told![k];
     for (const pr of o.prs.value) {
-      const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account });
+      const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account, now: res.at });
       if (v.kind === "skip") {
         res.skipped.push({ pr: pr.number, why: v.why });
+        if (v.tell && state.told?.[pr.number] !== v.tell) {
+          const said = await tellNoChecks(gh, o.account, o.repo, pr.number, v.tell);
+          if (said.ok) (state.told ??= {})[pr.number] = v.tell;
+          else res.errors.push(`#${pr.number}: could not say on the PR that it has no check: ${said.error}`);
+        }
         continue;
       }
       if (v.kind === "stale") {
@@ -267,6 +285,32 @@ async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Pr
     "--body",
     `${INTEGRATOR_MARKER} Conflicts with the default branch. Author: please rebase onto it and push; it merges automatically once the review and every check pass.`,
   ]);
+  return r.ok ? ok(undefined) : r;
+}
+
+/** one comment per head, also across TM machines: a MERGER_MARKER comment naming the full sha counts as said */
+async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sha: string): Promise<Result<void>> {
+  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
+  if (!c.ok) return c;
+  let already = false;
+  try {
+    already = (JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => {
+      const body = String(x.body ?? "");
+      return body.startsWith(MERGER_MARKER) && body.includes(sha);
+    });
+  } catch {
+    return err("comments are not JSON");
+  }
+  if (already) return ok(undefined);
+  const body = [
+    `${MERGER_MARKER} No check has reported on head ${sha}, so the merger does not merge it. It never merges a PR with no check.`,
+    "",
+    "Either no workflow covers this PR, or its run was skipped or is waiting for approval.",
+    "If CI is only added on the default branch, close and reopen this PR to start it. review-passed still counts. A new push needs a new review.",
+    "If checks are only late, the merger merges this by itself once they are green.",
+    "This is for the triagemaster or a person. Push nothing just for this unless asked.",
+  ].join("\n");
+  const r = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", body]);
   return r.ok ? ok(undefined) : r;
 }
 

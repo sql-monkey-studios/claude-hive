@@ -6,7 +6,7 @@ import { loadMachine } from "../src/config/load.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
-import { branchIssue, judge, mergePass, passLogLine, SKIP_LOG_REPEAT_MS, mergerLauncher, readMergerState, REVIEW_MARKER, type GateReads } from "../src/merge.js";
+import { branchIssue, judge, mergePass, passLogLine, SKIP_LOG_REPEAT_MS, mergerLauncher, readMergerState, NO_CHECKS_GRACE_MS, REVIEW_MARKER, type GateReads } from "../src/merge.js";
 import { err, ok } from "../src/result.js";
 import { supervise } from "../src/supervise.js";
 import type { Pr } from "../src/tracker.js";
@@ -39,11 +39,19 @@ function reads(o: Partial<{ [K in keyof GateReads]: Awaited<ReturnType<GateReads
     findingsPosted: async () => (calls.push("findings"), o.findingsPosted ?? ok(false)),
   };
 }
-const ctx = { account: "tm" };
+const PASSED_AT = Date.parse("2026-12-04T10:00:00Z");
+const ctx = { account: "tm", now: PASSED_AT };
 
 describe("merge gate", () => {
   it("merges the head it judged when everything passes", async () => {
     expect(await judge(pr(), reads(), ctx)).toEqual({ kind: "merge", sha: "aaaa1111" });
+  });
+
+  it("#613: with no check it is a skip, and 15 minutes after review-passed the skip also says to tell the PR about that head", async () => {
+    const none = pr({ checks: [] });
+    expect(NO_CHECKS_GRACE_MS).toBe(15 * 60_000);
+    expect(await judge(none, reads(), { ...ctx, now: PASSED_AT + NO_CHECKS_GRACE_MS - 1 })).toEqual({ kind: "skip", why: "no CI checks" });
+    expect(await judge(none, reads(), { ...ctx, now: PASSED_AT + NO_CHECKS_GRACE_MS })).toEqual({ kind: "skip", why: "no CI checks", tell: "aaaa1111" });
   });
 
   it("#560: a check run left IN_PROGRESS with a conclusion and a completedAt does not hold the merge; one with no conclusion does", async () => {
@@ -202,6 +210,92 @@ describe("merge pass", () => {
     expect(passLogLine("acme/game", again)).toBeNull();
     const broken = await mergePass(io, P, new GhAs(io), { ...o, prs: err("HTTP 401") });
     expect(passLogLine("acme/game", broken)).toContain("errors:");
+  });
+
+  describe("#613: a passed head with no check", () => {
+    const sha = "aaaa1111bbbb2222cccc3333dddd4444eeee5555";
+    const none = pr({ headSha: sha, checks: [] });
+    const late = () => {
+      const io = gh();
+      io.setNow(PASSED_AT + NO_CHECKS_GRACE_MS);
+      return io;
+    };
+    const pass = (io: ReturnType<typeof gh>, p: Pr = none) => mergePass(io, P, new GhAs(io), { ...o, prs: ok([p]) });
+    const posts = (io: ReturnType<typeof gh>) => io.calls.filter((x) => x.startsWith("gh pr comment"));
+    const merges = (io: ReturnType<typeof gh>) => io.calls.filter((x) => x.startsWith("gh pr merge"));
+    const comments = (io: ReturnType<typeof gh>, ...bodies: string[]) => io.on(`gh api repos/${PROJ}/issues/9/comments`, out(JSON.stringify([bodies.map((body) => ({ body }))])));
+
+    it("says nothing on the PR before the grace is over", async () => {
+      const io = gh();
+      io.setNow(PASSED_AT + NO_CHECKS_GRACE_MS - 1);
+      const r = await pass(io);
+      expect(r.skipped).toEqual([{ pr: 9, why: "no CI checks" }]);
+      expect(posts(io)).toEqual([]);
+      expect(merges(io)).toEqual([]);
+    });
+
+    it("after the grace comments once and never merges; a new head gets its own comment", async () => {
+      const io = late();
+      const r = await pass(io);
+      expect(r.skipped).toEqual([{ pr: 9, why: "no CI checks" }]);
+      expect(r.errors).toEqual([]);
+      await pass(io);
+      expect(posts(io)).toHaveLength(1);
+      const next = "f".repeat(40);
+      await pass(io, pr({ headSha: next, checks: [] }));
+      expect(posts(io)).toHaveLength(2);
+      expect(posts(io)[1]).toContain(next);
+      expect(merges(io)).toEqual([]);
+    });
+
+    it("the comment is a [MERGER] one naming the full head and the way out, with none of the markers other code reads", async () => {
+      const io = late();
+      await pass(io);
+      const body = posts(io)[0]!.split(" --body ")[1]!;
+      expect(body.split("\n")[0]).toMatch(/^\[MERGER\] /);
+      expect(body).toContain(sha);
+      expect(body).toContain("reopen");
+      for (const marker of ["[INTEGRATOR]", "[HIVE-REVIEW]", "[CLAIM]"]) expect(body).not.toContain(marker);
+    });
+
+    it("does not repeat a [MERGER] comment about this head that another machine posted", async () => {
+      const io = late();
+      comments(io, `[MERGER] No check has reported.\nHead ${sha}.`);
+      const r = await pass(io);
+      expect(r.errors).toEqual([]);
+      expect(posts(io)).toEqual([]);
+    });
+
+    it("another comment naming the head, or a [MERGER] one about another head, does not stand in for it", async () => {
+      const io = late();
+      comments(io, `[HIVE-REVIEW]\nReviewed ${sha}: no findings.`, `A note: [MERGER] ${sha}`, `[MERGER] No check has reported on head ${sha.slice(0, 8)}.`);
+      await pass(io);
+      expect(posts(io)).toHaveLength(1);
+    });
+
+    it.each([
+      ["read", `gh api repos/${PROJ}/issues/9/comments`, out("[[]]")],
+      ["posted", "gh pr comment", out("")],
+    ])("a comment that could not be %s is an error and is retried next pass", async (_n, command, fine) => {
+      const io = late();
+      io.on(command, out("", 1, "HTTP 502"));
+      const r = await pass(io);
+      expect(r.errors).toEqual([expect.stringMatching(/^#9: .*HTTP 502/)]);
+      io.calls.length = 0;
+      io.on(command, fine);
+      expect((await pass(io)).errors).toEqual([]);
+      expect(posts(io)).toHaveLength(1);
+    });
+
+    it("checks that appear and are green merge with no comment", async () => {
+      const io = gh();
+      io.setNow(PASSED_AT + 60_000);
+      await pass(io);
+      io.setNow(PASSED_AT + NO_CHECKS_GRACE_MS);
+      const r = await pass(io, pr({ headSha: sha }));
+      expect(r.merged).toEqual([9]);
+      expect(posts(io)).toEqual([]);
+    });
   });
 
   it("cannot list PRs: an error, nothing merged", async () => {
