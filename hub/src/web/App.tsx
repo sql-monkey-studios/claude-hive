@@ -1440,7 +1440,7 @@ function Overview() {
 export function CostTrackerLink({ url }: { url?: string }) {
   if (!url) return null;
   return (
-    <div>
+    <div className="cost-tracker">
       <a className="btn" href={url} target="_blank" rel="noopener noreferrer">Cost tracker</a>
     </div>
   );
