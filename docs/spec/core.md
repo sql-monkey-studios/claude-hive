@@ -292,9 +292,28 @@ moves it to `releases/<tag>/` and switches `current` in one rename. It then stop
 launchd and systemd start it again on the new release; on Windows the old daemon starts the new one with
 `daemon --after <pid>`. On any failure the link stays on the old release, D06 FAILs with the reason (M05 keeps
 failing) and the upgrade is retried after 30 min. A development build (`dev@…`) is never upgraded by itself:
-`hive upgrade [<tag>]` does it by hand. Auto-upgrade (a hive setting) makes the hub bump the pin when a new tag
-appears. A step of the tick that throws (D00) never skips the upgrade or the report: the configs are loaded first, the
+`hive upgrade [<tag>]` does it by hand. A step of the tick that throws (D00) never skips the upgrade or the report: the configs are loaded first, the
 other steps run guarded, and an upgrade that throws is a D06 FAIL.
+
+**Automatic releases (#593).** With auto-upgrade on (a hive setting), nobody cuts or pins a release. Every 10 min the hub:
+
+1. **Cuts.** When the newest commit of claude-hive's `main` whose CI finished green changes machine code (`core/` or
+   `template/`, not their tests) since the newest release tag, and that tag is at least `rollout.everyHours` (3) old, it
+   tags the commit as the next release. Only a hub whose token can push to claude-hive does this; others follow its tags.
+   A tag it cannot write is a FIRE.
+2. **Tries it on one machine.** It writes `trial` to `hive.json`: `{release, machineId, since}`. That machine runs the
+   trial's release instead of the pin (M05 and H04 compare with it); the others stay on the pin. It picks a reporting
+   machine that serves only this hive, and not the triagemaster's when there is another. `runningSince` is when the hub first
+   saw it report the release.
+3. **Moves the pin** once the machine has run it for `rollout.healthyMinutes` (30) with nothing newly failing. A check
+   counts when it broke after the trial began and no other machine has it too; M07 (a busy machine) never does.
+4. **Or stops**: a check that fails there for `healthyMinutes`, or a machine not there after `rollout.limitHours` (4). The
+   trial gets `stopped: <why>`, a FIRE says so, the machine goes back to the pin and the others never move. The next
+   release starts a new trial and clears the FIRE. A machine that goes silent is a FIRE too, but the trial starts over when it
+   reports again: from the hub, asleep and broken look the same.
+
+Releases up to v2.0.0-alpha.20 do not know `trial`, so from those the pin moves for every machine at once; so it does when
+every machine serves another hive too. The three numbers and the trial's state are on the hub's Settings page.
 
 ## 11. Cutover
 

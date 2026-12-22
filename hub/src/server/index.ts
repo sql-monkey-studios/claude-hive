@@ -429,17 +429,22 @@ if (hiveProtocol)
       .then(readSite)
       .catch((e: unknown) => console.log(`hub: hives: tick failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
   }, 60_000).unref();
-// auto-upgrade (#521): with the site hive's setting on, a newer claude-hive release tag moves its pin; machines follow
-if (hiveWriter && siteName) {
+// automatic releases (#521, #593): with the site hive's setting on, green main becomes a release, one machine tries it, then the pin moves
+if (hiveWriter && siteName && hiveProtocol) {
   const w = hiveWriter;
+  const proto = hiveProtocol;
   const autoUpgrade = () =>
     void autoUpgradeTick({
       hive: siteName,
       settingsText: () => hiveGitHub.file(siteName, "hive.json"),
       tags: () => hiveGitHub.tags(RELEASE_REPO),
+      releases: hiveGitHub,
+      live: () => proto.rolloutView(siteName),
+      fire: (what, text) => proto.releaseFire(siteName, what, text),
+      now: Date.now,
       hubLogin: () => hiveGitHub.login(),
-      write: async (login, release) => {
-        const r = await w.updateSettings(siteName, login, { release });
+      write: async (login, change) => {
+        const r = await w.updateSettings(siteName, login, change);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       },
       log: (line) => console.log(`hub: ${line}`),

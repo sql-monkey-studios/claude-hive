@@ -7,7 +7,7 @@ import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessag
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
-import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, EFFORTS, MAX_ABSENT_HOURS, type Effort, type JobModel, type ModelJob } from "../shared/core/config";
+import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, DEFAULT_ROLLOUT, EFFORTS, MAX_ABSENT_HOURS, ROLLOUT_RANGE, type Effort, type JobModel, type ModelJob, type Rollout } from "../shared/core/config";
 import { Markdown } from "./Chat";
 import { StudioWhatsNew, WhatsNew } from "./WhatsNew";
 import { LoginRequired, ago, answerDecision, clock, getJson, getSettled, postJson, putJson, retractSettled, sendJson, refreshAll, resetLabel, useNow, useProjectState, useStudioState } from "./api";
@@ -922,14 +922,54 @@ export function Limits({ handle, limits, plan, running, editable, busy, disabled
   );
 }
 
+/** where the newest release is on its way to every machine (#593); nothing when none is on its way */
+function trialText(hive: NonNullable<StudioState["hive"]>): string | null {
+  const t = hive.trial;
+  if (!t || !hive.autoUpgrade) return null;
+  const who = t.on ? `${t.on}'s machine` : "the first machine";
+  if (t.stopped) return `${t.release} stopped: ${t.stopped}. The other machines stay on ${hive.release}.`;
+  if (t.silent) return `${t.release} waits: ${who} has gone silent.`;
+  return t.running ? `${who} is trying ${t.release}; the others follow once it stays healthy.` : `${who} is moving to ${t.release} first.`;
+}
+
+const ROLLOUT_ROWS: { key: keyof Rollout; label: string; hint: string }[] = [
+  { key: "everyHours", label: "Release at most every (hours)", hint: "Merged changes to the machine software are grouped into one release this often." },
+  { key: "healthyMinutes", label: "First machine healthy for (minutes)", hint: "One machine runs a new release this long with nothing newly failing before the others get it. A check that fails this long stops the release." },
+  { key: "limitHours", label: "Stop a release after (hours)", hint: "If the first machine has not got there by then, the other machines stay where they are and the hive raises a fire." },
+];
+
+function RolloutField({ row, value, disabled, onSave }: { row: (typeof ROLLOUT_ROWS)[number]; value: number; disabled: boolean; onSave: (v: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const [min, max] = ROLLOUT_RANGE[row.key];
+  const n = Number(text.trim());
+  const ok = /^\d+$/.test(text.trim()) && n >= min && n <= max;
+  return (
+    <form
+      className="setting"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok && n !== value) onSave(n);
+      }}
+    >
+      <label>
+        <span className="setting-label" title={`${row.hint} Default ${DEFAULT_ROLLOUT[row.key]}.`}>{row.label}</span>
+        <input type="number" min={min} max={max} step={1} value={text} onChange={(e) => setText(e.target.value)} aria-label={row.label} />
+        <button className="btn" type="submit" disabled={disabled || !ok || n === value}>Save</button>
+      </label>
+    </form>
+  );
+}
+
 /** the hive's release pin and auto-upgrade (#379): machines move to the pinned release on their own */
 export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   hive: NonNullable<StudioState["hive"]>;
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number }) => void;
+  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number; rollout?: Partial<Rollout> }) => void;
 }) {
+  const trial = trialText(hive);
   const [release, setRelease] = useState(hive.release);
   useEffect(() => setRelease(hive.release), [hive.release]);
   const ok = RELEASE_RE.test(release.trim());
@@ -941,6 +981,7 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
     return (
       <p className="small">
         Release <b>{hive.release}</b> · auto-upgrade {hive.autoUpgrade ? "on" : "off"} · builds with {hive.atlas ? "Atlas" : "plain Claude Code"} · absent after <b>{hive.absentHours}</b> h
+        {trial && <> · {trial}</>}
       </p>
     );
   return (
@@ -962,14 +1003,16 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
       </form>
       <div className="setting">
         <div className="setting-row">
-          <span className="setting-label" title="On: machines follow the release above. Off: they stay where they are.">Auto-upgrade</span>
+          <span className="setting-label" title="On: the hive releases merged changes by itself, one machine tries each release first, and the rest follow. Off: machines stay on the release above.">Auto-upgrade</span>
           <label className="switch">
             <input type="checkbox" role="switch" checked={hive.autoUpgrade} disabled={disabled} onChange={(e) => onSave({ autoUpgrade: e.target.checked })} aria-label="Auto-upgrade" />
             <span className="slider" />
             <span className="switch-label">{hive.autoUpgrade ? "On" : "Off"}</span>
           </label>
         </div>
+        {trial && <p className="setting-help muted small">{trial}</p>}
       </div>
+      {hive.autoUpgrade && ROLLOUT_ROWS.map((row) => <RolloutField key={row.key} row={row} value={hive.rollout[row.key]} disabled={disabled} onSave={(v) => onSave({ rollout: { [row.key]: v } })} />)}
       <div className="setting">
         <div className="setting-row">
           <span className="setting-label">Build with Atlas</span>

@@ -632,8 +632,8 @@ export function createApp(deps: AppDeps): Hono<Vars> {
 
   /** the site's hive's settings (#379): {release?, autoUpgrade?, models?} (models #428: the jobs to change); any member */
   app.put("/api/studio/hive", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown } | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be {release?, autoUpgrade?, atlas?, absentHours?, models?}" }, 400);
+    const body = (await c.req.json().catch(() => null)) as { release?: unknown; autoUpgrade?: unknown; atlas?: unknown; models?: unknown; absentHours?: unknown; rollout?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be {release?, autoUpgrade?, atlas?, absentHours?, rollout?, models?}" }, 400);
     try {
       await store.setHiveSettings(c.get("login"), body);
       return c.json(store.studioState());

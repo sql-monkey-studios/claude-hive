@@ -5,7 +5,7 @@ import { usageCheck } from "../usage.js";
 import { tokenCommand } from "../io/tokenstore.js";
 import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
-import { atlasOn } from "../shared/config.js";
+import { atlasOn, releaseFor } from "../shared/config.js";
 import { memberPluginCheck } from "../memberplugin.js";
 import { upgradeWhy } from "../release.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
@@ -66,7 +66,7 @@ const M05: MachineCheck = (f) =>
   f.hives.map((h) => {
     const scope = `hive:${h.id}`;
     if (!h.config.ok) return r("M05", scope, "UNKNOWN", "config unreadable (see H03)");
-    const pin = h.config.value.settings.release;
+    const pin = releaseFor(h.config.value.settings, f.machine.ok ? f.machine.value.machineId : null);
     return pin === f.release ? r("M05", scope, "PASS", pin) : r("M05", scope, "FAIL", `this machine runs ${f.release}; the hive is pinned to ${pin}; ${upgradeWhy(f.upgrade, pin, f.now)}`);
   });
 
@@ -105,11 +105,11 @@ const H03: HiveCheck = (_f, h) => [
   h.config.ok ? r("H03", `hive:${h.id}`, "PASS", `${h.config.value.projects.length} projects`) : r("H03", `hive:${h.id}`, "FAIL", h.config.error),
 ];
 
-const H04: HiveCheck = (_f, h) => {
+const H04: HiveCheck = (f, h) => {
   const scope = `hive:${h.id}`;
   if (!h.config.ok || !h.releaseTag) return [r("H04", scope, "UNKNOWN", "config unreadable (see H03)")];
   if (!h.releaseTag.ok) return [unknown("H04", scope, h.releaseTag)];
-  const pin = h.config.value.settings.release;
+  const pin = releaseFor(h.config.value.settings, f.machine.ok ? f.machine.value.machineId : null);
   return [h.releaseTag.value ? r("H04", scope, "PASS", pin) : r("H04", scope, "FAIL", `release ${pin} is not a tag of Claude Hive`)];
 };
 

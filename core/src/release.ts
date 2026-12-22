@@ -5,7 +5,7 @@
 // pinned tag beside the old one, checks that it starts, switches the link in one step and restarts the daemon. Any
 // failure leaves the link on the old release, keeps M05 failing and shows why (check D06); nothing is half-switched.
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { HiveConfig } from "./shared/config.js";
+import { releaseFor, type HiveConfig } from "./shared/config.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import { refreshMemberPlugin } from "./memberplugin.js";
 import type { Paths } from "./paths.js";
@@ -103,10 +103,10 @@ export function switchTo(io: Io, p: Paths, tag: string): Result<void> {
   return io.rename(next, p.current);
 }
 
-/** the release every hive served here pins; an error when they pin different ones (the machine cannot run two) */
-export function pinOf(configs: Map<string, Result<HiveConfig>>): Result<string | null> {
+/** the release every hive served here wants on this machine (its pin, or the trial it runs, #593); an error when they differ (the machine cannot run two) */
+export function pinOf(configs: Map<string, Result<HiveConfig>>, machineId: string | null): Result<string | null> {
   const pins = new Map<string, string>();
-  for (const [hive, c] of configs) if (c.ok) pins.set(hive, c.value.settings.release);
+  for (const [hive, c] of configs) if (c.ok) pins.set(hive, releaseFor(c.value.settings, machineId));
   const distinct = [...new Set(pins.values())];
   if (distinct.length > 1)
     return err(`the hives on this machine pin different releases (${[...pins].map(([h, r]) => `${h} → ${r}`).join(", ")}); it can run only one`);
@@ -152,10 +152,10 @@ export interface UpgradeOutcome {
 export async function maybeUpgrade(
   io: Io,
   p: Paths,
-  o: { release: string; configs: Map<string, Result<HiveConfig>>; node: string; passesRunning: () => boolean },
+  o: { release: string; configs: Map<string, Result<HiveConfig>>; machineId: string | null; node: string; passesRunning: () => boolean },
 ): Promise<UpgradeOutcome> {
   const none: UpgradeOutcome = { action: null, problem: null, restart: false };
-  const pin = pinOf(o.configs);
+  const pin = pinOf(o.configs, o.machineId);
   if (!pin.ok) return { ...none, problem: pin.error };
   if (!pin.value || pin.value === o.release) {
     if (io.exists(p.upgrade)) io.remove(p.upgrade);

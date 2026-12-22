@@ -336,7 +336,10 @@ async function main(argv: string[]): Promise<number> {
         fire: async (f) => link.fire(f),
         fireClear: async (f) => link.fire(f, true),
         startup: async () => ensureMemberPlugin(io, p, dirname(dirname(cli)), await release()),
-        upgrade: async (configs) => maybeUpgrade(io, p, { release: await release(), configs, node: process.execPath, passesRunning }),
+        upgrade: async (configs) => {
+          const m = loadMachine(io, p);
+          return maybeUpgrade(io, p, { release: await release(), configs, machineId: m.ok ? m.value.machineId : null, node: process.execPath, passesRunning });
+        },
       });
       clearInterval(flush);
       clearInterval(activity);
@@ -358,7 +361,7 @@ async function main(argv: string[]): Promise<number> {
         const configs = new Map([...servedHives(m.value).keys()].map((h) => [h, loadHive(io, p, h)] as const));
         for (const h of configs.keys()) await syncConfig(io, p, h);
         for (const h of configs.keys()) configs.set(h, loadHive(io, p, h));
-        const pin = pinOf(configs);
+        const pin = pinOf(configs, m.value.machineId);
         if (!pin.ok || !pin.value) {
           console.log(pin.ok ? "no hive on this machine pins a release; name one: hive upgrade <tag>" : pin.error);
           return 1;

@@ -43,6 +43,44 @@ export interface HiveSettings {
    * so a hive outside JG builds with plain Claude Code. On, every account must have Atlas (check A08).
    */
   atlas?: boolean;
+  /** a release one machine tries before the pin moves for everyone (#593); written by the hub, absent = none */
+  trial?: ReleaseTrial;
+  /** how releases roll out (#593), only the numbers the file names; the rest are DEFAULT_ROLLOUT (see rolloutOf) */
+  rollout?: Partial<Rollout>;
+}
+
+/** a new release on its first machine (#593). Times are epoch ms on the hub's clock */
+export interface ReleaseTrial {
+  release: string;
+  machineId: string;
+  /** when the hub asked the machine to move */
+  since: number;
+  /** when the hub first saw the machine report the release */
+  runningSince?: number;
+  /** the machine went silent past the limit; the trial goes on when it reports again */
+  silent?: boolean;
+  /** why the rollout stopped: the machine goes back to the pin and no other machine gets this release */
+  stopped?: string;
+}
+
+export interface Rollout {
+  /** the fewest hours between two releases the hub cuts */
+  everyHours: number;
+  /** minutes the first machine must run a release with nothing newly failing; a check failing this long stops the rollout */
+  healthyMinutes: number;
+  /** hours the first machine has to get there before the rollout stops */
+  limitHours: number;
+}
+
+export const DEFAULT_ROLLOUT: Rollout = { everyHours: 3, healthyMinutes: 30, limitHours: 4 };
+/** the whole numbers each rollout setting accepts; the limit is above the 2 h an upgrade may wait for running passes */
+export const ROLLOUT_RANGE: Record<keyof Rollout, [number, number]> = { everyHours: [1, 168], healthyMinutes: [10, 240], limitHours: [3, 48] };
+export const rolloutOf = (s: { rollout?: Partial<Rollout> }): Rollout => ({ ...DEFAULT_ROLLOUT, ...s.rollout });
+
+/** the release this machine should run: the one it is trying for the hive (#593), else the hive's pin */
+export function releaseFor(s: Pick<HiveSettings, "release" | "autoUpgrade" | "trial">, machineId: string | null): string {
+  const t = s.trial;
+  return s.autoUpgrade && t && !t.stopped && t.machineId === machineId ? t.release : s.release;
 }
 
 /** the hive builds with Atlas (#550): only when hive.json says so */
@@ -150,6 +188,8 @@ export interface HiveConfig {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
+const TAG_FORM = /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/;
+
 class Checker {
   problems: string[] = [];
   constructor(private file: string) {}
@@ -181,6 +221,36 @@ class Checker {
       return null;
     }
     return v;
+  }
+  /** hive.json's `trial` (#593) */
+  trial(o: Obj): ReleaseTrial | undefined {
+    const t = o.trial;
+    if (t === undefined || t === null) return undefined;
+    const time = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+    if (
+      !isObj(t) || typeof t.release !== "string" || !TAG_FORM.test(t.release) || typeof t.machineId !== "string" || t.machineId === "" || !time(t.since) ||
+      (t.runningSince !== undefined && !time(t.runningSince)) || (t.silent !== undefined && typeof t.silent !== "boolean") || (t.stopped !== undefined && typeof t.stopped !== "string")
+    ) {
+      this.bad("trial", "{release, machineId, since, runningSince?, silent?, stopped?}", t);
+      return undefined;
+    }
+    return t as unknown as ReleaseTrial;
+  }
+  /** hive.json's `rollout` (#593): whole numbers in ROLLOUT_RANGE; a key this release does not know is ignored */
+  rollout(o: Obj): Partial<Rollout> | undefined {
+    if (o.rollout === undefined) return undefined;
+    if (!isObj(o.rollout)) {
+      this.bad("rollout", `an object of ${Object.keys(ROLLOUT_RANGE).join(", ")}`, o.rollout);
+      return undefined;
+    }
+    const out: Partial<Rollout> = {};
+    for (const [k, [min, max]] of Object.entries(ROLLOUT_RANGE) as [keyof Rollout, [number, number]][]) {
+      const v = o.rollout[k];
+      if (v === undefined) continue;
+      if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) this.bad(`rollout.${k}`, `a whole number from ${min} to ${max}`, v);
+      else out[k] = v;
+    }
+    return out;
   }
   /** hive.json's `models`: an object of job -> setting; a job this release does not know is ignored (a newer release may add one); a bad setting for a known job is a problem */
   models(o: Obj): Partial<HiveModels> | undefined {
@@ -262,7 +332,7 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
   if (!isObj(raw)) return err("hive.json: must be a JSON object");
   const name = c.str(raw, "name", "");
   const hubUrl = c.str(raw, "hubUrl", "", /^https?:\/\/\S+$/);
-  const release = c.str(raw, "release", "", /^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$/);
+  const release = c.str(raw, "release", "", TAG_FORM);
   const autoUpgrade = c.bool(raw, "autoUpgrade", "", false);
   let ntfyTopic: string | null = null;
   if (raw.ntfyTopic !== undefined && raw.ntfyTopic !== null) {
@@ -277,7 +347,9 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
     if (typeof raw.absentHours !== "number" || !Number.isFinite(raw.absentHours) || raw.absentHours < 1 || raw.absentHours > MAX_ABSENT_HOURS) c.bad("absentHours", `a number of hours from 1 to ${MAX_ABSENT_HOURS}`, raw.absentHours);
     else absentHours = raw.absentHours;
   }
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(raw.atlas === undefined ? {} : { atlas }) });
+  const trial = c.trial(raw);
+  const rollout = c.rollout(raw);
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(raw.atlas === undefined ? {} : { atlas }), ...(trial ? { trial } : {}), ...(rollout ? { rollout } : {}) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {

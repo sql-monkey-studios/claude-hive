@@ -1,7 +1,7 @@
 // Collect the facts the checks judge. All the I/O for checks happens here; rules.ts stays pure.
 import { inspectBoot, type BootTarget } from "../boot.js";
 import { loadHive, readConfigSync } from "../config/load.js";
-import type { HiveConfig, MachineConfig } from "../shared/config.js";
+import { releaseFor, type HiveConfig, type MachineConfig } from "../shared/config.js";
 import { checkoutState, git, type CheckoutState } from "../io/git.js";
 import { readUpgradeState } from "../release.js";
 import { readThrottle } from "../throttle.js";
@@ -84,7 +84,7 @@ export async function gatherFacts(
       const config = configs?.get(id) ?? loadHive(io, p, id);
       const member: HiveFacts["member"] = {};
       for (const a of accounts) member[a] = await gh.visible(a, `repos/${id}`);
-      const releaseTag = config.ok ? await gh.visible(accounts[0] ?? null, `repos/${CLAUDE_HIVE_REPO}/git/ref/tags/${config.value.settings.release}`) : null;
+      const releaseTag = config.ok ? await gh.visible(accounts[0] ?? null, `repos/${CLAUDE_HIVE_REPO}/git/ref/tags/${releaseFor(config.value.settings, machine.value.machineId)}`) : null;
       const projects: ProjectFacts[] = [];
       const snap = config.ok ? await trackerFor(io, p, id, config.value.projects.map((x) => x.repo), accounts[0] ?? null, undefined, log) : null;
       if (config.ok)
