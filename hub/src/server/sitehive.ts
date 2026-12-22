@@ -143,6 +143,24 @@ export function openFires(s: SiteSnapshot): ChannelMessage[] {
     .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
 }
 
+/** a FIRE as the terminal's `hive fires` reads it (#599); times are epoch ms */
+export interface FireEntry {
+  id: number;
+  from: string;
+  text: string;
+  raisedAt: number;
+  clearedAt: number | null;
+}
+
+/** the hive's open FIREs, oldest first, then the ones cleared since `since` (epoch ms), newest first (#599) */
+export function recentFires(s: SiteSnapshot, since: number): FireEntry[] {
+  const all = s.view.fires.map((f) => ({ id: f.id, from: fireFrom(f.source), text: f.text, raisedAt: f.raisedAt, clearedAt: f.clearedAt }));
+  return [
+    ...all.filter((f) => f.clearedAt === null).sort((a, b) => a.raisedAt - b.raisedAt || a.id - b.id),
+    ...all.filter((f) => f.clearedAt !== null && f.clearedAt >= since).sort((a, b) => b.clearedAt! - a.clearedAt! || b.id - a.id),
+  ];
+}
+
 /** the config repo read, as a source status */
 export function siteSource(s: SiteSnapshot | null): SourceStatus {
   if (!s) return { ok: false, at: null, error: "the hive's config repo is not read yet" };

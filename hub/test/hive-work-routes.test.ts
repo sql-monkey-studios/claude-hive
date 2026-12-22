@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { createApp, type StoreView, type VoiceView } from "../src/server/app.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
+import { recentFires, type SiteSnapshot } from "../src/server/sitehive.js";
 import { CallerAuth } from "../src/server/hives/caller.js";
 import type { Parsed } from "../src/shared/core/protocol.js";
 
@@ -21,6 +22,7 @@ function make(opts: { members?: string[]; githubDown?: boolean; hiveCaller?: boo
       asked.push(project);
       return { hive: HIVE, board: [{ number: 1 }], available: [{ number: 2 }], unread: ["o/down"] };
     },
+    fires: () => ({ hive: HIVE, fires: [{ id: 1 }] }),
   } as unknown as StoreView;
   const members = new Set(opts.members ?? ["ann"]);
   const hiveCaller = new CallerAuth({
@@ -48,6 +50,15 @@ describe("the hive board and available routes (#493)", () => {
     expect(asked).toEqual([undefined, "o/pf"]);
   });
 
+  it("serve the FIREs to a member only (#599)", async () => {
+    const { app } = make();
+    const ok = await app.request(`/hives/${HIVE}/fires`, withToken("tok-ann"));
+    expect(await ok.json()).toEqual({ hive: HIVE, fires: [{ id: 1 }] });
+    expect((await app.request(`/hives/${HIVE}/fires`)).status).toBe(401);
+    expect((await app.request(`/hives/${HIVE}/fires`, withToken("tok-mallory"))).status).toBe(403);
+    expect((await app.request(`/hives/other/hive/fires`, withToken("tok-ann"))).status).toBe(404);
+  });
+
   it("refuse no token, a token GitHub rejects, and a login that is not a member of the hive", async () => {
     const { app } = make();
     expect((await app.request(`/hives/${HIVE}/board`)).status).toBe(401);
@@ -70,5 +81,15 @@ describe("the hive board and available routes (#493)", () => {
   it("are not reachable with the site's session cookie alone", async () => {
     const { app } = make();
     expect((await app.request(`/hives/${HIVE}/board`, { headers: { Cookie: "hub_session=whatever" } })).status).toBe(401);
+  });
+});
+
+describe("recentFires (#599)", () => {
+  it("gives the open FIREs oldest first, then the ones cleared since the cut, newest first", () => {
+    const f = (id: number, raisedAt: number, clearedAt: number | null) => ({ id, hive: HIVE, key: `k${id}`, source: id === 1 ? "machine:tk" : "hub", text: `t${id}`, raisedAt, clearedAt, delivery: null });
+    const snap = { view: { fires: [f(3, 30, null), f(1, 10, null), f(4, 5, 100), f(5, 5, 200), f(6, 5, 99)] } } as unknown as SiteSnapshot;
+    const got = recentFires(snap, 100);
+    expect(got.map((x) => x.id)).toEqual([1, 3, 5, 4]);
+    expect(got[0]).toEqual({ id: 1, from: "tk", text: "t1", raisedAt: 10, clearedAt: null });
   });
 });

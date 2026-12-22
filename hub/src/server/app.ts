@@ -35,6 +35,7 @@ import type { CallerAuth } from "./hives/caller.js";
 import type { AvailableEntry, BoardEntry } from "./work.js";
 import type { Recorder } from "./settled.js";
 import type { SettledSite } from "./settled-site.js";
+import type { FireEntry } from "./sitehive.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
   const st = (e as { status?: unknown })?.status;
@@ -66,6 +67,8 @@ export interface StoreView {
   refreshAll(): Promise<void>;
   /** the hive's board and available tickets (#493); null when the site shows no hive */
   work(project?: string): { hive: string; board: BoardEntry[]; available: AvailableEntry[]; unread: string[] } | null;
+  /** the hive's open FIREs and the ones cleared in the last 24 hours (#599); null when the site shows no hive */
+  fires(): { hive: string; fires: FireEntry[] } | null;
   /** a project's Decisions panel items for the terminal (#564); null when the site shows no hive or `project` (owner/name) is not one of its projects */
   decisions(project: string): { hive: string; id: string; repo: string; decisions: DecisionItem[]; unread: boolean } | null;
   /** one item read fresh from GitHub (#564); null when it is no longer waiting for a decision */
@@ -366,6 +369,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const project = c.req.query("project");
     const w = store.work(project || undefined);
     return w ? c.json({ hive: w.hive, available: w.available, unread: w.unread }) : c.json({ error: "not found" }, 404);
+  });
+
+  // the FIREs the site shows (#599), so a member's session can say what is burning
+  app.get("/hives/:owner/:repo/fires", hiveRoute, (c) => {
+    const f = store.fires();
+    return f ? c.json(f) : c.json({ error: "not found" }, 404);
   });
 
   // the Decisions panel for the terminal (#564): the same items, and the same store.decide, as the tab, signed in like

@@ -43,7 +43,7 @@ export interface ClaimOptions {
   msgWaitMs?: number;
 }
 
-type CmdName = "claim" | "release" | "available" | "board" | "watch" | "file";
+type CmdName = "claim" | "release" | "available" | "board" | "fires" | "watch" | "file";
 
 const VALUE_FLAGS = ["--hive", "--project", "--as", "--title", "--body-file", "--priority", "--timeout", "--poll", "--type"];
 /** the branch prefixes `--type` picks from (hive-ticket's): `feat` is the default */
@@ -78,6 +78,15 @@ export interface AvailableEntry {
   touches: string[];
   overlaps: { number: number; paths: string[] }[];
   conflictRisk: boolean;
+}
+
+/** hub/src/server/sitehive.ts's FireEntry; times are epoch ms */
+export interface FireEntry {
+  id: number;
+  from: string;
+  text: string;
+  raisedAt: number;
+  clearedAt: number | null;
 }
 
 // ---------- Touches (the same reading as hub/src/server/work.ts: the comparison triage uses for conflict-risk) ----------
@@ -353,6 +362,8 @@ export async function claimCommand(io: Io, p: Paths, cmd: string, args: string[]
       return available(ask);
     case "board":
       return boardCmd(ask);
+    case "fires":
+      return firesCmd(ask);
     case "watch":
       return watch(ask);
     case "file":
@@ -628,6 +639,30 @@ async function boardCmd(a: Ask): Promise<number> {
     return 0;
   }
   for (const l of lines) o.say(l);
+  return 0;
+}
+
+// ---------- fires ----------
+
+/** the hive's FIREs as the site shows them (#599): open ones first, then the ones cleared in the last 24 hours */
+async function firesCmd(a: Ask): Promise<number> {
+  const { io, o } = a;
+  const ctx = await context(io, a.p, o, a.flags, false);
+  if (!ctx.ok) return fail(o, ctx.error);
+  const r = await hubGet<{ fires: FireEntry[] }>(io, ctx.value, "/fires");
+  if (!r.ok) return fail(o, `the list of FIREs is missing, not empty: ${r.error}`);
+  if (!Array.isArray(r.value.fires)) return fail(o, "the list of FIREs is missing, not empty: the hub's answer had no list.");
+  if (a.bools.has("--json")) {
+    o.say(JSON.stringify(r.value));
+    return 0;
+  }
+  const now = io.now();
+  const open = r.value.fires.filter((f) => f.clearedAt === null);
+  const cleared = r.value.fires.filter((f) => f.clearedAt !== null);
+  o.say(open.length ? `${open.length} open FIRE${open.length === 1 ? "" : "s"} in ${ctx.value.hive}:` : `no open FIREs in ${ctx.value.hive}.`);
+  for (const f of open) o.say(`- ${f.text} (from ${f.from}, raised ${ago(f.raisedAt, now)})`);
+  if (cleared.length) o.say("Cleared in the last 24 hours:");
+  for (const f of cleared) o.say(`- ${f.text} (from ${f.from}, raised ${ago(f.raisedAt, now)}, cleared ${ago(f.clearedAt!, now)})`);
   return 0;
 }
 

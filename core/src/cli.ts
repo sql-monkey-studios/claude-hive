@@ -490,6 +490,7 @@ async function main(argv: string[]): Promise<number> {
     case "release":
     case "available":
     case "board":
+    case "fires":
     case "watch":
     case "file":
       return claimCommand(io, p, cmd, rest, { say: (line) => console.log(line), cwd: process.cwd() });
@@ -535,7 +536,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(await release());
       return 0;
     default:
-      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | claim|release|available|board|watch|file | decisions|decide | settled search|show|add|import|backfill | member-hook | version");
+      console.log("usage: hive install [<hive>] | create <owner/name> | join [<hive>] | daemon [--once] [--coexist-with-old-system] | check | status | boot install|remove|show | upgrade [<tag>] | token [<login>] [--forget] | cutover [--apply] | msg send|inbox | claim|release|available|board|fires|watch|file | decisions|decide | settled search|show|add|import|backfill | member-hook | version");
       return cmd ? 1 : 0;
   }
 }

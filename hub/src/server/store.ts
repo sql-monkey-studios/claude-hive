@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, Merge, ProjectState, ProjectSummary, SourceStatus, StudioState, DecisionBlock, DecisionItem, Usage, Verdict } from "../shared/types.js";
 import { newestDecision, parseDecisionBlock, type DecisionRead, type DecisionSource } from "./decision-block.js";
 import { ACTIVITY_S } from "./state.js";
-import { openFires, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
+import { openFires, recentFires, type FireEntry, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
 import type { SettledItem } from "../shared/core/settled.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import type { MachineActivityRow } from "./hives/machine-activity.js";
@@ -357,6 +357,12 @@ export class HubStore {
     const inDevelopment = board(projects);
     // the repos whose last GitHub read failed (or has not happened): their lists may be empty or old, never a clean "nothing"
     return { hive: site.hive, board: inDevelopment, available: available(projects, inDevelopment, project), unread: projects.filter((p) => !p.read).map((p) => p.repo) };
+  }
+
+  /** The site's open FIREs and the ones cleared in the last 24 hours, for the terminal (#599); null when the site shows no hive. */
+  fires(now = Date.now()): { hive: string; fires: FireEntry[] } | null {
+    const site = this.site();
+    return site ? { hive: site.hive, fires: recentFires(site, now - 24 * 3600_000) } : null;
   }
 
   /**
