@@ -7,7 +7,7 @@ import { accessCheck } from "../access.js";
 import { atlasCheck } from "../atlas.js";
 import { atlasOn, releaseFor } from "../shared/config.js";
 import { memberPluginCheck } from "../memberplugin.js";
-import { upgradeWhy } from "../release.js";
+import { upgradeWaiting, upgradeWhy } from "../release.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
 export { UNREVIEWED_MERGE_MS } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
@@ -67,6 +67,7 @@ const M05: MachineCheck = (f) =>
     const scope = `hive:${h.id}`;
     if (!h.config.ok) return r("M05", scope, "UNKNOWN", "config unreadable (see H03)");
     const pin = releaseFor(h.config.value.settings, f.machine.ok ? f.machine.value.machineId : null);
+    if (pin !== f.release && upgradeWaiting(f.upgrade, pin, f.now)) return r("M05", scope, "PASS", `runs ${f.release}, moves to ${pin} once its running passes end`);
     return pin === f.release ? r("M05", scope, "PASS", pin) : r("M05", scope, "FAIL", `this machine runs ${f.release}; the hive is pinned to ${pin}; ${upgradeWhy(f.upgrade, pin, f.now)}`);
   });
 

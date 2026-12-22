@@ -297,8 +297,12 @@ export class ConfigWriter {
     return this.edit(hive, login, `accounts/${file}`, (cur) => updateAccount(cur, update), (v) => parseAccount(fileLogin, v), what);
   }
 
-  updateSettings(hive: string, login: string, update: unknown): Promise<WriteResult> {
+  /** `read`: what the caller decided from; when hive.json says otherwise by now, nothing is written (#593) */
+  updateSettings(hive: string, login: string, update: unknown, read?: { release: string; autoUpgrade: boolean }): Promise<WriteResult> {
     const what = isObj(update) ? `set ${Object.entries(update).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ")}` : "changed settings";
-    return this.edit(hive, login, "hive.json", (cur) => updateSettings(cur, update), parseHive, what);
+    return this.edit(hive, login, "hive.json", (cur) => {
+      if (read && isObj(cur) && (cur.release !== read.release || (cur.autoUpgrade ?? false) !== read.autoUpgrade)) return stale("the release or auto-upgrade changed meanwhile");
+      return updateSettings(cur, update);
+    }, parseHive, what);
   }
 }

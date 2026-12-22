@@ -127,6 +127,10 @@ export function readUpgradeState(io: Io, p: Paths): UpgradeState | null {
   return r.ok && r.value && typeof r.value === "object" && typeof r.value.target === "string" ? r.value : null;
 }
 
+/** the machine only waits for running passes to end before it moves to `pin`, within the time it may: routine, not a failure (#593) */
+export const upgradeWaiting = (st: UpgradeState | null, pin: string, now: number): boolean =>
+  st !== null && st.target === pin && st.attemptedAt === null && !st.lastError && now - st.since < WAIT_FOR_PASSES_MS;
+
 /** why this machine is not yet on the pinned release, for check M05's detail; empty when nothing is known (#531) */
 export function upgradeWhy(st: UpgradeState | null, pin: string, now: number): string {
   if (!st || st.target !== pin) return "no upgrade has been tried yet (the daemon tries on every tick; see D06)";

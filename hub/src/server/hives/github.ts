@@ -62,12 +62,12 @@ export class HiveGitHub {
     }
   }
 
-  /** a repo's tag names, newest pages first (auto-upgrade, #521): up to 300 */
+  /** every tag name of a repo (auto-upgrade, #521): GitHub's order is not semver's, so a cut list could miss the newest */
   async tags(repo: string): Promise<Parsed<string[]>> {
     if (!REPO_RE.test(repo)) return { ok: false, error: `${repo} is not owner/name` };
     const out: string[] = [];
     try {
-      for (let page = 1; page <= 3; page++) {
+      for (let page = 1; ; page++) {
         const res = await this.call(`/repos/${repo}/tags?per_page=100&page=${page}`);
         if (!res.ok) return { ok: false, error: `GitHub answered ${res.status} listing ${repo}'s tags` };
         const j = (await res.json()) as { name?: unknown }[];

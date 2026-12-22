@@ -28,7 +28,7 @@ const MIN = 60_000;
 const NOW = 1_800_000_000_000;
 const OLD = "v2.0.0-alpha.21";
 const NEW = "v2.0.0-alpha.22";
-const mac = (machineId: string, o: Partial<RolloutMachine> = {}): RolloutMachine => ({ machineId, login: `login-${machineId}`, release: OLD, fresh: true, shared: false, ...o });
+const mac = (machineId: string, o: Partial<RolloutMachine> = {}): RolloutMachine => ({ machineId, login: `login-${machineId}`, release: OLD, reportedAt: NOW, fresh: true, shared: false, ...o });
 const check = (machineId: string, o: Partial<RolloutCheck> = {}): RolloutCheck => ({ machineId, id: "D06", scope: "machine", status: "FAIL", detail: "boom", since: NOW - 40 * MIN, ...o });
 const trial = (o: Partial<ReleaseTrial> = {}): ReleaseTrial => ({ release: NEW, machineId: "b", since: NOW - 60 * MIN, runningSince: NOW - 31 * MIN, ...o });
 const on = (t?: ReleaseTrial) => ({ release: OLD, autoUpgrade: true, ...(t ? { trial: t } : {}) });
@@ -106,6 +106,42 @@ describe("one machine tries a release first (#593)", () => {
     const t = trial({ stopped: "why" });
     expect(rolloutStep(on(t), NEW, moved, [], null, NOW)).toBeNull();
     expect(rolloutStep(on(t), "v2.0.0-alpha.23", moved, [], null, NOW)).toMatchObject({ change: { trial: { release: "v2.0.0-alpha.23" } }, fire: null });
+  });
+
+  it("a report from before the healthy time ended does not move the pin: the release may have killed the machine", () => {
+    const t = trial({ runningSince: NOW - 200 * MIN });
+    expect(rolloutStep(on(t), NEW, [mac("b", { release: NEW, reportedAt: t.runningSince! + 2 * MIN })], [], null, NOW)).toBeNull();
+  });
+
+  it("a trial that starts over still counts what the release broke the first time", () => {
+    const first = trial({ since: NOW - 300 * MIN, runningSince: NOW - 290 * MIN, silent: true });
+    const again = rolloutStep(on(first), NEW, moved, [], null, NOW - 40 * MIN)!.change!.trial!;
+    expect(again).toMatchObject({ since: NOW - 40 * MIN, baseline: first.since });
+    const cs = [check("b", { since: NOW - 280 * MIN })];
+    expect(rolloutStep(on({ ...again, runningSince: NOW - 35 * MIN }), NEW, moved, cs, null, NOW)?.change?.trial?.stopped).toContain("D06");
+  });
+
+  it("a machine that stopped reporting excuses nothing", () => {
+    const cs = [check("b", { since: NOW - 31 * MIN }), check("a", { since: NOW - 9000 * MIN })];
+    expect(rolloutStep(on(trial()), NEW, [mac("a", { fresh: false }), moved[1]!], cs, null, NOW)?.change?.trial?.stopped).toContain("D06");
+    expect(rolloutStep(on(trial()), NEW, moved, cs, null, NOW)?.change).toEqual({ release: NEW, trial: null });
+  });
+
+  it("prefers a machine on the pin, then not the one the last release stopped on, then not the triagemaster's", () => {
+    const next = "v2.0.0-alpha.23";
+    const pick = (ms: RolloutMachine[], tm: string | null, last = "b") => rolloutStep(on(trial({ machineId: last, stopped: "why" })), next, ms, [], tm, NOW)!.change!.trial!;
+    expect(pick([mac("a", { release: "v2.0.0-alpha.9" }), mac("b"), mac("c")], "c").machineId).toBe("c");
+    expect(pick([mac("a", { release: "v2.0.0-alpha.9" }), mac("b")], null).machineId).toBe("b");
+    // still on the release that broke it: its failing check stays counted
+    expect(pick([mac("b", { release: NEW })], null)).toMatchObject({ machineId: "b", baseline: NOW - 60 * MIN });
+  });
+
+  it("a check that only just recovered holds the pin back", () => {
+    expect(rolloutStep(on(trial()), NEW, moved, [check("b", { status: "PASS", since: NOW - 4 * MIN })], null, NOW)).toBeNull();
+  });
+
+  it("switching auto-upgrade off ends the trial", () => {
+    expect(rolloutStep({ ...on(trial()), autoUpgrade: false }, NEW, moved, [], null, NOW)).toMatchObject({ change: { trial: null }, fire: null });
   });
 
   it("finishes a running trial before a newer release, and drops it once the pin has reached it", () => {
@@ -189,6 +225,9 @@ describe("the auto-upgrade run", () => {
     await autoUpgradeTick(b.d);
     expect(b.fires).toEqual([]);
     expect(b.logs[0]).toContain("HTTP 502");
+    const c = deps({ releases: source({ greenHead: async () => ({ ok: false, error: "GitHub answered 403 reading CI runs" }) }).gh });
+    await autoUpgradeTick(c.d);
+    expect(c.fires[0]).toEqual(["cut", expect.stringContaining("403")]);
   });
 
   it("reads no tags and writes nothing with auto-upgrade off", async () => {
@@ -206,7 +245,7 @@ describe("the auto-upgrade run", () => {
     const b = deps({ settings: { release: OLD, autoUpgrade: true, trial: trial() }, tags: async () => ({ ok: true, value: [NEW] }), releases: source({ canPush: async () => ({ ok: true, value: false }) }).gh, live: () => ({ machines: moved, checks: [check("b", { since: NOW - 31 * MIN })], tmMachine: null }), write: async () => ({ ok: false, error: "conflict" }) });
     expect(await autoUpgradeTick(b.d)).toBeNull();
     expect(b.logs[0]).toContain("not saved: conflict");
-    expect(b.fires).toEqual([]);
+    expect(b.fires).toEqual([["cut", null]]);
     const c = deps({ settingsText: async () => ({ ok: true, value: null }) });
     expect(await autoUpgradeTick(c.d)).toBeNull();
   });

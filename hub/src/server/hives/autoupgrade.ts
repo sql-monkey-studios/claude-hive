@@ -53,6 +53,8 @@ export interface RolloutMachine {
   machineId: string;
   login: string;
   release: string;
+  /** when that report arrived, epoch ms */
+  reportedAt: number;
   /** false once it has stopped reporting */
   fresh: boolean;
   /** it serves another hive too, whose pin it must also follow, so it cannot try a release for this one */
@@ -78,7 +80,9 @@ const NOT_THE_RELEASE = new Set(["M07"]);
 export function rolloutStep(s: Pick<HiveSettings, "release" | "autoUpgrade" | "trial" | "rollout">, newest: string | null, machines: RolloutMachine[], checks: RolloutCheck[], tmMachine: string | null, now: number): RolloutStep | null {
   const { healthyMinutes, limitHours } = rolloutOf(s);
   const t = s.trial;
-  if (!s.autoUpgrade || !RELEASE_RE.test(s.release)) return null;
+  // switched off mid-trial: forget it, so switching on again does not judge it by an old clock
+  if (!s.autoUpgrade) return t ? { change: { trial: null }, fire: null, say: `auto-upgrade is off; the trial of ${t.release} ends` } : null;
+  if (!RELEASE_RE.test(s.release)) return null;
   if (t && compareRelease(t.release, s.release) <= 0) return { change: { trial: null }, fire: null, say: `the pin is at ${s.release}; the trial of ${t.release} is over` };
 
   const start = (): RolloutStep | null => {
@@ -89,9 +93,13 @@ export function rolloutStep(s: Pick<HiveSettings, "release" | "autoUpgrade" | "t
     // a machine serving two hives cannot run two releases; when every machine does, there is nobody to go first
     const able = fresh.filter((m) => !m.shared);
     if (!able.length) return { change: { release: newest, trial: null }, fire: null, say: `pinned to ${newest}: every machine serves another hive too, so none can try it first` };
-    // not the triagemaster's machine when there is another: it also runs the mergers
-    const first = able.find((m) => m.machineId !== tmMachine) ?? able[0]!;
-    return { change: { trial: { release: newest, machineId: first.machineId, since: now } }, fire: null, say: `${first.login}'s machine tries ${newest} first` };
+    // best first: on the pin (one whose upgrades keep failing must not stop every release), not the machine the last
+    // release stopped on, not the triagemaster's (it also runs the mergers)
+    const rank = (m: RolloutMachine) => (m.release === s.release ? 0 : 4) + (m.machineId === t?.machineId ? 2 : 0) + (m.machineId === tmMachine ? 1 : 0);
+    const first = able.reduce((best, m) => (rank(m) < rank(best) ? m : best));
+    // the last trial's machine, still off the pin: what that release broke there is still broken, not old news
+    const baseline = t?.machineId === first.machineId && first.release !== s.release ? { baseline: t.baseline ?? t.since } : {};
+    return { change: { trial: { release: newest, machineId: first.machineId, since: now, ...baseline } }, fire: null, say: `${first.login}'s machine tries ${newest} first` };
   };
 
   if (!t) return start();
@@ -114,18 +122,22 @@ export function rolloutStep(s: Pick<HiveSettings, "release" | "autoUpgrade" | "t
       ? { change: { trial: { ...t, silent: true } }, fire: `${who} went first to release ${t.release} and has not been heard from. If it is asleep, wake it; if not, the release broke it. The other machines stay on ${s.release}.`, say: `${t.release} waits: ${who} is silent` }
       : null;
   }
-  if (t.silent) return { change: { trial: { release: t.release, machineId: t.machineId, since: now } }, fire: null, say: `${who} reports again; its trial of ${t.release} starts over` };
+  if (t.silent) return { change: { trial: { release: t.release, machineId: t.machineId, since: now, baseline: t.baseline ?? t.since } }, fire: null, say: `${who} reports again; its trial of ${t.release} starts over` };
   if (m.release !== t.release) return late ? stop(`${who} still runs ${m.release} after ${limitHours} h`) : null;
   if (t.runningSince === undefined) return { change: { trial: { ...t, runningSince: now } }, say: `${who} runs ${t.release}` };
 
-  const broken = checks.filter(
-    (c) => c.machineId === t.machineId && c.status !== "PASS" && c.since > t.since && !NOT_THE_RELEASE.has(c.id) &&
-      !checks.some((o) => o.machineId !== t.machineId && o.id === c.id && o.scope === c.scope && o.status !== "PASS"),
-  );
   const healthy = healthyMinutes * MIN;
-  const lasting = broken.find((c) => c.status === "FAIL" && now - Math.max(c.since, t.runningSince!) >= healthy);
+  const running = t.runningSince;
+  const own = checks.filter((c) => c.machineId === t.machineId && !NOT_THE_RELEASE.has(c.id));
+  // another machine excuses a check only while it reports: a silent one's checks are last known, not live
+  const others = new Set(machines.filter((x) => x.fresh && x.machineId !== t.machineId).map((x) => x.machineId));
+  const broken = own.filter((c) => c.status !== "PASS" && c.since > (t.baseline ?? t.since) && !checks.some((o) => others.has(o.machineId) && o.id === c.id && o.scope === c.scope && o.status !== "PASS"));
+  // a check that came back only just now was broken for part of the healthy time
+  const settling = own.some((c) => c.status === "PASS" && c.since > running && now - c.since < healthy);
+  const lasting = broken.find((c) => c.status === "FAIL" && now - Math.max(c.since, running) >= healthy);
   if (lasting) return stop(`${lasting.id} ${lasting.scope} has failed there for ${Math.round((now - lasting.since) / MIN)} min: ${lasting.detail}`);
-  if (!broken.length && now - t.runningSince >= healthy) return { change: { release: t.release, trial: null }, fire: null, say: `pinned to ${t.release}: ${who} ran it for ${healthyMinutes} min with nothing newly failing` };
+  // the machine itself must have reported at the end of that time, not only have been seen before it
+  if (!broken.length && !settling && m.reportedAt - running >= healthy) return { change: { release: t.release, trial: null }, fire: null, say: `pinned to ${t.release}: ${who} ran it for ${healthyMinutes} min with nothing newly failing` };
   if (broken.length && late) return stop(`${broken[0]!.id} ${broken[0]!.scope} is ${broken[0]!.status} there: ${broken[0]!.detail}`);
   return null;
 }
@@ -175,12 +187,16 @@ export interface AutoUpgradeDeps {
   live(): { machines: RolloutMachine[]; checks: RolloutCheck[]; tmMachine: string | null };
   /** the login the hub's token belongs to: the bump is committed as it */
   hubLogin(): Promise<Parsed<string>>;
-  write(login: string, change: { release?: string; trial?: ReleaseTrial | null }): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** save the change, unless hive.json no longer has the pin and switch this run read (a member changed them meanwhile) */
+  write(login: string, change: { release?: string; trial?: ReleaseTrial | null }, read: { release: string; autoUpgrade: boolean }): Promise<{ ok: true } | { ok: false; error: string }>;
   /** raise (text) or clear (null) the hive's FIRE about cutting a release, or about rolling one out */
   fire(what: "cut" | "rollout", text: string | null): Promise<void>;
   now(): number;
   log(line: string): void;
 }
+
+/** a failure to cut that time does not mend: the hub may not write the tag, or may not read what it needs */
+const NEEDS_A_PERSON = /^tagging |answered (401|403) /;
 
 /** one run: cut a release when one is due, then take the rollout's next step. Returns the step taken, or null */
 export async function autoUpgradeTick(d: AutoUpgradeDeps): Promise<RolloutStep | null> {
@@ -195,20 +211,21 @@ export async function autoUpgradeTick(d: AutoUpgradeDeps): Promise<RolloutStep |
   }
   const settings = parseHiveSettings(raw);
   if (!settings.ok) return (d.log(`auto-upgrade: ${settings.error}`), null);
-  if (!settings.value.autoUpgrade) return null;
+  if (!settings.value.autoUpgrade && !settings.value.trial) return null;
   const tags = await d.tags();
   if (!tags.ok) return (d.log(`auto-upgrade: reading ${RELEASE_REPO}'s tags failed: ${tags.error}`), null);
   let newest = newestRelease(tags.value);
-  if (newest) {
+  if (newest && settings.value.autoUpgrade) {
     const cut = await cutRelease(d.releases, newest, rolloutOf(settings.value).everyHours, d.now());
     if (!cut.ok) {
       d.log(`auto-upgrade: ${cut.error}`);
-      // a failed read is tried again in 10 min; a tag the hub may not write needs a person
-      if (cut.error.startsWith("tagging ")) await d.fire("cut", `the hub cannot release Claude Hive: ${cut.error}`);
-    } else if (cut.value) {
-      newest = cut.value;
-      d.log(`auto-upgrade: released ${newest}`);
+      if (NEEDS_A_PERSON.test(cut.error)) await d.fire("cut", `the hub cannot release Claude Hive: ${cut.error}`);
+    } else {
       await d.fire("cut", null);
+      if (cut.value) {
+        newest = cut.value;
+        d.log(`auto-upgrade: released ${newest}`);
+      }
     }
   }
   const live = d.live();
@@ -217,7 +234,7 @@ export async function autoUpgradeTick(d: AutoUpgradeDeps): Promise<RolloutStep |
   const me = await d.hubLogin();
   if (!me.ok) return (d.log(`auto-upgrade: the hub token's login: ${me.error}`), null);
   if (step.change) {
-    const w = await d.write(me.value, step.change);
+    const w = await d.write(me.value, step.change, { release: settings.value.release, autoUpgrade: settings.value.autoUpgrade });
     if (!w.ok) return (d.log(`auto-upgrade: ${d.hive}: ${step.say}: not saved: ${w.error}`), null);
   }
   if (step.fire !== undefined) await d.fire("rollout", step.fire);

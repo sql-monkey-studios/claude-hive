@@ -449,8 +449,10 @@ export class HiveProtocol {
   /** the hive's machines, checks and TM machine as a rollout reads them (#593) */
   rolloutView(hive: string): { machines: RolloutMachine[]; checks: CheckRow[]; tmMachine: string | null } {
     const key = lc(hive);
+    const at = this.now();
     return {
-      machines: this.d.store.machines(key).map((m) => ({ machineId: m.machineId, login: m.signedIn, release: m.release, fresh: this.fresh(m), shared: this.d.store.machineHives(m.machineId).length > 1 })),
+      // by the report itself: fresh() is lenient after a hub restart, and a dead machine must not pass for a live one
+      machines: this.d.store.machines(key).map((m) => ({ machineId: m.machineId, login: m.signedIn, release: m.release, reportedAt: m.reportedAt, fresh: at - m.reportedAt <= STALE_MS, shared: this.d.store.machineHives(m.machineId).length > 1 })),
       checks: this.d.store.checks(key),
       tmMachine: this.d.store.tm(key)?.machineId ?? null,
     };

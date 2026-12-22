@@ -168,6 +168,9 @@ describe("config-repo writes", () => {
     expect((await writer.updateSettings(HIVE, "ann", { trial: null, rollout: { healthyMinutes: 45 } })).ok).toBe(true);
     expect(gh.json("hive.json")).not.toHaveProperty("trial");
     expect(gh.json("hive.json")).toMatchObject({ rollout: { everyHours: 6, healthyMinutes: 45 } });
+    // a run that decided from an older pin writes nothing
+    expect(await writer.updateSettings(HIVE, "ann", { release: "v2.3.0" }, { release: "v2.0.0", autoUpgrade: true })).toMatchObject({ ok: false, status: 409 });
+    expect((await writer.updateSettings(HIVE, "ann", { release: "v2.1.0" }, { release: "v2.1.0", autoUpgrade: true })).ok).toBe(true);
     for (const bad of [{ rollout: {} }, { rollout: { everyHours: 0 } }, { rollout: { limitHours: 2 } }, { rollout: { nope: 1 } }, { release: "latest" }, { autoUpgrade: "yes" }, { ntfyTopic: "has spaces" }, { name: "Renamed" }, {}]) {
       expect(await writer.updateSettings(HIVE, "ann", bad), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
     }

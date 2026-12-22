@@ -55,6 +55,8 @@ export interface ReleaseTrial {
   machineId: string;
   /** when the hub asked the machine to move */
   since: number;
+  /** a check that broke after this counts against the release; absent = `since`. A trial that starts over keeps its first one */
+  baseline?: number;
   /** when the hub first saw the machine report the release */
   runningSince?: number;
   /** the machine went silent past the limit; the trial goes on when it reports again */
@@ -229,9 +231,9 @@ class Checker {
     const time = (v: unknown) => typeof v === "number" && Number.isFinite(v);
     if (
       !isObj(t) || typeof t.release !== "string" || !TAG_FORM.test(t.release) || typeof t.machineId !== "string" || t.machineId === "" || !time(t.since) ||
-      (t.runningSince !== undefined && !time(t.runningSince)) || (t.silent !== undefined && typeof t.silent !== "boolean") || (t.stopped !== undefined && typeof t.stopped !== "string")
+      (t.baseline !== undefined && !time(t.baseline)) || (t.runningSince !== undefined && !time(t.runningSince)) || (t.silent !== undefined && typeof t.silent !== "boolean") || (t.stopped !== undefined && typeof t.stopped !== "string")
     ) {
-      this.bad("trial", "{release, machineId, since, runningSince?, silent?, stopped?}", t);
+      this.bad("trial", "{release, machineId, since, baseline?, runningSince?, silent?, stopped?}", t);
       return undefined;
     }
     return t as unknown as ReleaseTrial;

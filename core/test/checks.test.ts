@@ -205,6 +205,11 @@ describe("checks", () => {
     const io = await healthy();
     const run = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v1.9.0", target)), "M05")[0]!;
     expect((await run()).detail).toMatch(/pinned to v2.0.0; no upgrade has been tried yet/);
+    // waiting for passes is routine (#593), until the wait is over its cap
+    io.writeFile(P.upgrade, JSON.stringify({ target: "v2.0.0", since: io.now() - 60_000, attemptedAt: null, lastError: null }));
+    expect(await run()).toMatchObject({ status: "PASS", detail: "runs v1.9.0, moves to v2.0.0 once its running passes end" });
+    io.writeFile(P.upgrade, JSON.stringify({ target: "v2.0.0", since: io.now() - 3 * 3600_000, attemptedAt: null, lastError: null }));
+    expect((await run()).status).toBe("FAIL");
     io.writeFile(P.upgrade, JSON.stringify({ target: "v2.0.0", since: 0, attemptedAt: 1, lastError: "git clone v2.0.0 exited 128" }));
     expect((await run()).detail).toMatch(/pinned to v2.0.0; the last upgrade try failed: git clone v2.0.0 exited 128/);
   });
