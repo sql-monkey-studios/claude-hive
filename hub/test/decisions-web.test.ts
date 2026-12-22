@@ -1,8 +1,8 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DecisionList, PriorHint, SettledBody, sameAsBody, sendOptimistic, waitingFor, type SettledActs, type SettledLoad } from "../src/web/App";
-import { answerDecision, changeSettled, confirmSettled, getSettled, retractSettled, settledQuery } from "../src/web/api";
+import { DecisionList, PriorHint, SETTLED_DELETE_WHY, SettledBody, sameAsBody, sendOptimistic, waitingFor, type SettledActs, type SettledLoad } from "../src/web/App";
+import { answerDecision, getSettled, retractSettled, settledQuery } from "../src/web/api";
 import type { DecisionBlock, DecisionItem, SettledEntryView, SettledReply } from "../src/shared/types";
 
 const item = (over: Partial<DecisionItem>): DecisionItem => ({
@@ -210,108 +210,41 @@ describe("the Settled section (#565 TD10)", () => {
     related: [], retracted: null, tags: [], batch: null, status: "current", replacedBy: null, ...over,
   });
   const reply = (over: Partial<SettledReply> = {}): SettledReply => ({ entries: [entry({})], groups: [], partial: false, total: 1, scopes: ["acme/game", "hive"], skipped: [], readOnly: false, ...over });
-  const filters = { project: "acme/game", q: "", history: false, unconfirmed: false };
-  const acts: SettledActs = { confirm: async () => {}, change: async () => {}, retract: async () => {} };
-  const body = (load: SettledLoad, over: { repo?: string | null; filters?: typeof filters } = {}) =>
-    renderToStaticMarkup(createElement(SettledBody, { repo: over.repo === undefined ? "acme/game" : over.repo, filters: over.filters ?? filters, onFilters: () => {}, load, acts }));
-  const ok = (r: SettledReply, o?: Parameters<typeof body>[1]) => body({ kind: "ok", reply: r }, o);
+  const removed: string[] = [];
+  const acts: SettledActs = { remove: async (ref) => void removed.push(ref) };
+  const body = (load: SettledLoad) => renderToStaticMarkup(createElement(SettledBody, { q: "", onQ: () => {}, load, acts }));
+  const ok = (r: SettledReply) => body({ kind: "ok", reply: r });
 
-  it("renders an entry: question, answer, who decided, when, sources (links for URLs), who recorded it, via and its status", () => {
+  it("shows each decision compactly: question, answer, who and when, its ref, and one Delete button", () => {
     const html = ok(reply());
-    expect(html).toContain("Settled");
     expect(html).toContain("What is the launch date?");
     expect(html).toContain("The first of March.");
-    expect(html).toContain("alice");
-    expect(html).toContain("2026-11-02");
-    expect(html).toContain('href="https://github.com/acme/game/issues/7"');
-    expect(html).toContain("chat:2026-11-02T09:58");
-    expect(html).not.toContain('href="chat:');
-    expect(html).toContain("via hub");
-    expect(html).toContain("recorded by <b>alice</b>");
-    expect(html).toContain("confirmed by alice");
+    expect(html).toContain("alice · 2026-11-02 · acme/game:D1");
+    expect(html).toContain('aria-label="Delete acme/game:D1"');
+    expect(html.match(/<button/g)).toHaveLength(1);
   });
 
-  it("has a labelled search box, project filter, show-replaced-answers toggle and unconfirmed-only filter", () => {
+  it("has a search box and no other filter", () => {
     const html = ok(reply());
-    expect(html).toContain('aria-label="Search the settled log"');
-    expect(html).toContain('aria-label="Which settled log"');
-    expect(html).toContain("this project");
-    expect(html).toContain("hive-wide");
-    expect(html).toContain("Show replaced answers");
-    expect(html).toContain("Unconfirmed only");
-    expect(html).toContain("1 of 1");
-    expect(html).toContain('class="muted small settled-count" aria-live="polite">Showing 1 of 1');
+    expect(html).toContain('aria-label="Search settled decisions"');
+    expect(html.match(/<input/g)).toHaveLength(1);
+    expect(html).not.toContain("<select");
   });
 
-  it("links a source only when it is an http or https URL; anything else is plain text", () => {
-    const html = ok(reply({ entries: [entry({ sources: ["javascript:alert(1)", "HTTP://example.com/a", "ftp://host/file", "data:text/html,x", "https://example.com/ok"] })] }));
-    expect(html.match(/href="/g)).toHaveLength(1);
-    expect(html).toContain('href="https://example.com/ok"');
-    for (const plain of ["javascript:alert(1)", "HTTP://example.com/a", "ftp://host/file", "data:text/html,x"]) {
-      expect(html, plain).toContain(plain.replace(/&/g, "&amp;"));
-      expect(html, plain).not.toContain(`href="${plain}`);
-    }
+  it("has no filters, badges, sources or per-entry answer buttons", () => {
+    const html = ok(reply({ entries: [entry({ confirmedBy: null, batch: "import-1" })] }));
+    for (const gone of ["Which settled log", "Show replaced answers", "Unconfirmed only", "Confirm", "Change", "Retract", "Sources", "unconfirmed", "issues/7"])
+      expect(html, gone).not.toContain(gone);
   });
 
-  it("gives the ref chip its own class, not the ticket-number one", () => {
-    const html = ok(reply());
-    expect(html).toContain('<span class="chip settled-ref">acme/game:D1</span>');
-    expect(html).not.toContain("chip num");
+  it("offers no Delete when the log is read-only", () => {
+    expect(ok(reply({ readOnly: true }))).not.toContain("Delete");
   });
 
-  it("offers this project only on a project's page", () => {
-    expect(ok(reply(), { repo: null, filters: { ...filters, project: "all" } })).not.toContain("this project");
-  });
-
-  it("shows Confirm, Change and Retract on a current entry, and Confirm this import when it came in a batch", () => {
-    const one = ok(reply());
-    expect(one).toContain('aria-label="Change acme/game:D1"');
-    expect(one).toContain('aria-label="Retract acme/game:D1"');
-    expect(one).not.toContain("Confirm acme/game:D1");
-    const unconfirmed = ok(reply({ entries: [entry({ confirmedBy: null, batch: "import-1" })] }));
-    expect(unconfirmed).toContain("unconfirmed");
-    expect(unconfirmed).toContain('aria-label="Confirm acme/game:D1"');
-    expect(unconfirmed).toContain("Confirm this import");
-    expect(ok(reply({ entries: [entry({ confirmedBy: null })] }))).not.toContain("Confirm this import");
-  });
-
-  it("hides every action when the log is read-only and says so", () => {
-    const html = ok(reply({ readOnly: true, entries: [entry({ confirmedBy: null, batch: "b" })] }));
-    expect(html).not.toContain("Change acme/game:D1");
-    expect(html).not.toContain("Retract acme/game:D1");
-    expect(html).not.toContain("Confirm acme/game:D1");
-    expect(html).toContain("read-only");
-  });
-
-  it("shows replaced and retracted entries with their badge and no action", () => {
-    const html = ok(
-      reply({
-        entries: [
-          entry({ ref: "acme/game:D1", status: "superseded", replacedBy: "acme/game:D4" }),
-          entry({ ref: "acme/game:D2", status: "retracted", retracted: { by: "bob", at: "2026-12-01T00:00:00.000Z", why: "wrong game" } }),
-        ],
-        total: 2,
-      }),
-    );
-    expect(html).toContain("replaced by acme/game:D4");
-    expect(html).toContain("retracted by bob");
-    expect(html).toContain("wrong game");
-    expect(html).not.toContain("Change acme/game");
-    expect(html).not.toContain("Retract acme/game");
-  });
-
-  it("groups another current answer to the same question under its lead (F3)", () => {
-    const html = ok(reply({ groups: [{ lead: "acme/game:D3", also: [{ ref: "acme/game:D1", kind: "older" }, { ref: "acme/game:D2", kind: "unconfirmed" }] }], entries: [entry({ ref: "acme/game:D3" }), entry({ ref: "acme/game:D1" })], total: 2 }));
-    expect(html).toContain("also current, older: acme/game:D1");
-    expect(html).toContain("also current, unconfirmed: acme/game:D2");
-  });
-
-  it("warns about files it could not read, and about partial matches and a cut list", () => {
-    const html = ok(reply({ skipped: [{ file: "decisions/acme-game.json", error: "bad json" }], partial: true, total: 250 }), { filters: { ...filters, q: "launch date" } });
+  it("warns about files it could not read", () => {
+    const html = ok(reply({ skipped: [{ file: "decisions/acme-game.json", error: "bad json" }] }));
     expect(html).toContain("decisions/acme-game.json");
     expect(html).toContain("bad json");
-    expect(html).toContain("at least half");
-    expect(html).toContain("1 of 250");
   });
 
   it("has loading, empty and error states, and renders entry text as text", () => {
@@ -329,17 +262,9 @@ describe("the Settled section (#565 TD10)", () => {
     expect(sent).toEqual([{ url: "/api/settled?project=hive&q=price&unconfirmed=1", method: "GET", body: undefined }]);
   });
 
-  it("Confirm, Confirm this import, Change and Retract post the right requests", async () => {
+  it("Delete retracts the entry with a fixed reason", async () => {
     const sent = stubFetch();
-    await confirmSettled({ ref: "acme/game:D2" });
-    await confirmSettled({ batch: "import-1" });
-    await changeSettled("acme/game:D1", "The first of April.");
-    await retractSettled("acme/game:D1", "wrong game");
-    expect(sent).toEqual([
-      { url: "/api/settled/confirm", method: "POST", body: { ref: "acme/game:D2" } },
-      { url: "/api/settled/confirm", method: "POST", body: { batch: "import-1" } },
-      { url: "/api/settled/change", method: "POST", body: { ref: "acme/game:D1", answer: "The first of April." } },
-      { url: "/api/settled/retract", method: "POST", body: { ref: "acme/game:D1", why: "wrong game" } },
-    ]);
+    await retractSettled("acme/game:D1", SETTLED_DELETE_WHY);
+    expect(sent).toEqual([{ url: "/api/settled/retract", method: "POST", body: { ref: "acme/game:D1", why: "Deleted on the site" } }]);
   });
 });

@@ -187,7 +187,7 @@ describe("the plugin as shipped", () => {
       for (const w of ["hive settled add", "--question-file", "--answer-file", "<<'EOF'", "--in <owner/repo>", "--source <comment URL>"]) expect(section, w).toContain(w);
       expect(section).toMatch(/never inline/);
       expect(section).toMatch(/`--hive` is the hive-wide scope of `add`, never a way to pick a hive/);
-      expect(section).toMatch(/Every entry you add is unconfirmed until a member presses Confirm on the site/);
+      expect(section).toMatch(/Every entry you add stays unconfirmed \(only as good as its source; a member can delete it on the site\)/);
     });
 
     it("records off-hub answers before acting but never the hub's own", () => {

@@ -50,9 +50,9 @@ describe("the member plugin's contents", () => {
     for (const w of ["hive available", "hive claim", "hive file", "hive watch", "send it to the hive, or start it here?", "Search first"]) expect(skill).toContain(w);
   });
 
-  it("#565: it searches the settled log first, offers to record a call through files, and says an entry stays unconfirmed until Confirm on the site", () => {
+  it("#565: it searches the settled log first, offers to record a call through files, and says an entry stays unconfirmed and can be deleted on the site", () => {
     const skill = readFileSync(join(REAL, "skills", "hive-claim", "SKILL.md"), "utf8");
-    for (const w of ["hive settled search", "hive settled add", "--question-file", "--answer-file", "<<'EOF'", "--in <owner/repo>", "unconfirmed", "Confirm"]) expect(skill, w).toContain(w);
+    for (const w of ["hive settled search", "hive settled add", "--question-file", "--answer-file", "<<'EOF'", "--in <owner/repo>", "unconfirmed", "delete it on the hive's site"]) expect(skill, w).toContain(w);
     expect(skill).toMatch(/never inline/);
   });
 });

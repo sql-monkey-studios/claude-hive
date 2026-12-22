@@ -96,10 +96,6 @@ export function settledQuery(f: SettledFilters): string {
 }
 
 export const getSettled = (f: SettledFilters) => getJson<SettledReply>(`/api/settled?${settledQuery(f)}`);
-/** a member confirms one entry, or every current entry of one import */
-export const confirmSettled = (target: { ref: string } | { batch: string }) => postJson("/api/settled/confirm", target);
-/** a member's new answer replaces the current entry `ref` */
-export const changeSettled = (ref: string, answer: string) => postJson("/api/settled/change", { ref, answer });
 export const retractSettled = (ref: string, why: string) => postJson("/api/settled/retract", { ref, why });
 
 /**
