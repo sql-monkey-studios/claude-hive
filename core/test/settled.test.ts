@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  HUB_RAISED_MARK, browse, MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, currentEntries, entryLines, fitsSettledSize, isHubRaised, pairAnswer, parseRef,
+  HUB_RAISED_MARK, browse, MAX_SETTLED_BYTES, SETTLED_README_OLD, SETTLED_README_TEXT, allEntries, answerOf, chainIds, currentEntries, entryLines, fitsSettledSize, isHubRaised, pairAnswer, parseRef,
   hasPriorLine, parseSettledFile, priorRefs, record, recordMany, refOf, sameAnswer, scopeFile, search, searchLines, serializeSettledFile, settledBytes, similar,
   type BatchInput, type EntryInput, type SettledEntry, type SettledFile, type SettledSource,
 } from "../src/shared/settled.js";
@@ -595,6 +595,41 @@ describe("recordMany (B3)", () => {
     const r = many([item({ key: "a", answer: "1" }), item({ key: "b", answer: "2", sources: ["acme/game#8"], supersedes: ["#a", "acme/game:D1"] }), item({ answer: "3", sources: ["acme/game#9"], supersedes: ["#b"] })], base);
     expect(r.file.entries.map((e) => [e.id, e.supersededBy])).toEqual([["D1", "acme/game:D3"], ["D2", "acme/game:D3"], ["D3", "acme/game:D4"], ["D4", null]]);
     expect(r.file.entries[2]!.supersedes).toEqual(["acme/game:D2", "acme/game:D1"]);
+  });
+  it("keeps one current answer to the same question on one ticket: the newer date wins, in the batch and against the file", () => {
+    const base = file(GAME, [entry({ question: "Price?", answer: "Five.", sources: ["acme/game#7"], decidedOn: "2026-12-01", confirmedBy: null })]);
+    const r = many([
+      item({ question: "price? ", answer: "Seven.", decidedOn: "2026-12-04", confirmedBy: null }),
+      item({ question: "Price?", answer: "Six.", decidedOn: "2026-12-03", confirmedBy: null }),
+    ], base);
+    expect(currentEntries([r.file]).map((i) => i.ref)).toEqual(["acme/game:D2"]);
+    expect(parse(r.file, GAME).ok).toBe(true);
+    expect(base.entries[0]!.supersededBy).toBeNull();
+  });
+  it("never lets an unconfirmed record replace a confirmed answer, nor the same words on another ticket", () => {
+    const base = file(GAME, [entry({ question: "Price?", sources: ["acme/game#7"], decidedOn: "2026-12-01" })]);
+    const r = many([
+      item({ question: "Price?", answer: "Six.", confirmedBy: null }),
+      item({ question: "Price?", answer: "Nine.", sources: ["acme/game#8"], confirmedBy: null }),
+    ], base);
+    expect(currentEntries([r.file]).map((i) => i.ref).sort()).toEqual(["acme/game:D1", "acme/game:D2", "acme/game:D3"]);
+  });
+  it("chainIds follows every older answer behind an entry, by either link, and nothing newer", () => {
+    const f = file(GAME, [
+      entry({ id: "D1", supersededBy: "acme/game:D2" }), entry({ id: "D2" }), entry({ id: "D3", supersedes: ["acme/game:D2"] }),
+      entry({ id: "D4", supersedes: ["acme/game:D3"] }), entry({ id: "D5" }),
+    ]);
+    expect([...chainIds(f, "D3")].sort()).toEqual(["D1", "D2", "D3"]);
+    expect([...chainIds(f, "D4")].sort()).toEqual(["D1", "D2", "D3", "D4"]);
+  });
+  it("chainIds does not reach past an entry that was already retracted: what that one replaced is current again", () => {
+    const f = file(GAME, [
+      entry({ id: "D1", supersededBy: "acme/game:D2" }),
+      entry({ id: "D2", supersedes: ["acme/game:D1"], retracted: { by: "bob", at: "2026-12-02T00:00:00Z", why: "wrong" } }),
+      entry({ id: "D3", supersedes: ["acme/game:D2"], confirmedBy: null }),
+    ]);
+    expect(currentEntries([f]).map((i) => i.ref).sort()).toEqual(["acme/game:D1", "acme/game:D3"]);
+    expect(chainIds(f, "D3").has("D1")).toBe(false);
   });
   it("refuses an unknown key, a cycle, a self-reference, a duplicate or malformed key, and a key naming another scope", () => {
     expect(() => many([item({ supersedes: ["#nope"] })])).toThrow(/unknown key "nope"/);

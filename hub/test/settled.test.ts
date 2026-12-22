@@ -374,6 +374,38 @@ describe("`Same as <ref>` from the panel's button (B2, F2)", () => {
   });
 });
 
+describe("the same question answered again", () => {
+  const Q = "Should the hive build this now?";
+  it("replaces every current answer on the same ticket, whatever the owner's name, and leaves the same words on another ticket", async () => {
+    const [e] = seedEntry("acme/game").entries;
+    const at = (id: string, url: string) => ({ ...e!, id, question: Q, sources: [url], confirmedBy: null });
+    repo.seed(GAME_FILE, { version: 1, scope: "acme/game", entries: [
+      at("D1", issueUrl(59)), at("D2", "https://github.com/old-owner/game/issues/59#issuecomment-1"), at("D3", issueUrl(60)),
+    ] });
+    ask(59, Q);
+    await answer("tk", 59, "approve", "Yes, wave 1 only.");
+    expect(entriesOf()[3]!.supersedes).toEqual(["acme/game:D1", "acme/game:D2"]);
+    expect(currentRefs(GAME_FILE)).toEqual(["acme/game:D3", "acme/game:D4"]);
+  });
+
+  it("records an answer that lands late as already replaced by the newer one, which stays current", async () => {
+    // the older answer waits (its commit fails) while a newer one on the same ticket lands
+    repo.seed(GAME_FILE, { version: 1, scope: "acme/game", entries: [] });
+    ask(59, Q);
+    repo.failPuts = [502];
+    await answer("tk", 59, "approve", "Yes.");
+    expect(recorder.pending()).toHaveLength(1);
+    const [e] = seedEntry("acme/game").entries;
+    const at = (id: string, time: string) => ({ ...e!, id, question: Q, answer: `At ${time}`, sources: [issueUrl(59)], decidedOn: "2026-12-10", origin: `acme/game#59@2026-12-10T${time}:00.000Z` });
+    repo.seed(GAME_FILE, { version: 1, scope: "acme/game", entries: [at("D1", "08:30"), at("D2", "09:05")] });
+    clock = new Date(START.getTime() + 10 * 60_000);
+    await recorder.flush();
+    expect(recorder.pending()).toEqual([]);
+    expect(entriesOf()[2]).toMatchObject({ answer: "Yes.", supersedes: ["acme/game:D1"], supersededBy: "acme/game:D2" });
+    expect(currentRefs(GAME_FILE)).toEqual(["acme/game:D2"]);
+  });
+});
+
 describe("`Prior decision:` in a block (B2)", () => {
   it.each([
     ["a plain line", "Prior decision: acme/game:D1"],
@@ -1499,12 +1531,15 @@ describe("POST /api/settled/retract", () => {
     expect(refsOf(await getSettled(app, "?q=first+march"))).toEqual([]);
   });
 
-  it("clips a long reason and brings an older answer back when a replacement is retracted (W1)", async () => {
+  it("clips a long reason and retracts the older answer it replaced too, so that one never comes back", async () => {
     seedSite();
     const app = siteApp();
     await post(app, "retract", { ref: "acme/game:D4", why: "y".repeat(2500) });
     expect(entriesOf()[3]!.retracted!.why).toHaveLength(2000);
-    expect(currentRefs(GAME_FILE)).toContain("acme/game:D3");
+    expect(entriesOf()[2]!.retracted).toEqual(entriesOf()[3]!.retracted);
+    expect(currentRefs(GAME_FILE)).not.toContain("acme/game:D3");
+    expect(currentRefs(GAME_FILE)).toContain("acme/game:D1");
+    expect(repo.commits).toHaveLength(1);
   });
 
   it("answers 400 without a reason, for an entry that is not current, and 404 for an unknown ref", async () => {

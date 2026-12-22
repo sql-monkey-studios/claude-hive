@@ -442,7 +442,51 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
     built.push(buildEntry(ids[i]!, now, inp, sup));
     for (const r of sup) links.push({ ref: r, by: refs[i]! });
   });
-  return { file: { ...file, entries: [...withLinks(file.entries, links, file.scope), ...withLinks(built, links, file.scope)] }, refs, added, dropped };
+  const linkedFile = { ...file, entries: [...withLinks(file.entries, links, file.scope), ...withLinks(built, links, file.scope)] };
+  return { file: foldRepeats(linkedFile, new Set(built.map((e) => e.id))), refs, added, dropped };
+}
+
+/**
+ * One active answer per question: a new entry and a current one that ask the same question on the same ticket (sameQuestion)
+ * leave only the newer (by decidedOn, then file order) current. An unconfirmed entry never replaces a confirmed one.
+ */
+function foldRepeats(file: SettledFile, fresh: Set<string>): SettledFile {
+  const entries = file.entries.map((e) => ({ ...e }));
+  const current = new Set(allEntries([file]).filter((i) => i.status === "current").map((i) => i.entry.id));
+  entries.forEach((a, i) => {
+    for (const b of entries.slice(i + 1)) {
+      if (!current.has(a.id)) return;
+      if (!current.has(b.id) || !(fresh.has(a.id) || fresh.has(b.id)) || !sameQuestion(a, b)) continue;
+      const [older, newer] = a.decidedOn <= b.decidedOn ? [a, b] : [b, a];
+      if (older.confirmedBy !== null && newer.confirmedBy === null) continue;
+      older.supersededBy = refOf(file.scope, newer.id);
+      // an entry that was already in the file keeps its own `supersedes`; readers follow either link
+      if (fresh.has(newer.id)) newer.supersedes = [...newer.supersedes, refOf(file.scope, older.id)];
+      current.delete(older.id);
+    }
+  });
+  return { ...file, entries };
+}
+
+/**
+ * The ids of an entry and of every older answer behind it in the file, however many replacements back. An entry already
+ * retracted replaces nothing, so the walk stops there: what it once replaced stands (or fell) on its own.
+ */
+export function chainIds(file: SettledFile, id: string): Set<string> {
+  const ids = new Set([id]);
+  const inFile = (ref: string): string | null => {
+    const p = parseRef(ref);
+    return p && sameScope(p.scope, file.scope) ? p.id : null;
+  };
+  // a Set visits what is added while it is walked, so this follows the whole chain and ends on a cycle
+  for (const cur of ids) {
+    if (cur !== id && file.entries.find((e) => e.id === cur)?.retracted) continue;
+    for (const e of file.entries) {
+      if (e.id === cur) for (const r of e.supersedes) { const o = inFile(r); if (o) ids.add(o); }
+      else if (e.supersededBy && inFile(e.supersededBy) === cur) ids.add(e.id);
+    }
+  }
+  return ids;
 }
 
 // ---- reading ----
@@ -846,6 +890,12 @@ export function sameAnswer(a: SameAnswerFields, b: SameAnswerFields): boolean {
   if (ka !== null || kb !== null) return ka === kb;
   const plain = (s: string | undefined) => (s ?? "").trim().replace(/#.*$/, "").toLowerCase();
   return plain(a.sources[0]) === plain(b.sources[0]) && fold(a.question) === fold(b.question);
+}
+
+/** the same question (whitespace collapsed, case folded) asked on the same issue: wording alone is not enough, two tickets can ask "Should we build this now?" */
+export function sameQuestion(a: { question: string; sources: string[] }, b: { question: string; sources: string[] }): boolean {
+  const k = issueKey(a.sources[0]);
+  return k !== null && k === issueKey(b.sources[0]) && fold(a.question) === fold(b.question);
 }
 
 // ---- the panel's guard ----

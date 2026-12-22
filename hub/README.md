@@ -234,7 +234,7 @@ another terminal's grill, or found by `hive settled backfill`) reaches the log t
 - All of these sit behind the site's session gate (`/api/*`): 401 without a valid cookie, 503 when membership of the hive cannot be checked right now. That gate is the
   whole authorization: the corrections do not ask for membership again.
 - `POST /api/settled/change {ref, answer}` records a confirmed entry by the member that replaces `ref` (`via hub`, `sources [ref]`, the question copied);
-  `POST /api/settled/retract {ref, why}` retracts it; `POST /api/settled/confirm {ref}` or `{batch}` confirms one current unconfirmed entry or every one of an import.
+  `POST /api/settled/retract {ref, why}` retracts it and every older answer it replaced; `POST /api/settled/confirm {ref}` or `{batch}` confirms one current unconfirmed entry or every one of an import.
   Each is one commit as the member (one per file for a batch), 400 for a ref that is not current or a bad field, 404 for an unknown ref or batch, 409 for a file
   that is not valid or would pass the size limit, or that kept changing under both attempts (`kept changing while the hub wrote it`), 502 and a FIRE when GitHub refuses the
   commit. The 404 for an unknown ref is deliberate: the ref names no entry, which is a different answer from a ref that exists and is not current (400). With
