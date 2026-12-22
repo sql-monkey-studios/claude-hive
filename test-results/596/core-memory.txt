@@ -1,0 +1,17 @@
+$ npm --prefix core test -- memory
+
+> claude-hive-core@2.0.0-alpha.0 test
+> vitest run memory
+
+
+ RUN  v2.1.8 ./core
+
+ ✓ test/memory.test.ts (53 tests) 23ms
+
+ Test Files  1 passed (1)
+      Tests  53 passed (53)
+   Start at  15:25:36
+   Duration  722ms (transform 356ms, setup 0ms, collect 439ms, tests 23ms, environment 0ms, prepare 60ms)
+
+exit 0
+

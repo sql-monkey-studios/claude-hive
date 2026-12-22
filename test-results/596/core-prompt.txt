@@ -1,0 +1,18 @@
+$ npm --prefix core test -- session guard create
+> vitest run session guard create
+
+
+ RUN  v2.1.8 ./core
+
+ ✓ test/create.test.ts (25 tests) 28ms
+ ✓ test/session.test.ts (73 tests) 125ms
+ ✓ test/guard.test.ts (91 tests) 336ms
+   ✓ the plugin as shipped > the built guard refuses with exit 2, allows with exit 0, and refuses when it cannot tell 309ms
+
+ Test Files  3 passed (3)
+      Tests  189 passed (189)
+   Start at  15:25:37
+   Duration  974ms (transform 667ms, setup 0ms, collect 1.13s, tests 488ms, environment 0ms, prepare 210ms)
+
+exit 0
+

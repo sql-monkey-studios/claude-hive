@@ -1,0 +1,81 @@
+v20.20.2
+$ npm --prefix core run typecheck
+
+> claude-hive-core@2.0.0-alpha.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+exit 0
+
+$ npm --prefix core test
+ ✓ test/io-real.test.ts (1 test) 4ms
+ ✓ test/deps.test.ts (2 tests) 6ms
+ ✓ test/shared.test.ts (1 test) 8ms
+ ✓ test/bom.test.ts (2 tests) 4ms
+ ✓ test/stops.test.ts (2 tests) 5ms
+ ✓ test/decide-confirm.test.ts (140 tests) 3952ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > hands a decide-looking call to the installed release and prints its answer; says nothing when the release says nothing 371ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > keeps the same test and the same asking modes as the release's mayDecide and ASKING_MODES 2386ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > with no release, or one that fails or lacks decide-confirm, a decide-looking call asks (deny where an ask may not stop the member) 305ms
+
+ Test Files  49 passed (49)
+      Tests  1332 passed (1332)
+   Start at  15:25:41
+   Duration  5.87s (transform 3.13s, setup 0ms, collect 10.15s, tests 8.28s, environment 21ms, prepare 6.15s)
+
+exit 0
+
+$ npm --prefix core run build
+
+> claude-hive-core@2.0.0-alpha.0 build
+> tsc -p tsconfig.json
+
+exit 0
+
+$ npm --prefix hub run typecheck
+
+> hive-hub@0.1.0 pretypecheck
+> node scripts/sync-core.mjs
+
+sync-core: config.ts, decisions.ts, deps.ts, memory.ts, protocol.ts, scrub.ts, settled.ts, stops.ts from core/src/shared
+
+> hive-hub@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit
+
+exit 0
+
+$ npm --prefix hub test
+ ✓ test/lanes-web.test.ts (3 tests) 14ms
+ ✓ test/hive-models-web.test.ts (3 tests) 42ms
+ ✓ test/github-comments.test.ts (2 tests) 72ms
+ ✓ test/chat-attach.test.ts (2 tests) 4ms
+ ✓ test/limits-web.test.ts (3 tests) 14ms
+ ✓ test/memo.test.ts (1 test) 5ms
+ ✓ test/decision-text-max.test.ts (1 test) 4ms
+ ✓ test/decisions-bom.test.ts (2 tests) 7ms
+ ✓ test/account-card-web.test.ts (1 test) 15ms
+
+ Test Files  68 passed (68)
+      Tests  1141 passed (1141)
+   Start at  15:25:54
+   Duration  7.70s (transform 2.79s, setup 0ms, collect 13.97s, tests 15.58s, environment 17ms, prepare 7.61s)
+
+exit 0
+
+$ npm --prefix hub run build
+
+sync-core: config.ts, decisions.ts, deps.ts, memory.ts, protocol.ts, scrub.ts, settled.ts, stops.ts from core/src/shared
+
+> hive-hub@0.1.0 build
+> vite build && tsc -p tsconfig.server.json
+
+vite v5.4.11 building for production...
+transforming...
+✓ 452 modules transformed.
+rendering chunks...
+computing gzip size...
+../../dist/web/index.html                   0.76 kB │ gzip:   0.45 kB
+../../dist/web/assets/index-UsZg85i4.css   38.59 kB │ gzip:   8.46 kB
+../../dist/web/assets/index-Pa0tHkKu.js   370.58 kB │ gzip: 119.36 kB
+✓ built in 1.17s
+exit 0
+
