@@ -225,6 +225,7 @@ another terminal's grill, or found by `hive settled backfill`) reaches the log t
 
 ### The Settled view's routes (site cookie, members of the hive only)
 
+- The panel is on each project's page, not on the Overview. The hive-wide decisions are listed on one project's page: the project whose repo is named `studio`, else the hive's own repo, else the first project.
 - `GET /api/settled?project=<owner/repo|hive|all>&q=<words>&history=1&unconfirmed=1` answers `{entries, groups, partial, total, scopes, skipped, readOnly}`
   (`SettledReply` in `src/shared/types.ts`): current entries unless `history`, found by core's `search` (every word, then half of them as `partial`), or all of them
   with no `q`; at most 200 `entries`, `total` counts the matches; `groups` lists the current answers to one question (the newest confirmed first); `skipped` names a

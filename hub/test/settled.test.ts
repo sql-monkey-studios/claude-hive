@@ -14,7 +14,7 @@ import { LiveStore } from "../src/server/hives/live-store.js";
 import { HiveProtocol } from "../src/server/hives/protocol.js";
 import { QUIET_QUESTION } from "../src/server/quietclock.js";
 import { Recorder } from "../src/server/settled.js";
-import { SETTLED_CACHE_MS, SettledReader, SettledSite } from "../src/server/settled-site.js";
+import { SETTLED_CACHE_MS, SettledReader, hiveWideHome, SettledSite } from "../src/server/settled-site.js";
 import { signSession } from "../src/server/auth.js";
 import { loadEnv } from "../src/server/config.js";
 import type { SettledReply } from "../src/shared/types.js";
@@ -1071,7 +1071,7 @@ const DEMO = new URL("./fixtures/settled-demo.json", import.meta.url).pathname;
 const asMember = (login: string, extra: Record<string, string> = {}) => ({ Cookie: `hub_session=${signSession(login, env.sessionSecret)}`, ...extra });
 const json = (login: string, body: unknown, method = "POST") => ({ method, headers: asMember(login, { "Content-Type": "application/json" }), body: typeof body === "string" ? body : JSON.stringify(body) });
 
-function siteApp(opts: { members?: string[]; fixture?: string | null } = {}) {
+function siteApp(opts: { members?: string[]; fixture?: string | null; projects?: string[] } = {}) {
   const members = new Set(opts.members ?? ["ann", "tk"]);
   const membership = { isMember: async (_h: string, login: string): Promise<Parsed<boolean>> => ({ ok: true, value: members.has(login) }) };
   site = new SettledSite({
@@ -1081,6 +1081,7 @@ function siteApp(opts: { members?: string[]; fixture?: string | null } = {}) {
     fire: { raise: (h, path, login, error) => protocol.writeFailed(h, path, login, error), clear: (h, path) => protocol.writeSucceeded(h, path) },
     committed: (path) => recorder.settledCommitted(path),
     fixture: opts.fixture ?? null,
+    projects: () => opts.projects ?? [],
     now: () => clock.getTime(),
     log: () => {},
   });
@@ -1514,6 +1515,25 @@ describe("POST /api/settled/change", () => {
     expect((await post(app, "change", { ref: "acme/game:D1", answer: "x" })).status).toBe(409);
     const big = await app.request("/api/settled/change", json("ann", { ref: "acme/game:D1", answer: "x".repeat(40_000) }));
     expect(big.status).toBe(413);
+  });
+});
+
+describe("where the hive-wide decisions are listed", () => {
+  it("is the studio project, else the hive's own repo, else the first project", () => {
+    expect(hiveWideHome(["acme/game", "acme/claude-hive", "Acme/Studio"])).toBe("Acme/Studio");
+    expect(hiveWideHome(["acme/game", "acme/claude-hive"])).toBe("acme/claude-hive");
+    expect(hiveWideHome(["acme/game", "acme/other"])).toBe("acme/game");
+    expect(hiveWideHome([])).toBeNull();
+  });
+
+  it("lists, searches and deletes them on the studio project's page, and on no other project's", async () => {
+    seedSite();
+    const app = siteApp({ projects: ["acme/game", "acme/studio"] });
+    expect(refsOf(await getSettled(app, "?project=acme/studio")).sort()).toEqual(["hive:D1", "hive:D2"]);
+    expect(refsOf(await getSettled(app, "?project=acme/studio&q=english"))).toEqual(["hive:D1"]);
+    expect(refsOf(await getSettled(app, "?project=acme/game")).every((r) => r.startsWith("acme/game:"))).toBe(true);
+    expect((await post(app, "retract", { ref: "hive:D1", why: "Deleted on the site" })).status).toBe(200);
+    expect(refsOf(await getSettled(app, "?project=acme/studio"))).toEqual(["hive:D2"]);
   });
 });
 

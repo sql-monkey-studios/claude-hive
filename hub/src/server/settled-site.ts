@@ -5,6 +5,7 @@
 // answer; this file reads and corrects. Pure rules live in core/src/shared/settled.ts, which the hub, the CLI and the site share.
 import { readFileSync } from "node:fs";
 import { scrub } from "./scrub.js";
+import { isHiveRepo } from "./store.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import {
   ANSWER_MAX, allEntries, browse, chainIds, fitsSettledSize, isSettledScope, parseRef, parseSettledFile, record, refOf, sameScope, scopeFile, search, serializeSettledFile,
@@ -181,7 +182,12 @@ export interface SettledSiteDeps extends SettledReaderDeps {
   fire: { raise(hive: string, path: string, login: string, error: string): Promise<void>; clear(hive: string, path: string): void };
   /** a commit to `path` (`decisions/<scope>.json`) landed or needed none: the recorder ends the file's FIRE unless a dead or overdue answer still waits on it (W4) */
   committed?: (path: string) => void;
+  /** the repos of the hive's projects: one of them also lists the hive-wide decisions (hiveWideHome) */
+  projects?: () => string[];
 }
+
+/** the project whose page also lists the hive-wide decisions: the studio project, else the hive's own repo, else the first one */
+export const hiveWideHome = (repos: string[]): string | null => repos.find((r) => /\/studio$/i.test(r)) ?? repos.find(isHiveRepo) ?? repos[0] ?? null;
 
 /** the status and JSON body a route sends */
 export type SiteReply<B = Record<string, unknown>> = { status: 200 | 400 | 404 | 409 | 502; body: B | { error: string } };
@@ -222,7 +228,7 @@ export class SettledSite {
   // ---- GET /api/settled ----
 
   /**
-   * `project` is `all` (the default), `hive` or `owner/repo`; `q` the words to search (none: every entry of the view); `history`
+   * `project` is `all` (the default), `hive` or `owner/repo` (the studio project's brings the hive-wide entries too, see hiveWideHome); `q` the words to search (none: every entry of the view); `history`
    * adds replaced and retracted entries; `unconfirmed` keeps entries nobody confirmed. Answers through core's search and browse.
    */
   async query(p: { project?: string | null; q?: string | null; history?: boolean; unconfirmed?: boolean }): Promise<SiteReply<SettledReply>> {
@@ -231,7 +237,9 @@ export class SettledSite {
     const loaded = await this.reader.load();
     if (!loaded.ok) return { status: 502, body: { error: loaded.error } };
     const snap = loaded.value;
-    const pool = snap.items.filter((i) => (project === "all" || sameScope(i.scope, project)) && (!p.unconfirmed || i.entry.confirmedBy === null));
+    const home = hiveWideHome(this.d.projects?.() ?? []);
+    const withHive = home !== null && sameScope(project, home);
+    const pool = snap.items.filter((i) => (project === "all" || sameScope(i.scope, project) || (withHive && i.scope === "hive")) && (!p.unconfirmed || i.entry.confirmedBy === null));
     const words = (p.q ?? "").slice(0, QUESTION_CHARS_MAX).split(/\s+/).filter(Boolean);
     const opts = { history: !!p.history };
     const found = words.length ? search(pool, words, opts) : browse(pool, opts);

@@ -1341,9 +1341,6 @@ function Overview() {
         <StudioMap state={state} />
       </section>
       <StudioWhatsNew />
-      <section className="panel wide settled" data-tour="settled">
-        <SettledView repo={null} />
-      </section>
     </main>
   );
 }
@@ -1535,8 +1532,8 @@ export interface SettledActs {
 /** the reason the log keeps for a decision deleted on the site */
 export const SETTLED_DELETE_WHY = "Deleted on the site";
 
-/** the Settled section of a project's page (`repo`) or of the hive-wide page (`repo` null): collapsed, and fetched once opened */
-export function SettledView({ repo }: { repo: string | null }) {
+/** the Settled section of a project's page: collapsed, and fetched once opened. The hub adds the hive-wide decisions on the studio project's page */
+export function SettledView({ repo }: { repo: string }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [load, setLoad] = useState<SettledLoad>({ kind: "loading" });
@@ -1547,7 +1544,7 @@ export function SettledView({ repo }: { repo: string | null }) {
     // typing waits a moment before asking, so each key press is not its own request
     const t = setTimeout(
       () =>
-        getSettled({ project: repo ?? "all", q, history: false, unconfirmed: false }).then(
+        getSettled({ project: repo, q, history: false, unconfirmed: false }).then(
           (reply) => live && setLoad({ kind: "ok", reply }),
           (e) => {
             if (e instanceof LoginRequired) location.reload();
