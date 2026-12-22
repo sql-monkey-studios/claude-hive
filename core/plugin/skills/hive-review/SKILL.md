@@ -35,5 +35,5 @@ never ships.
    - None: `gh pr edit <pr> -R <owner>/<repo> --add-label review-passed`.
    Remove the other of the two labels if the PR carries it (`--remove-label`). Create a missing label with `gh label create <name> -R <owner>/<repo>`. Never mark a PR you have not reviewed at
    its current head.
-6. **Hand it on.** Done: the merger merges a passed PR once every check is green. When a blocked PR's author pushes a
+6. **Hand it on.** Done: the merger merges a passed PR once every check is green (it needs at least one; with none it says `[MERGER]` on the PR). When a blocked PR's author pushes a
    fix, re-check it (step 2's re-check rule); if the author has not pushed in 2 hours, comment saying so.

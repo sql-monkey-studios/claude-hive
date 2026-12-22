@@ -305,7 +305,7 @@ async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sh
   const body = [
     `${MERGER_MARKER} No check has reported on head ${sha}, so the merger does not merge it. It never merges a PR with no check.`,
     "",
-    "Either no workflow covers this PR, or its run was skipped or is waiting for approval.",
+    "Either no workflow covers this PR (add one that runs on pull requests), or its run was skipped or is waiting for approval.",
     "If CI is only added on the default branch, close and reopen this PR to start it. review-passed still counts. A new push needs a new review.",
     "If checks are only late, the merger merges this by itself once they are green.",
     "This is for the triagemaster or a person. Push nothing just for this unless asked.",
