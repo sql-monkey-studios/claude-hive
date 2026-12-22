@@ -129,7 +129,7 @@ EOF
 # ---- the fake claude: saves its args and stdin, streams "Hello" + " world", or fails on PLEASE FAIL --------------
 cat > "$T/claude" <<'EOF'
 #!/bin/bash
-# Claim a slot atomically with noclobber, not mkdir: uutils mkdir on ubuntu-26.04 can exit 0 for an existing dir (issue #592).
+# Claim a slot atomically with noclobber, not mkdir: with uutils mkdir on ubuntu-26.04 two concurrent callers can both exit 0 (issue #592).
 n=1; until (set -C; : > "$FAKE_DIR/slot.$n") 2>/dev/null; do n=$((n+1)); done   # atomic: asks on different tabs run at once
 printf '%s\n' "$@" > "$FAKE_DIR/args.$n"; pwd > "$FAKE_DIR/cwd.$n"; env | grep -c HUB_VOICE_TOKEN > "$FAKE_DIR/tokenenv.$n"
 cat > "$FAKE_DIR/.stdin.$n"; mv "$FAKE_DIR/.stdin.$n" "$FAKE_DIR/stdin.$n"   # stdin.N appears last, once the whole prompt is in
@@ -145,8 +145,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello worl
 if grep -q 'HOOK FAILS' "$FAKE_DIR/stdin.$n"; then echo 'SessionEnd hook failed: Hook cancelled' >&2; exit 1; fi
 EOF
 chmod +x "$T/claude"
-# Regression for issue #592: ubuntu-26.04's uutils mkdir can exit 0 when the directory already exists, so an mkdir slot claim
-# hands two stubs the same slot and they overwrite each other's captures. A shim mkdir that always exits 0 stands in for it;
+# Regression for issue #592: with ubuntu-26.04's uutils mkdir the loser of a race can exit 0 too, so an mkdir slot claim hands
+# two stubs the same slot and they overwrite each other's captures. A shim mkdir that always exits 0 stands in for the race;
 # two stub runs must still take two slots (two stdin.N captures).
 /bin/mkdir -p "$T/racy" "$T/racy-fake"
 printf '#!/bin/bash\n/bin/mkdir "$@" 2>/dev/null; exit 0\n' > "$T/racy/mkdir"; chmod +x "$T/racy/mkdir"
