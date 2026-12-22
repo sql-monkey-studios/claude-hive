@@ -15,7 +15,7 @@ never ships.
    - Always run `/code-review medium` (correctness).
    - Also run `mattpocock-skills:code-review` (standards, and spec against the ticket) when the ticket or PR is
      `critical`, `high`, `conflict-risk` or `needs-plan`.
-   - A re-check after a `review-blocked` looks only at the findings that blocked it.
+   - A re-check after a `review-blocked` is a whole review of the PR again, run as above on the current head: the push that fixes the findings can carry other code, and `review-passed` covers all of it. Also check that each finding that blocked is fixed; a new finding blocks like any other.
 3. **Sort what you found.**
    - Before a finding that needs a person's call (a product, design or priority question), search the settled log:
      `hive settled search <the question's key words> --project <owner/repo>` (hive.md section 2, item 10). A confirmed

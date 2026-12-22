@@ -277,6 +277,14 @@ describe("the plugin as shipped", () => {
     expect(md("hive-review")).toMatch(/finding that needs a person's call/);
   });
 
+  // #612: a re-check after review-blocked must review the whole PR again, so code pushed with the fix is reviewed too.
+  it("#612: a re-check after review-blocked is a whole review of the PR again, and the old findings-only wording is gone", () => {
+    const md = readFileSync(join(plugin, "skills/hive-review/SKILL.md"), "utf8").replace(/\s+/g, " ");
+    expect(md).toContain("A re-check after a `review-blocked` is a whole review of the PR again");
+    expect(md).toContain("Also check that each finding that blocked is fixed; a new finding blocks like any other.");
+    expect(md).not.toContain("looks only at the findings that blocked it");
+  });
+
   it("every skill the rules name exists", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8");
     const named = [...rules.matchAll(/claude-hive:([a-z-]+)/g)].map((m) => m[1]!);
