@@ -65,6 +65,10 @@ _Avoid_: owner decisions, decision memory, team memory (when you mean an answer)
 All of a hive's settled decisions, one file per project and one for the hive, in the config repo's `decisions/`. The hub writes it; sessions search it (`hive settled search`) before they raise a Decision.
 _Avoid_: decisions log (the folder is `decisions/`, but in speech it is the settled log, so it is never confused with the Decisions panel)
 
+**Team memory**:
+A hive's standing preferences for how it works, one dated line each naming who said it, in the config repo's `memory.md`, carried in every session's prompt. Sessions change it only through `hive memory`; the hub writes it.
+_Avoid_: settled decision (an answer goes in the settled log), memory PR
+
 **Human claim**:
 A member holding a ticket to build it themselves, outside the hive. While it lasts no account is given the ticket or builds it; the member's own session also answers its review. It ends when the member releases it or when it goes quiet.
 _Avoid_: assigned to a human, ready for human (that is a decision), manual ticket

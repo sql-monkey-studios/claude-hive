@@ -254,6 +254,26 @@ each hint once per question: `hub: settled hint <repo>#<n> -> <ref>` (the line V
 a minute behind a commit made by someone else (the cache is also dropped, and read again at once, at every commit the hub makes); until that read lands after a commit the panel offers no hint
 rather than one from before it.
 
+## Team memory: the token route (#596)
+
+A session cannot open and merge a PR on the config repo, so it adds a team-memory line here (`hive memory`, ADR 0007), behind the
+same sign-in as `board` (401 no or a bad token, 403 not a member of the config repo, 404 `not found` for any other hive).
+
+- `POST /hives/<owner>/<repo>/memory` takes `{add?: {text, by, source}, remove?: string}`, at least one, at most 16 KB (413 above).
+  `text` is the preference alone: one line of at most 300 characters; the hub builds `- YYYY-MM-DD (<by>): <text>` (the UTC date).
+  `by` is a member of the hive. `source` is `chat` or an `http(s)` URL of at most 300 characters. `remove` is a whole bullet line of
+  `memory.md` (both sides trimmed, CRLF ignored, `* ` the same as `- `). With both, the new line takes the removed one's place.
+- `200 {added?, removed?}`: committed to the default branch. `200 {already}`: a line says the same thing (case, spacing, date and
+  name aside), so nothing is written, not even the remove. A missing `memory.md` is created with the seed header first.
+- 400: a bad body, text, source or name; text or source the scrubber would redact (refused, never stored redacted); `remove`
+  matching no bullet line or more than one. 409: the file would grow past 8000 characters (a remove, or a replace that does not
+  grow it, is never refused for size), or kept changing under both attempts. 429: at most 6 changes a hive and 3 a caller in any
+  24 hours, counted in memory (a restart forgets them); a refused or failed write does not count. 502: GitHub could not be read or
+  written, with the config-write FIRE for `memory.md`.
+- Each change is one commit authored by the caller, `hub: <login> added a team memory line` (or `removed`, `replaced`), with the
+  `Added:` and `Removed:` lines and `Source:` in its body, so `git log memory.md` is the audit trail. The studio (Overview) chat
+  gets one line saying who changed what, and the hub log `hub: memory: <login> added a line`.
+
 ## Follow-ups ("tell me when that is done")
 
 Type a command in any chat tab. The hub answers it itself (the voice is not asked) and pings you in that same tab when the target lands.

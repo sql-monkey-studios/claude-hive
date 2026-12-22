@@ -1,6 +1,6 @@
 # Team memory a session can write: technical plan (ticket #596)
 
-Status: **draft, not yet approved** (`/atlas-plan 596`, 2026-12-22, planned at `89c39e1` on
+Status: **approved: the recommendations in section 0 (OD1 to OD5) were taken, recorded on issue #596** (`/atlas-plan 596`, 2026-12-22, planned at `89c39e1` on
 `fix/issue-596-team-memory-route`). Red team (required): PASS WITH NOTES, no blocking findings; its warnings W1 to W7
 and minor notes are folded in below (OD5, OD2's reservation and per-login cap, `--in` always printed, `editText`'s
 outcome, the rollout note, normalised line matching, the 413, V8 made required). The stable contract is issue #596. This plan does not restate it; it says how to
