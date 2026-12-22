@@ -13,7 +13,7 @@ const block: DecisionBlock = {
   question: "Which port should the dev server use?",
   context: "Port 8080 is taken on the CI box.",
   options: ["Keep 8080 and move the CI service", "Move the dev server to 3000"],
-  recommended: "Move the dev server to 3000: it is a one-line change.",
+  recommended: "Move the dev server to 3000. It is a one-line change.",
 };
 const render = (items: DecisionItem[]) => renderToStaticMarkup(createElement(DecisionList, { project: "derelict", items }));
 
@@ -28,17 +28,30 @@ describe("Decisions panel (web)", () => {
     expect(html).toContain("#8");
   });
 
-  it("shows a question's block: the question, context, recommendation, Yes, one button per option, and Something else", () => {
+  it("shows a question's block: the question, context, recommendation, one button per option with the recommended one first and marked, and Something else", () => {
     const html = render([item({ number: 7, block })]);
     expect(html).toContain("Which port should the dev server use?");
     expect(html).toContain("Port 8080 is taken on the CI box.");
-    expect(html).toContain("Move the dev server to 3000: it is a one-line change.");
-    expect(html).toContain("✓ Yes");
-    expect(html).toContain("Keep 8080 and move the CI service");
-    expect(html).toContain("Move the dev server to 3000</button>");
+    expect(html).toContain("Move the dev server to 3000. It is a one-line change.");
+    expect(html).not.toContain("Yes");
+    expect(html).not.toContain("Go with the recommendation");
+    expect(html).toContain("Keep 8080 and move the CI service</button>");
+    expect(html).toContain('Move the dev server to 3000<span class="dec-pick"> · Recommended</span></button>');
+    expect(html.match(/· Recommended/g)).toHaveLength(1);
+    expect(html.indexOf("Move the dev server to 3000<span")).toBeLessThan(html.indexOf("Keep 8080 and move the CI service</button>"));
     expect(html).toContain("Something else…");
     expect(html).not.toContain("Approve");
     expect(html).not.toContain("Decline");
+  });
+
+  it("keeps the recommendation one click away when no option says it, and Yes when there are no options (#600)", () => {
+    const unsaid = render([item({ number: 7, block: { ...block, recommended: "Keep 8080 if CI can move, else 3000." } })]);
+    expect(unsaid).toContain("Go with the recommendation</button>");
+    expect(unsaid).not.toContain("· Recommended");
+    expect(unsaid).not.toContain("✓ Yes");
+    const open = render([item({ number: 7, block: { ...block, options: [] } })]);
+    expect(open).toContain("✓ Yes</button>");
+    expect(open).not.toContain("Go with the recommendation");
   });
 
   it("shows a question with no block yet as being rewritten, with its title and ticket, and nothing to answer", () => {
@@ -106,7 +119,7 @@ describe("call items on the Decisions panel (#537)", () => {
   it("shows a call decision like any other, with who raised it, the transcript lines and the call notes", () => {
     const html = render([item({ number: 9, author: "tommy", channel: "dev-call", block, call })]);
     expect(html).toContain("Which port should the dev server use?");
-    expect(html).toContain("✓ Yes");
+    expect(html).toContain("· Recommended");
     expect(html).toContain("Keep 8080 and move the CI service");
     expect(html).toContain("raised by <b>tommy</b>");
     expect(html).toContain("in #dev-call");

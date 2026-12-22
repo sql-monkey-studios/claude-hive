@@ -20,7 +20,7 @@ import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
-import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_TEXT_MAX } from "./shared/decisions.js";
+import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_TEXT_MAX, recommendedOption } from "./shared/decisions.js";
 
 export interface DecisionBlock {
   question: string;
@@ -153,11 +153,18 @@ function renderItem(i: DecisionItem): string[] {
   if (b.context) out.push("  Context:", indent(b.context, "    "));
   if (b.options.length) {
     out.push("  Options (answer with --option <number>):");
-    b.options.forEach((o, k) => out.push(`    ${k + 1}. ${clean(o)}`));
+    const rec = recommendedOption(b.options, b.recommended);
+    b.options.forEach((o, k) => out.push(`    ${k + 1}. ${clean(o)}${k === rec ? " (recommended)" : ""}`));
   }
   out.push("  Recommended:", indent(b.recommended, "    "));
   return out;
 }
+
+/** the item as --json prints it: `recommendedOption` is the number (from 1) of the option the recommendation names, or null (#600) */
+const forJson = (i: DecisionItem) => {
+  const at = i.block ? recommendedOption(i.block.options, i.block.recommended) : null;
+  return { ...i, recommendedOption: at === null ? null : at + 1 };
+};
 
 // ---------- arguments ----------
 
@@ -357,7 +364,7 @@ async function decisions(io: Io, p: Paths, args: string[], o: DecideOptions): Pr
       return 4;
     }
     withItem(io, c, file, project, n, f.item);
-    if (bools.has("--json")) o.say(JSON.stringify({ item: f.item }));
+    if (bools.has("--json")) o.say(JSON.stringify({ item: forJson(f.item) }));
     else for (const l of renderItem(f.item)) o.say(l);
     return 0;
   }
@@ -370,7 +377,7 @@ async function decisions(io: Io, p: Paths, args: string[], o: DecideOptions): Pr
   const unread = r.json.unread === true;
   writeSnapshot(io, file, { version: 1, hive: c.hive, project, login: c.login, at: io.now(), unread, items });
   if (bools.has("--json")) {
-    o.say(JSON.stringify({ hive: r.json.hive ?? c.hive, project: r.json.project ?? project, decisions: items, unread }));
+    o.say(JSON.stringify({ hive: r.json.hive ?? c.hive, project: r.json.project ?? project, decisions: items.map(forJson), unread }));
     return 0;
   }
   if (unread) o.say(`WARNING: the hub could not read ${project} from GitHub just now: this list may be missing items or old, not empty.`);
