@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { scrub } from "./scrub.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import {
-  ANSWER_MAX, allEntries, browse, fitsSettledSize, isSettledScope, parseRef, parseSettledFile, record, refOf, sameScope, scopeFile, search, serializeSettledFile,
+  ANSWER_MAX, allEntries, browse, chainIds, fitsSettledSize, isSettledScope, parseRef, parseSettledFile, record, refOf, sameScope, scopeFile, search, serializeSettledFile,
   type SettledFile, type SettledItem,
 } from "../shared/core/settled.js";
 import { QUESTION_CHARS_MAX, type SettledEntryView, type SettledReply } from "../shared/types.js";
@@ -277,19 +277,18 @@ export class SettledSite {
     });
   }
 
-  /** `POST /api/settled/retract {ref, why}`: sets `retracted` on a current entry; the reason is scrubbed and clipped */
+  /** `POST /api/settled/retract {ref, why}`: sets `retracted` on a current entry and on every older answer it replaced, so none of them comes back; the reason is scrubbed and clipped */
   async retract(login: string, body: unknown): Promise<SiteReply> {
     const ref = refField(body);
     if (typeof ref !== "string") return { status: 400, body: { error: ref.error } };
     const raw = (body as Record<string, unknown>).why;
     if (typeof raw !== "string" || !raw.trim()) return { status: 400, body: { error: "why must say why the entry is retracted" } };
     const why = scrub(raw.trim()).text.slice(0, ANSWER_MAX).trim();
-    return this.single(login, ref, `retracted ${ref} on the site`, (file, old) => ({
-      ok: true,
-      file: { ...file, entries: file.entries.map((e) => (e.id === old.entry.id ? { ...e, retracted: { by: login, at: this.now().toISOString(), why } } : e)) },
-      refs: [old.ref],
-      ref: old.ref,
-    }));
+    return this.single(login, ref, `retracted ${ref} on the site`, (file, old) => {
+      const ids = chainIds(file, old.entry.id);
+      const retracted = { by: login, at: this.now().toISOString(), why };
+      return { ok: true, file: { ...file, entries: file.entries.map((e) => (ids.has(e.id) && !e.retracted ? { ...e, retracted } : e)) }, refs: [old.ref], ref: old.ref };
+    });
   }
 
   /** `POST /api/settled/confirm {ref}` or `{batch}`: `confirmedBy` on one current unconfirmed entry, or on every current unconfirmed entry of one import */

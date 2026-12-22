@@ -12,7 +12,7 @@ import type Database from "better-sqlite3";
 import { scrub } from "./scrub.js";
 import {
   SETTLED_README_OLD, SETTLED_README_TEXT, QUESTION_MAX, ANSWER_MAX, allEntries, answerOf, blockOf, fitsSettledSize, isHubRaised, isSettledScope, pairSource, parseRef, parseSettledFile, priorRefs, record,
-  recordMany, sameScope, scopeFile, serializeSettledFile, similar,
+  recordMany, sameQuestion, sameScope, scopeFile, serializeSettledFile, similar,
   type BatchInput, type BatchResult, type EntryInput, type SettledBlock, type SettledFile, type SettledSource, type SettledVia,
 } from "../shared/core/settled.js";
 import type { Parsed } from "../shared/core/protocol.js";
@@ -330,7 +330,7 @@ export class Recorder {
         const old = file.entries.find((e) => e.id === p.id);
         if (!old) return { ok: false, error: `entry ${i + 1}: ${ref} names no entry` };
         if (old.confirmedBy !== null && !old.retracted)
-          return { ok: false, error: `entry ${i + 1}: ${ref} is confirmed; this route cannot supersede it (a person changes it: a new Decision with a Prior decision: line, or Change on the site)` };
+          return { ok: false, error: `entry ${i + 1}: ${ref} is confirmed; this route cannot supersede it (a person changes it: a new Decision with a Prior decision: line, or Delete on the site)` };
       }
     }
     try {
@@ -575,6 +575,8 @@ export class Recorder {
           this.log(`${row.repo}#${row.n}: cited ${ref} is not current, in this scope and about the same question; recorded as related`);
         }
       }
+      // the same question answered again on this ticket: the new answer replaces every one still current, cited or not
+      if (block && confirmed) for (const it of items) if (it.status === "current" && !sup.includes(it.ref) && sameQuestion(it.entry, input)) sup.push(it.ref);
       let res;
       try {
         res = record(file, { ...input, ...(sup.length ? { supersedes: sup } : {}), ...(rel.length ? { related: rel.filter((r) => !sup.includes(r)) } : {}) }, this.now());

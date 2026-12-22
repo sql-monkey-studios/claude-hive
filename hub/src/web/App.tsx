@@ -1611,7 +1611,7 @@ function SettledEntry({ e, readOnly, acts }: { e: SettledEntryView; readOnly: bo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const remove = async () => {
-    if (busy || !window.confirm(`Delete this settled decision? The hive may ask it again.\n\n${e.question}`)) return;
+    if (busy || !window.confirm(`Delete this settled decision, and any older answers it replaced? The hive may ask it again.\n\n${e.question}`)) return;
     setBusy(true);
     setError(null);
     try {

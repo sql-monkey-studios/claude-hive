@@ -5,7 +5,7 @@ project, `hive-wide.json` for the hive). Only the hub writes them: through its o
 the Decisions panel, a call item or the terminal grill, and through one token route (`hive settled add|import`) for
 everything else. Machines read them from their config clone (`hive settled search`). Each entry says who decided, when,
 from what source, and what replaced it, and carries `confirmedBy`: an entry recorded by the hub from a member's answer is
-confirmed; every entry that came through the token route is unconfirmed until a member presses Confirm on the site, so a
+confirmed; every entry that came through the token route is unconfirmed (only as good as its source; a member can delete it on the site), so a
 person's answer outranks an agent's record. Sessions that find several current answers to one question follow the newest
 confirmed one.
 
