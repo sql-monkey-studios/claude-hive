@@ -25,7 +25,7 @@
 //                                                      the project's Decisions panel from a member's terminal (decide.ts, #564)
 //   hive settled search <words…> | show <ref> | add … | import <file.json> | backfill --out <file.json>
 //                                                      the hive's settled decisions log from a terminal or a session (settled.ts, #565)
-//   hive memory add (--text T | --text-file F) --by L --source URL|chat [--replaces LINE] | remove --line LINE
+//   hive memory add (--text T | --text-file F) --by L --source URL|chat [--replaces-file F] | remove --line-file F
 //                                                      change the hive's team memory, written by the hub (memory.ts, #596)
 //   hive decide-confirm                                (run by the member plugin's PreToolUse hook) asks the member before a `hive decide` runs
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";

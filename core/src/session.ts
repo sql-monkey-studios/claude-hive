@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { passPluginDirs } from "./atlas.js";
-import { TEAM_MEMORY_FILE, TEAM_MEMORY_MAX_CHARS } from "./shared/memory.js";
+import { TEAM_MEMORY_FILE, TEAM_MEMORY_HOW, TEAM_MEMORY_MAX_CHARS, TEAM_MEMORY_OLD_HOW } from "./shared/memory.js";
 import { atlasOn, type HiveConfig, type HiveSettings } from "./shared/config.js";
 import type { GhAs } from "./io/ghas.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
@@ -166,14 +166,17 @@ export function readTeamMemory(io: Io, p: Paths, hive: string): Result<string | 
   return ok(r.value.trim() ? r.value : null);
 }
 
+/** an older hive's header tells a session to open a PR, and no command changes the header: a prompt says the current way */
+const currentHow = (text: string) => text.replace(TEAM_MEMORY_OLD_HOW, TEAM_MEMORY_HOW);
+
 /** the memory as a prompt shows it: the whole file, or its whole lines under the cap, then a note that the rest is cut */
 export function memoryText(text: string, max = TEAM_MEMORY_MAX_CHARS): string {
   const body = text.trim();
-  if (body.length <= max) return body;
+  if (body.length <= max) return currentHow(body);
   const cut = body.slice(0, max);
   const lastLine = cut.lastIndexOf("\n");
   const shown = (lastLine > 0 ? cut.slice(0, lastLine) : cut).trimEnd();
-  return `${shown}\n\n[${TEAM_MEMORY_FILE} is ${body.length} characters, over the ${max}-character cap: the rest is not in any session's prompt. Shorten it: replace or remove stale lines with \`hive memory\`.]`;
+  return `${currentHow(shown)}\n\n[${TEAM_MEMORY_FILE} is ${body.length} characters, over the ${max}-character cap: the rest is not in any session's prompt. Shorten it: replace or remove stale lines with \`hive memory\`.]`;
 }
 
 /** how a session adds one preference with the command `cmd` (#596) */
@@ -185,7 +188,7 @@ export function teamMemorySection(hive: string, text: string, cmd = "hive memory
     `# Team memory (${TEAM_MEMORY_FILE} in the config repo ${hive})`,
     "The team's standing preferences for how the hive works, learned from the devs' feedback. Follow them unless the hive rules or a project's rules say otherwise. Keep this file to standing preferences: answers to Decisions and members' product calls go in the settled log (rules, section 2, item 10), not here, and when a line here and a settled entry disagree, the newer confirmed settled entry wins.",
     memoryText(text),
-    `To add a line: when a member gives feedback that applies to the whole team, write the preference (one line, no date or name) to a file under ./work/<your login>/ with a quoted heredoc (\`<<'EOF'\`) and run ${memoryAdd(cmd, hive)}. The hub adds the dated line to ${TEAM_MEMORY_FILE} on the config repo's default branch for you and tells the team in the studio chat: never open a PR to the config repo and never edit ./config. To change a stale line, add its replacement with \`--replaces '<the whole old line>'\`; to drop one, run \`${cmd} remove --in ${hive} --line '<the whole line>'\`. Each change ends every running pass in the hive and the hub allows only a few a day, so change it rarely, and as the last step of your pass. Do not keep a private copy that contradicts it.`,
+    `To add a line: when a member gives feedback that applies to the whole team, write the preference (one line, no date or name) to a file under ./work/<your login>/ with a quoted heredoc (\`<<'EOF'\`) and run ${memoryAdd(cmd, hive)}. The hub adds the dated line to ${TEAM_MEMORY_FILE} on the config repo's default branch for you and tells the team in the studio chat: never open a PR to the config repo and never edit ./config. To change or drop a stale line, first write that whole line, as the file has it, to a file with a quoted heredoc too (never put it on the command line: an apostrophe in it ends the quoting, and backticks in it then run). Change it by adding its replacement with \`--replaces-file <f>\`; drop it with \`${cmd} remove --in ${hive} --line-file <f>\`. Each change ends every running pass in the hive and the hub allows only a few a day, so change it rarely, and as the last step of your pass. Do not keep a private copy that contradicts it.`,
   ].join("\n\n");
 }
 

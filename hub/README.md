@@ -257,21 +257,30 @@ rather than one from before it.
 ## Team memory: the token route (#596)
 
 A session cannot open and merge a PR on the config repo, so it adds a team-memory line here (`hive memory`, ADR 0007), behind the
-same sign-in as `board` (401 no or a bad token, 403 not a member of the config repo, 404 `not found` for any other hive).
+same sign-in as `board` (401 no or a bad token, 403 not a member of the config repo, 404 `not found` for any other hive, 503
+GitHub could not say whether the caller is a member).
 
 - `POST /hives/<owner>/<repo>/memory` takes `{add?: {text, by, source}, remove?: string}`, at least one, at most 16 KB (413 above).
   `text` is the preference alone: one line of at most 300 characters; the hub builds `- YYYY-MM-DD (<by>): <text>` (the UTC date).
-  `by` is a member of the hive. `source` is `chat` or an `http(s)` URL of at most 300 characters. `remove` is a whole bullet line of
-  `memory.md` (both sides trimmed, CRLF ignored, `* ` the same as `- `). With both, the new line takes the removed one's place.
+  `by` is a member of the hive. `source` is `chat` or an `http(s)` URL of at most 300 characters. Neither may hold an invisible
+  or control character (Unicode `Cc`, `Cf`, `Cs`, `Zl`, `Zp`: a tab, a zero-width or bidi mark, a tag character). `remove` is a
+  whole bullet line of `memory.md` (both sides trimmed, CRLF ignored, `* ` the same as `- `), and may hold such a character, so a
+  line written by hand can still be taken out. With both, the new line takes the removed one's place. A session passes that
+  line with `hive memory`'s `--replaces-file` or `--line-file`.
 - `200 {added?, removed?}`: committed to the default branch. `200 {already}`: a line says the same thing (case, spacing, date and
   name aside), so nothing is written, not even the remove. A missing `memory.md` is created with the seed header first.
 - 400: a bad body, text, source or name; text or source the scrubber would redact (refused, never stored redacted); `remove`
-  matching no bullet line or more than one. 409: the file would grow past 8000 characters (a remove, or a replace that does not
+  matching no bullet line or more than one, or a bullet that wraps (the next line is indented, not blank and not a bullet of
+  its own): a member edits that entry in git. 409: the file would grow past 8000 characters (a remove, or a replace that does not
   grow it, is never refused for size), or kept changing under both attempts. 429: at most 6 changes a hive and 3 a caller in any
-  24 hours, counted in memory (a restart forgets them); a refused or failed write does not count. 502: GitHub could not be read or
-  written, with the config-write FIRE for `memory.md`.
+  24 hours, counted in memory (a restart forgets them); a refused or failed write does not count. 502: GitHub could not say whether
+  `by` is a member, or could not be read or written. The config-write FIRE for `memory.md` is raised only when reading or writing
+  the file fails (a second conflict, the 409, included) or the commit author cannot be looked up, not for a failed membership
+  check on `by`.
 - Each change is one commit authored by the caller, `hub: <login> added a team memory line` (or `removed`, `replaced`), with the
-  `Added:` and `Removed:` lines and `Source:` in its body, so `git log memory.md` is the audit trail. The studio (Overview) chat
+  `Added:` and `Removed:` lines and `Source:` in its body, so `git log memory.md` is the audit trail. GitHub acts on a commit
+  message on the default branch, so there (not in `memory.md`) `(quoted)` goes between a closing keyword and its reference
+  (`closes (quoted) #9`) and a space after each `@`. The studio (Overview) chat
   gets one line saying who changed what, and the hub log `hub: memory: <login> added a line`.
 
 ## Follow-ups ("tell me when that is done")

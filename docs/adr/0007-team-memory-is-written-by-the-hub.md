@@ -10,8 +10,10 @@ Unlike a settled entry that came through a token route (ADR 0006), a memory line
 follows it from its next pass. That lets an agent change what other agents are told with no person reading it first. In
 place of a confirmation step there are a required source (the URL the feedback came from, or `chat`), the caller as the
 commit's author with the lines and the source in its message, the person credited having to be a member, one line of at
-most 300 characters that the scrubber leaves untouched, a notice in the studio chat for every change, and `hive memory
-remove` for anyone to undo it. A confirmation step would bring back the problem this fixes: a change nobody completes.
+most 300 characters that the scrubber leaves untouched and that holds no invisible or control character, a notice in the studio chat for every change, and `hive memory
+remove` for anyone to undo it (a whole line is passed in a file, `--line-file` or `--replaces-file`, never quoted on a
+command line; an entry that wraps onto a second line is refused and edited in git). The commit message is made inert, so a
+line cannot close an issue or notify an account from the default branch. A confirmation step would bring back the problem this fixes: a change nobody completes.
 
 Every change to `memory.md` ends every running pass in the hive (#512), so the hub takes at most 6 changes a hive and 3 a
 caller in any 24 hours (a restart forgets the count), and refuses a change that would grow the file past the 8000

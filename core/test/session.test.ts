@@ -740,11 +740,21 @@ describe("team memory in the prompt (#385)", () => {
   it("the section describes the route a session can complete: hive memory, through the hub, never a config-repo PR (#596)", () => {
     const prompt = buildPrompt({ ...base, memory: MEMORY });
     const section = prompt.slice(prompt.indexOf("# Team memory"), prompt.indexOf("# This pass"));
-    for (const words of [`hive memory add --in ${HIVE}`, "--text-file", "--by", "--source", "--replaces '<the whole old line>'", `hive memory remove --in ${HIVE} --line`, "./work/<your login>/", "<<'EOF'", "never open a PR to the config repo", "never edit ./config"]) {
+    for (const words of [`hive memory add --in ${HIVE}`, "--text-file", "--by", "--source", "--replaces-file <f>", `hive memory remove --in ${HIVE} --line-file <f>`, "./work/<your login>/", "<<'EOF'", "never open a PR to the config repo", "never edit ./config"]) {
       expect(section, words).toContain(words);
     }
     expect(prompt).not.toContain("carry through to merged");
     expect(prompt).not.toContain("small PR");
+    // a whole line is only ever passed in a file: quoting one breaks on an apostrophe, and its backticks then run
+    expect(prompt).not.toMatch(/--(replaces|line|text)(?![-\w])/);
+  });
+
+  it("an existing hive's old header no longer tells a session to open a PR (#596)", () => {
+    const old = "# Team memory\n\nStanding preferences every hive session should know. Add a dated line with who said it, in a small PR to this repo. Answers to Decisions go in the settled log (the decisions/ folder), not here.\n";
+    const prompt = buildPrompt({ ...base, memory: `${old}${MEMORY}` });
+    expect(prompt).not.toContain("small PR");
+    expect(prompt).toContain("Standing preferences every hive session should know. Lines are added with `hive memory add` and replaced or removed with `hive memory`, through the hub. Answers to Decisions go in the settled log");
+    expect(prompt).toContain("- 2026-12-07 (Bob): reviews go to Alice first.");
   });
 
   it("names the command line the runner gives, and where there is no memory yet says how to add the first line (#596)", () => {

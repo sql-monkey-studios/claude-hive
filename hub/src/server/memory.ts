@@ -31,6 +31,11 @@ interface Request {
 const DAY_MS = 24 * 3600_000;
 const SECRET = "holds what looks like a secret or a sensitive identifier; it is refused, not stored redacted";
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+// GitHub acts on a commit message on the default branch: a closing keyword before a reference closes that issue, and an
+// @name notifies that account. Member text goes into the message, so both are broken there (memory.md keeps the words).
+const CLOSING = /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)(\s*:\s*|\s+)(?=(?:[\w.-]+\/[\w.-]+)?#\d|gh-\d|https?:\/\/(?:www\.)?github\.com\/)/gi;
+const inert = (message: string) => message.replace(CLOSING, "$1$2(quoted) ").replace(/@(?=\w)/g, "@ ");
+
 const refuse = (status: 400 | 429 | 502, error: string): MemoryReply => ({ status, body: { error } });
 
 /** the request as `hive memory` sends it, or why it is not one */
@@ -116,7 +121,7 @@ export class TeamMemory {
         },
         () => {
           const notes = [done?.added && `Added: ${done.added}`, done?.removed && `Removed: ${clean(done.removed)}`, add && `Source: ${add.source}`].filter(Boolean);
-          return `${verb} a team memory line\n\n${notes.join("\n")}`;
+          return inert(`${verb} a team memory line\n\n${notes.join("\n")}`);
         },
       );
       if (!r.ok) return { status: r.status, body: { error: r.error } };

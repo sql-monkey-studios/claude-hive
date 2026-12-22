@@ -107,6 +107,43 @@ describe("the text and source checks", () => {
   });
 });
 
+describe("changeMemory: a bullet that wraps onto the next line is edited in git", () => {
+  const wrapped = "# Team memory\n\n- 2026-12-07 (Bob): reviews go to Alice\n  first, then Carol.\n- next\n";
+  const first = "- 2026-12-07 (Bob): reviews go to Alice";
+
+  it("refuses to remove or replace it (400), on LF and CRLF files", () => {
+    for (const cur of [wrapped, wrapped.replaceAll("\n", "\r\n"), wrapped.replace("  first", "\tfirst")]) {
+      for (const change of [{ remove: first }, { add: { text: "Reviews go to Dan.", by: "mia" }, remove: first }]) {
+        expect(changeMemory(cur, change, DATE)).toMatchObject({ ok: false, status: 400, error: expect.stringMatching(/wraps.*a member has to edit that entry in git/) });
+      }
+    }
+  });
+
+  it("still takes out a bullet followed by a nested bullet, a blank line or an unindented line", () => {
+    for (const next of ["  - nested", "  * nested", "", "   ", "Outro text."]) {
+      expect(changed(changeMemory(`- old\n${next}\n`, { remove: "- old" }, DATE)).text, JSON.stringify(next)).toBe(`${next}\n`);
+    }
+  });
+});
+
+const HIDDEN = { NUL: "\u0000", ESC: "\u001b", TAB: "\t", "U+0085": "\u0085", "U+202E": "\u202e", "U+200B": "\u200b", "U+E0041": "\u{e0041}", "U+2028": "\u2028" };
+
+describe("the text and source checks: invisible and control characters", () => {
+  it.each(Object.entries(HIDDEN))("refuses %s in the text and in the source", (_name, c) => {
+    expect(memoryTextProblem(`ship${c}it`)).not.toBeNull();
+    expect(memorySourceProblem(`https://x.example/a${c}b`)).toMatch(/source/);
+  });
+
+  it("takes accents, other scripts and emoji", () => {
+    expect(memoryTextProblem("Répondre en français, 日本語 too \u{1f680}")).toBeNull();
+  });
+
+  it.each(Object.entries(HIDDEN))("still removes a hand-written line that holds %s", (_name, c) => {
+    const line = `- hand${c}written`;
+    expect(changed(changeMemory(`${line}\n- keep\n`, { remove: line }, DATE)).text).toBe("- keep\n");
+  });
+});
+
 // ---------- `hive memory`: what a session or a member types, against a stubbed hub ----------
 
 const CWD = "/work/game";
@@ -137,6 +174,8 @@ function rig(reply: { status?: number; body?: unknown } | "down" = {}) {
   return { run, file, posts, headers, said, text: () => said.join("\n") };
 }
 
+/** two apostrophes, backticks and `$`: what cannot be single-quoted on a command line */
+const HARD = "- 2026-12-07 (bo): don't say \"can't\": run `make` with $HOME.";
 const ADD = ["add", "--text", "Ship on Fridays.", "--by", "mia", "--source", URL];
 
 describe("hive memory add", () => {
@@ -162,6 +201,13 @@ describe("hive memory add", () => {
     expect(r.said).toEqual(["removed: - 2026-12-07 (bo): ship on Mondays.", `added: ${ADDED}`]);
   });
 
+  it("--replaces-file takes a line with apostrophes, backticks and $ as it is written", async () => {
+    const r = rig({ body: { added: ADDED, removed: HARD } });
+    const f = r.file("old.txt", `${HARD}\n`);
+    expect(await r.run(...ADD, "--replaces-file", f)).toBe(0);
+    expect(r.posts).toEqual([{ add: { text: "Ship on Fridays.", by: "mia", source: URL }, remove: HARD }]);
+  });
+
   it("exits 0 on a line that was already there", async () => {
     const r = rig({ body: { already: ADDED } });
     expect(await r.run(...ADD)).toBe(0);
@@ -182,7 +228,13 @@ describe("hive memory add", () => {
       [["add", "--text", "x", "--by", "mia", "--source", "acme/game#9"], /source must be/],
       [[...ADD, "--date", "2026-01-01"], /unknown option --date/],
       [[...ADD, "stray"], /usage/],
-      [["remove"], /--line/],
+      [["remove"], /--line-file/],
+      [["remove", "--line", "- a", "--line-file", f], /not both/],
+      [["remove", "--line-file", "missing.txt"], /cannot read/],
+      [["remove", "--line-file", r.file("blank.txt", "\n")], /--line-file/],
+      [[...ADD, "--replaces", "- a", "--replaces-file", f], /not both/],
+      [[...ADD, "--replaces-file", "missing.txt"], /cannot read/],
+      [[...ADD, "--replaces-file", r.file("blank2.txt", "\n")], /empty/],
       [["list"], /usage/],
       [[...ADD, "--in", "other/hive"], /does not serve other\/hive/],
     ] as const) {
@@ -192,9 +244,24 @@ describe("hive memory add", () => {
     }
     expect(r.posts).toEqual([]);
   });
+
+  it("names only the file forms for a whole line in its usage, so no session is told to quote one", async () => {
+    const r = rig();
+    expect(await r.run("list")).toBe(1);
+    expect(r.text()).toContain("--replaces-file <f>");
+    expect(r.text()).toContain("--line-file <f>");
+    expect(r.text()).not.toMatch(/--(replaces|line)(?![-\w])/);
+  });
 });
 
 describe("hive memory remove", () => {
+  it("--line-file takes a line with apostrophes, backticks and $ as it is written", async () => {
+    const r = rig({ body: { removed: HARD } });
+    const f = r.file("line.txt", `${HARD}\n`);
+    expect(await r.run("remove", "--line-file", f)).toBe(0);
+    expect(r.posts).toEqual([{ remove: HARD }]);
+  });
+
   it("posts the whole line to take out", async () => {
     const r = rig({ body: { removed: ADDED } });
     expect(await r.run("remove", "--line", ADDED)).toBe(0);

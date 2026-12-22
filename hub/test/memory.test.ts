@@ -173,6 +173,28 @@ describe("team memory route: what it writes", () => {
     expect(notices[0]).not.toContain("ghp_");
   });
 
+  it("keeps closing keywords and @mentions out of the commit message, but writes memory.md as said", async () => {
+    const old = "- closed GH-3 for @bo, Fixed:#4.";
+    gh.text = `${FILE}${old}\n`;
+    const text = "this closes #9, fixes: acme/game#9 and Resolves https://github.com/acme/game/issues/9, cc @tk and @acme/devs; the prefix #2 stays";
+    const line = `- 2026-12-22 (mia): ${text}`;
+    expect((await post({ ...add(text), remove: old })).status).toBe(200);
+    expect(gh.text).toBe(`${FILE}${line}\n`);
+    expect(gh.puts[0]!.message).toBe(
+      "hub: ann replaced a team memory line\n\n" +
+        "Added: - 2026-12-22 (mia): this closes (quoted) #9, fixes: (quoted) acme/game#9 and Resolves (quoted) https://github.com/acme/game/issues/9, cc @ tk and @ acme/devs; the prefix #2 stays\n" +
+        "Removed: - closed (quoted) GH-3 for @ bo, Fixed:(quoted) #4.\n" +
+        `Source: ${SOURCE}`,
+    );
+  });
+
+  it("removes a hand-written line that holds an invisible character", async () => {
+    const line = "- hand\u200bwritten\u202e";
+    gh.text = `${FILE}${line}\n`;
+    expect((await post({ remove: line })).status).toBe(200);
+    expect(gh.text).toBe(FILE);
+  });
+
   it("answers 200 when the chat notice throws", async () => {
     const to = build({ notify: () => { throw new Error("chat is down"); } });
     expect((await post(add("Ship on Fridays."), "ann", to)).status).toBe(200);
@@ -206,6 +228,34 @@ describe("team memory route: what it refuses, changing nothing", () => {
       const r = await post(body);
       expect([r.status, r.json.error], JSON.stringify(body)).toEqual([400, expect.stringMatching(why)]);
     }
+    untouched();
+  });
+
+  it.each(Object.entries({ NUL: "\u0000", ESC: "\u001b", TAB: "\t", "U+0085": "\u0085", "U+202E": "\u202e", "U+200B": "\u200b", "U+E0041": "\u{e0041}", "U+2028": "\u2028" }))(
+    "answers 400 to %s in the text or the source",
+    async (_name, c) => {
+      expect((await post(add(`ship${c}it`))).status).toBe(400);
+      expect((await post(add("Ship it.", { source: `https://x.example/a${c}b` }))).status).toBe(400);
+      untouched();
+    },
+  );
+
+  it("answers 400 to removing or replacing a bullet that wraps", async () => {
+    gh.text = "- reviews go to Alice\n  first.\n";
+    for (const body of [{ remove: "- reviews go to Alice" }, { ...add("Reviews go to Dan."), remove: "- reviews go to Alice" }]) {
+      expect(await post(body)).toMatchObject({ status: 400, json: { error: expect.stringContaining("a member has to edit that entry in git") } });
+    }
+    untouched();
+  });
+
+  it("answers 502 without the FIRE when GitHub cannot say whether `by` is a member", async () => {
+    const real = gh.fetch;
+    const downFor = (login: string) => {
+      gh.fetch = (async (input: string | URL | Request, init?: RequestInit) => (String(input).endsWith(`/collaborators/${login}`) ? new Response("", { status: 500 }) : real(input, init))) as typeof fetch;
+    };
+    downFor("mia");
+    expect((await post(add("x"), "ann", build())).status).toBe(502);
+    expect(failed).toEqual([]);
     untouched();
   });
 
