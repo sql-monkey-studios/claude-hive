@@ -153,6 +153,7 @@ details.stream[open] > summary { margin-bottom: 10px; }
 .dec-context, .dec-rec { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dec-label { font-weight: 700; color: var(--honey); }
 .sugg-actions .btn { white-space: normal; text-align: left; max-width: 100%; }
+.dec-pick { font-weight: 500; opacity: 0.85; }
 .btn.deny { border-color: var(--bad); color: var(--bad); }
 .btn.ghost { color: var(--muted); }
 .btn:not(:disabled):hover { filter: brightness(1.12); }

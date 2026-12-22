@@ -6,6 +6,7 @@ import { DECISION_TEXT_MAX, QUESTION_CHARS_MAX } from "../shared/types";
 import type { Lane, AccountNow, Epic, AccountLimits, AccountState, ChannelMessage, LimitsUpdate, Me, ProjectState, ProjectSummary, StudioSettings, StudioState, TicketMakerMode, DecisionBlock, DecisionItem, PriorDecision, SettledEntryView, SettledReply, Ticket } from "../shared/types";
 import { paceChip } from "../shared/pace";
 import type { Health } from "../shared/health";
+import { recommendedOption } from "../shared/core/decisions";
 import { BEACON_STALE_SEC, NO_LIMITS, RELEASE_RE, isStudioOwner } from "../shared/types";
 import { DEFAULT_ABSENT_HOURS, DEFAULT_MODELS, DEFAULT_ROLLOUT, EFFORTS, MAX_ABSENT_HOURS, ROLLOUT_RANGE, type Effort, type JobModel, type ModelJob, type Rollout } from "../shared/core/config";
 import { Markdown } from "./Chat";
@@ -660,13 +661,19 @@ function PriorShown({ p }: { p: PriorDecision }) {
   );
 }
 
-/** a question with its decision block: Yes accepts the recommendation, each option is one button, Something else is free text */
+/**
+ * a question with its decision block: each option is one button, the recommended one first and marked (#600), and Something else
+ * is free text. The recommendation has a button of its own only when no option says it; with no options at all that is Yes.
+ */
 function BlockCard({ project, d, block }: { project: string; d: DecisionItem; block: DecisionBlock }) {
   const [busy, setBusy] = useState<string | null>(null);
   const item = useAnsweredMotion(busy !== null);
   const [writing, setWriting] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const rec = recommendedOption(block.options, block.recommended);
+  // `i` stays the option's place in the block: it is what the answer is sent as
+  const options = block.options.map((text, i) => ({ text, i })).sort((x, y) => Number(y.i === rec) - Number(x.i === rec));
   const send = async (key: string, body: { option?: number; text?: string; expect?: string }) => {
     if (busy !== null) return;
     setError(null);
@@ -709,12 +716,15 @@ function BlockCard({ project, d, block }: { project: string; d: DecisionItem; bl
         </form>
       ) : (
         <div className="sugg-actions">
-          <button className="btn approve" onClick={() => void send("yes", { expect: block.recommended })} disabled={busy !== null}>
-            ✓ Yes
-          </button>
-          {block.options.map((o, i) => (
-            <button key={i} className="btn approve" onClick={() => void send(`option-${i}`, { option: i, expect: o })} disabled={busy !== null}>
+          {rec === null && (
+            <button className="btn approve" onClick={() => void send("yes", { expect: block.recommended })} disabled={busy !== null}>
+              {options.length ? "Go with the recommendation" : "✓ Yes"}
+            </button>
+          )}
+          {options.map(({ text: o, i }) => (
+            <button key={i} className={i === rec ? "btn approve" : "btn"} onClick={() => void send(`option-${i}`, { option: i, expect: o })} disabled={busy !== null}>
               {o}
+              {i === rec && <span className="dec-pick"> · Recommended</span>}
             </button>
           ))}
           <button className="btn ghost" onClick={() => setWriting(true)} disabled={busy !== null}>

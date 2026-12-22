@@ -90,7 +90,8 @@ owner merges"): in a hive, the merger merges.
 
    The question is what a person must decide, in one line. Context says what the decision is about, so a reader who has
    not seen the ticket can answer it. **Options** is left out when the answer is open. **Recommended** is required: the
-   hive's own answer, which "Yes" accepts. A follow-up question is a new block as a new comment. Text in the block is
+   hive's own answer. With options, it opens with the exact words of the option it recommends, then a full stop and why
+   ("Move it to Friday. Nobody plays on Monday."): the site marks that option "Recommended". A follow-up question is a new block as a new comment. Text in the block is
    plain text: no HTML.
 
    **Write it for a member who sees only the block:**

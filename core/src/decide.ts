@@ -20,7 +20,7 @@ import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
-import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_TEXT_MAX } from "./shared/decisions.js";
+import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING, DECISION_TEXT_MAX, recommendedOption } from "./shared/decisions.js";
 
 export interface DecisionBlock {
   question: string;
@@ -153,7 +153,8 @@ function renderItem(i: DecisionItem): string[] {
   if (b.context) out.push("  Context:", indent(b.context, "    "));
   if (b.options.length) {
     out.push("  Options (answer with --option <number>):");
-    b.options.forEach((o, k) => out.push(`    ${k + 1}. ${clean(o)}`));
+    const rec = recommendedOption(b.options, b.recommended);
+    b.options.forEach((o, k) => out.push(`    ${k + 1}. ${clean(o)}${k === rec ? " (recommended)" : ""}`));
   }
   out.push("  Recommended:", indent(b.recommended, "    "));
   return out;
