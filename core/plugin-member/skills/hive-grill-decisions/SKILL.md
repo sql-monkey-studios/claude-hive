@@ -33,10 +33,10 @@ own words to a file first (a separate Write, never a shell redirect), then pass 
    whether it is confirmed, and let the member decide whether it still holds: the panel's own **Same answer** button covers
    the same thing, and the member's choice is still theirs to make. Then ask the member with a structured question:
    - **A question with a decision block:** show its number, title, Question, Context, the Options **numbered from 1** (the
-     order of the list) and the Recommended answer. When the Recommended answer opens with an option's own words, offer that
-     option first, marked "(Recommended)", with the number it has in the list, and do not offer "accept the recommendation"
-     beside it. Offer: accept the recommendation (only when there are no options or it matches none), pick option N, give
-     their own answer, or skip. Then:
+     order of the list) and the Recommended answer. When the item's `recommendedOption` is a number, offer that option first,
+     marked "(Recommended)", keeping that number, and do not offer "accept the recommendation" beside it. When it is null,
+     mark no option, however close one looks. Offer: accept the recommendation (only when `recommendedOption` is null), pick
+     option N, give their own answer, or skip. Then:
      - accept: `hive decide <n> --project <p> --yes`
      - option N: `hive decide <n> --project <p> --option N`, where **N is the 1-based number you showed** (option 1 is the
        first option listed)

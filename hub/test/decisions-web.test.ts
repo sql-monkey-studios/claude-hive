@@ -13,7 +13,7 @@ const block: DecisionBlock = {
   question: "Which port should the dev server use?",
   context: "Port 8080 is taken on the CI box.",
   options: ["Keep 8080 and move the CI service", "Move the dev server to 3000"],
-  recommended: "Move the dev server to 3000: it is a one-line change.",
+  recommended: "Move the dev server to 3000. It is a one-line change.",
 };
 const render = (items: DecisionItem[]) => renderToStaticMarkup(createElement(DecisionList, { project: "derelict", items }));
 
@@ -32,7 +32,7 @@ describe("Decisions panel (web)", () => {
     const html = render([item({ number: 7, block })]);
     expect(html).toContain("Which port should the dev server use?");
     expect(html).toContain("Port 8080 is taken on the CI box.");
-    expect(html).toContain("Move the dev server to 3000: it is a one-line change.");
+    expect(html).toContain("Move the dev server to 3000. It is a one-line change.");
     expect(html).not.toContain("Yes");
     expect(html).not.toContain("Go with the recommendation");
     expect(html).toContain("Keep 8080 and move the CI service</button>");

@@ -16,26 +16,15 @@ export const DECISION_TEXT_MAX = 2000;
 const flat = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
- * Which option a block's recommendation names (#600), as an index, or null. It names one only when it opens with that
- * option's own words, or with the option's words before its first colon, and then ends or goes on after `.` `:` `;` `(` or a
- * dash. "Not now unless a call is planned" is a condition, not the option "Not now", so it names none; nor does one that two
- * options fit equally well.
+ * Which option a block's recommendation names (#600), as an index, or null. Strict, because a wrong mark is a wrong answer in
+ * one click: the recommendation is exactly one option's whole text, then nothing or a full stop and a space (the form hive.md
+ * asks for). Anything else after it can change the meaning ("Approve (once the price is fixed)", "Yes: but only the test
+ * data", "Cap uploads at 1.5 MB"), so it names none. The longest option that fits wins; two the same name none.
  */
 export function recommendedOption(options: readonly string[], recommended: string): number | null {
   const rec = flat(recommended);
-  const opens = (words: string) => words !== "" && rec.startsWith(words) && /^(?:$|[.:;]|\s*[(\u2013\u2014]|\s+-\s)/.test(rec.slice(words.length));
-  let best: { index: number; length: number } | null = null;
-  let tied = false;
-  options.forEach((o, index) => {
-    const whole = flat(o).replace(/[.;:]+$/, "");
-    const lead = whole.split(":")[0]!.trim();
-    const length = opens(whole) ? whole.length : opens(lead) ? lead.length : 0;
-    if (!length) return;
-    if (best && length === best.length) tied = true;
-    if (!best || length > best.length) {
-      best = { index, length };
-      tied = false;
-    }
-  });
-  return best && !tied ? (best as { index: number }).index : null;
+  const whole = options.map((o) => flat(o).replace(/[.;:]+$/, ""));
+  const fits = whole.filter((w) => w !== "" && rec.startsWith(w) && /^(?:\.? ?$|\. )/.test(rec.slice(w.length)));
+  const best = fits.sort((a, b) => b.length - a.length)[0];
+  return best === undefined || whole.indexOf(best) !== whole.lastIndexOf(best) ? null : whole.indexOf(best);
 }

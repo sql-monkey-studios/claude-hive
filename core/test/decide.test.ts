@@ -109,6 +109,16 @@ describe("hive decisions", () => {
     expect(r.snapshot()!.items).toEqual([]);
   });
 
+  it("marks the recommended option, with its number unchanged, in the list and in --json (#600)", async () => {
+    const r = rig();
+    r.hub.list = [question(12, { block: block({ recommended: "Green. It is ready." }) }), question(13), suggestion(14)];
+    expect(await r.run("decisions", ["--project", PROJ])).toBe(0);
+    expect(r.said.filter((l) => l.includes("(recommended)"))).toEqual(["    2. green (recommended)"]);
+    r.said.length = 0;
+    await r.run("decisions", ["--project", PROJ, "--json"]);
+    expect((JSON.parse(r.said[0]!).decisions as { recommendedOption: number | null }[]).map((d) => d.recommendedOption)).toEqual([2, null, null]);
+  });
+
   it("sends the hive's own spelling of the project, whatever the member typed, and files the snapshot under it", async () => {
     for (const typed of ["game", "ACME/GAME", "other-owner/game"]) {
       const r = rig();
