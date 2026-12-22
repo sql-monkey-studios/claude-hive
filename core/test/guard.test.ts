@@ -177,6 +177,23 @@ describe("the plugin as shipped", () => {
     for (const s of ["hive-triage", "hive-review"]) expect(readFileSync(join(plugin, "skills", s, "SKILL.md"), "utf8")).toMatch(/decision\s+block/);
   });
 
+  // #595: a member could not answer blocks full of ticket numbers, or approve a document given only as a path
+  it("#595: the rules and the triage skill say to write a block by name, with the stakes and the text to approve", () => {
+    const flat = (path: string) => readFileSync(join(plugin, path), "utf8").replace(/\s+/g, " ");
+    const rules = flat("rules/hive.md");
+    const item = rules.slice(rules.indexOf("9. **The decision block"), rules.indexOf("10. **Settled decisions.**"));
+    const skill = flat("skills/hive-triage/SKILL.md");
+    const backlog = skill.slice(skill.indexOf("## Decision blocks"), skill.indexOf("## Filing"));
+    for (const [where, text] of [["rules item 9", item], ["triage skill block step", backlog]] as const) {
+      expect(text, where).toMatch(/name a thing by its name/i);
+      expect(text, where).toMatch(/no ticket, PR, plan or question numbers/i);
+      expect(text, where).toMatch(/what is at stake/i);
+      expect(text, where).toMatch(/carries the text itself/i);
+      expect(text, where).toMatch(/one document per question/i);
+      expect(text, where).toMatch(/nothing changes under the recommended answer and no person needs to choose, do not ask/i);
+    }
+  });
+
   // #573: the panel does not ask an answered block again, so the rules and the triage skill say what to do instead
   it("#573: a hand-over after an answer takes a new block, and triage acts on answered tickets left with a person", () => {
     const flat = (path: string) => readFileSync(join(plugin, path), "utf8").replace(/\s+/g, " ");

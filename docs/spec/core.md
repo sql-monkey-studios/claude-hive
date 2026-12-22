@@ -242,7 +242,10 @@ The plugin carries what a session loads on demand and what guards it:
 
 - **Skills** `claude-hive:hive-ticket` (build an assigned ticket: claim, worktree, `cd` into it, Atlas, PR. Atlas finds `.atlas/manifest.json` from the current directory upward only, so the skill changes into the worktree first; a project with no tracked manifest is built as plain mode says, #584),
   `claude-hive:hive-review` (the TM's review and the `review-passed` / `review-blocked` mark the merger reads) and
-  `claude-hive:hive-triage` (triage, filing bar, ticket-maker modes, assigning by headroom).
+  `claude-hive:hive-triage` (triage, filing bar, ticket-maker modes, assigning by headroom). The rules, the triage
+  skill and the call-notes prompt say how a decision block is written for a member who sees nothing else (#595): names
+  rather than numbers, what is at stake, the text itself when it asks to approve text (one document a question), and no
+  question when nothing changes under the recommended answer.
 - **A guard hook** (PreToolUse, `core/src/plugin/guard.ts`, compiled into the release) that refuses AskUserQuestion,
   a PR merge, a push to a default branch, git changes or edits in `projects/` checkouts, and edits to the config
   repo. It is a backstop for the rules, not a security boundary. A PR merge is refused in every form a session can

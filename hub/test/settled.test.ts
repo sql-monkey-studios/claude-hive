@@ -439,8 +439,9 @@ describe("`Prior decision:` in a block (B2)", () => {
 });
 
 describe("what the recorder skips (W2, F1): by what a block is, never by who posted it", () => {
-  const quiet = (marker: boolean) => blockWith(QUIET_QUESTION("mia", 12), marker, ["Keep it: I am still working on it", "Release it: let the hive take it back"], "Keep it if you are still on it.");
-  const verifying = (marker: boolean) => blockWith(VERIFYING_QUESTION(9), marker, ["Close it: the fix works", "Keep it open and say what is left"], "Close it if you have seen the fix working.");
+  // the blocks posted before the marker existed named the ticket by number; the marked ones name it by title (#595)
+  const quiet = (marker: boolean) => blockWith(marker ? QUIET_QUESTION("mia", "Keep the loot") : "mia, are you still working on #12?", marker, ["Keep it: I am still working on it", "Release it: let the hive take it back"], "Keep it if you are still on it.");
+  const verifying = (marker: boolean) => blockWith(marker ? VERIFYING_QUESTION("Keep the loot") : "Is #9 done: can it be closed, or what work is left?", marker, ["Close it: the fix works", "Keep it open and say what is left"], "Close it if you have seen the fix working.");
   /** a hub-raised block as quietclock.ts and verifying.ts post it: the marker line (or, as posted before it existed, none) under the decision marker */
   function blockWith(q: string, marker: boolean, options: string[], rec: string): string {
     const text = blockText(q, { options, rec });

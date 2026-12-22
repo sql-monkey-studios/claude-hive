@@ -139,9 +139,10 @@ describe("ClosureWatcher: verifying tickets", () => {
     expect(r.bodies[0]).toContain("**Question:**");
     // the marker directly under the decision marker lets the recorder skip it (#565)
     expect(r.bodies[0]!.split("\n").slice(0, 2)).toEqual(["<!-- hive-decision -->", HUB_RAISED_MARK]);
-    expect(blockOf(r.bodies[0]!)?.question).toBe(VERIFYING_QUESTION(9));
+    expect(blockOf(r.bodies[0]!)?.question).toBe(VERIFYING_QUESTION("t9"));
+    // #595: the block names the ticket, it does not number it
+    expect(Object.values(blockOf(r.bodies[0]!)!).flat().join(" ")).not.toContain("#9");
     expect(isHubRaised(r.bodies[0]!)).toBe(true);
-    expect(isHubRaised(r.bodies[0]!.replace(`${HUB_RAISED_MARK}\n`, ""))).toBe(true);
     expect(r.bodies[0]).toContain("**Recommended:**");
     expect(r.bodies[0]).toContain("no merged PR");
   });

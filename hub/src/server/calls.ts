@@ -303,6 +303,7 @@ export function proposalPrompt(transcript: string, repos: string[], part: number
     "Propose only:",
     "- tickets: concrete work someone in the call asked for or agreed to (a bug to fix, a feature, a change);",
     "- decisions: something the call settled (a choice, a rule, a direction). Give each decision a \"decision\" object a member can answer from: one question line ending in a question mark (usually \"Should we ...?\"), two to four plain lines of context that assume no knowledge of the call, the options on the table (at most 4, each one short line; [] when the answer is open) and the one you recommend, which is what the call settled.",
+    "A member sees only that object. Name a thing by its name: no ticket, PR, plan or question numbers in the question, context, options or recommendation. Say what is at stake in words someone who never heard the call understands. A decision that asks a member to approve wording carries the text itself in the context, in plain words, however long that makes it, one document per question. If nothing changes under the recommended answer and no person needs to choose, do not ask: propose no decision.",
     "Skip chit-chat, status updates and ideas nobody picked up. Do not invent anything the call did not say. Give each item the repo it belongs to from the list above, or null when none fits.",
     `Answer with JSON only, no prose and no code fence, in exactly this shape (at most ${MAX_FILED} items; "items": [] when the call settled nothing):`,
     `{"summary": ["one short line per topic discussed"], "items": [{"kind": "ticket" or "decision", "repo": "owner/name" or null, "title": "under ${MAX_TITLE} characters", "body": "2-5 sentences: what and why, as said in the call", "speaker": "who raised it", "quotes": ["up to ${MAX_QUOTES} transcript lines it comes from, copied exactly with their [mm:ss] time"], "decision": {"question": "...?", "context": "...", "options": ["..."], "recommended": "..."}}]}. "decision" is on decisions only: leave it out for a ticket.`,
@@ -315,6 +316,8 @@ export function proposalPrompt(transcript: string, repos: string[], part: number
 /** one line of model text for a decision block: collapsed, scrubbed, unable to open a code fence or split a field */
 const blockLine = (s: string, max: number) => cleanProse(s.replace(/\s+/g, " "), max).replace(/`{3,}|~{3,}/g, (m) => m.slice(0, 2));
 const MAX_OPTIONS = 4;
+/** long enough to hold text a member is asked to approve (#595) */
+export const MAX_CONTEXT = 4_000;
 
 /** the model's decision object, checked; null unless it has a question and a recommendation */
 export function parseDecision(raw: unknown): DecisionBlock | null {
@@ -325,7 +328,7 @@ export function parseDecision(raw: unknown): DecisionBlock | null {
   const recommended = str(d.recommended, 500);
   if (!question || !recommended) return null;
   const options = (Array.isArray(d.options) ? d.options : []).map((o) => str(o, 200)).filter(Boolean).slice(0, MAX_OPTIONS);
-  return { question, context: str(d.context, 600), options, recommended };
+  return { question, context: str(d.context, MAX_CONTEXT), options, recommended };
 }
 
 const decisionField = (raw: unknown): { decision?: DecisionBlock } => {

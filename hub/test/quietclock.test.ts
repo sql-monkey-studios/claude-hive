@@ -96,12 +96,13 @@ describe("QuietClock", () => {
     await r.at(24);
     expect(r.calls).toEqual(["comment #12", "labels #12 ready-for-agent,claimed-by-human,ready-for-human"]);
     expect(r.posted[0]).toContain("<!-- hive-decision -->");
-    expect(r.posted[0]).toContain("**Question:** mia, are you still working on #12?");
+    expect(r.posted[0]).toContain('**Question:** mia, are you still working on "the ticket"?');
+    // #595: the block names the ticket, it does not number it
+    expect(Object.values(blockOf(r.posted[0]!)!).flat().join(" ")).not.toContain("#12");
     // the marker directly under the decision marker lets the recorder skip it (#565)
     expect(r.posted[0]!.split("\n").slice(0, 2)).toEqual(["<!-- hive-decision -->", HUB_RAISED_MARK]);
-    expect(blockOf(r.posted[0]!)?.question).toBe(QUIET_QUESTION("mia", 12));
+    expect(blockOf(r.posted[0]!)?.question).toBe(QUIET_QUESTION("mia", "the ticket"));
     expect(isHubRaised(r.posted[0]!)).toBe(true);
-    expect(isHubRaised(r.posted[0]!.replace(`${HUB_RAISED_MARK}\n`, ""))).toBe(true);
     expect(r.posted[0]).toContain(`- ${KEEP_OPTION}`);
     expect(r.posted[0]).toContain(`- ${RELEASE_OPTION}`);
     expect(r.posted[0]).toContain("**Recommended:**");
