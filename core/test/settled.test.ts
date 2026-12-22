@@ -630,6 +630,14 @@ describe("recordMany: going back to an earlier answer (#588)", () => {
     expect(r.added).toEqual([false]);
     expect(answers(r.file)).toEqual(["Seven."]);
   });
+  it("takes the comment an entry came from, added again, as the old answer and not a new one", () => {
+    const from = (answer: string, comment: number) => ({ ...now(answer, "2026-12-03"), sources: [`https://github.com/acme/game/issues/7#issuecomment-${comment}`] });
+    const six = after({ ...from("Five.", 1), decidedOn: "2026-12-01" }, { ...from("Six.", 2), decidedOn: "2026-12-02" });
+    const again = run(six, from("Five.", 1));
+    expect(again.added).toEqual([false]);
+    expect(again.notCurrent).toEqual([{ replacedBy: "acme/game:D2" }]);
+    expect(run(six, from("Five.", 3)).added).toEqual([true]);
+  });
   it("records a retracted answer given again, unless it is dated before the retraction", () => {
     const gone = retracted("2026-12-04T10:00:00.000Z");
     expect(run(gone, now("Five.", "2026-12-03")).added).toEqual([false]);

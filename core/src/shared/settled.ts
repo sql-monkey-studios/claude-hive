@@ -362,8 +362,8 @@ const BATCH_KEY = /^[a-z0-9-]{1,40}$/;
  * they only take part in the key check (a `#key` may name only an entry of its own scope). An input that repeats an `origin`
  * or is `sameAnswer` as an entry already there (or earlier in the batch) is skipped, and a `#key` naming it resolves to that
  * entry's ref (superseding it only when that entry is unconfirmed). The exception is going back to an earlier answer (#588):
- * an `answeredNow` input whose matches have all been replaced or retracted is recorded, unless it is dated before that
- * happened. Without the flag every match is a repeat: a skipped input leaves no trace, so its date cannot tell a later
+ * an `answeredNow` input whose matches have all been replaced or retracted (as the file was, not counting this batch) is
+ * recorded, unless it is dated before that happened or cites the very comment a match came from. Without the flag every match is a repeat: a skipped input leaves no trace, so its date cannot tell a later
  * answer from an import run twice. Throws on a bad or duplicate key, an unknown key, a cycle,
  * a cross-scope key, or an entry that would not parse; the file is never changed.
  */
@@ -414,8 +414,11 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
       // sameAnswer ignores the question for an issue source, so another question's "Yes" on the ticket must not stand in for this one's
       const mine = same.filter((k) => fold(k.question) === fold(inp.question));
       const pool = mine.length ? mine : same;
+      // the comment an entry already came from, added again, is that old answer read again, not a new one
+      const reread = COMMENT_URL.test(inp.sources[0] ?? "") && same.some((k) => k.sources[0] === inp.sources[0]);
+      const back = inp.answeredNow && !reread && pool.every((k) => inp.decidedOn >= goneSince(k, known));
       // one that still stands first, so the ref handed back is current whenever one is
-      repeat = pool.find((k) => !k.retracted && !k.replacedBy) ?? (inp.answeredNow && pool.every((k) => inp.decidedOn >= goneSince(k, known)) ? undefined : pool.at(-1));
+      repeat = pool.find((k) => !k.retracted && !k.replacedBy) ?? (back ? undefined : pool.at(-1));
     }
     if (repeat) {
       refs.push(repeat.ref);
@@ -466,6 +469,9 @@ export function recordMany(file: SettledFile, inputs: BatchInput[], now: Date): 
   });
   return { file: result, refs, added, notCurrent, dropped };
 }
+
+/** a URL that points at one comment (or one place) rather than a whole issue */
+const COMMENT_URL = /^https?:\/\/[^#\s]+#\S+$/;
 
 /** what `recordMany` needs to know of an entry in the file, or of one the batch is about to write */
 type Known = Pick<SettledEntry, "question" | "answer" | "sources" | "decidedOn" | "confirmedBy" | "origin" | "retracted"> & { ref: string; replacedBy: string | null };

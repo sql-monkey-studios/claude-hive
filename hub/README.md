@@ -216,7 +216,7 @@ another terminal's grill, or found by `hive settled backfill`) reaches the log t
 - Each file is one commit authored by the caller, `hub: <login> recorded <k> settled decision(s)`. An entry the log already holds
   (the same answer from the same source) is skipped, so a re-run adds nothing. The one exception: an entry with `answeredNow: true`
   (`hive settled add` sends it; the answer is being given now) is recorded when the answer it repeats has since been replaced or
-  retracted, and it is not dated before that happened. A bad input is a 400 naming the entry (`entry 3: ...`) and changes nothing.
+  retracted, unless it is dated before that happened or cites the very comment URL the old entry came from. A bad input is a 400 naming the entry (`entry 3: ...`) and changes nothing.
 - The answer is `200 {refs, skipped, batch}`: `refs` the new entries' refs in request order, `skipped` `[{entry, ref}]` (the 1-based
   entry and the ref already holding its answer), and one `batch` id for the whole request. When one file's commit fails after another
   landed, the answer also carries `failed: [{file, error}]`, so the caller knows exactly what landed. `notes`, when present, are lines
