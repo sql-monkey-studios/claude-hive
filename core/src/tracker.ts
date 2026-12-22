@@ -52,8 +52,8 @@ export interface Pr {
   fork?: boolean;
   /** when `review-passed` was last added (its newest labeled event); null when unknown or the label is not on the PR (#560) */
   reviewPassedAt?: string | null;
-  /** the head commit's committedDate (#610) */
-  headCommittedAt?: string | null;
+  /** when the head reached GitHub, as near as it says: the later of its commit date and its first check suite (#610) */
+  headPushedAt?: string | null;
   /** when it was last judged blocked: the newer of the `review-blocked` labeled event and the newest `[HIVE-REVIEW]` comment; null when unknown or the label is not on the PR (#610) */
   reviewedAt?: string | null;
 }
@@ -170,8 +170,8 @@ export const REVIEW_MARKER = "[HIVE-REVIEW]";
 export const isReviewComment = (body: string): boolean => body.split("\n")[0]!.replace(/\r$/, "") === REVIEW_MARKER;
 
 /** a review-blocked PR, not a draft, whose head is newer than the verdict: the triagemaster has to re-check it (#610) */
-export const pushedSinceBlock = (pr: Pick<Pr, "isDraft" | "labels" | "headCommittedAt" | "reviewedAt">): boolean =>
-  !pr.isDraft && pr.labels.includes("review-blocked") && !!pr.headCommittedAt && !!pr.reviewedAt && Date.parse(pr.headCommittedAt) > Date.parse(pr.reviewedAt);
+export const pushedSinceBlock = (pr: Pick<Pr, "isDraft" | "labels" | "headPushedAt" | "reviewedAt">): boolean =>
+  !pr.isDraft && pr.labels.includes("review-blocked") && !!pr.headPushedAt && !!pr.reviewedAt && Date.parse(pr.headPushedAt) > Date.parse(pr.reviewedAt);
 
 /** a PR's newest comments: reviewedAt reads the newest REVIEW_MARKER one among them (#610) */
 const REVIEW_MARKS = `reviewMarks: comments(last: 50) { nodes { body createdAt } }`;
@@ -184,7 +184,7 @@ const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository 
 /** when labels went on a PR, newest 50 of all label events: reviewPassedAt reads the newest review-passed among them (#560) */
 const LABELED = `labeledEvents: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`;
 
-const CHECKS = `commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
+const CHECKS = `commits(last: 1) { nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt } } statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
   nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
 
 export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
@@ -231,6 +231,16 @@ function reviewedAt(n: any): string | null {
   return newest([...labeledAt(n, "review-blocked"), ...marks]);
 }
 
+/**
+ * a commit can be made long before it is pushed, and GitHub gives no push time: a push opens a check suite, so the first
+ * one is when the head arrived (a re-run opens none). A repo with no checks has only the commit date (#610)
+ */
+function headPushedAt(commit: any): string | null {
+  const suites: string[] = (commit?.checkSuites?.nodes ?? []).filter((s: any) => s?.createdAt).map((s: any) => String(s.createdAt));
+  const first = suites.sort()[0] ?? null;
+  return newest([commit?.committedDate, first].filter((at): at is string => !!at));
+}
+
 function parsePr(n: any, repo: string): Result<Pr> {
   const commit = n.commits?.nodes?.[0]?.commit;
   const rollup = commit?.statusCheckRollup;
@@ -259,7 +269,7 @@ function parsePr(n: any, repo: string): Result<Pr> {
     lastComment: parseLastComment(n),
     fork: n.isCrossRepository === true,
     reviewPassedAt: reviewPassedAt(n),
-    headCommittedAt: commit?.committedDate ?? null,
+    headPushedAt: headPushedAt(commit),
     reviewedAt: reviewedAt(n),
     // the repo as GitHub names it (a transferred repo no longer matches the configured name)
     closes: n.isCrossRepository === true ? [] : (n.closingIssuesReferences?.nodes ?? [])

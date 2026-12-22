@@ -83,6 +83,8 @@ export interface FakePr {
   reviewBlockedAt?: string;
   /** the head commit's committedDate */
   headCommittedAt?: string;
+  /** when the head commit's check suites were opened */
+  checkSuitesAt?: string[];
   /** the PR's comments, as the `[HIVE-REVIEW]` read sees them */
   comments?: { body: string; createdAt: string }[];
   lastComment?: { author: string; updatedAt: string };
@@ -129,6 +131,7 @@ export function graphqlRepo(o: { mainState?: string | null; prs?: FakePr[]; issu
                   commit: {
                     oid: `sha${p.number}`,
                     committedDate: p.headCommittedAt ?? null,
+                    checkSuites: { nodes: (p.checkSuitesAt ?? []).map((createdAt) => ({ createdAt })) },
                     statusCheckRollup: {
                       state: "SUCCESS",
                       contexts: {

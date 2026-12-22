@@ -12,7 +12,7 @@ export type PassJob = "wake" | "review" | "tmPass" | "devPass";
 /** the job of a pass, from its start reason (wake.ts) and the account's role this pass */
 export function passJob(role: "triagemaster" | "developer", why: string, messagesOnly: boolean): PassJob {
   if (messagesOnly) return "wake";
-  if (/^PR [^ #]+#\d+ needs review/.test(why)) return "review";
+  if (/^PR [^ #]+#\d+ (needs review|was pushed to after it was review-blocked)/.test(why)) return "review";
   return role === "triagemaster" ? "tmPass" : "devPass";
 }
 

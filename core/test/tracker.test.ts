@@ -168,24 +168,25 @@ describe("tracker", () => {
     expect(r.value.prs[0]?.checks[0]).toMatchObject({ completedAt: "2026-12-16T02:49:17Z" });
   });
 
-  it("#610: reads the head commit time and, while review-blocked is on, the newest of its label event and [HIVE-REVIEW] comment", async () => {
+  it("#610: reads when the head arrived and, while review-blocked is on, the newest of its label event and [HIVE-REVIEW] comment", async () => {
     const io = world();
     const labels = ["review-blocked"];
     const reviewBlockedAt = "2026-12-16T02:00:00Z";
     const verdict = (createdAt: string, body = "[HIVE-REVIEW]\nBlocking:\n- fix x") => ({ createdAt, body });
     io.on("gh api graphql", out(JSON.stringify(graphqlRepo({ prs: [
       { number: 1, labels, reviewBlockedAt, headCommittedAt: "2026-12-16T01:00:00Z" },
-      { number: 2, labels, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z"), verdict("2026-12-16T04:00:00Z", "pushed a fix for [HIVE-REVIEW]"), verdict("2026-12-16T05:00:00Z", "[HIVE-REVIEW] findings fixed")] },
-      { number: 3, labels, reviewBlockedAt, comments: [verdict("2026-12-16T01:00:00Z")] },
+      { number: 2, labels, reviewBlockedAt, headCommittedAt: "2026-12-16T01:00:00Z", checkSuitesAt: ["2026-12-16T03:30:00Z", "2026-12-16T02:30:00Z"], comments: [verdict("2026-12-16T03:00:00Z"), verdict("2026-12-16T04:00:00Z", "pushed a fix for [HIVE-REVIEW]"), verdict("2026-12-16T05:00:00Z", "[HIVE-REVIEW] findings fixed")] },
+      { number: 3, labels, reviewBlockedAt, headCommittedAt: "2026-12-16T05:00:00Z", checkSuitesAt: ["2026-12-16T02:30:00Z"], comments: [verdict("2026-12-16T01:00:00Z")] },
       { number: 4, reviewBlockedAt, comments: [verdict("2026-12-16T03:00:00Z")] },
       { number: 5, labels },
     ] }))));
     const r = await fetchProject(new GhAs(io), "alice", PROJ);
     if (!r.ok) throw new Error(r.error);
     expect(r.value.prs.map((p) => p.reviewedAt)).toEqual([reviewBlockedAt, "2026-12-16T03:00:00Z", reviewBlockedAt, null, null]);
-    expect(r.value.prs.map((p) => p.headCommittedAt)).toEqual(["2026-12-16T01:00:00Z", null, null, null, null]);
+    expect(r.value.prs.map((p) => p.headPushedAt)).toEqual(["2026-12-16T01:00:00Z", "2026-12-16T02:30:00Z", "2026-12-16T05:00:00Z", null, null]);
     // the fake answers whatever is asked, so check the query asks for both
     expect(projectQuery("o", "n", null, null)).toContain("committedDate");
+    expect(projectQuery("o", "n", null, null)).toContain("checkSuites(");
     expect(projectQuery("o", "n", null, null)).toContain("reviewMarks: comments(");
   });
 

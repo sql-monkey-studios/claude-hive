@@ -340,7 +340,7 @@ describe("wake gate (#373)", () => {
     });
 
     it("#610: a push to a review-blocked PR wakes the TM to re-check it", () => {
-      const blocked = pr({ number: 9, author: "bob", labels: ["review-blocked"], reviewedAt: iso(NOW - 3600_000), headCommittedAt: iso(NOW - 60_000) });
+      const blocked = pr({ number: 9, author: "bob", labels: ["review-blocked"], reviewedAt: iso(NOW - 3600_000), headPushedAt: iso(NOW - 60_000) });
       expect(tm({ tracker: snap({ prs: [blocked] }) })).toMatchObject({
         work: true,
         why: `PR ${REPO}#9 was pushed to after it was review-blocked: re-check it`,
@@ -349,7 +349,7 @@ describe("wake gate (#373)", () => {
     });
 
     it("#610: once per head: the same head waits, a new head wakes", () => {
-      const at = (headSha: string) => snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], headSha, reviewedAt: iso(NOW - 3600_000), headCommittedAt: iso(NOW - 60_000) })] });
+      const at = (headSha: string) => snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], headSha, reviewedAt: iso(NOW - 3600_000), headPushedAt: iso(NOW - 60_000) })] });
       const seen = lastPass([`recheck:${REPO}#9:a`]);
       expect(tm({ tracker: at("a"), last: seen }).work).toBe(false);
       expect(tm({ tracker: at("b"), last: seen })).toMatchObject({ work: true, keys: [`recheck:${REPO}#9:b`] });
@@ -358,8 +358,8 @@ describe("wake gate (#373)", () => {
     it("#610: no re-check for an older head, an unknown time, a draft, or a developer", () => {
       const before = iso(NOW - 3600_000);
       const after = iso(NOW - 60_000);
-      const blocked = (o: Partial<Pr>) => snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], reviewedAt: before, headCommittedAt: after, ...o })] });
-      for (const o of [{ reviewedAt: after, headCommittedAt: before }, { reviewedAt: null }, { headCommittedAt: null }, { isDraft: true }])
+      const blocked = (o: Partial<Pr>) => snap({ prs: [pr({ number: 9, author: "bob", labels: ["review-blocked"], reviewedAt: before, headPushedAt: after, ...o })] });
+      for (const o of [{ reviewedAt: after, headPushedAt: before }, { reviewedAt: null }, { headPushedAt: null }, { isDraft: true }])
         expect(tm({ tracker: blocked(o) })).toMatchObject({ work: false, keys: [] });
       expect(wake({ tracker: blocked({}) })).toMatchObject({ work: false, keys: [] });
     });
