@@ -35,6 +35,7 @@ import { CHAT_MACHINES_MAX, chatMachines } from "./hives/machine-activity.js";
 import { ConfigWriter } from "./hives/writes.js";
 import { FLUSH_EVERY_MS, Recorder } from "./settled.js";
 import { SettledSite } from "./settled-site.js";
+import { TeamMemory } from "./memory.js";
 import { AUTO_UPGRADE_MS, RELEASE_REPO, autoUpgradeTick } from "./hives/autoupgrade.js";
 import { SiteHive, siteAccounts, siteProjects } from "./sitehive.js";
 import { DailyDigest } from "./digest.js";
@@ -477,8 +478,18 @@ const calls = new CallNotes({
 if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => console.log(`hub: calls: tick failed: ${e instanceof Error ? e.message : String(e)}`)), 60_000).unref();
 // the `hive` CLI's board and available routes (#493): the same caller check as the recorder's, a member's own GitHub token
 const hiveCaller = hiveProtocol && siteName ? new CallerAuth({ verify: (t) => GitHub.loginOf(t), isMember: (login) => hiveMembership.isMember(siteName, login) }) : undefined;
+// team memory (#596): the lines sessions add with `hive memory`, each one announced in the studio (Overview) chat
+const teamMemory = hiveWriter && siteName
+  ? new TeamMemory({
+      hive: siteName,
+      writer: hiveWriter,
+      membership: hiveMembership,
+      notify: (text) => void voice.post({ author: "hive", text, tab: "studio", status: "done", replyTo: null, host: null, redacted: false }),
+      log: (line) => console.log(`hub: ${line}`),
+    })
+  : null;
 const app = createApp({
-  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), ...(teamMemory ? { memory: teamMemory } : {}), transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });

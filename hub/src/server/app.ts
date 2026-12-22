@@ -35,6 +35,7 @@ import type { CallerAuth } from "./hives/caller.js";
 import type { AvailableEntry, BoardEntry } from "./work.js";
 import type { Recorder } from "./settled.js";
 import type { SettledSite } from "./settled-site.js";
+import type { TeamMemory } from "./memory.js";
 import type { FireEntry } from "./sitehive.js";
 
 const statusOf = (e: unknown): 400 | 403 | 404 | 409 | 502 => {
@@ -171,6 +172,8 @@ export interface AppDeps {
   hiveCaller?: Pick<CallerAuth, "authenticate">;
   /** the settled decisions log (#565): `POST /hives/:o/:r/settled` and `GET .../settled/info`; missing: those routes answer 404 */
   settled?: Pick<Recorder, "importEntries" | "hubLogin">;
+  /** team memory (#596): `POST /hives/:o/:r/memory`; missing: it answers 404 */
+  memory?: Pick<TeamMemory, "write">;
   /** the Settled view (#565 TD10): `GET /api/settled` and `POST /api/settled/{change,retract,confirm}`, site cookie, members only; missing: those routes answer 404 */
   settledSite?: Pick<SettledSite, "query" | "change" | "retract" | "confirm">;
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
@@ -444,6 +447,15 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (!deps.settled) return c.json({ error: "not found" }, 404);
     const r = await deps.settled.hubLogin();
     return r.ok ? c.json({ hubLogin: r.value }) : c.json({ error: r.error }, 502);
+  });
+
+  // team memory (#596, ADR 0007): one change to the config repo's memory.md, committed as the caller
+  app.post("/hives/:owner/:repo/memory", hiveRoute, bodyLimit({ maxSize: MAX_DECIDE_BODY_BYTES, onError: (c) => c.json({ error: "the request is too large (16 KB at most)" }, 413) }), async (c) => {
+    if (!deps.memory) return c.json({ error: "not found" }, 404);
+    const b = await jsonBody(c);
+    if (!b.ok) return c.json({ error: "the body must be JSON: {add?: {text, by, source}, remove?}" }, 400);
+    const r = await deps.memory.write(c.get("login"), b.body);
+    return c.json(r.body, r.status);
   });
 
   app.get("/auth/login", (c) => {
