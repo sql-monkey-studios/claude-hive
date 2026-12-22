@@ -1,5 +1,0 @@
-typecheck exit 0
-../../dist/web/assets/index-D_4_KmFZ.css   37.28 kB │ gzip:   8.22 kB
-../../dist/web/assets/index-C2d7dQkh.js   363.10 kB │ gzip: 116.94 kB
-✓ built in 2.22s
-build exit 0

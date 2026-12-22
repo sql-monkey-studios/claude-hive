@@ -1,0 +1,11 @@
+$ npm --prefix hub run typecheck
+
+> hive-hub@0.1.0 pretypecheck
+> node scripts/sync-core.mjs
+
+sync-core: config.ts, decisions.ts, deps.ts, protocol.ts, scrub.ts, settled.ts, stops.ts from core/src/shared
+
+> hive-hub@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit
+
+exit code: 0

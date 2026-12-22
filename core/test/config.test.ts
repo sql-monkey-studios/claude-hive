@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadHive, loadMachine, readConfigSync, syncConfig } from "../src/config/load.js";
-import { DEFAULT_MODELS, EFFORTS, MODEL_JOBS, fileSetting, hiveModels, parseHiveSettings, parseMachine, parseProjects, settingOf } from "../src/shared/config.js";
+import { DEFAULT_MODELS, EFFORTS, MODEL_JOBS, costTrackerUrlProblem, fileSetting, hiveModels, parseHiveSettings, parseMachine, parseProjects, settingOf } from "../src/shared/config.js";
 import { out } from "../src/io/fake.js";
 import { HIVE, P, hiveFiles, world } from "./helpers.js";
 
@@ -27,6 +27,30 @@ describe("schemas", () => {
   it("requires a release tag shaped like vX.Y.Z", () => {
     expect(parseHiveSettings({ name: "n", hubUrl: "https://h", release: "main" }).ok).toBe(false);
     expect(parseHiveSettings({ name: "n", hubUrl: "https://h", release: "v2.0.0-alpha.1" }).ok).toBe(true);
+  });
+
+  // #607: the cost tracker address is private and optional; only a plain https:// address is one
+  const ACCEPTED = ["https://example.com/cost-tracker", "https://docs.example.com/spreadsheets/d/1aB_-x/edit?usp=sharing#gid=0", "HTTPS://Example.com", "https://example.com:8443/a%20b", `https://example.com/${"a".repeat(480)}`];
+  const REFUSED: unknown[] = [
+    "", "http://example.com/x", "javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://example.com", "example.com/x", "//example.com/x", "https:example.com", "https://", "https:///x",
+    "https://user@example.com/x", "https://user:pw@example.com/x", "https://:pw@example.com/x",
+    "https://exa mple.com", "https://example.com/a b", " https://example.com/x", "https://example.com/x\n", "https://example.com/\tx", "https://example.com/\u0000", "https://example.com/\u007f",
+    "https://example.com/\u200b", "https://example.com/\u202e", "https://example.com/\u00a0x", "https://example.com/\u00ad", "https://example.com/\u3164", "https://example.com/\ufeff",
+    `https://example.com/${"a".repeat(481)}`, null, undefined, 7, ["https://example.com"],
+  ];
+
+  it("#607: accepts a plain https address as the cost tracker address and says why it refuses anything else", () => {
+    for (const good of ACCEPTED) expect(costTrackerUrlProblem(good), good).toBeNull();
+    for (const bad of REFUSED) expect(costTrackerUrlProblem(bad), JSON.stringify(bad)).toMatch(/https:\/\//);
+    // the refusal never repeats the address: it is private
+    expect(costTrackerUrlProblem("http://private.example.com/secret")).not.toContain("private.example.com");
+  });
+
+  it("#607: reads the cost tracker address from hive.json; a bad one is dropped and never fails the config", () => {
+    const base = { name: "n", hubUrl: "https://h", release: "v2.0.0" };
+    const plain = { ...base, autoUpgrade: false, ntfyTopic: null };
+    expect(parseHiveSettings({ ...base, costTrackerUrl: "https://example.com/cost-tracker" })).toEqual({ ok: true, value: { ...plain, costTrackerUrl: "https://example.com/cost-tracker" } });
+    for (const bad of REFUSED) expect(parseHiveSettings({ ...base, costTrackerUrl: bad }), JSON.stringify(bad)).toStrictEqual({ ok: true, value: plain });
   });
 
   // #428: an older hive.json has no models and runs on the defaults; a named job takes its model and effort

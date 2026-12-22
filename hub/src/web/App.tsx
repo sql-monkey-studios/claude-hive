@@ -984,7 +984,7 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   editable: boolean;
   busy: boolean;
   disabled: boolean;
-  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number; overloadHours?: number; rollout?: Partial<Rollout> }) => void;
+  onSave: (u: { release?: string; autoUpgrade?: boolean; atlas?: boolean; absentHours?: number; overloadHours?: number; rollout?: Partial<Rollout>; costTrackerUrl?: string }) => void;
 }) {
   const overloadHours = hive.overloadHours ?? DEFAULT_OVERLOAD_HOURS;
   const trial = trialText(hive);
@@ -995,6 +995,9 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
   useEffect(() => setAbsent(String(hive.absentHours)), [hive.absentHours]);
   const absentN = Number(absent.trim());
   const absentOk = /^\d+$/.test(absent.trim()) && absentN >= 1 && absentN <= MAX_ABSENT_HOURS;
+  const costTrackerUrl = hive.costTrackerUrl ?? "";
+  const [tracker, setTracker] = useState(costTrackerUrl);
+  useEffect(() => setTracker(costTrackerUrl), [costTrackerUrl]);
   if (!editable)
     return (
       <p className="small">
@@ -1070,6 +1073,24 @@ export function HiveRelease({ hive, editable, busy, disabled, onSave }: {
         disabled={disabled}
         onSave={(v) => onSave({ overloadHours: v })}
       />
+      <form
+        className="setting"
+        onSubmit={(e) => {
+          e.preventDefault();
+          // the hub validates it and says why it refuses; the banner shows that
+          if (tracker.trim() !== costTrackerUrl) onSave({ costTrackerUrl: tracker.trim() });
+        }}
+      >
+        <label>
+          <span className="setting-label" title="The studio's cost tracker, an https:// address. The Overview page links to it. Empty: no link.">
+            Cost tracker address
+          </span>
+          <input type="text" className="address" value={tracker} onChange={(e) => setTracker(e.target.value)} aria-label="Cost tracker address" placeholder="https://" spellCheck={false} />
+          <button className="btn" type="submit" disabled={disabled || tracker.trim() === costTrackerUrl}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </label>
+      </form>
     </div>
   );
 }
@@ -1396,6 +1417,7 @@ function Overview() {
           Reconnecting to the hub…
         </div>
       )}
+      <CostTrackerLink url={state.hive?.costTrackerUrl} />
       <section className="panel wide" data-tour="budget">
         <HiveBudget state={state} now={now} />
       </section>
@@ -1411,6 +1433,16 @@ function Overview() {
       </section>
       <StudioWhatsNew />
     </main>
+  );
+}
+
+/** the link to the studio's cost tracker (#607): only when an address is set */
+export function CostTrackerLink({ url }: { url?: string }) {
+  if (!url) return null;
+  return (
+    <div>
+      <a className="btn" href={url} target="_blank" rel="noopener noreferrer">Cost tracker</a>
+    </div>
   );
 }
 

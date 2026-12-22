@@ -1,0 +1,182 @@
+$ npm --prefix hub test
+
+> hive-hub@0.1.0 pretest
+> node scripts/sync-core.mjs
+
+sync-core: config.ts, decisions.ts, deps.ts, protocol.ts, scrub.ts, settled.ts, stops.ts from core/src/shared
+
+> hive-hub@0.1.0 test
+> vitest run
+
+
+ RUN  v2.1.8 <repo>/hub
+
+stdout | test/sitehive.test.ts > the site on the new hive > shows the hive's projects.json as the tabs, adding and dropping projects without a restart
+hub: project hive left the hive's projects.json; its tab is gone
+hub: project space-game (acme/space-game) joined from the hive's projects.json
+
+ ✓ test/whatsnew.test.ts (32 tests) 149ms
+ ✓ test/hives-writes.test.ts (19 tests) 369ms
+stdout | test/store.test.ts > HubStore > keeps TM ticks across a hub restart and relays the verdict per repo (issue #185)
+hub: triagemaster of pf: tk -> sam (leased; tk: its machine has sent no TM tick (its TM loop is not running healthy))
+
+stdout | test/sitehive.test.ts > the site on the new hive > shows the hive's projects.json as the tabs, adding and dropping projects without a restart
+hub: project pickfight left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > takes accounts, usage, online, paused, max workers and the TM from the machines' reports
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > counts an assigned ticket as in dev
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > builds the Overview lanes, the board and the available list from the hive's tickets (#493)
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > serves the hive's open and recently cleared FIREs to the terminal (#599)
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > gives each project tab its open decision count, and marks it when the project has an open fire (#468)
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > lights health from the hive's view: no TM, open FIREs, no machine reporting, failing checks, an unreadable config
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > shows an overloaded or silent machine on its account, not in the health light (#605)
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > puts an overload only on the accounts live on that machine, and keeps free text whole (#605)
+hub: project hive left the hive's projects.json; its tab is gone
+
+stdout | test/sitehive.test.ts > the site on the new hive > feeds the activity panel with merges, FIREs raised and cleared, checks failing and passing, and TM changes
+hub: project hive left the hive's projects.json; its tab is gone
+
+ ✓ test/sitehive.test.ts (13 tests) 278ms
+ ✓ test/store.test.ts (28 tests) 547ms
+ ✓ test/machine.test.ts (20 tests) 1000ms
+ ✓ test/state.test.ts (25 tests) 98ms
+stderr | test/calls.test.ts > POST /calls > refuses a body over the limit
+BodyLimitError: Payload Too Large
+    at Object.start (file://<repo>/hub/node_modules/hono/dist/middleware/body-limit/index.js:38:32)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+
+ ✓ test/calls.test.ts (56 tests) 1257ms
+ ✓ test/app.test.ts (20 tests) 494ms
+ ✓ test/quietclock.test.ts (26 tests) 254ms
+ ✓ test/followups.test.ts (23 tests) 364ms
+ ✓ test/autoupgrade.test.ts (31 tests) 150ms
+ ✓ test/voice.test.ts (36 tests) 2417ms
+ ✓ test/hives-protocol.test.ts (37 tests) 2469ms
+   ✓ the hub's own FIREs > an overloaded machine is a FIRE only after the hive's overloadHours (#605) 539ms
+   ✓ the hub's own FIREs > an M07 that cannot be measured is a FIRE after 5 minutes, and its time is not overload time (#605) 1004ms
+   ✓ the hub's own FIREs > hours asleep are not hours overloaded (#605) 528ms
+ ✓ test/call-screen.test.ts (41 tests) 2616ms
+   ✓ quotas are reserved before the body is read (#536, V-S1) > limits a call to 2 GB and the store to 8 GB, counting the declared size of an upload still in flight 785ms
+ ✓ test/health.test.ts (28 tests) 187ms
+ ✓ test/discord-intake.test.ts (14 tests) 319ms
+ ✓ test/call-game.test.ts (36 tests) 3392ms
+   ✓ POST /calls/game/:code (#536, V2) > stores at most 10 players and 3,000 events a call, then answers 200 with accepted 0 369ms
+   ✓ the join and the game-text budget (#536, V3b) > flood: 10 players at the 3,000-event cap fit the budget, say what was left out, and bound the asks 763ms
+   ✓ the join and the game-text budget (#536, V3b) > a player who filled their share of the call's events early does not keep the others out, and the text stays in budget 365ms
+   ✓ the join and the game-text budget (#536, V3b) > over budget: 8 testers are thinned evenly, higher tiers first, and deltas follow the lines kept 648ms
+ ✓ test/feedback.test.ts (16 tests) 457ms
+ ✓ test/relay.test.ts (16 tests) 363ms
+ ✓ test/decisions-web.test.ts (27 tests) 236ms
+stderr | test/hive-decisions-routes.test.ts > answering a decision with a token (#564) > answers 413, not 400, for a body over the limit, with or without a Content-Length
+BodyLimitError: Payload Too Large
+    at Object.start (file://<repo>/hub/node_modules/hono/dist/middleware/body-limit/index.js:38:32)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+BodyLimitError: Payload Too Large
+    at Object.start (file://<repo>/hub/node_modules/hono/dist/middleware/body-limit/index.js:38:32)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+
+ ✓ test/hive-decisions-routes.test.ts (13 tests) 473ms
+ ✓ test/verify.test.ts (14 tests) 203ms
+ ✓ test/work.test.ts (18 tests) 138ms
+ ✓ test/machine-activity.test.ts (15 tests) 57ms
+ ✓ test/hives-ws.test.ts (10 tests) 1061ms
+   ✓ hive machine frames on /voice/ws > admits a hive member who is not on the roster: report in, live out, and the token is not kept 585ms
+ ✓ test/verifying.test.ts (11 tests) 134ms
+ ✓ test/hives-shared.test.ts (12 tests) 256ms
+ ✓ test/tree.test.ts (21 tests) 53ms
+ ✓ test/tmstate.test.ts (14 tests) 139ms
+ ✓ test/chat.test.ts (8 tests) 141ms
+ ✓ test/chat-ask.test.ts (14 tests) 1290ms
+ ✓ test/decision-block.test.ts (18 tests) 154ms
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > switching an account Out pauses it in the config repo, as the member who did it (none of the old roster needed)
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > stops and max workers: sets the stops, keeps other limits, null goes back to core's default
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > the TM queue order is the accounts' succession; an account already in its place is not rewritten
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > ticket-maker, project priority, pause, add and remove write projects.json; the tabs follow
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+hub: project space-game (acme/space-game) joined from the hive's projects.json
+hub: project space-game left the hive's projects.json; its tab is gone
+
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > release and auto-upgrade write hive.json and show on the page
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > #458: the absence hours default to 16, write hive.json and show on the page
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+
+stdout | test/site-writes.test.ts > the site's controls write to the hive's config repo (#379) > a write the config repo refuses comes back with its status and changes nothing
+hub: project claude-hive (acme/claude-hive) joined from the hive's projects.json
+
+ ✓ test/site-writes.test.ts (7 tests) 469ms
+ ✓ test/attachments.test.ts (13 tests) 756ms
+   ✓ chat attachments > rejects a file over the size limit with a clear error, and stores nothing 400ms
+ ✓ test/cost-tracker.test.ts (7 tests) 738ms
+ ✓ test/digest.test.ts (13 tests) 75ms
+stderr | test/settled.test.ts > the token route: what it refuses, changing nothing > answers 413 above 256 KB
+BodyLimitError: Payload Too Large
+    at Object.start (file://<repo>/hub/node_modules/hono/dist/middleware/body-limit/index.js:38:32)
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+
+ ✓ test/parse.test.ts (21 tests) 133ms
+ ✓ test/election.test.ts (16 tests) 99ms
+ ✓ test/channel.test.ts (8 tests) 193ms
+ ✓ test/attachment-relay.test.ts (9 tests) 240ms
+stderr | test/settled.test.ts > POST /api/settled/change > answers 409 for a file that is not valid, and 413 above the body limit
+BodyLimitError: Payload Too Large
+    at Object.start (file://<repo>/hub/node_modules/hono/dist/middleware/body-limit/index.js:38:32)
+
+ ✓ test/settled.test.ts (117 tests) 6300ms
+   ✓ the write path never loses, doubles or jams an answer > refuses a write past the size limit with a FIRE at once, and every row for the file waits until the file is fixed 3101ms
+ ✓ test/chat-web.test.ts (12 tests) 21ms
+ ✓ test/tour.test.ts (7 tests) 83ms
+ ✓ test/hive-work-routes.test.ts (9 tests) 375ms
+ ✓ test/studio.test.ts (6 tests) 297ms
+ ✓ test/site-access.test.ts (4 tests) 188ms
+ ✓ test/relay-chase.test.ts (4 tests) 121ms
+ ✓ test/scrub.test.ts (53 tests) 30ms
+ ✓ test/tmliveness.test.ts (30 tests) 157ms
+ ✓ test/chat-phone-css.test.ts (7 tests) 46ms
+ ✓ test/pace.test.ts (9 tests) 217ms
+ ✓ test/config.test.ts (4 tests) 85ms
+ ✓ test/budget.test.ts (6 tests) 8ms
+ ✓ test/release-github.test.ts (3 tests) 177ms
+ ✓ test/github-reponame.test.ts (4 tests) 176ms
+ ✓ test/health-pop-css.test.ts (3 tests) 47ms
+ ✓ test/hive-absence-web.test.ts (7 tests) 295ms
+ ✓ test/github-pr-activity.test.ts (4 tests) 242ms
+ ✓ test/build.test.ts (2 tests) 14ms
+ ✓ test/chat-attach.test.ts (2 tests) 5ms
+ ✓ test/github-comments.test.ts (2 tests) 200ms
+ ✓ test/hive-models-web.test.ts (3 tests) 132ms
+ ✓ test/decisions-bom.test.ts (2 tests) 5ms
+ ✓ test/lanes-web.test.ts (3 tests) 10ms
+ ✓ test/memo.test.ts (1 test) 4ms
+ ✓ test/decision-text-max.test.ts (1 test) 4ms
+ ✓ test/cost-tracker-web.test.ts (2 tests) 18ms
+ ✓ test/limits-web.test.ts (3 tests) 20ms
+ ✓ test/account-card-web.test.ts (1 test) 14ms
+
+ Test Files  69 passed (69)
+      Tests  1117 passed (1117)
+   Start at  15:36:33
+   Duration  12.19s (transform 5.14s, setup 0ms, collect 29.12s, tests 33.51s, environment 28ms, prepare 19.76s)
+
+exit code: 0

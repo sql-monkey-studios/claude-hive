@@ -49,6 +49,11 @@ export interface HiveSettings {
   trial?: ReleaseTrial;
   /** how releases roll out (#593), only the numbers the file names; the rest are DEFAULT_ROLLOUT (see rolloutOf) */
   rollout?: Partial<Rollout>;
+  /**
+   * where the studio's cost tracker is (#607), linked from the hub. Private: never put it in a commit message, a log, an
+   * announcement or anything public. Absent = no link; a value costTrackerUrlProblem refuses reads as absent.
+   */
+  costTrackerUrl?: string;
 }
 
 /** a new release on its first machine (#593). Times are epoch ms on the hub's clock */
@@ -107,6 +112,30 @@ export const MAX_OVERLOAD_HOURS = 48;
 /** the hours a machine may stay overloaded before it is a FIRE (#605): the hive's setting, else the default */
 export function overloadHoursOf(settings: { overloadHours?: number } | null): number {
   return settings?.overloadHours ?? DEFAULT_OVERLOAD_HOURS;
+}
+
+export const MAX_COST_TRACKER_URL = 500;
+/** whitespace, separators, control and format characters, and the rest that show as nothing */
+const UNSEEN_RE = /[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * why `v` cannot be the cost tracker address (#607), or null when it can: an https:// URL of at most
+ * MAX_COST_TRACKER_URL characters, with no user name, password, whitespace or unseen characters. The message never
+ * repeats the address. parseHiveSettings and the hub's write both use it.
+ */
+export function costTrackerUrlProblem(v: unknown): string | null {
+  const no = (why: string) => `the cost tracker address must ${why}`;
+  if (typeof v !== "string" || !/^https:\/\/[^/\\]/i.test(v)) return no("be an https:// address");
+  if (v.length > MAX_COST_TRACKER_URL) return no(`be an https:// address of at most ${MAX_COST_TRACKER_URL} characters`);
+  if (UNSEEN_RE.test(v)) return no("be an https:// address with no spaces or invisible characters");
+  let url: URL;
+  try {
+    url = new URL(v);
+  } catch {
+    return no("be an https:// address");
+  }
+  if (url.username || url.password) return no("be an https:// address with no user name or password in it");
+  return null;
 }
 
 /** the jobs that run on a model of the hive's choosing (#428): a pass by its start reason, a chat ask, a What's-new summary */
@@ -367,7 +396,9 @@ export function parseHiveSettings(raw: unknown): Parsed<HiveSettings> {
   }
   const trial = c.trial(raw);
   const rollout = c.rollout(raw);
-  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(overloadHours === undefined ? {} : { overloadHours }), ...(raw.atlas === undefined ? {} : { atlas }), ...(trial ? { trial } : {}), ...(rollout ? { rollout } : {}) });
+  // never a problem: a bad address is only no link, and must not stop the hive
+  const costTrackerUrl = costTrackerUrlProblem(raw.costTrackerUrl) === null ? (raw.costTrackerUrl as string) : undefined;
+  return c.done({ name, hubUrl, release, autoUpgrade, ntfyTopic, ...(raw.drill === undefined ? {} : { drill }), ...(models === undefined ? {} : { models }), ...(absentHours === undefined ? {} : { absentHours }), ...(overloadHours === undefined ? {} : { overloadHours }), ...(raw.atlas === undefined ? {} : { atlas }), ...(trial ? { trial } : {}), ...(rollout ? { rollout } : {}), ...(costTrackerUrl ? { costTrackerUrl } : {}) });
 }
 
 export function parseProjects(raw: unknown): Parsed<ProjectEntry[]> {

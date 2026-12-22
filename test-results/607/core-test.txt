@@ -1,0 +1,73 @@
+$ npm --prefix core test
+
+> claude-hive-core@2.0.0-alpha.0 test
+> vitest run
+
+
+ RUN  v2.1.8 <repo>/core
+
+ ✓ test/settled.test.ts (152 tests) 174ms
+ ✓ test/wake.test.ts (43 tests) 50ms
+ ✓ test/decide.test.ts (34 tests) 103ms
+ ✓ test/ask.test.ts (26 tests) 167ms
+ ✓ test/claim.test.ts (65 tests) 228ms
+ ✓ test/hublink.test.ts (21 tests) 249ms
+ ✓ test/settled-cli.test.ts (66 tests) 302ms
+ ✓ test/drill.test.ts (48 tests) 259ms
+ ✓ test/session.test.ts (70 tests) 583ms
+ ✓ test/token.test.ts (26 tests) 236ms
+ ✓ test/usage.test.ts (36 tests) 296ms
+ ✓ test/activity.test.ts (35 tests) 88ms
+ ✓ test/create.test.ts (25 tests) 165ms
+ ✓ test/tracker.test.ts (23 tests) 210ms
+ ✓ test/merge.test.ts (27 tests) 244ms
+ ✓ test/checks.test.ts (23 tests) 493ms
+ ✓ test/atlas.test.ts (23 tests) 178ms
+ ✓ test/memberplugin.test.ts (19 tests) 1374ms
+   ✓ the session-start launcher > prints nothing when Claude Hive is not installed, and passes on nothing from a release that fails or lacks member-hook 1281ms
+ ✓ test/install.test.ts (16 tests) 394ms
+ ✓ test/release.test.ts (18 tests) 107ms
+ ✓ test/pace.test.ts (42 tests) 243ms
+ ✓ test/config.test.ts (17 tests) 194ms
+ ✓ test/models.test.ts (15 tests) 37ms
+ ✓ test/runtime.test.ts (18 tests) 165ms
+ ✓ test/absence.test.ts (17 tests) 138ms
+ ✓ test/channel.test.ts (19 tests) 1867ms
+   ✓ the inbox on this machine > keeps one copy of a relayed message, and the newest INBOX_MAX 1733ms
+ ✓ test/throttle.test.ts (13 tests) 175ms
+ ✓ test/cutover.test.ts (7 tests) 115ms
+ ✓ test/newest.test.ts (7 tests) 66ms
+ ✓ test/awake.test.ts (12 tests) 203ms
+ ✓ test/access.test.ts (19 tests) 213ms
+ ✓ test/memberhook.test.ts (6 tests) 149ms
+ ✓ test/mainrerun.test.ts (15 tests) 304ms
+ ✓ test/notify.test.ts (7 tests) 132ms
+ ✓ test/runlog.test.ts (3 tests) 113ms
+ ✓ test/recommended-option.test.ts (14 tests) 9ms
+ ✓ test/io-keep.test.ts (1 test) 24ms
+ ✓ test/daemonlog.test.ts (3 tests) 5ms
+ ✓ test/account-plan.test.ts (4 tests) 6ms
+ ✓ test/io-secret.test.ts (2 tests) 207ms
+ ✓ test/io-real.test.ts (1 test) 5ms
+ ✓ test/install-bom.test.ts (2 tests) 5ms
+ ✓ test/deps.test.ts (2 tests) 6ms
+ ✓ test/shared.test.ts (1 test) 8ms
+ ✓ test/bom.test.ts (2 tests) 5ms
+ ✓ test/stops.test.ts (2 tests) 7ms
+ ✓ test/decide-confirm.test.ts (140 tests) 9211ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > ends at once, with no output, for a call that is nothing like a decide, even with no release installed 443ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > hands a decide-looking call to the installed release and prints its answer; says nothing when the release says nothing 1096ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > hands a backslash inside the word to the installed release too 593ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > hands an empty quote pair inside the word to the installed release too 533ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > hands a quoted part of the word to the installed release too 500ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > keeps the same test and the same asking modes as the release's mayDecide and ASKING_MODES 5034ms
+   ✓ the launcher (plugin-member/bin/decide-confirm.mjs) > with no release, or one that fails or lacks decide-confirm, a decide-looking call asks (deny where an ask may not stop the member) 803ms
+ ✓ test/guard.test.ts (90 tests) 10238ms
+   ✓ the plugin as shipped > the built guard refuses with exit 2, allows with exit 0, and refuses when it cannot tell 10179ms
+
+ Test Files  48 passed (48)
+      Tests  1277 passed (1277)
+   Start at  15:36:07
+   Duration  12.22s (transform 5.44s, setup 0ms, collect 15.88s, tests 29.75s, environment 15ms, prepare 14.66s)
+
+exit code: 0

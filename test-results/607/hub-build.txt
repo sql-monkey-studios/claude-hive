@@ -1,0 +1,20 @@
+$ npm --prefix hub run build
+
+> hive-hub@0.1.0 prebuild
+> node scripts/sync-core.mjs
+
+sync-core: config.ts, decisions.ts, deps.ts, protocol.ts, scrub.ts, settled.ts, stops.ts from core/src/shared
+
+> hive-hub@0.1.0 build
+> vite build && tsc -p tsconfig.server.json
+
+vite v5.4.11 building for production...
+transforming...
+✓ 452 modules transformed.
+rendering chunks...
+computing gzip size...
+../../dist/web/index.html                   0.76 kB │ gzip:   0.45 kB
+../../dist/web/assets/index-DnrggSjw.css   38.65 kB │ gzip:   8.47 kB
+../../dist/web/assets/index-CBN-lDqZ.js   371.46 kB │ gzip: 119.84 kB
+✓ built in 2.11s
+exit code: 0
