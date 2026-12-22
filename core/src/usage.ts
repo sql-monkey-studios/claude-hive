@@ -71,7 +71,7 @@ export function keychainServices(io: Io, claudeConfigDir: string): string[] {
 }
 
 /** the raw credentials JSON of an account's Claude Code login, or why there is none */
-async function readCredentials(io: Io, a: MachineAccount): Promise<Result<string>> {
+export async function readCredentials(io: Io, a: MachineAccount): Promise<Result<string>> {
   const looked: string[] = [];
   if (io.platform === "darwin")
     for (const s of keychainServices(io, a.claudeConfigDir)) {
