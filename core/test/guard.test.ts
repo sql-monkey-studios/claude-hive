@@ -146,11 +146,15 @@ describe("the plugin as shipped", () => {
     expect(build).toContain("Before any `/atlas-*` command, `cd` into the worktree");
     expect(build).toContain("<hive folder>/work/<your login>/<owner>__<repo>/<n> && pwd && ls .atlas/manifest.json");
     expect(build).toContain("ATLAS_SETUP_REQUIRED");
-    expect(build).toContain("a worker in a subagent does not inherit it");
+    expect(build).not.toContain("a worker in a subagent does not inherit it");
+    expect(build).toContain("the session changes into the worktree first and then starts the worker");
+    expect(build).toContain("**Change back when the build is done.**");
+    expect(build).toContain("`cd <hive folder>` by its absolute path before the next ticket, a new worktree (step 3) or the clean-up (step 8)");
+    expect(build).toContain("build as plain mode says (session rules, section 2, item 3:");
     expect(build).toMatch(/If the `ls` finds none, run no `\/atlas-\*` command: comment on the ticket that the project has no tracked Atlas setup/);
     expect(build.indexOf("Change into the worktree first")).toBeLessThan(build.indexOf("If the `ls` finds none"));
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");
-    expect(rules).toContain("`/atlas-implement`, run from inside the ticket's worktree");
+    expect(rules).toContain("so Atlas review and verification always run. Run it from inside the ticket's worktree");
     expect(rules).toContain("a project with no tracked `.atlas/manifest.json` is built as plain mode says");
   });
 

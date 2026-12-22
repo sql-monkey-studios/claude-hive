@@ -37,12 +37,17 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
    directory and its ancestors only, never from the hive folder, so run from the hive folder `/atlas-implement` stops
    with `ATLAS_SETUP_REQUIRED`. Before any `/atlas-*` command, `cd` into the worktree by its absolute path (the hive
    folder is where step 3 ran, so not `$PWD` a second time) and confirm it in the same call:
-   `cd <hive folder>/work/<your login>/<owner>__<repo>/<n> && pwd && ls .atlas/manifest.json`. The session's
-   directory follows that `cd`; a worker in a subagent does not inherit it, so give each worker the worktree's
-   absolute path as its checkout and have it use that path in every command.
+   `cd <hive folder>/work/<your login>/<owner>__<repo>/<n> && pwd && ls .atlas/manifest.json`. A worker you start
+   begins in the session's current directory, and a `cd` made inside the worker does not persist, so the session
+   changes into the worktree first and then starts the worker; build one ticket with Atlas at a time.
    The worktree holds the manifest only when the project tracks `.atlas/manifest.json`. If the `ls` finds none, run no
-   `/atlas-*` command: comment on the ticket that the project has no tracked Atlas setup, build test-first with a
-   fresh-context self-review of the diff as plain mode does, and say in the PR body that it was built without Atlas.
+   `/atlas-*` command: comment on the ticket that the project has no tracked Atlas setup, build as plain mode says
+   (session rules, section 2, item 3: its plan for an epic or a `needs-plan` ticket, test-first, the fresh-context
+   review, and on risky work the second, attacking review), and say in the PR body that it was built without Atlas.
+
+   **Change back when the build is done.** Steps 3 and 8 use `git -C projects/...` and `"$PWD/work/..."`, which only
+   resolve from the hive folder, and the `cd` above persists. After the build, `cd <hive folder>` by its absolute path
+   before the next ticket, a new worktree (step 3) or the clean-up (step 8); or write those paths absolute.
 
    Before you ask a member anything, or stop on a call only a person can make, search the settled log (`hive settled
    search <the question's key words> --project <owner/repo>`, session rules section 2, item 10): a confirmed current
