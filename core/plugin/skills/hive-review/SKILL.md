@@ -27,8 +27,8 @@ never ships.
    git -C "$wt" rev-parse HEAD
    base=$(git -C "$wt" merge-base <base tip> <head sha>)
    echo "base $base"
-   git -C "$wt" -c core.quotePath=false diff --no-renames --name-only "$base" <head sha>
-   diff <(git -C "$wt" -c core.quotePath=false diff --no-renames --name-only "$base" <head sha> | sort) \
+   git -C "$wt" diff --no-renames --name-only -z "$base" <head sha> | tr '\0' '\n'
+   diff <(git -C "$wt" diff --no-renames --name-only -z "$base" <head sha> | tr '\0' '\n' | sort) \
         <(gh api repos/<owner>/<repo>/pulls/<pr>/files --paginate --jq '.[] | .filename, (select(.status == "renamed") | .previous_filename)' | sort) && echo SAME
    ```
 
@@ -40,11 +40,15 @@ never ships.
    means you are not looking at this PR: find out why (the head moved, the wrong repo or folder) before you read on.
    Only a PR past 3000 files, where GitHub's list stops short, may differ, and then only by `<` lines.
 
-   **Read that diff yourself:** `git -C <worktree path> diff <base sha> <head sha>`, all of it. When it is too long to
+   **Read that diff yourself:** `git -C <worktree path> diff --no-ext-diff --no-textconv <base sha> <head sha>`, all of it. When it is too long to
    show at once, read it file by file (add `-- <path>`): a cut-off diff has not been read. `$wt` and `$base` do not last
    past their shell call, so spell out the worktree's absolute path and the printed `<base sha>`. Every file you open for
-   context, listed or not, is under that path. Never run `/code-review`: it runs in a forked context that can read another folder or a neighbouring PR's
-   worktree, and it is one more worker.
+   context, listed or not, is under that path.
+   **A file shown as `Binary files differ` has not been read.** The PR's own `.gitattributes` can make any file show that
+   way: read it with `git diff --text` unless it truly holds an image, a sound or other data (check the content, not the
+   name).
+   Never run `/code-review`: it runs in a forked context that can read another folder or a neighbouring PR's worktree,
+   and it is one more worker.
    - Always review correctness: for each hunk, read the code around it, the callers of what changed and its tests, and
      look for wrong logic, missed cases, error paths, lost behaviour and security holes. Confirm a finding before it
      blocks.
@@ -81,10 +85,11 @@ never ships.
 
    The merger merges only the commit named there, and otherwise takes `review-passed` off the PR. Every PR needs this
    comment.
-5. **Mark it**, after the comment. First check that you read the right diff: step 2's list ended in `SAME` for this
-   head, it holds at least the PR's `changedFiles` files (a rename is two), and you read the diff of each. If not, do not
-   mark it: go back to step 2. Then read `headRefOid` again: if it is not the sha in your comment, the head moved
-   while you reviewed, so start again at the new head and never just change the sha.
+5. **Mark it**, after the comment. First check that you read the right diff: step 2's list ended in `SAME` (or is the
+   3000-file case) for this head, it holds at least the PR's `changedFiles` files (a rename is two), and you or your
+   worker read the diff of each. If not, do not mark it: go back to step 2. Then read `headRefOid` and `baseRefName`
+   again: if the head is not the sha in your comment, or the base branch is not the one you reviewed against, the PR
+   moved while you reviewed, so start again from step 1 and never just change the sha.
    - Blocking findings: `gh pr edit <pr> -R <owner>/<repo> --add-label review-blocked`.
    - None: `gh pr edit <pr> -R <owner>/<repo> --add-label review-passed`.
    Remove the other of the two labels if the PR carries it (`--remove-label`). Create a missing label with `gh label create <name> -R <owner>/<repo>`. Never mark a PR you have not reviewed at

@@ -17,6 +17,14 @@ describe("hive-review pins what it reviews (#623)", () => {
     expect(skill.replace(/\s+/g, " ")).toContain("Never run `/code-review`");
   });
 
+  // the PR's own .gitattributes can hide a file's lines from `git diff`
+  it("does not count a file shown as binary as read", () => {
+    const md = skill.replace(/\s+/g, " ");
+    expect(md).toContain("A file shown as `Binary files differ` has not been read.");
+    expect(md).toContain("git diff --text");
+    expect(md).toContain("diff --no-ext-diff --no-textconv <base sha> <head sha>");
+  });
+
   it("the comment with its Read line still names the head the way the gate reads it", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
     const comment = `[HIVE-REVIEW]\nHead: ${sha}\nRead: 2 files, base ${sha}\nNo blocking findings.`;
@@ -104,6 +112,19 @@ describe("hive-review pins what it reviews (#623)", () => {
       git(origin, "update-ref", "refs/pull/5/head", head);
       git(origin, "checkout", "-q", "main");
       const out = run("origin/main", ["moved.txt", "base.txt"]);
+      git(origin, "update-ref", "refs/pull/5/head", before);
+      head = before;
+      expect(out).toContain("SAME");
+    });
+
+    it("matches a file name git would otherwise quote", () => {
+      const origin = join(hive, "origin");
+      const before = head;
+      git(origin, "checkout", "-qb", "quoted", "main");
+      head = commit(origin, 'say "hi" é.txt');
+      git(origin, "update-ref", "refs/pull/5/head", head);
+      git(origin, "checkout", "-q", "main");
+      const out = run("origin/main", ['say "hi" é.txt']);
       git(origin, "update-ref", "refs/pull/5/head", before);
       head = before;
       expect(out).toContain("SAME");
