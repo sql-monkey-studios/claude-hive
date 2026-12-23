@@ -120,6 +120,20 @@ describe("Feedback.submit", () => {
     expect(items[0]).toMatchObject({ number: 101, kind: "suggestion", author: "Dana", channel: "match3-bugs", discordId: "3000000000000000001" });
   });
 
+  it.each([
+    ["with a build", "0.256"],
+    ["without a build", ""],
+  ])("quotes the player's words in the decisions panel, %s", async (_name, version) => {
+    const s = setup();
+    const text = 'the shop froze\n\nthen it said "out of stock" and ate my gold';
+    const context = 'Screen: shop\n\nLast line: "a quoted string in the game state"';
+    await s.feedback.submit("match3", report({ text, version, context }), "a");
+    const issue = { number: 101, title: "t", html_url: "x", body: s.issues[0]!.body, labels: [{ name: "needs-triage" }], assignees: [], user: null, state: "open" } as GhIssue;
+    expect(decisionItems([issue])[0]!.quote).toBe('the shop froze then it said "out of stock" and ate my gold');
+    // the same body after an edit on github.com, which saves CRLF line ends
+    expect(decisionItems([{ ...issue, body: issue.body!.replace(/\n/g, "\r\n") }])[0]!.quote).toBe('the shop froze then it said "out of stock" and ate my gold');
+  });
+
   it("keeps the game state out of the channel and puts all of it in the issue", async () => {
     const s = setup();
     const context = `Build: 0.256\n${"joker ".repeat(300)}END-OF-STATE`;

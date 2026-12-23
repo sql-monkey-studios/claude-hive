@@ -1178,11 +1178,13 @@ const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string
 ];
 
 /** the hive's config (#469): accounts, hive settings, models, ticket-maker, project priority and what changed */
-function Settings({ login }: { login: string }) {
+export function Settings({ login }: { login: string }) {
   const { state, connected, setState } = useStudioState();
   const now = useNow();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // the handles in the order being saved (#662): shown in place of the hub's until the save settles
+  const [pending, setPending] = useState<string[] | null>(null);
   if (!state) return <div className="center muted">Loading…</div>;
   // an older hub sends no members: read-only
   // on the new hive, signing in already took membership of its config repo
@@ -1194,6 +1196,8 @@ function Settings({ login }: { login: string }) {
     try {
       setState(await f());
     } catch (e) {
+      // signed out: nothing on this page can save, so go to sign-in instead of failing without a word
+      if (e instanceof LoginRequired) return location.reload();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
@@ -1208,12 +1212,20 @@ function Settings({ login }: { login: string }) {
     repos.splice(to, 0, r);
     void run("stack", () => putJson<StudioState>("/api/studio/stack", { repos }));
   };
+  // an account the pending order does not name (added meanwhile) goes after the ones it does
+  const place = (handle: string) => {
+    const at = pending?.indexOf(handle) ?? -1;
+    return at < 0 ? (pending?.length ?? 0) : at;
+  };
+  const accounts = pending ? [...state.accounts].sort((a, b) => place(a.handle) - place(b.handle)) : state.accounts;
   const reorder = (i: number, to: number) => {
-    if (to < 0 || to >= state.accounts.length || to === i) return;
-    const handles = state.accounts.map((a) => a.handle);
+    // one save at a time: a drop can still arrive while cards are not draggable (dragging the avatar image)
+    if (busy !== null || to < 0 || to >= accounts.length || to === i) return;
+    const handles = accounts.map((a) => a.handle);
     const [h] = handles.splice(i, 1);
     handles.splice(to, 0, h);
-    void run("order", () => putJson<StudioState>("/api/studio/order", { handles }));
+    setPending(handles);
+    void run("order", () => putJson<StudioState>("/api/studio/order", { handles })).finally(() => setPending(null));
   };
   const locked = !state.hive || busy !== null;
   const editLimits = !!state.hive && canEdit;
@@ -1237,7 +1249,7 @@ function Settings({ login }: { login: string }) {
       <section className="panel wide" data-tour="accounts">
         <h2>Accounts</h2>
         <ol className="list accts">
-          {state.accounts.map((a, i) => (
+          {accounts.map((a, i) => (
             <AccountCard
               key={a.handle}
               a={a}
@@ -1249,7 +1261,7 @@ function Settings({ login }: { login: string }) {
               canEdit={editLimits}
               onToggle={(on) => void toggle(a.handle, on)}
               onUp={i > 0 ? () => reorder(i, i - 1) : undefined}
-              onDown={i < state.accounts.length - 1 ? () => reorder(i, i + 1) : undefined}
+              onDown={i < accounts.length - 1 ? () => reorder(i, i + 1) : undefined}
               onSave={(limits, plan) =>
                 void run(`l:${a.handle}`, async () => {
                   const at = `/api/studio/accounts/${encodeURIComponent(a.handle)}`;

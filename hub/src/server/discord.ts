@@ -3,7 +3,7 @@
 // reads the "Discord message: <id>" line and the "Source:" line this writes), and a member approves or declines it there.
 // The bot stays quiet: it replies only when the triagemaster asks the player one follow-up question on the issue (a
 // comment that starts with ASK_MARKER, for a report much too vague to act on); it posts that question as a reply that
-// @mentions the player, and a player's reply to it (or to their own report) is added to the issue as a comment.
+// @mentions the player (an in-game report has nobody to mention), and a player's reply to it (or to their own report) is added to the issue as a comment.
 // The bot token is a Fly secret (DISCORD_BOT_TOKEN); without it, or without DISCORD_GUILD_ID, intake is off and the site says so.
 import type Database from "better-sqlite3";
 import type { ProjectConfig } from "./config.js";
@@ -325,7 +325,7 @@ export class DiscordIntake {
     return (this.o.now ?? Date.now)();
   }
 
-  /** carry each new triagemaster question on a recent report to its player, as a reply that @mentions them */
+  /** carry each new triagemaster question on a recent report to its player, as a reply that @mentions them when they posted in Discord */
   private async ask(api: DiscordApi, p: Pick<ProjectConfig, "id" | "repo">, ch: DiscordChannel): Promise<void> {
     for (const r of this.o.ledger.recent(p.id, this.now() - ASK_WINDOW_MS)) {
       if (r.channel !== ch.name) continue;
@@ -338,7 +338,9 @@ export class DiscordIntake {
           this.o.ledger.recordAsk(c.id, r.messageId, "");
           continue;
         }
-        const sent = await api.reply(ch.id, r.messageId, `<@${report.author.id}> ${question.slice(0, 1800)}`, report.author.id);
+        // an in-game report's message is the bot's own post (feedback.ts): there is no player to mention
+        const player = report.author.bot ? undefined : report.author.id;
+        const sent = await api.reply(ch.id, r.messageId, `${player ? `<@${player}> ` : ""}${question.slice(0, 1800)}`, player);
         this.o.ledger.recordAsk(c.id, r.messageId, sent);
         this.o.log(`asked the reporter of #${r.issue} in ${p.repo} a follow-up in #${ch.name}`);
       }
