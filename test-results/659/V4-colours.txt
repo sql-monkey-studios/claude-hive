@@ -1,3 +1,0 @@
-V4-angle.png: 147 of 149 coloured samples have the expected hue at t=8.104 s with red and blue as recorded; the other order manages 20 of 150
-V4-angle-buffer.png: 138 of 150 coloured samples have the expected hue at t=7.752 s with red and blue as recorded; the other order manages 20 of 150
-V4-opengl.png: 148 of 150 coloured samples have the expected hue at t=8.124 s with red and blue as recorded; the other order manages 22 of 150
