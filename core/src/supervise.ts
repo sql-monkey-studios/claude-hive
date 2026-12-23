@@ -57,13 +57,29 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
 
   for (const spec of desired) {
     const rec: ChildRecord = prev.get(spec.id) ?? { id: spec.id, kind: spec.kind, pid: null, starts: [], crashLoop: false, lastError: null };
-    rec.spec = spec;
     rec.starts = rec.starts.filter((t) => now - t < CRASH_LOOP_WINDOW_MS);
+    // #647: a live child that runs something else than is now wanted is ended and started again
+    let restart = false;
     if (rec.pid !== null && io.alive(rec.pid)) {
-      report.records.push(rec);
-      continue;
+      if (!rec.spec || sameCommand(rec.spec, spec)) {
+        // no recorded spec: what it runs is unknown, so it is left alone and the record keeps none to compare with
+        if (rec.spec) rec.spec = spec;
+        report.records.push(rec);
+        continue;
+      }
+      const k = io.killTree(rec.pid, identity(rec));
+      if (!k.ok) {
+        // no second copy: the record keeps the old spec, so the next tick tries again
+        report.problems.push({ id: spec.id, error: k.error });
+        report.records.push(rec);
+        continue;
+      }
+      report.stopped.push(spec.id);
+      restart = true;
     }
-    if (rec.starts.length >= CRASH_LOOP_STARTS) {
+    rec.spec = spec;
+    // a deliberate restart is no crash: it neither waits for the window nor counts in it
+    if (!restart && rec.starts.length >= CRASH_LOOP_STARTS) {
       rec.crashLoop = true;
       rec.pid = null;
       report.problems.push({ id: spec.id, error: `crash loop: started ${rec.starts.length} times in 30 min; not restarting until the window passes` });
@@ -74,7 +90,7 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
     const s = io.spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, logFile: childLogFile(p, spec.id) });
     if (s.ok) {
       rec.pid = s.value.pid;
-      rec.starts.push(now);
+      if (!restart) rec.starts.push(now);
       rec.lastError = null;
       report.started.push(spec.id);
     } else {
@@ -91,9 +107,12 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
   return report;
 }
 
+/** only what is on the command line: a launcher must give the same answer every tick, or its child restarts every tick */
+const sameCommand = (a: ChildSpec, b: ChildSpec) => JSON.stringify([a.cmd, a.args]) === JSON.stringify([b.cmd, b.args]);
+
 /**
- * What the child's command line holds as long as it lives: its command and hive (`session <hive>`, `merger <hive>`). The
- * release's path before them and the account after them can change under a running child, whose record takes the new spec.
+ * The words a recorded pid's command line must hold to be taken for that child and not a stranger on a reused pid: its
+ * command and hive (`session <hive>`, `merger <hive>`).
  */
 const identity = (rec: ChildRecord) => rec.spec?.args.slice(1, 3);
 
