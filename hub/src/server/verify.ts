@@ -6,18 +6,23 @@
 //              A PR that touches neither (the hub, docs) runs once the hub has redeployed (HUB_DEPLOY_SEC after the merge).
 //              Still deploying after DEPLOY_AMBER_SEC: amber, naming what blocks it.
 //   watching   running everywhere, and the issue or PR names a `Live check: <check id>` (e.g. H02, D06). A FAIL or UNKNOWN of that
-//              check on a fresh machine counts as the problem coming back only after WATCH_GRACE_SEC (the old result needs a report
-//              or two to clear). FAIL is a hit at once; UNKNOWN only once it has lasted HIT_PERSIST_SEC (a passing blip is not a
-//              failure). Quiet for WATCH_SEC: verified.
+//              check on a fresh machine counts only after WATCH_GRACE_SEC (the old result needs a report or two to clear). FAIL is a
+//              hit at once; UNKNOWN only once it has lasted HIT_PERSIST_SEC (a passing blip is not a failure). A hit is not proof that
+//              the problem came back, since one check covers many causes (#668): it becomes a question. WATCH_SEC after the deploy, with
+//              the check passing: verified.
+//   asked      the check failed again: the hub opened a question ticket (`needs-triage`, so it is standing work for the triagemaster until
+//              it is answered) with the failure text. An insider answers it in a comment: `Same cause` (failed) or `Another cause: <why>`
+//              (the reason goes on the fix's ticket, that failure no longer counts, and the watch goes on). Until then the ticket stays
+//              closed and is neither failed nor verified; a question closed with no answer is reopened.
 //   verified   commented on the issue (with the releases it was seen on) and labelled `verified`. A fix with no live check is
 //              verified once it runs everywhere.
-//   failed     the problem came back: the issue is reopened and labelled `fix-failed`, the hive tab is told, and a red health reason
-//              stays for FAILED_RED_SEC (rule 31: file a root-cause ticket, not another patch).
+//   failed     the problem came back (the answer was `Same cause`): the issue is reopened and labelled `fix-failed`, free for the
+//              triagemaster to assign (no `claimed-by-human`, no assignee), the hive tab is told, and a red health reason stays for FAILED_RED_SEC (rule 31: file a root-cause ticket, not another patch).
 import type Database from "better-sqlite3";
 import type { ChatMessage } from "../shared/types.js";
 import type { HealthReason } from "../shared/health.js";
 import { PROTOCOL_TICK_MS, STALE_TICKS, type CheckStatus } from "../shared/core/protocol.js";
-import type { GhMergedPull } from "./github.js";
+import type { GhComment, GhIssue, GhMergedPull } from "./github.js";
 
 export const DEPLOY_AMBER_SEC = 6 * 3600;
 export const HUB_DEPLOY_SEC = 15 * 60;
@@ -25,13 +30,16 @@ export const WATCH_SEC = 24 * 3600;
 export const WATCH_GRACE_SEC = 75 * 60;
 export const HIT_PERSIST_SEC = 30 * 60;
 export const FAILED_RED_SEC = 24 * 3600;
+/** how often an open question is read for its answer, and how long it may wait before the health light says so */
+export const ANSWER_EVERY_SEC = 300;
+export const ASKED_AMBER_SEC = 2 * 3600;
 /** a machine whose newest report is older than this runs nothing as far as the hub knows (the protocol's stale window) */
 export const MACHINE_FRESH_SEC = (STALE_TICKS * PROTOCOL_TICK_MS) / 1000;
 /** how far back merged PRs are read, and how often (the pull list is a few GitHub calls) */
 export const PULL_DAYS = 3;
 export const PULL_EVERY_SEC = 600;
 
-export type FixStatus = "deploying" | "watching" | "verified" | "failed";
+export type FixStatus = "deploying" | "watching" | "asked" | "verified" | "failed";
 
 export interface Fix {
   repo: string;
@@ -47,6 +55,9 @@ export interface Fix {
   status: FixStatus;
   deployedAt: number | null;
   doneAt: number | null;
+  /** while `asked`: the question ticket, and when it was opened */
+  question: number | null;
+  askedAt: number | null;
 }
 
 /** a machine's newest report (across the hives it serves): the release it runs and when it arrived, epoch s */
@@ -74,11 +85,17 @@ export interface VerifyDeps {
     mergedPulls(repo: string, days: number): Promise<GhMergedPull[]>;
     pullFiles(repo: string, n: number): Promise<string[]>;
     /** null when the issue does not exist; throws on any other GitHub error */
-    issue(repo: string, n: number): Promise<{ body: string | null; title: string } | null>;
+    issue(repo: string, n: number): Promise<Pick<GhIssue, "body" | "title" | "state" | "labels" | "assignees"> | null>;
+    openIssues(repo: string): Promise<Pick<GhIssue, "number" | "body">[]>;
+    issueComments(repo: string, n: number): Promise<GhComment[]>;
+    createIssue(repo: string, title: string, body: string, labels: string[]): Promise<{ number: number }>;
     compare(repo: string, base: string, head: string): Promise<"ahead" | "behind" | "identical" | "diverged" | null>;
     comment(repo: string, n: number, body: string): Promise<void>;
     addLabel(repo: string, n: number, name: string, color?: string, description?: string): Promise<void>;
+    setLabels(repo: string, n: number, labels: string[]): Promise<void>;
+    unassign(repo: string, n: number, logins: string[]): Promise<void>;
     reopen(repo: string, n: number): Promise<void>;
+    close(repo: string, n: number): Promise<void>;
   };
   /** every machine's newest report, across hives (the stale ones are left to the verifier to skip) */
   machines: () => MachineReport[];
@@ -122,6 +139,27 @@ export function isMachineCode(files: string[]): boolean {
   return files.some((f) => (f.startsWith("core/") || f.startsWith("template/")) && !/(^|\/)tests?\//.test(f));
 }
 
+/** the comment authors whose answer counts: the hive's repo is public, so anyone can comment on a question */
+const INSIDERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const REASON_MAX = 1000;
+
+export type Answer = { same: true } | { same: false; reason: string };
+
+/** the answer a comment gives on its first line: `Same cause`, or `Another cause: <why>` (the why is required); null when it gives none */
+export function answerOf(body: string | null | undefined): Answer | null {
+  const text = (body ?? "").trim().replace(/^[\s*_`>#-]+/, "");
+  if (/^same cause\b(?![*_`\s]*(?:\?|or\b))/i.test(text)) return { same: true };
+  const other = /^another cause\b(?![*_`\s]*(?:\?|or\b))[\s:.,*_`\u2013\u2014-]*([\s\S]*)$/i.exec(text);
+  const reason = other?.[1].replace(/[\s*_`]+$/, "");
+  return reason ? { same: false, reason: reason.length > REASON_MAX ? `${reason.slice(0, REASON_MAX - 1)}…` : reason } : null;
+}
+
+/** one failure of a check: machine, scope, and its text with the numbers taken out (a count or a time in it is not a new failure) */
+type Failure = [machine: string, scope: string, detail: string];
+const failureOf = (c: CheckResult): Failure => [c.machineId, c.scope, c.detail.replace(/\d+/g, "#")];
+const failures = (json: string | null): Failure[] => (json ? (JSON.parse(json) as Failure[]) : []);
+const sameFailure = (a: Failure, b: Failure) => a.every((x, i) => x === b[i]);
+
 /** the version a release string is compared by: a dev checkout's sha, or the tag; null when there is none */
 export function versionOf(release: string): string | null {
   const v = release.startsWith("dev@") ? release.slice(4) : release;
@@ -140,10 +178,16 @@ interface Row {
   status: FixStatus;
   deployed_at: number | null;
   done_at: number | null;
+  question: number | null;
+  asked_at: number | null;
+  /** JSON Failure[]: those the open question is about, and those answered `Another cause` that have not passed since */
+  asked_about: string | null;
+  excused: string | null;
 }
 const toFix = (r: Row): Fix => ({
   repo: r.repo, issue: r.issue, pr: r.pr, mergeSha: r.merge_sha, mergedAt: r.merged_at, title: r.title, liveKey: r.live_key,
   machineCode: r.machine_code !== 0, status: r.status, deployedAt: r.deployed_at, doneAt: r.done_at,
+  question: r.question, askedAt: r.asked_at,
 });
 
 export class FixVerifier {
@@ -154,6 +198,8 @@ export class FixVerifier {
   /** per fix (repo#issue): what holds its deploy (shown in the amber text), and since when its live check has been hit */
   private blockers = new Map<string, string>();
   private hitSince = new Map<string, number>();
+  /** when each open question was last read for its answer */
+  private lookedAt = new Map<string, number>();
   private busy = false;
   /** merges before this (epoch s, the verifier's first start) are history, never tracked */
   private readonly since: number;
@@ -165,6 +211,9 @@ export class FixVerifier {
       title TEXT NOT NULL, live_key TEXT, machine_code INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL, deployed_at INTEGER, done_at INTEGER,
       PRIMARY KEY (repo, issue));
     CREATE TABLE IF NOT EXISTS fix_verify_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+    const cols = new Set((deps.db.prepare("PRAGMA table_info(fix_verify)").all() as { name: string }[]).map((c) => c.name));
+    for (const [col, type] of [["question", "INTEGER"], ["asked_at", "INTEGER"], ["asked_about", "TEXT"], ["excused", "TEXT"]])
+      if (!cols.has(col)) deps.db.exec(`ALTER TABLE fix_verify ADD COLUMN ${col} ${type}`);
     deps.db.prepare("INSERT OR IGNORE INTO fix_verify_meta (key, value) VALUES ('since', ?)").run(String(this.now()));
     this.since = Number((deps.db.prepare("SELECT value FROM fix_verify_meta WHERE key = 'since'").get() as { value: string }).value);
   }
@@ -177,22 +226,24 @@ export class FixVerifier {
   /** fixes not verified yet, plus failures in their red window */
   open(): Fix[] {
     const now = this.now();
-    return this.list().filter((f) => f.status === "deploying" || f.status === "watching" || (f.status === "failed" && now - (f.doneAt ?? 0) < FAILED_RED_SEC));
+    return this.list().filter((f) => f.status === "deploying" || f.status === "watching" || f.status === "asked" || (f.status === "failed" && now - (f.doneAt ?? 0) < FAILED_RED_SEC));
   }
 
   /** what the chat sees: every fix not finished, plus those verified or failed in the last `days` days */
   recent(days = 7): Fix[] {
     const since = this.now() - days * 86400;
-    return this.list().filter((f) => f.status === "deploying" || f.status === "watching" || (f.doneAt ?? 0) >= since);
+    return this.list().filter((f) => f.status === "deploying" || f.status === "watching" || f.status === "asked" || (f.doneAt ?? 0) >= since);
   }
 
-  /** the health reasons fix verification adds: a failed fix (red), a fix not running everywhere after DEPLOY_AMBER_SEC (amber) */
+  /** the health reasons fix verification adds: a failed fix (red), a fix not running everywhere after DEPLOY_AMBER_SEC, a question unanswered for ASKED_AMBER_SEC (amber) */
   reasons(): HealthReason[] {
     const now = this.now();
     const out: HealthReason[] = [];
     for (const f of this.open()) {
       if (f.status === "failed")
         out.push({ level: "red", key: `fix-failed:${f.issue}`, text: `hive fix #${f.issue} (PR #${f.pr}) did not work: "${f.liveKey}" came back after it reached every machine; it is reopened` });
+      else if (f.status === "asked" && now - (f.askedAt ?? now) >= ASKED_AMBER_SEC)
+        out.push({ level: "amber", key: `fix-question:${f.issue}`, text: `the triagemaster has not said for ${Math.floor((now - f.askedAt!) / 3600)}h whether a new failure of "${f.liveKey}" has the cause hive fix #${f.issue} was for: answer #${f.question}` });
       else if (f.status === "deploying" && now - f.mergedAt >= DEPLOY_AMBER_SEC) {
         const why = this.blockers.get(`${f.repo}#${f.issue}`) ?? "install it into the games";
         out.push({ level: "amber", key: `fix-undeployed:${f.issue}`, text: `hive fix #${f.issue} (PR #${f.pr}) merged ${Math.floor((now - f.mergedAt) / 3600)}h ago and does not run everywhere yet: ${why}` });
@@ -221,6 +272,7 @@ export class FixVerifier {
       for (const f of this.list()) {
         if (f.status === "deploying") await this.checkDeployed(f).catch(() => undefined);
         else if (f.status === "watching") await this.checkWatching(f).catch(() => undefined);
+        else if (f.status === "asked") await this.checkAsked(f).catch(() => undefined);
       }
     } catch {
       /* a SQLite or config error: never an unhandled rejection (index.ts calls this with void) */
@@ -251,6 +303,8 @@ export class FixVerifier {
       const machineCode = isMachineCode(files);
       for (const n of issues) {
         const issue = await this.deps.github.issue(repo, n);
+        const had = get.get(repo, n) as Row | undefined;
+        if (had?.status === "asked" && had.question !== null) await this.deps.github.close(repo, had.question); // about the older fix
         put.run(repo, n, p.number, p.merge_commit_sha, mergedAt, issue?.title ?? p.title, liveKeyOf(p.body, issue?.body ?? null), machineCode ? 1 : 0);
       }
     }
@@ -311,39 +365,125 @@ export class FixVerifier {
     this.blockers.set(id, why);
   }
 
-  /** the worst result of the live check on a fresh machine: a FAIL (red) if any, else an UNKNOWN (amber); undefined when none is not PASS */
-  private liveHit(key: string): { level: "red" | "amber"; text: string } | undefined {
+  private row(f: Fix): Row {
+    return this.deps.db.prepare("SELECT * FROM fix_verify WHERE repo = ? AND issue = ?").get(f.repo, f.issue) as Row;
+  }
+
+  /**
+   * the live check's results on fresh machines that are not PASS: those that count, and whether one already answered `Another cause`
+   * is still failing. An answer covers a failure until the check passes there again, so the next one is asked about anew.
+   */
+  private liveHits(f: Fix): { hits: CheckResult[]; excusedNow: boolean } {
     const fresh = new Set(this.freshMachines().map((m) => m.machineId));
-    const bad = this.deps.checks().filter((c) => fresh.has(c.machineId) && c.status !== "PASS" && c.id.toLowerCase() === key);
-    const red = bad.find((c) => c.status === "FAIL");
-    const c = red ?? bad[0];
-    return c ? { level: red ? "red" : "amber", text: `${c.machineId} reports ${c.id} (${c.scope}) ${c.status}: ${c.detail}` } : undefined;
+    const results = this.deps.checks().filter((c) => fresh.has(c.machineId) && c.id.toLowerCase() === f.liveKey);
+    const had = failures(this.row(f).excused);
+    const excused = had.filter(([m, scope]) => !results.some((c) => c.machineId === m && c.scope === scope && c.status === "PASS"));
+    if (excused.length !== had.length)
+      this.deps.db.prepare("UPDATE fix_verify SET excused = ? WHERE repo = ? AND issue = ?").run(excused.length ? JSON.stringify(excused) : null, f.repo, f.issue);
+    const bad = results.filter((c) => c.status !== "PASS");
+    const hits = bad.filter((c) => !excused.some((e) => sameFailure(e, failureOf(c))));
+    return { hits, excusedNow: hits.length < bad.length };
   }
 
   private async checkWatching(f: Fix): Promise<void> {
     const now = this.now();
     const id = `${f.repo}#${f.issue}`;
     const deployedAt = f.deployedAt ?? now;
-    const hit = now - deployedAt < WATCH_GRACE_SEC ? undefined : this.liveHit(f.liveKey!);
-    if (hit) {
+    const { hits, excusedNow } = now - deployedAt < WATCH_GRACE_SEC ? { hits: [], excusedNow: false } : this.liveHits(f);
+    if (hits.length) {
       const since = this.hitSince.get(id) ?? now;
       this.hitSince.set(id, since);
-      if (hit.level !== "red" && now - since < HIT_PERSIST_SEC) return; // hit, not lasting yet: neither verified nor failed
+      if (!hits.some((c) => c.status === "FAIL") && now - since < HIT_PERSIST_SEC) return; // hit, not lasting yet: neither verified nor asked about
+      await this.ask(f, hits);
       this.hitSince.delete(id);
-      this.set(f, "failed", { doneAt: now });
-      await this.deps.github.reopen(f.repo, f.issue).catch(() => undefined);
-      await this.deps.github.addLabel(f.repo, f.issue, "fix-failed", "b60205", "the fix reached every machine and the problem came back").catch(() => undefined);
-      await this.deps.github
-        .comment(f.repo, f.issue, `❌ Reopened: the fix (PR #${f.pr}) runs everywhere, and its live check \`${f.liveKey}\` fired again: "${hit.text}". Per rule 31, file a root-cause ticket rather than another patch.`)
-        .catch(() => undefined);
-      this.deps.post({ author: "hive", text: `❌ Hive fix #${f.issue} (${f.title}) did not work: after it reached every machine, \`${f.liveKey}\` came back (${hit.text}). I reopened #${f.issue}.`, tab: this.deps.tab, status: "done", replyTo: null, host: null, redacted: false });
       return;
     }
     this.hitSince.delete(id);
+    if (excusedNow) return; // failing for another cause: the check cannot show that this fix works until it passes again
     if (now - deployedAt >= WATCH_SEC) {
       this.set(f, "verified", { doneAt: now });
-      await this.deps.github.comment(f.repo, f.issue, `✅ Verified live: the fix (PR #${f.pr}) has run everywhere for ${Math.floor(WATCH_SEC / 3600)}h and its live check \`${f.liveKey}\` stayed quiet.`).catch(() => undefined);
+      await this.deps.github.comment(f.repo, f.issue, `✅ Verified live: the fix (PR #${f.pr}) has run everywhere for ${Math.floor(WATCH_SEC / 3600)}h and its problem did not come back (live check \`${f.liveKey}\`).`).catch(() => undefined);
       await this.deps.github.addLabel(f.repo, f.issue, "verified", "0e8a16", "the fix runs everywhere and its live check stayed quiet").catch(() => undefined);
     }
+  }
+
+  /** open the question: did the problem come back, or does its check fail for another reason? */
+  private async ask(f: Fix, hits: CheckResult[]): Promise<void> {
+    const mark = `<!-- hive-fix-check ${f.issue}/${f.pr} -->`;
+    // one whose creation landed although the call failed (or the hub stopped before noting it) is taken up, not asked twice
+    const landed = (await this.deps.github.openIssues(f.repo)).find((i) => i.body?.startsWith(mark));
+    const key = f.liveKey!.toUpperCase();
+    const body = [
+      mark,
+      `The fix for #${f.issue} (PR #${f.pr}) runs everywhere, and the check its ticket names, \`${key}\`, fails again. One check covers many causes, so this is not yet proof that the fix failed.`,
+      "",
+      "**What fails now:**",
+      ...hits.map((c) => `- ${c.machineId} reports ${c.id} (${c.scope}) ${c.status}: ${c.detail.replace(/\s+/g, " ")}`),
+      "",
+      `**For the triagemaster:** compare this with the cause in #${f.issue}, then comment here. The first line decides:`,
+      "- `Same cause`: the hub reopens the ticket as `fix-failed`, for you to assign.",
+      "- `Another cause: <why>`: the ticket stays closed, the hub writes your reason on it and keeps watching.",
+      "",
+      "The hub reads the answer within minutes and closes this ticket. Do not assign, relabel or close it: with no answer it is raised again.",
+    ].join("\n");
+    const q = landed?.number ?? (await this.deps.github.createIssue(f.repo, `Did the fix for "${f.title}" fail? Its check ${key} fails again`, body, ["needs-triage", "high"])).number;
+    this.deps.db
+      .prepare("UPDATE fix_verify SET status = 'asked', question = ?, asked_at = ?, asked_about = ? WHERE repo = ? AND issue = ?")
+      .run(q, this.now(), JSON.stringify(hits.map(failureOf)), f.repo, f.issue);
+  }
+
+  /** read an open question's answer and act on it. Every step before the state changes can be repeated, so an error is retried whole. */
+  private async checkAsked(f: Fix): Promise<void> {
+    const id = `${f.repo}#${f.issue}`;
+    const now = this.now();
+    if (now - (this.lookedAt.get(id) ?? 0) < ANSWER_EVERY_SEC) return;
+    this.lookedAt.set(id, now);
+    const gh = this.deps.github;
+    const q = await gh.issue(f.repo, f.question!);
+    // deleted: back to watching, so a failure that is still there is asked about again
+    if (!q) return this.endQuestion(f, "watching", null);
+    const comments = await gh.issueComments(f.repo, f.question!);
+    const answers = comments.filter((c) => INSIDERS.has(c.author_association ?? "")).flatMap((c) => answerOf(c.body) ?? []);
+    const answer = answers.at(-1);
+    if (!answer) {
+      if (q.state === "closed") {
+        await gh.reopen(f.repo, f.question!);
+        await gh.comment(f.repo, f.question!, "Reopened: this has no answer yet. Comment `Same cause` or `Another cause: <why>` on the first line, and the hub closes it.");
+      }
+      if (!q.labels.some((l) => l.name === "needs-triage")) await gh.addLabel(f.repo, f.question!, "needs-triage");
+      return;
+    }
+    await gh.close(f.repo, f.question!);
+    if (answer.same) return await this.fail(f);
+    await gh.comment(f.repo, f.issue, `Its live check \`${f.liveKey}\` failed again, for another cause than this fix's (#${f.question}): ${answer.reason}\n\nThis stays closed, and the hub keeps watching.`);
+    const row = this.row(f);
+    this.endQuestion(f, "watching", [...failures(row.excused), ...failures(row.asked_about)]);
+  }
+
+  private endQuestion(f: Fix, status: FixStatus, excused: Failure[] | null): void {
+    this.deps.db
+      .prepare("UPDATE fix_verify SET status = ?, question = NULL, asked_at = NULL, asked_about = NULL, excused = COALESCE(?, excused) WHERE repo = ? AND issue = ?")
+      .run(status, excused && JSON.stringify(excused), f.repo, f.issue);
+    this.lookedAt.delete(`${f.repo}#${f.issue}`);
+  }
+
+  /** the problem came back: the ticket is work again, for the triagemaster to assign */
+  private async fail(f: Fix): Promise<void> {
+    const gh = this.deps.github;
+    await gh.reopen(f.repo, f.issue);
+    const ticket = await gh.issue(f.repo, f.issue);
+    if (ticket) {
+      if (ticket.assignees.length) await gh.unassign(f.repo, f.issue, ticket.assignees.map((a) => a.login));
+      const labels = ticket.labels.map((l) => l.name).filter((l) => l !== "claimed-by-human");
+      if (!labels.includes("ready-for-agent") && !labels.includes("ready-for-human")) labels.push("ready-for-agent");
+      await gh.setLabels(f.repo, f.issue, labels);
+    }
+    await gh.addLabel(f.repo, f.issue, "fix-failed", "b60205", "the fix reached every machine and the problem came back");
+    this.endQuestion(f, "failed", null);
+    this.set(f, "failed", { doneAt: this.now() });
+    await gh
+      .comment(f.repo, f.issue, `❌ Reopened: the fix (PR #${f.pr}) runs everywhere, and its live check \`${f.liveKey}\` failed again for the same cause (#${f.question}). File a root-cause ticket rather than another patch.`)
+      .catch(() => undefined);
+    this.deps.post({ author: "hive", text: `❌ Hive fix #${f.issue} (${f.title}) did not work: after it reached every machine, \`${f.liveKey}\` failed again for the same cause (#${f.question}). I reopened #${f.issue}.`, tab: this.deps.tab, status: "done", replyTo: null, host: null, redacted: false });
   }
 }

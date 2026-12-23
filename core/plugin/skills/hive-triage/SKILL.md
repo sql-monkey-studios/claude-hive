@@ -44,6 +44,12 @@ For each open issue labelled `needs-triage` or with no triage label at all
   The site's Decisions panel shows it, and a member's Approve there makes it `ready-for-agent` (then assign it as usual)
   while Deny closes it. You may only close one as a duplicate of an open issue, with a comment linking it. The call-notes
   issue it links is in a private repo: never quote it anywhere public.
+- **The hub's question about a fix** (the body starts `<!-- hive-fix-check`): the check a merged fix watches fails again.
+  Compare the failure text in it with the cause on the fix's own ticket (read the run, log or code behind both), then
+  comment on the question. The first line is exactly `Same cause`, or `Another cause: <why>` with the evidence. The hub
+  then reopens the fix's ticket or writes your reason on it, and closes the question itself: never relabel, assign or close
+  the question. After `Same cause`, file the root-cause ticket. After `Another cause`, make sure that other cause has a
+  ticket if it needs work.
 - A ticket filed by someone who is not a member of the hive, and not approved by one, stays `ready-for-human`
   titled `Approve? …`, with its decision block, until a member relabels it: nobody gets code into a project just by
   opening an issue. A login is a member when `gh api repos/<config repo>/collaborators/<login>` succeeds (the config

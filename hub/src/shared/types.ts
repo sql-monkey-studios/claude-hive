@@ -493,8 +493,8 @@ export interface AskContext {
   /** the hive's health light, studio-wide (all tabs): every red and amber reason, e.g. a machine down or on old hive code, no live
    *  triagemaster, a FIRE, a hive fix that failed */
   health?: { level: "green" | "amber" | "red"; reasons: { level: "amber" | "red"; key: string; text: string; scope?: string }[] };
-  /** hive fixes from the last week (verify.ts): merged, then deploying to every machine, watching their live check, verified or failed */
-  fixes?: { issue: number; pr: number; title: string; status: "deploying" | "watching" | "verified" | "failed"; liveKey: string | null; mergedAt: number; deployedAt: number | null; doneAt: number | null }[];
+  /** hive fixes from the last week (verify.ts): merged, then deploying to every machine, watching their live check, asked (the check failed again and the triagemaster is asked whether it is the same cause), verified or failed */
+  fixes?: { issue: number; pr: number; title: string; status: "deploying" | "watching" | "asked" | "verified" | "failed"; liveKey: string | null; mergedAt: number; deployedAt: number | null; doneAt: number | null }[];
   /** the last triagemaster handovers with their cause (issue #272), newest first: the rule that picked the new holder (leased, eligible,
    *  soonest-free, ...) and why each account ranked above it was passed over */
   handovers?: { project: string; at: number; from: string | null; to: string | null; reason: string; skipped: { handle: string; why: string }[] }[];
