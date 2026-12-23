@@ -759,6 +759,30 @@ describe("merge pass: PRs stacked on a merged branch are moved, never closed (#6
     expect(r.errors).toEqual([expect.stringMatching(/^#8: .*could not delete feat\/parent: .*Cannot delete/)]);
   });
 
+  it("#626: a delete GitHub refuses is noted on the merged PR, and a later pass leaves new PRs on the branch", async () => {
+    const io = stack();
+    io.on(DELETE, out("", 1, "gh: Cannot delete protected branch (HTTP 422)"));
+    await pass(io, child);
+    const said = io.calls.filter((c) => c.startsWith(`gh pr comment 8 -R ${PROJ} --body [MERGER] This branch is kept`));
+    expect(said).toHaveLength(1);
+    // the next pass: GitHub shows that note on #8, and a new PR into the long-lived branch is open
+    const note = { body: said[0]!.split(" --body ")[1]!, authorAssociation: "COLLABORATOR" };
+    refs(io, { "feat/parent": branchRef({ merged: [mergedPr({ comments: [notice([7]), note] })] }) });
+    io.calls.length = 0;
+    const r = await pass(io, child);
+    expect(edits(io)).toEqual([]);
+    expect(deletes(io)).toEqual([]);
+    expect(r.merged).toEqual([9]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it("#626: a delete that failed for another reason is not taken as a refusal", async () => {
+    const io = stack();
+    io.on(DELETE, out("", 1, "gh: Server Error (HTTP 502)"));
+    await pass(io, child);
+    expect(io.calls.filter((c) => c.startsWith("gh pr comment 8"))).toEqual([]);
+  });
+
   it("#626: a branch name with a # is encoded where it is put in a path", async () => {
     const io = stack();
     stackedOn(io, "feat/#12-parent", 9);
