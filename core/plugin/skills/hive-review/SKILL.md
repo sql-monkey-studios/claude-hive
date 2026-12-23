@@ -8,13 +8,51 @@ description: Review one PR as the hive's triagemaster and mark it review-passed 
 Only the triagemaster runs this. The merger merges a PR only once this review has marked it, so a PR nobody reviews
 never ships.
 
-1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,headRefOid,labels,closingIssuesReferences,body,comments`.
+1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,state,baseRefName,headRefOid,mergeCommit,changedFiles,labels,closingIssuesReferences,body,comments`.
    Skip a draft (a member's draft too). A `[MERGER]` comment saying `review-passed` does not count says why: do not repeat that. A member's ready PR is reviewed like any other; the review only marks it, never edits it. Read the ticket it closes, and that ticket's epic when it has one.
-2. **Review it in a worktree of the PR's head** (`gh pr checkout` in a fresh worktree under `./work/<your login>/`,
-   never in `./projects/`). After the checkout, note `git rev-parse HEAD`: that is the commit under review.
-   - Always run `/code-review medium` (correctness).
+2. **Pin what you review, then read it.** The commit under review is `<head sha>`: `headRefOid` from step 1. Check it out
+   in a fresh worktree under `./work/<your login>/`, never in `./projects/`. From the hive folder:
+
+   ```sh
+   git -C projects/<owner>__<repo> fetch origin
+   git -C projects/<owner>__<repo> fetch origin pull/<pr>/head
+   git -C projects/<owner>__<repo> worktree add --detach "$PWD/work/<your login>/<owner>__<repo>/rv-<pr>" <head sha>
+   ```
+
+   Then, in one shell call, list what changed, both ways:
+
+   ```sh
+   wt="$PWD/work/<your login>/<owner>__<repo>/rv-<pr>"
+   git -C "$wt" rev-parse HEAD
+   base=$(git -C "$wt" merge-base <base tip> <head sha>)
+   echo "base $base"
+   diff <(git -C "$wt" -c core.quotePath=false diff --name-only "$base" <head sha> | sort) \
+        <(gh api repos/<owner>/<repo>/pulls/<pr>/files --paginate --jq '.[].filename' | sort) && echo SAME
+   git -C "$wt" diff --stat "$base" <head sha>
+   ```
+
+   The `git rev-parse HEAD` in it must print `<head sha>`: that is the commit under review.
+
+   `<base tip>` is `origin/<baseRefName>`. For a PR already merged it is `<mergeCommit oid>^1`: the default branch now
+   holds the PR, so against `origin/<baseRefName>` its diff is empty.
+   **The list must end in `SAME`, with at least one file.** Anything else (another file, a missing one, nothing at all)
+   means you are not looking at this PR: find out why (the head moved, the wrong repo or folder) before you read on.
+
+   **Read that diff yourself:** `git -C "$wt" diff <base sha> <head sha>`, all of it. When it is too long to show at
+   once, read it file by file (add `-- <path>`): a cut-off diff has not been read. Spell out `<base sha>` as printed,
+   since `$base` does not last past its shell call. Every file you open for context is under that worktree's absolute
+   path. Never run `/code-review`: it runs in a forked context that can read another folder or a neighbouring PR's
+   worktree, and it is one more worker.
+   - Always review correctness: for each hunk, read the code around it, the callers of what changed and its tests, and
+     look for wrong logic, missed cases, error paths, lost behaviour and security holes. Confirm a finding before it
+     blocks.
+   - If this session wrote the PR, give the reading to one fresh worker when one is free: the worktree's path, both
+     shas, the ticket and the rules in this step. Its report names the files it read; they must be the list above.
    - Also run `mattpocock-skills:code-review` (standards, and spec against the ticket) when the ticket or PR is
-     `critical`, `high`, `conflict-risk` or `needs-plan`.
+     `critical`, `high`, `conflict-risk` or `needs-plan`. Give it `<base sha>` as the fixed point, and tell it and its
+     sub-agents that the only diff is `git -C <worktree path> diff <base sha> <head sha>`: they start in another folder.
+     Its sub-agents are workers: with fewer than two free, check both axes yourself instead of starting them. Discard a
+     report that names files outside the list.
    - A re-check after a `review-blocked` is a whole review of the PR again, run as above on the current head: the push that fixes the findings can carry other code, and `review-passed` covers all of it. Also check that each finding that blocked is fixed; a new finding is sorted by step 3 like any other.
 3. **Sort what you found.**
    - Before a finding that needs a person's call (a product, design or priority question), search the settled log:
@@ -28,17 +66,20 @@ never ships.
      source: this PR). In `suggestions` mode file it as `ready-for-human`, titled `Approve? <one line>`, with its decision
      block (hive.md section 2, item 9), for a member to approve. In `off` mode leave it on the PR.
 4. **Post the findings** as one PR comment. Its first line is exactly `[HIVE-REVIEW]` and its second line is exactly
-   `Head:` and the full sha from step 2, the commit you reviewed:
+   `Head:` and the full `<head sha>` from step 2, the commit you reviewed. The third says what you read:
 
    ```
    [HIVE-REVIEW]
    Head: <full 40-character sha>
+   Read: <number of files> files, base <base sha>
    <one line per finding, or: No blocking findings.>
    ```
 
    The merger merges only the commit named there, and otherwise takes `review-passed` off the PR. Every PR needs this
    comment.
-5. **Mark it**, after the comment. First read `headRefOid` again: if it is not the sha in your comment, the head moved
+5. **Mark it**, after the comment. First check that you read the right diff: the number on your `Read:` line is the PR's
+   `changedFiles`, and every file a finding points at is in step 2's list (a bug elsewhere is a `[REVIEW-BUG]`). If
+   not, do not mark it: go back to step 2. Then read `headRefOid` again: if it is not the sha in your comment, the head moved
    while you reviewed, so start again at the new head and never just change the sha.
    - Blocking findings: `gh pr edit <pr> -R <owner>/<repo> --add-label review-blocked`.
    - None: `gh pr edit <pr> -R <owner>/<repo> --add-label review-passed`.
@@ -48,5 +89,6 @@ never ships.
    edit the comment after marking (post nothing more under the `[HIVE-REVIEW]` marker either: that also voids the mark).
    If the PR already carries `review-passed`, take it off first, then add it: adding a label that is already on makes no
    new event, so the comment would be newer than the label and the PR would be reviewed twice.
-6. **Hand it on.** Done: the merger merges a passed PR once every check is green (it needs at least one; with none it says `[MERGER]` on the PR). When a blocked PR's author pushes a
+6. **Hand it on.** Remove the review worktree
+   (`git -C projects/<owner>__<repo> worktree remove --force "$PWD/work/<your login>/<owner>__<repo>/rv-<pr>"`). Done: the merger merges a passed PR once every check is green (it needs at least one; with none it says `[MERGER]` on the PR). When a blocked PR's author pushes a
    fix, re-check it (step 2's re-check rule); if the author has not pushed in 2 hours, comment saying so.
