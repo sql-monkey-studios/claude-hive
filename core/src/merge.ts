@@ -35,8 +35,11 @@ export type Verdict =
 
 /** the GitHub reads the gate may need beyond the tracker snapshot; each is called only when the gate gets that far */
 export interface GateReads {
-  /** ISO time of the latest "labeled review-passed" event and who added it; null when never added */
-  reviewPassed(): Promise<Result<{ at: string; by: string } | null>>;
+  /**
+   * ISO time of the latest "labeled review-passed" event and who added it; null when never added. retargetedAt is when
+   * the PR's base branch last changed, null when it never did (#624).
+   */
+  reviewPassed(): Promise<Result<{ at: string; by: string; retargetedAt: string | null } | null>>;
   /** the newest REVIEW_MARKER comment by this login: the head it names and when it was last edited; null when there is none */
   newestReview(by: string): Promise<Result<{ head: string | null; at: string } | null>>;
 }
@@ -53,10 +56,11 @@ const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /**
  * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; then, on every PR, the label stands
  * for a review of this head (#620): the account that added it is not the PR's author (the TM's own PRs excepted, grill R2
- * Q6, #118), that account's newest REVIEW_MARKER comment names this head, and the comment was last edited no later than
- * the label went on; then every check finished and green, and at least one check exists. A head with no check is never
- * merged; NO_CHECKS_GRACE_MS after review-passed was added its skip also carries `tell`, and the pass says so on the PR
- * (#613).
+ * Q6, #118), that account's newest REVIEW_MARKER comment names this head, the comment was last edited no later than
+ * the label went on, and the PR's base branch has not changed since that edit (#624: the head stays the same, but the
+ * change reviewed was the one against the old base); then every check finished and green, and at least one check exists.
+ * A head with no check is never merged; NO_CHECKS_GRACE_MS after review-passed was added its skip also carries `tell`,
+ * and the pass says so on the PR (#613).
  */
 export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise<Verdict> {
   if (pr.isDraft) return { kind: "skip", why: "draft" };
@@ -81,6 +85,10 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
   if (head !== pr.headSha) return stale(`the review by ${passed.by} is of ${head.slice(0, 8)}, not of head ${pr.headSha.slice(0, 8)}`);
   // negated, so a date that cannot be read fails it
   if (!(Date.parse(at) <= Date.parse(passed.at))) return stale(`the ${REVIEW_MARKER} comment by ${passed.by} (edited ${at}) is not from before review-passed was added (${passed.at})`);
+  // a retarget keeps the head, so only its time tells. Negated too; no comment time in the reason, so one retarget is told once
+  if (passed.retargetedAt !== null && !(Date.parse(passed.retargetedAt) < Date.parse(at))) {
+    return stale(`the PR's base branch changed (${passed.retargetedAt}), so the review by ${passed.by} was of the change against another base: it needs reviewing again against the current base`);
+  }
 
   if (pr.checks.length === 0) {
     const overdue = ctx.now - Date.parse(passed.at) >= NO_CHECKS_GRACE_MS;
@@ -108,7 +116,9 @@ export function githubReads(gh: GhAs, login: string, repo: string, pr: Pr): Gate
       const ev = await list("events");
       if (!ev.ok) return ev;
       const last = ev.value.filter((e) => e.event === "labeled" && e.label?.name === "review-passed").pop();
-      return ok(last ? { at: String(last.created_at), by: String(last.actor?.login ?? "") } : null);
+      // not automatic_base_change_failed: the base did not move
+      const moved = ev.value.filter((e) => e.event === "base_ref_changed" || e.event === "automatic_base_change_succeeded").pop();
+      return ok(last ? { at: String(last.created_at), by: String(last.actor?.login ?? ""), retargetedAt: moved ? String(moved.created_at) : null } : null);
     },
     async newestReview(by) {
       const all = await list("comments");

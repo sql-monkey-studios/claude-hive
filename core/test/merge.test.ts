@@ -49,7 +49,7 @@ const pr = (o: Partial<Pr> = {}): Pr => ({ ...base, ...o });
 
 function reads(o: Partial<{ [K in keyof GateReads]: Awaited<ReturnType<GateReads[K]>> }> = {}): GateReads {
   return {
-    reviewPassed: async () => o.reviewPassed ?? ok({ at: PASSED, by: "carol" }),
+    reviewPassed: async () => o.reviewPassed ?? ok({ at: PASSED, by: "carol", retargetedAt: null }),
     newestReview: async () => o.newestReview ?? ok({ head: HEAD, at: REVIEWED }),
   };
 }
@@ -212,6 +212,51 @@ describe("merge gate: only the reviewed head, never the author's own pass (#620)
     const io = gh();
     io.on(`gh api repos/${PROJ}/issues/9/${what}`, answer);
     expect((await judged(io)).kind).toBe("skip");
+  });
+});
+
+describe("merge gate: a retarget drops review-passed (#624)", () => {
+  const BASE_CHANGES = ["base_ref_changed", "automatic_base_change_succeeded"];
+  /** #9 labelled by carol at PASSED, with these other events on it, listed oldest first as GitHub does */
+  const withEvents = (...events: { event: string; created_at?: string }[]) => {
+    const io = gh();
+    const labelled = { event: "labeled", label: { name: "review-passed" }, actor: { login: "carol" }, created_at: PASSED };
+    const all = [...events, labelled].sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? ""));
+    io.on(`gh api repos/${PROJ}/issues/9/events`, out(JSON.stringify([all])));
+    return io;
+  };
+
+  it.each(BASE_CHANGES)("#624: %s after a review made against another base: not merged, review-passed removed, the PR told why", async (event) => {
+    // carol reviewed and passed #9 while it was stacked on another branch; it then moved to main with the same head
+    const io = withEvents({ event, created_at: LATER });
+    io.on("gh pr edit", out(""));
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr({ baseRef: "main" })]) });
+    expect(r.merged).toEqual([]);
+    expect(r.errors).toEqual([]);
+    expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+    expect(io.calls).toContain(`gh pr edit 9 -R ${PROJ} --remove-label review-passed`);
+    const said = io.calls.filter((x) => x.startsWith(`gh pr comment 9 -R ${PROJ}`));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(`[MERGER] review-passed does not count, so the merger takes it off: the PR's base branch changed (${LATER}), so the review by carol was of the change against another base`);
+    expect(said[0]).toContain("needs reviewing again against the current base");
+    expect(said[0]).not.toContain("[INTEGRATOR]");
+  });
+
+  it.each(BASE_CHANGES)("#624: %s before the review comment still merges", async (event) => {
+    expect(await judged(withEvents({ event, created_at: "2026-12-04T09:00:00Z" }))).toEqual({ kind: "merge", sha: HEAD });
+  });
+
+  it.each([
+    ["between the review comment and the label", [{ event: "base_ref_changed", created_at: PASSED }]],
+    ["in the same second as the review comment", [{ event: "base_ref_changed", created_at: REVIEWED }]],
+    ["at a date that cannot be read", [{ event: "base_ref_changed" }]],
+    ["once before the review and again after it", [{ event: "base_ref_changed", created_at: "2026-12-04T09:00:00Z" }, { event: "automatic_base_change_succeeded", created_at: LATER }]],
+  ])("#624: a retarget %s is stale", async (_n, events) => {
+    expect(await judged(withEvents(...events))).toMatchObject({ kind: "stale", sha: HEAD, why: expect.stringContaining("base branch changed") });
+  });
+
+  it("#624: automatic_base_change_failed leaves the base where it was, so it still merges", async () => {
+    expect(await judged(withEvents({ event: "automatic_base_change_failed", created_at: LATER }))).toEqual({ kind: "merge", sha: HEAD });
   });
 });
 
