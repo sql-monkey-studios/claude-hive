@@ -118,6 +118,7 @@ c=$(HIVE_TEST_GH_SLEEP=20 bash "$AG/hive.sh" status --short --cached); el=$(( $(
 has "cached: stale one still printed" "$c" "$s"
 i=0; while [ -e "$S/.hive-refresh.lock" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done   # let the refresh finish
 has "cached: the refresh ran" "$(grep -c 'api --paginate' "$T/calls.log")" 1
+has "cached: the refresh released its lock" "$([ -e "$S/.hive-refresh.lock" ] && echo held || echo free)" free
 # a crashed refresh's old lock is reclaimed
 : > "$T/calls.log"; : > "$S/.hive-refresh.lock"; touch -t 202001010000 "$S/.hive-refresh.lock" "$S/hive-status-short.txt"
 bash "$AG/hive.sh" status --short --cached >/dev/null

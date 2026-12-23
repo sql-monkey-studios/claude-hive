@@ -22,7 +22,8 @@ hive_iso_to_epoch() { if [ "$HIVE_GNU" = 1 ]; then date -u -d "$1" +%s 2>/dev/nu
 hive_iso2epoch() { hive_iso_to_epoch "$1" || echo 0; }
 # hive_lock <path>: take a lock by creating <path> as a file (noclobber makes the create atomic); non-zero when it is held. Not
 # mkdir: ubuntu-26.04's uutils mkdir lets two racers both succeed (#616). hive_unlock <path> also removes a leftover lock directory.
-hive_lock()      { ( set -C; : > "$1" ) 2>/dev/null; }
+# The -e check first: bash can create a stray file when a held lock directory vanishes between its own check and its create.
+hive_lock()      { [ ! -e "$1" ] && ( set -C; : > "$1" ) 2>/dev/null; }
 hive_unlock()    { rm -f "$1" 2>/dev/null || rmdir "$1" 2>/dev/null; }
 hive_sed_i()     { if [ "$HIVE_OS" = Darwin ]; then sed -i '' "$@"; else sed -i "$@"; fi; }
 hive_desktop_notify() {  # title message; best effort
