@@ -13,3 +13,5 @@ WARNING: ObjectDB instances leaked at exit (run with --verbose for details).
 ERROR: 1 resources still in use at exit (run with --verbose for details).
    at: clear (core/io/resource.cpp:810)
 exit 0
+
+Note: load=900 (at load=400 the pixel buffer route did not stop at this size). The line's rect is in canvas units (1600 wide), not window pixels.

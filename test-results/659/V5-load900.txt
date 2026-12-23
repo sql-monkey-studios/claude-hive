@@ -4,14 +4,14 @@ OpenGL API OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40) - Compatibility - 
 macOS 26.7.5, Godot 4.6.2-stable (official)
 Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz, driver opengl3_angle, OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40)
 Window (3584, 1958), capped at 60 fps, vsync off, 1 runs of 60 s each way, settle 5 s, shader load 900
-run 1 off: mean 105.22 ms, p99 155.03 ms, worst 197.8 ms, 574 over 33 ms, 574 frames
-run 1 on:  mean 104.04 ms, p99 135.33 ms, worst 145.7 ms, 577 over 33 ms, 577 frames, uploads begun while measuring 1
-run 1 recorder: 625 captured, 0 dropped, 0.30 ms of the main thread each, readback surface, 15 fps
-[CallRecorder] seq=0 at=1798046864716 status=200 action=ok
-[CallRecorder] seq=1 at=1798046924754 status=200 action=ok
+run 1 off: mean 99.51 ms, p99 139.47 ms, worst 156.4 ms, 604 over 33 ms, 604 frames
+run 1 on:  mean 71.64 ms, p99 85.56 ms, worst 89.8 ms, 838 over 33 ms, 838 frames, uploads begun while measuring 1
+run 1 recorder: 907 captured, 0 dropped, 0.29 ms of the main thread each, readback surface, 15 fps
+[CallRecorder] seq=0 at=1798049785663 status=200 action=ok
+[CallRecorder] seq=1 at=1798049845677 status=200 action=ok
 
-all off: mean 105.22 ms, p99 155.03 ms, worst 197.8 ms, 574 over 33 ms, 574 frames
-all on:  mean 104.04 ms, p99 135.33 ms, worst 145.7 ms, 577 over 33 ms, 577 frames
-rise: mean -1.18 ms (limit 0.5), p99 -19.70 ms (limit 2.0), frames over 33 ms 574 off and 577 on; 2 uploads, 4099949 bytes
+all off: mean 99.51 ms, p99 139.47 ms, worst 156.4 ms, 604 over 33 ms, 604 frames
+all on:  mean 71.64 ms, p99 85.56 ms, worst 89.8 ms, 838 over 33 ms, 838 frames
+rise: mean -27.87 ms (limit 0.5), p99 -53.90 ms (limit 2.0), frames over 33 ms 604 off and 838 on; 2 uploads, 4070781 bytes
 BENCH BLOCKED: the baseline was not steady (a run with recording off had p99 of 20 ms or more)
 exit 1

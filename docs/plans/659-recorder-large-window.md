@@ -147,6 +147,11 @@ Build with `arch=x86_64` while working and without it (universal) once before th
 | V7 | The notice can be read | screenshot of the sample after a forced stop (`CALL_RECORDER_READBACK=buffer`, `load=400`) at 1280x720 and 3584x1958 | the line is whole and inside the window | step 3 | `marks.gd` |
 | V8 | Other systems build as before | CI `game-recorder`: three builds, tests on Linux, four sample exports, headless check | green | PR | any |
 
+As run: V7 at 1280x720 used `load=900`, because at `load=400` the pixel buffer route did not stop at that size (1.58 ms a
+capture); the rect it prints is in canvas units, not window pixels. V5's quit and V7's screenshot used throwaway autoload
+scripts that are not in the repository. V9 (`V9-forced-faults.txt`) records refused pictures, failed locks and a slow worker,
+forced by hooks in a temporary build.
+
 Evidence goes in `test-results/659/`, with no call codes, tokens or real call footage; the sample's bench uploads only to itself.
 No human gate before merge.
 

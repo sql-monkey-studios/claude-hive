@@ -6,10 +6,10 @@ Window (1280, 720), recording fits 854x480 at 15 fps and 500 kbit/s, 3 runs of 8
 
 | Load | Mode | Frame ms, mean (range of runs) | Frame ms, p99 | Per capture ms: mean | p99 | worst | worst in warm-up | Encoder thread, % of a core | Whole program, % of a core | Dropped | Encoder |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 60 | no recording | 36.10 (35.68 to 36.73) | 50.00 | - | - | - | - | - | 41 | 0 | - |
-| 60 | get_image | 48.10 (47.08 to 49.08) | 55.77 | 5.39 | 21.70 | 22.26 | 22.66 | - | 53 | 0 | - |
-| 60 | extension, software | 21.66 (21.47 to 21.93) | 24.91 | 0.26 | 0.37 | 0.50 | 3.18 | 2.0 | 55 | 2 | software |
-| 60 | extension, hardware | 21.68 (21.62 to 21.72) | 24.88 | 0.26 | 0.35 | 0.46 | 1.21 | 2.0 | 55 | 0 | hardware allowed |
+| 60 | no recording | 37.59 (36.73 to 38.09) | 81.09 | - | - | - | - | - | 40 | 0 | - |
+| 60 | get_image | 46.30 (45.69 to 47.32) | 55.24 | 5.80 | 22.10 | 24.64 | 21.17 | - | 53 | 0 | - |
+| 60 | extension, software | 21.79 (21.30 to 22.26) | 25.10 | 0.25 | 0.39 | 0.47 | 4.97 | 2.0 | 55 | 0 | software |
+| 60 | extension, hardware | 21.90 (21.74 to 22.05) | 26.76 | 0.25 | 0.36 | 0.48 | 2.02 | 2.0 | 55 | 0 | hardware allowed |
 
 60 load, extension, software: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
 60 load, extension, hardware: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
