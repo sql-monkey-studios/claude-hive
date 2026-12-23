@@ -26,6 +26,8 @@ export class HubDb {
     CREATE TABLE IF NOT EXISTS machine_capable (handle TEXT NOT NULL, repo TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (handle, repo));
     CREATE TABLE IF NOT EXISTS discord_cursor (channel TEXT PRIMARY KEY, last_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS discord_intake (message_id TEXT PRIMARY KEY, channel TEXT NOT NULL, project TEXT NOT NULL, issue INTEGER, at INTEGER NOT NULL);
+    -- in-game reports posted to Discord whose issue is not filed yet (feedback.ts): the only copy of their game state
+    CREATE TABLE IF NOT EXISTS feedback_pending (message_id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
     -- a triagemaster follow-up question carried to the player (comment id), the report it is about, and the bot's message
     CREATE TABLE IF NOT EXISTS discord_ask (comment INTEGER PRIMARY KEY, report TEXT NOT NULL, bot_message TEXT NOT NULL, at INTEGER NOT NULL);
     -- answers the hub still has to record in the config repo's settled log (#565, settled.ts): a row lives seconds; the answers

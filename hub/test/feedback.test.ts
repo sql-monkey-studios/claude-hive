@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLIENT_WINDOW_MS, FILE_RETRY_MS, Feedback, MAX_BODY_BYTES, MAX_CONTEXT, PER_CLIENT, PER_PROJECT, discordText, parseReport } from "../src/server/feedback.js";
+import { CLIENT_WINDOW_MS, FILE_RETRY_MS, Feedback, MAX_BODY_BYTES, MAX_CONTEXT, PER_CLIENT, PER_PROJECT, TEST_MARKER, discordText, parseReport } from "../src/server/feedback.js";
 import { IntakeLedger, type DiscordApi, type DiscordChannel } from "../src/server/discord.js";
 import { createApp, type StoreView } from "../src/server/app.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
@@ -81,18 +81,22 @@ describe("parseReport", () => {
     expect(parseReport(report({ text: 5 }), "match3")).toMatch(/must be strings/);
   });
   it("trims an over-long context instead of refusing the report", () => {
-    const r = parseReport(report({ context: "c".repeat(5000) }), "match3");
-    expect((r as { context: string }).context.length).toBe(MAX_CONTEXT);
+    const r = parseReport(report({ context: "c".repeat(9000) }), "match3");
+    expect((r as { context: string }).context.length).toBe(8000);
   });
 });
 
 describe("discordText", () => {
-  it("stays under Discord's limit, splits @ and keeps a fence in the context from breaking out", () => {
-    const t = discordText({ type: "Bug", text: "hi @everyone " + "y".repeat(1000), name: "", version: "1", context: "a ``` @here b ".repeat(80) });
+  const r = { type: "Bug", text: "the drag is very touchy", name: "Austin", version: "0.256", context: "Gold: 4" };
+  it("reads like the player talking: the name and their words, nothing else", () => {
+    expect(discordText(r)).toBe('Austin reported from the game: "the drag is very touchy"');
+    expect(discordText({ ...r, name: "" })).toBe('A player reported from the game: "the drag is very touchy"');
+  });
+  it("splits every @, in the name too, and cuts the text so the closing quote stays under Discord's limit", () => {
+    const t = discordText({ ...r, name: "@here", text: "hi @everyone " + "@".repeat(987) });
+    expect(t.startsWith('@\u200bhere reported from the game: "hi @\u200beveryone ')).toBe(true);
     expect(t.length).toBeLessThanOrEqual(2000);
-    expect(t).not.toContain("@everyone");
-    expect(t).toContain("**Bug** from anonymous, build 1");
-    expect((t.match(/```/g) ?? []).length).toBeLessThanOrEqual(2);
+    expect(t.endsWith('…"')).toBe(true);
   });
 });
 
@@ -114,6 +118,15 @@ describe("Feedback.submit", () => {
     const items = decisionItems([issue]);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ number: 101, kind: "suggestion", author: "Dana", channel: "match3-bugs", discordId: "3000000000000000001" });
+  });
+
+  it("keeps the game state out of the channel and puts all of it in the issue", async () => {
+    const s = setup();
+    const context = `Build: 0.256\n${"joker ".repeat(300)}END-OF-STATE`;
+    await s.feedback.submit("match3", report({ context }), "a");
+    expect(s.posts[0]!.text).toBe('Dana reported from the game: "the shop froze"');
+    expect(s.issues[0]!.body).toContain("Type: Bug\nBuild: 0.256");
+    expect(s.issues[0]!.body).toContain(context);
   });
 
   it("creates the channel when the server has none, and says so when it cannot", async () => {
@@ -189,14 +202,115 @@ describe("Feedback.submit", () => {
     expect(s.timers).toHaveLength(0);
   });
 
-  it("gives up after the last retry and says the Discord message needs filing by hand", async () => {
+  it("keeps an unfiled report through a hub restart and files it with everything", async () => {
     const s = setup();
     s.f.failIssue = true;
     await s.feedback.submit("match3", report(), "a");
-    for (let i = 0; i < FILE_RETRY_MS.length; i++) await s.tick();
+    expect(s.ledger.pending()).toHaveLength(1);
+    s.timers.length = 0; // the old process and its timers are gone
+    s.make().resume();
+    expect(s.timers.map((t) => t.ms)).toEqual([FILE_RETRY_MS[0]]);
+    s.f.failIssue = false;
+    await s.tick();
+    expect(s.issues[0]).toMatchObject({ repo: "tkneeland/match3", title: "[match3 Bug] the shop froze", labels: ["needs-triage"] });
+    expect(s.issues[0]!.body).toContain("Gold: 4");
+    expect(s.ledger.reportFor("3000000000000000001")).toMatchObject({ issue: 101 });
+    expect(s.ledger.pending()).toEqual([]);
+    s.make().resume();
     expect(s.timers).toHaveLength(0);
-    expect(s.issues).toHaveLength(0);
-    expect(s.logs.join("\n")).toContain("needs filing by hand");
+    expect(s.posts).toHaveLength(1);
+  });
+
+  it("never gives up: after the schedule it repeats the last delay and says so once", async () => {
+    const s = setup();
+    s.f.failIssue = true;
+    await s.feedback.submit("match3", report(), "a");
+    for (let i = 0; i < FILE_RETRY_MS.length + 3; i++) await s.tick();
+    expect(s.timers.map((t) => t.ms)).toEqual([FILE_RETRY_MS.at(-1)]);
+    expect(s.logs.filter((l) => l.includes("still not filed"))).toHaveLength(1);
+    // the claim stays, so the post is never read as a new player message
+    expect(s.ledger.claim("3000000000000000001", "match3", "match3-bugs")).toBe(false);
+    s.f.failIssue = false;
+    await s.tick();
+    expect(s.issues).toHaveLength(1);
+    expect(s.timers).toHaveLength(0);
+    expect(s.ledger.pending()).toEqual([]);
+  });
+
+  it("drops a kept row whose message already has its issue", () => {
+    const s = setup();
+    s.ledger.claim("9", "match3", "match3-bugs");
+    s.ledger.setIssue("9", 7);
+    s.ledger.addPending("9", "tkneeland/match3", "t", "b");
+    s.feedback.resume();
+    expect(s.timers).toHaveLength(0);
+    expect(s.ledger.pending()).toEqual([]);
+  });
+});
+
+describe("a test report", () => {
+  const test = (extra: Record<string, unknown> = {}) => report({ text: "  [HIVE-Test] button check", ...extra });
+  const answer = { status: 200, body: { ok: true, issue: null, test: true, post: 'Dana reported from the game: "[HIVE-Test] button check"' } };
+
+  it("answers what would have been posted and posts, files, creates, claims and keeps nothing", async () => {
+    expect(TEST_MARKER).toBe("[hive-test]");
+    for (const channels of [undefined, []]) {
+      const s = setup(channels);
+      expect(await s.feedback.submit("match3", test(), "a")).toEqual(answer);
+      expect(await s.feedback.submit("match3", test(), "a")).toEqual(answer);
+      expect([s.posts, s.created, s.issues, s.timers, s.ledger.pending()]).toEqual([[], [], [], [], []]);
+      expect(s.ledger.claim("3000000000000000001", "match3", "match3-bugs")).toBe(true);
+      expect(s.logs.join("\n")).toContain("test report");
+    }
+  });
+
+  it("is checked like a real one: validated, and counted against the client's limit", async () => {
+    const s = setup();
+    expect((await s.feedback.submit("match3", test({ type: "Spam" }), "a")).status).toBe(400);
+    for (let i = 0; i < PER_CLIENT; i++) expect((await s.feedback.submit("match3", test(), "a")).status).toBe(200);
+    expect((await s.feedback.submit("match3", report(), "a")).status).toBe(429);
+  });
+
+  it("looks the channel up fresh, so it is a 503 when Discord cannot be read", async () => {
+    const s = setup();
+    await s.feedback.submit("match3", report(), "a"); // the channel is now cached for real reports
+    s.f.failChannels = true;
+    expect((await s.feedback.submit("match3", test(), "a")).status).toBe(503);
+  });
+});
+
+describe("abuse of the public route (#667)", () => {
+  it("cannot mention a GitHub user through the name", async () => {
+    const s = setup();
+    await s.feedback.submit("match3", report({ name: "@octocat" }), "a");
+    expect(s.issues[0]!.body).not.toContain("@octocat");
+  });
+
+  it("does not let a name open the post with Discord markdown", () => {
+    for (const name of ["# SERVER NOTICE", "-# small", "> quote"]) {
+      expect(discordText({ type: "Bug", text: "hi", name, version: "", context: "" }).startsWith("\\")).toBe(true);
+    }
+  });
+
+  it("test reports never use up the players' project limit", async () => {
+    const s = setup();
+    for (let i = 0; i < PER_PROJECT; i++) expect((await s.feedback.submit("match3", report({ text: `${TEST_MARKER} ${i}` }), `t${i}`)).status).toBe(200);
+    expect((await s.feedback.submit("match3", report({ text: `${TEST_MARKER} more` }), "x")).status).toBe(429);
+    expect((await s.feedback.submit("match3", report(), "player")).status).toBe(200);
+  });
+
+  it("keeps a resumed report that fails again", async () => {
+    const s = setup();
+    s.f.failIssue = true;
+    await s.feedback.submit("match3", report(), "a");
+    s.timers.length = 0; // the hub stops
+    s.make().resume();
+    await s.tick();
+    expect(s.ledger.pending()).toHaveLength(1);
+    s.f.failIssue = false;
+    await s.tick();
+    expect(s.issues).toHaveLength(1);
+    expect(s.ledger.pending()).toHaveLength(0);
   });
 });
 

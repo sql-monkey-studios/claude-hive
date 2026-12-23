@@ -100,6 +100,7 @@ const feedback = new Feedback({
   github,
   log: (line) => console.log(`hub: ${line}`),
 });
+feedback.resume(); // reports posted before a restart whose issues are still to be filed
 // the settled decisions log as the site reads it (#565 TD10): built below with the recorder, read by the Decisions panel's prior-decision guard
 let settledSite: SettledSite | undefined;
 const store: HubStore = new HubStore({
