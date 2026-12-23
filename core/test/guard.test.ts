@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { guard, type ToolCall } from "../src/plugin/guard.js";
 import { PLUGIN_GUARD } from "../src/session.js";
+import { reviewedHead } from "../src/tracker.js";
 
 const HIVE = "/home/a/.claude-hive/hives/acme__acme-hive";
 const bash = (command: string, cwd = HIVE): ToolCall => ({ tool_name: "Bash", tool_input: { command }, cwd });
@@ -283,6 +284,24 @@ describe("the plugin as shipped", () => {
     expect(md).toContain("A re-check after a `review-blocked` is a whole review of the PR again");
     expect(md).toContain("Also check that each finding that blocked is fixed; a new finding is sorted by step 3 like any other.");
     expect(md).not.toContain("looks only at the findings that blocked it");
+  });
+
+  // #620: the merger merges only the commit the findings comment names, so the skill has to write it the way the gate reads it
+  it("#620: hive-review writes the reviewed head the way the gate reads it, and hive.md says it must match", () => {
+    const raw = readFileSync(join(plugin, "skills/hive-review/SKILL.md"), "utf8");
+    const template = /^( *)\[HIVE-REVIEW\]\n\1Head: <full 40-character sha>\n/m.exec(raw);
+    expect(template, "the two-line comment template").not.toBeNull();
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(reviewedHead(template![0].replace(/^ +/gm, "").replace("<full 40-character sha>", sha))).toBe(sha);
+    const md = raw.replace(/\s+/g, " ");
+    expect(md).toContain("git rev-parse HEAD");
+    expect(md).toContain("never just change the sha");
+    expect(md).toContain("If the PR already carries `review-passed`, take it off first, then add it");
+    expect(md).toContain("do not edit the comment after marking");
+    const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8").replace(/\s+/g, " ");
+    expect(rules).toContain("`[HIVE-REVIEW]` comment naming the PR's current head");
+    expect(rules).toContain("the merger takes off a `review-passed` its author added");
+    expect(rules).not.toContain("conflict-risk work in order");
   });
 
   it("every skill the rules name exists", () => {

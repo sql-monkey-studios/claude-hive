@@ -6,10 +6,38 @@ import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import { mergerStateFile } from "../src/merge.js";
-import { checksDoneAndGreen, fetchProject, readTracker, trackerFor, type Pr, projectQuery } from "../src/tracker.js";
+import { checksDoneAndGreen, fetchProject, readTracker, reviewedHead, trackerFor, type Pr, projectQuery } from "../src/tracker.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/c.js", logFile: "/l" };
+
+describe("reviewedHead: the commit a findings comment says it reviewed (#620)", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+
+  it.each([
+    ["the line after the marker", `[HIVE-REVIEW]\nHead: ${sha}\nNo blocking findings.`],
+    ["CRLF line ends", `[HIVE-REVIEW]\r\nHead: ${sha}\r\nNo blocking findings.`],
+    ["blank lines after the marker", `[HIVE-REVIEW]\n\n  \nHead: ${sha}`],
+    ["backticks round the sha", `[HIVE-REVIEW]\nHead: \`${sha}\`\n`],
+    ["upper case, returned in lower case", `[HIVE-REVIEW]\nHead: ${sha.toUpperCase()}`],
+  ])("reads %s", (_n, body) => {
+    expect(reviewedHead(body)).toBe(sha);
+  });
+
+  it.each([
+    ["no Head line", "[HIVE-REVIEW]\nNo blocking findings."],
+    ["only the marker", "[HIVE-REVIEW]"],
+    ["a short sha", `[HIVE-REVIEW]\nHead: ${sha.slice(0, 8)}`],
+    ["a sha too long", `[HIVE-REVIEW]\nHead: ${sha}0`],
+    ["a Head line further down", `[HIVE-REVIEW]\nBlocking:\nHead: ${sha}`],
+    ["text after the sha", `[HIVE-REVIEW]\nHead: ${sha} and later commits`],
+    ["no marker", `Head: ${sha}`],
+    ["a marker that is not the whole first line", `[HIVE-REVIEW] findings\nHead: ${sha}`],
+    ["a quoted marker", `> [HIVE-REVIEW]\nHead: ${sha}`],
+  ])("is null for %s", (_n, body) => {
+    expect(reviewedHead(body)).toBeNull();
+  });
+});
 
 describe("tracker", () => {
   it("reads PRs with their checks, issues and main's state", async () => {

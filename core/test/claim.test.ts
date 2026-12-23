@@ -507,6 +507,11 @@ describe("pullEvent: what a claimed PR needs from its author", () => {
     expect(blocked?.text).toContain("- fix x");
     expect(pullEvent({ ...base, labels: ["review-blocked"], comments: [review], lastCommit: 3000 })).toBeNull();
   });
+  it("#620: a later comment that only quotes the marker, as the merger's does, is not taken for the findings", () => {
+    const review = { by: "tm", body: "[HIVE-REVIEW]\nBlocking:\n- fix x", at: 2000 };
+    const merger = { by: "tm", body: "[MERGER] review-passed does not count: no [HIVE-REVIEW] comment by tm.", at: 2500 };
+    expect(pullEvent({ ...base, labels: ["review-blocked"], comments: [review, merger] })?.text).toContain("- fix x");
+  });
   it("a rebase request, a conflict and failing checks", () => {
     expect(pullEvent({ ...base, comments: [{ by: "bot", body: "[INTEGRATOR] rebase please", at: 2000 }] })?.kind).toBe("rebase");
     expect(pullEvent({ ...base, comments: [{ by: "bot", body: "[INTEGRATOR] rebase please", at: 500 }] })).toBeNull();

@@ -24,6 +24,7 @@ import type { Paths } from "./paths.js";
 import { servedHives } from "./resolve.js";
 import { err, ok, type Result } from "./result.js";
 import { scrub } from "./shared/scrub.js";
+import { isReviewComment } from "./tracker.js";
 
 export const HUMAN_LABEL = "claimed-by-human";
 /** an account's [CLAIM] this recent means it has started the ticket (hive rules, section 3) */
@@ -744,11 +745,12 @@ export function pullEvent(s: PullState): { kind: string; text: string } | null {
   // a draft is ignored by the hive (epic #488): nothing waits on it
   if (s.draft) return null;
   const since = s.lastCommit ?? 0;
-  const newest = (mark: string) => s.comments.filter((c) => c.body.includes(mark)).sort((x, y) => y.at - x.at)[0];
+  const newest = (is: (body: string) => boolean) => s.comments.filter((c) => is(c.body)).sort((x, y) => y.at - x.at)[0];
   // a block counts until the author pushes a fix: the review's comment is newer than the PR's last commit
-  const review = newest("[HIVE-REVIEW]");
+  // a comment that only quotes the marker, as the merger's [MERGER] one does, is not the review's findings (#620)
+  const review = newest(isReviewComment);
   if (s.labels.includes("review-blocked") && review && review.at >= since) return { kind: "review-blocked", text: `PR #${s.number} is review blocked. The review's findings:\n${review.body.trim().slice(0, 6000)}` };
-  const integrator = newest("[INTEGRATOR]");
+  const integrator = newest((b) => b.includes("[INTEGRATOR]"));
   if (integrator && integrator.at > since) return { kind: "rebase", text: `The merger asks PR #${s.number} to rebase:\n${integrator.body.trim().slice(0, 2000)}` };
   if (s.mergeable === "CONFLICTING") return { kind: "conflict", text: `PR #${s.number} conflicts with the default branch: merge or rebase it and push.` };
   if (s.failing.length) return { kind: "checks-failing", text: `PR #${s.number} has failing checks: ${s.failing.join(", ")}.` };
