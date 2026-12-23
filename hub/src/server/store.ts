@@ -43,6 +43,8 @@ export interface Decision {
   verdict: Verdict;
   reason: string | null;
   item: DecisionItem;
+  /** given in a member's session without a permission prompt (#642) */
+  unprompted?: boolean;
 }
 
 export class StudioError extends Error {
@@ -808,7 +810,8 @@ export class HubStore {
     const how = unprompted ? `\n\n${UNPROMPTED_NOTE}` : "";
     try {
       if (verdict === "approve") {
-        const body = item.kind === "question" ? answer.includes("\n") ? `Decision (via site, ${login}):\n\n${answer.split("\n").map((l) => `> ${l}`).join("\n")}` : `Decision (via site, ${login}): ${answer}` : `**Approved** by @${login}.${quoted}\n\n${signed}`;
+        // without a prompt the words are always quoted: HTML left open in them ends with the quote, not over the note below
+        const body = item.kind === "question" ? unprompted || answer.includes("\n") ?`Decision (via site, ${login}):\n\n${answer.split("\n").map((l) => `> ${l}`).join("\n")}` : `Decision (via site, ${login}): ${answer}` : `**Approved** by @${login}.${quoted}\n\n${signed}`;
         await gh.comment(d.cfg.repo, n, body + how);
         // one call, so a failure cannot leave the issue half relabelled
         await gh.setLabels(d.cfg.repo, n, [...fresh!.labels.map((l) => l.name).filter((l) => l !== "ready-for-human" && l !== "needs-triage"), "ready-for-agent"]);
@@ -827,7 +830,7 @@ export class HubStore {
       ? d.issues.filter((i) => i.number !== n)
       : d.issues.map((i) => (i.number === n ? { ...i, labels: [...i.labels.filter((l) => l.name !== "ready-for-human" && l.name !== "needs-triage"), { name: "ready-for-agent" }] } : i));
     this.changed(id);
-    for (const fn of this.decisionListeners) fn({ project: id, login, verdict, reason: (item.kind === "question" && verdict === "approve" ? answer : note) || null, item });
+    for (const fn of this.decisionListeners) fn({ project: id, login, verdict, reason: (item.kind === "question" && verdict === "approve" ? answer : note) || null, item, ...(unprompted ? { unprompted } : {}) });
   }
 
   /** the question's decision block as its comments say now (a decision is answered from the current block, never a cached one) */

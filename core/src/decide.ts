@@ -114,6 +114,8 @@ function failure(ctx: Ctx, r: Reply, post: boolean): string {
   if (!r.json && (r.status === 200 || r.status === 404)) return OLDER_HUB;
   if (r.status === 401) return "the hub did not accept your GitHub sign-in: run `gh auth login` and try again.";
   if (r.status === 403) {
+    // an answer marked as given without a prompt, and the member's setting for that is off on the hub (#642)
+    if (post && r.error.includes("without a prompt")) return `the hub refused it: ${r.error}. Nothing was changed.`;
     // hiveRoute's 403 is "not a member"; store.decide's is a site with no hive writer (the old studio-member check applies)
     return post && !/not a member of the hive/.test(r.error)
       ? `the hub does not let ${ctx.login} answer decisions (${r.error || "403"}). That is the hub's setup, not your membership: its site has no hive writer configured; tell the hub's owner. Nothing was changed.`

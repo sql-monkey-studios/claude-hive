@@ -205,9 +205,11 @@ default and kept in the hub's database (ADR 0008), per login.
   `{on: boolean}`, and a body naming anything else is 400. No GitHub or machine token is accepted, so a terminal cannot set it.
 - `GET /hives/<owner>/<repo>/decide-bypass` (the member's GitHub token) answers `{on}` for that token's login, for the member
   plugin's hook. There is no write on the token routes. The hook treats any other answer, or none, as off.
-- An answer the hook ran that way carries `unprompted: true` in the POST above, and the ticket comment ends with
-  `_Given in a member's own session without a permission prompt._` (`answerOf` leaves that line out of the answer). The
-  settled log entry does not carry it.
+- An answer the hook ran that way carries `unprompted: true` in the POST above. The hub takes it only while that login's
+  setting is on: off, or settings unavailable, is 403 and nothing is recorded. The ticket comment ends with
+  `_Given in a member's own session without a permission prompt._`, and an approving answer to a question is then always
+  quoted (`> `), even when it is one line. The settled log entry is tagged `unprompted`; `answerOf` leaves the closing line
+  out of the answer and gives the same tag when the log is backfilled from the comment.
 
 ## The settled decisions log: the token route (#565)
 

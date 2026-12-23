@@ -40,6 +40,9 @@ export class HubDb {
     -- what a member set for themselves on the site (#642, ADR 0008), login lowercased. Only here: the config repo can be
     -- pushed to from a terminal, and these must not be set from one. Losing the table turns everything off
     CREATE TABLE IF NOT EXISTS member_settings (login TEXT PRIMARY KEY, decide_bypass INTEGER NOT NULL, at INTEGER NOT NULL);`);
+    // whether the answer was given without a prompt (#642) came later: a new or older outbox gets the column here
+    if (!(this.db.prepare("PRAGMA table_info(settled_outbox)").all() as { name: string }[]).some((c) => c.name === "unprompted"))
+      this.db.exec("ALTER TABLE settled_outbox ADD COLUMN unprompted INTEGER NOT NULL DEFAULT 0");
     // the chat transcript lives next to the database (on Fly, the /data volume); an in-memory database keeps none
     this.chat = new ChatLog(this.db, path === ":memory:" ? null : join(dirname(path), "chat-transcript.txt"));
   }

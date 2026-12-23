@@ -118,6 +118,28 @@ describe("the member's setting for bypass permissions mode", () => {
   });
 });
 
+// only the hook adds the mark: a command that arrives with it is refused, whatever the mode and the setting
+describe("a command that already carries --unprompted (#642)", () => {
+  const WHY = "only this hook adds `--unprompted`";
+  const denied = { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining(WHY) };
+  const MODES = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto", "somethingNew"];
+  const said = async (tool: string, command: string, mode: string) => {
+    const io = rig().on(`HTTP GET https://hub.example/hives/${HIVE}/decide-bypass`, out('{"on":true}'));
+    const raw = await decideConfirm(io, P, JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: CWD, permission_mode: mode }), {});
+    return raw ? JSON.parse(raw).hookSpecificOutput : null;
+  };
+
+  it.each(MODES)("%s: denied", async (mode) => {
+    for (const cmd of [`${D} --yes --unprompted`, `${D} --unprompted --yes`, `${D} --yes --un""prompted`, `${D} --yes --un\\prompted`, `cd x && ${D} --yes --unprompted`, "echo hive; echo decide --unprompted"])
+      expect(await said("Bash", cmd, mode), cmd).toMatchObject(denied);
+    expect(await said("PowerShell", `${D} --yes --unprompted`, mode)).toMatchObject(denied);
+  });
+
+  it("a settled command whose words say it still passes", async () => {
+    expect(await hook(`hive settled add --answer "decide about --unprompted later" --by mia`)).toBeNull();
+  });
+});
+
 describe("an assignment in front of a command is not the command", () => {
   it.each(["default", "plan"])("%s: it is not shown as an answer to confirm, it is refused as not plain", async (mode) => {
     expect(await hook("X=/usr/bin/hive decide 12 --project acme/game --yes", { mode })).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Run `hive decide` alone") });

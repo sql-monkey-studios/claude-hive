@@ -432,6 +432,9 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const b = await jsonBody(c);
     const parsed = parseDecideBody(b.ok ? b.body : null);
     if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+    // the mark is taken only from a member whose own setting is on now (#642); unreadable counts as off
+    if (parsed.unprompted && !deps.memberSettings?.decideBypass(c.get("login")))
+      return c.json({ error: "this answer says it was given without a prompt, and answering that way is not turned on for you on this site" }, 403);
     try {
       await store.decide(c.get("login"), p.id, n, parsed.verdict, parsed.text, parsed.option, parsed.expect, ...((parsed.unprompted ? [true] : []) as [unprompted?: boolean]));
       return c.body(null, 204);

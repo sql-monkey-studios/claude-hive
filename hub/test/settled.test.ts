@@ -2,6 +2,9 @@
 // question becomes one confirmed entry in the config repo's decisions/<scope>.json, committed as the member. Driven through
 // HubStore.decide with a fake GitHub for the project (issues, comments) and a fake config repo behind the real HiveGitHub.
 // Synthetic fixtures only: acme/game and the hive scope.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp, type StoreView, type VoiceView } from "../src/server/app.js";
 import type { HubConfig, HubEnv } from "../src/server/config.js";
@@ -227,6 +230,34 @@ describe("the recorder: every answer through the store becomes one confirmed ent
     expect(repo.commits.map((c) => c.message)).toEqual([10, 11, 12, 13, 14].map((n) => `hub: tk recorded the answer to acme/game#${n}`));
     expect(recorder.pending()).toEqual([]);
     expect(fires()).toEqual([]);
+  });
+
+  it("tags an answer given without a prompt as `unprompted` (#642), beside any tag it already has", async () => {
+    ask(15, "Which port does the dev server use?");
+    ask(16, "What is the price?", { rec: "Five dollars." });
+    await store.refreshGitHub("game", true);
+    await store.decide("tk", "game", 15, "approve", "Port 3000.", null, null, true);
+    await store.decide("tk", "game", 16, "approve", null, null, null, true);
+    await recorder.idle();
+    expect(entriesOf().map((x) => [x.answer, x.tags])).toEqual([
+      ["Port 3000.", ["unprompted"]],
+      ["Five dollars.", ["accepted-recommendation", "unprompted"]],
+    ]);
+  });
+
+  it("records through an outbox made before the unprompted column (#642)", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "hub-outbox-")), "hub.db");
+    const made = new HubDb(path);
+    made.raw.exec("ALTER TABLE settled_outbox DROP COLUMN unprompted");
+    made.close();
+    const old = new HubDb(path);
+    build({ recorderDb: old });
+    ask(17, "Which way?");
+    await store.refreshGitHub("game", true);
+    await store.decide("tk", "game", 17, "approve", "That way.", null, null, true);
+    await recorder.idle();
+    expect(entriesOf().map((x) => [x.answer, x.tags])).toEqual([["That way.", ["unprompted"]]]);
+    old.close();
   });
 
   it("pairs the answer with the newest member block before it, whatever the panel's cache held", async () => {

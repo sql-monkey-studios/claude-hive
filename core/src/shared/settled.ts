@@ -849,7 +849,7 @@ export function priorRefs(text: string): string[] {
 /** what a member's answer says, as the log records it */
 export interface AnswerRead {
   answer: string;
-  /** `accepted-recommendation` for a "Yes" */
+  /** `accepted-recommendation` for a "Yes", `unprompted` for an answer given without a permission prompt (#642) */
   tags: string[];
   /** the ref a `Same as <ref>` answer points at: the recorder resolves it to that entry's answer */
   sameAs: string | null;
@@ -882,16 +882,25 @@ const unquote = (body: string): string => body.split("\n").map((l) => l.replace(
  * and `**Declined** by @<login>.` with an optional quoted note. "Yes" (the block's recommendation) is the
  * recommendation with the tag `accepted-recommendation`; a refusal is `Declined: <note>` or `Declined, no reason given`.
  * Null when the text is neither (an `**Approved**` ticket approval is not an answer to a question).
- * A closing UNPROMPTED_NOTE says how the answer was given (#642) and is not part of it.
+ * A closing UNPROMPTED_NOTE (or `unprompted` on the event) says how the answer was given (#642): it is not part of the
+ * answer, and tags it `unprompted`.
  */
-export function answerOf(from: string | { verdict: "approve" | "deny"; reason: string | null }, block: SettledBlock | null = null): AnswerRead | null {
+export function answerOf(from: string | { verdict: "approve" | "deny"; reason: string | null; unprompted?: boolean }, block: SettledBlock | null = null): AnswerRead | null {
   if (typeof from !== "string") {
-    if (from.verdict === "deny") return { answer: declined(from.reason ?? ""), tags: [], sameAs: null, by: null };
-    return from.reason === null && !block ? null : answerFrom(from.reason ?? "", block, null);
+    if (from.verdict === "deny") return marked({ answer: declined(from.reason ?? ""), tags: [], sameAs: null, by: null }, from.unprompted);
+    return from.reason === null && !block ? null : marked(answerFrom(from.reason ?? "", block, null), from.unprompted);
   }
   const whole = from.replace(/\r\n/g, "\n").trim();
   const tail = `\n\n${UNPROMPTED_NOTE}`;
-  const body = whole.endsWith(tail) ? whole.slice(0, -tail.length).trim() : whole;
+  const noted = whole.endsWith(tail);
+  const read = commentAnswer(noted ? whole.slice(0, -tail.length).trim() : whole, block);
+  return read && marked(read, noted);
+}
+
+const marked = (read: AnswerRead, unprompted?: boolean): AnswerRead => (unprompted ? { ...read, tags: [...read.tags, "unprompted"] } : read);
+
+/** `answerOf` for a comment's own words, its closing note already taken off */
+function commentAnswer(body: string, block: SettledBlock | null): AnswerRead | null {
   const dec = /^Decision \(via site, ([^,)]+)\):(.*)$/s.exec(body);
   if (dec) {
     const rest = dec[2]!;

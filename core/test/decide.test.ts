@@ -7,7 +7,6 @@ import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING } from "../src/sh
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
 const CWD = "/work/game";
-
 const HUB = `HTTP GET https://hub.example/hives/${HIVE}`;
 const HUB_POST = `HTTP POST https://hub.example/hives/${HIVE}`;
 const Q = encodeURIComponent(PROJ);
@@ -438,6 +437,13 @@ describe("hive decide: the hub's refusals", () => {
     expect(text).toContain("no hive writer configured");
     expect(text).toContain("not a studio member and may not answer decisions");
     expect(text).not.toContain("not a member of acme/acme-hive");
+  });
+
+  it("403 for an answer marked as given without a prompt (#642) keeps the hub's words, not the no-writer advice", async () => {
+    const { code, text } = await refusal(403, "this answer says it was given without a prompt, and that setting is off for mia", ["--yes", "--unprompted"]);
+    expect(code).toBe(1);
+    expect(text).toContain("given without a prompt, and that setting is off for mia");
+    expect(text).not.toContain("no hive writer");
   });
 
   it("400, 413 and 502 keep the hub's words and exit 1; an older hub's HTML 200 is the older-hub message", async () => {

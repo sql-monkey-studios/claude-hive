@@ -14,12 +14,14 @@
 //   exactly one plain `hive settled ...` command (#565: its text may say "decide")  -> nothing; chained, it is judged as above
 //   words that only mention it, or any PowerShell call that looks like one     -> ask (PowerShell: the raw command shown)
 //   in a hive session (HIVE_SESSION)                                           -> deny a decide, pass the rest
+//   a command that already carries `--unprompted` (#642: only this hook adds it)    -> deny, in every mode
 //   a permission mode in which `ask` would not stop for the member             -> deny instead of ask
 //   but in bypassPermissions, with the member's own setting on (#642)          -> allow the one plain command, adding --unprompted
 //                                                                                 so the recorded answer says no prompt was shown
 //
-// That setting is off by default and is set only on the hub's Settings page, by the signed-in member for themselves: nothing a
-// terminal holds can write it. It is read here from the hub, with the member's token; whatever cannot be read is off.
+// That setting is off by default. Its stored value is in the hub's database, written only through the site's Settings page by
+// the signed-in member for themselves: no token a terminal holds writes it there. It is read here with the member's token from
+// the hub address in this machine's copy of the hive config, and whatever cannot be read is off. ADR 0008 states the limits.
 import { bashRead, decidesAnswer } from "./plugin/guard.js";
 import { describePrepared, prepareDecide } from "./decide.js";
 import { hubRequest, type Ctx } from "./claim.js";
@@ -156,6 +158,12 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
 
   const invoked = decidesAnswer(cmd);
   if (env.HIVE_SESSION !== undefined) return invoked ? answer("deny", "A hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.") : null;
+
+  // the mark says no prompt was shown, so one that arrives already written is refused: a plain command by its words, anything
+  // else by its text
+  const written = tool === "Bash" ? plainWords(cmd, io.home) : null;
+  if (written ? written.includes("--unprompted") : bashRead(cmd).includes("--unprompted"))
+    return answer("deny", "This command already carries `--unprompted`, and only this hook adds `--unprompted`, to a command it ran without a prompt. Run the command without it. If it is only text (a commit message or a comment), put it in a file.");
 
   const mode = typeof call.permission_mode === "string" ? call.permission_mode : "default";
   /** an ask that cannot be relied on to stop for the member is a deny, saying how to answer */

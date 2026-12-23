@@ -22,7 +22,7 @@ const env: HubEnv = {
 };
 const MEMBERS = new Set(["ann", "bob"]);
 
-function make(db = new HubDb(":memory:")) {
+function make(db = new HubDb(":memory:"), settings = true) {
   const decided: unknown[][] = [];
   const store = {
     allowedHandles: () => new Set<string>(),
@@ -34,7 +34,7 @@ function make(db = new HubDb(":memory:")) {
     config, env, store, voice: {} as VoiceView, siteHive: HIVE,
     hives: { membership: { isMember: async (_hive, login) => isMember(login) } },
     hiveCaller: new CallerAuth({ verify: async (t) => t.replace(/^tok-/, ""), isMember }),
-    memberSettings: db,
+    ...(settings ? { memberSettings: db } : {}),
   });
   return { app, db, decided };
 }
@@ -111,8 +111,33 @@ describe("the setting (#642)", () => {
 describe("an answer given without a prompt (#642)", () => {
   const DECIDE = `/hives/${HIVE}/decisions/5?project=acme%2Falpha`;
 
+  it.each<[string, (app: App) => Promise<unknown>]>([
+    ["the member never turned it on", async () => {}],
+    ["the member turned it off again", async (app) => {
+      await app.request(MINE, send("PUT", { on: true }, cookie("ann")));
+      await app.request(MINE, send("PUT", { on: false }, cookie("ann")));
+    }],
+    ["only another member turned it on", async (app) => app.request(MINE, send("PUT", { on: true }, cookie("bob")))],
+  ])("is refused with 403, recording nothing, when %s", async (_what, set) => {
+    const { app, decided } = make();
+    await set(app);
+    const r = await app.request(DECIDE, send("POST", { verdict: "approve", unprompted: true }, token("ann")));
+    expect(r.status).toBe(403);
+    expect(((await r.json()) as { error: string }).error).toContain("without a prompt");
+    expect(decided).toEqual([]);
+  });
+
+  it("is refused with 403 when member settings are unavailable; a prompted answer still goes through", async () => {
+    const { app, decided } = make(undefined, false);
+    expect((await app.request(DECIDE, send("POST", { verdict: "approve", unprompted: true }, token("ann")))).status).toBe(403);
+    expect(decided).toEqual([]);
+    expect((await app.request(DECIDE, send("POST", { verdict: "approve" }, token("ann")))).status).toBe(204);
+    expect(decided).toHaveLength(1);
+  });
+
   it("the terminal's route passes the mark on, and only a plain true", async () => {
     const { app, decided } = make();
+    await app.request(MINE, send("PUT", { on: true }, cookie("ann")));
     for (const body of [{ verdict: "approve", unprompted: true }, { verdict: "approve" }, { verdict: "approve", unprompted: "yes" }])
       expect((await app.request(DECIDE, send("POST", body, token("ann")))).status).toBe(204);
     const plain = ["ann", "alpha-id", 5, "approve", null, null, null];

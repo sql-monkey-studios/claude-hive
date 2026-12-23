@@ -332,7 +332,8 @@ describe("HubStore", () => {
     const note = "_Given in a member's own session without a permission prompt._";
     expect(writes.filter((w) => w.startsWith("comment"))).toEqual([
       `comment o/a#22 Decision (via site, tk):\n\n> Use port b.\n> It is free.\n\n${note}`,
-      `comment o/a#26 Decision (via site, tk): Plan it.\n\n${note}`,
+      // quoted even when it is one line, so HTML in the words (an unclosed <details>) ends with the quote and cannot fold the note
+      `comment o/a#26 Decision (via site, tk):\n\n> Plan it.\n\n${note}`,
     ]);
   });
 
