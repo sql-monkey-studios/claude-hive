@@ -11,7 +11,8 @@ never ships.
 1. **Read it.** `gh pr view <pr> -R <owner>/<repo> --json number,author,isDraft,state,baseRefName,headRefOid,mergeCommit,changedFiles,labels,closingIssuesReferences,body,comments`.
    Skip a draft (a member's draft too). A `[MERGER]` comment saying `review-passed` does not count says why: do not repeat that. A member's ready PR is reviewed like any other; the review only marks it, never edits it. Read the ticket it closes, and that ticket's epic when it has one.
 2. **Pin what you review, then read it.** The commit under review is `<head sha>`: `headRefOid` from step 1. Check it out
-   in a fresh worktree under `./work/<your login>/`, never in `./projects/`. From the hive folder:
+   in a fresh worktree under `./work/<your login>/`, never in `./projects/`. The shell blocks below need bash (Git Bash on
+   Windows, never PowerShell). From the hive folder:
 
    ```sh
    git -C projects/<owner>__<repo> fetch origin
@@ -57,7 +58,8 @@ never ships.
      above must be there.
    - Also run `mattpocock-skills:code-review` (standards, and spec against the ticket) when the ticket or PR is
      `critical`, `high`, `conflict-risk` or `needs-plan`. Give it `<base sha>` as the fixed point, and tell it and its
-     sub-agents that the only diff is `git -C <worktree path> diff <base sha> <head sha>`: they start in another folder.
+     sub-agents that the only diff is `git -C <worktree path> diff --no-ext-diff --no-textconv <base sha> <head sha>`: they
+     start in another folder. Give them the `Binary files differ` rule above too.
      Its sub-agents are workers: with fewer than two free, check both axes yourself instead of starting them. Discard a
      report on another diff: one that says it found nothing to compare, or describes changes this diff does not hold.
    - A re-check after a `review-blocked` is a whole review of the PR again, run as above on the current head: the push that fixes the findings can carry other code, and `review-passed` covers all of it. Also check that each finding that blocked is fixed; a new finding is sorted by step 3 like any other.
@@ -99,5 +101,5 @@ never ships.
    If the PR already carries `review-passed`, take it off first, then add it: adding a label that is already on makes no
    new event, so the comment would be newer than the label and the PR would be reviewed twice.
 6. **Hand it on.** Remove the review worktree
-   (`git -C projects/<owner>__<repo> worktree remove --force "$PWD/work/<your login>/<owner>__<repo>/rv-<pr>"`). Done: the merger merges a passed PR once every check is green (it needs at least one; with none it says `[MERGER]` on the PR). When a blocked PR's author pushes a
+   (`git -C projects/<owner>__<repo> worktree remove --force "$PWD/work/<your login>/<owner>__<repo>/rv-<pr>"`). The merger merges a passed PR once every check is green (it needs at least one; with none it says `[MERGER]` on the PR). When a blocked PR's author pushes a
    fix, re-check it (step 2's re-check rule); if the author has not pushed in 2 hours, comment saying so.

@@ -23,6 +23,9 @@ describe("hive-review pins what it reviews (#623)", () => {
     expect(md).toContain("A file shown as `Binary files differ` has not been read.");
     expect(md).toContain("git diff --text");
     expect(md).toContain("diff --no-ext-diff --no-textconv <base sha> <head sha>");
+    // the extra standards/spec reviewers get the same guarded command and the same rule
+    expect(md).toContain("the only diff is `git -C <worktree path> diff --no-ext-diff --no-textconv <base sha> <head sha>`");
+    expect(md).toContain("Give them the `Binary files differ` rule above too.");
   });
 
   it("the comment with its Read line still names the head the way the gate reads it", () => {
