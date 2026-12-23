@@ -376,6 +376,8 @@ test("config: answers are on unless the member turns them off", () => {
   const base = { hubUrl: "https://h", discordUserId: "123456789", whisperModel: "m" };
   assert.equal(checkConfig(base, {}).answers, true);
   assert.equal(checkConfig({ ...base, answers: false }, {}).answers, false);
+  assert.equal(checkConfig({ ...base, answers: "false" }, {}).answers, false);
+  assert.equal(checkConfig({ ...base, answers: true }, {}).answers, true);
 });
 
 test("the start notice says the bot answers only when it does", async () => {
@@ -400,6 +402,7 @@ test("before the notice: answers are on only when the cue can be said and encode
     [{ speak: async () => { throw new Error("spawn espeak-ng ENOENT"); } }, /espeak-ng ENOENT/],
     [{ speak: async () => Buffer.alloc(0) }, /no sound/],
     [{ encode: missingEncoder }, /npm install[^]*opusscript/],
+    [{ speak: () => new Promise(() => {}), timeoutMs: 20 }, /took too long/],
   ]) {
     logged.length = 0;
     assert.equal(await prepareAnswers({ ...ok, ...change }), null);

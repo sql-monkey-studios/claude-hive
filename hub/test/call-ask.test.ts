@@ -303,6 +303,13 @@ describe("POST /calls/ask the prompt", () => {
     expect(p).toContain("1 open ticket in the public repos: 0 critical, 1 high");
     expect(p).toContain("open-title");
     for (const left of ["secret", "unseen", "broken"]) expect(p).not.toContain(left);
+    expect(p).toContain("these totals may be incomplete");
+  });
+
+  it("calls the totals incomplete when a repo is not read yet, and not when one is only private", async () => {
+    const issues = { [GAME]: [issue(1, "open-title", ["high"])], [TOOLS]: [] };
+    expect(await prompted({ issues, unread: [TOOLS] })).toContain("these totals may be incomplete");
+    expect(await prompted({ issues, privacy: { [TOOLS]: true } })).not.toContain("incomplete");
   });
 
   it("says there is no ticket list, not zero tickets, when no public repo could be read", async () => {

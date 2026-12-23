@@ -345,10 +345,10 @@ export class HubStore {
   }
 
   /** every open issue (and PR) the hub holds, per project repo it has read at least once: call-ask.ts picks the tickets (#635) */
-  openIssues(): { repo: string; issues: GhIssue[] }[] {
+  openIssues(): { repo: string; issues: GhIssue[] | null }[] {
     return this.list.flatMap((p) => {
       const d = this.data.get(p.id);
-      return d && d.github.at !== null ? [{ repo: d.cfg.repo, issues: d.issues }] : [];
+      return d ? [{ repo: d.cfg.repo, issues: d.github.at !== null ? d.issues : null }] : [];
     });
   }
 

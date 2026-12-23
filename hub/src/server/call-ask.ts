@@ -27,8 +27,8 @@ export interface CallAskOptions {
   tab: string;
   /** voice.summarize: one no-tools model answer from the triagemaster's machine */
   summarize: (tab: string, prompt: string, timeoutMs?: number) => Promise<string>;
-  /** the open issues the hub holds, per project repo (store.openIssues) */
-  issues: () => { repo: string; issues: GhIssue[] }[];
+  /** the open issues the hub holds, per project repo (store.openIssues); null: that repo is not read yet */
+  issues: () => { repo: string; issues: GhIssue[] | null }[];
   /** CallNotes.isPrivate: null when the hub cannot see the repo */
   isPrivate: (repo: string) => Promise<boolean | null>;
   now?: () => number;
@@ -84,10 +84,11 @@ const isTicket = (i: GhIssue) => !i.pull_request && !i.labels.some((l) => l.name
 const rank = (t: OpenTicket) => PRIORITIES.indexOf(t.priority ?? "medium");
 
 /**
- * the prompt for one question. `tickets` null: no public repo could be read. Over MAX_PROMPT, the oldest call lines are
- * cut first, down to LINE_ROOM, then the lowest-priority tickets; the totals are counted before either.
+ * the prompt for one question. `tickets` null: no public repo could be read. `partial`: some repo that may be public could
+ * not be, and it is not named, since it may be private. Over MAX_PROMPT, the oldest call lines are cut first, down to
+ * LINE_ROOM, then the lowest-priority tickets; the totals are counted before either.
  */
-function askPrompt(q: Question, tickets: OpenTicket[] | null): string {
+function askPrompt(q: Question, tickets: OpenTicket[] | null, partial: boolean): string {
   const list = [...(tickets ?? [])].sort((a, b) => rank(a) - rank(b));
   const count = (p: Priority | null) => list.filter((t) => t.priority === p).length;
   const totals = tickets
@@ -105,6 +106,7 @@ function askPrompt(q: Question, tickets: OpenTicket[] | null): string {
       "All you know is below: the recent lines of this call, and the titles (not the contents) of the open tickets in the studio's public repos. When that does not answer the question, say that you do not know.",
       "",
       totals,
+      ...(tickets && partial ? ["At least one repo could not be read, so this list and these totals may be incomplete: say so when you give them."] : []),
       ...(rows.length ? ["Open tickets, most urgent first:", "~~~text", ...rows, "~~~"] : []),
       ...(cut ? [`${cut} of the lowest-priority tickets are left off this list to keep it short; the totals above count them.`] : []),
       "",
@@ -215,16 +217,19 @@ export class CallAsk {
   }
 
   private async answer(q: Question): Promise<string> {
-    return spoken(await this.o.summarize(this.o.tab, askPrompt(q, await this.tickets()), PROPOSE_TIMEOUT_MS));
+    const { tickets, partial } = await this.tickets();
+    return spoken(await this.o.summarize(this.o.tab, askPrompt(q, tickets, partial), PROPOSE_TIMEOUT_MS));
   }
 
   /** the open tickets of the repos GitHub reports as public; unknown counts as private, and so does a check that fails */
-  private async tickets(): Promise<OpenTicket[] | null> {
+  private async tickets(): Promise<{ tickets: OpenTicket[] | null; partial: boolean }> {
     const repos = this.o.issues();
-    const open = await Promise.all(repos.map((r) => this.o.isPrivate(r.repo).then((p) => p === false, () => false)));
-    const shown = repos.filter((_, i) => open[i]);
-    if (!shown.length) return null;
-    return shown.flatMap((r) =>
+    const checked = await Promise.all(repos.map(async (r) => ({ ...r, hidden: await this.o.isPrivate(r.repo).catch(() => null) })));
+    // a repo that is known to be private is left out by rule, so nothing is missing; unknown or unread may be
+    const partial = checked.some((r) => r.hidden === null || (r.hidden === false && !r.issues));
+    const shown = checked.flatMap((r) => (r.hidden === false && r.issues ? [{ repo: r.repo, issues: r.issues }] : []));
+    if (!shown.length) return { tickets: null, partial };
+    const tickets = shown.flatMap((r) =>
       r.issues.filter(isTicket).map((i) => ({
         repo: r.repo.split("/")[1] ?? r.repo,
         number: i.number,
@@ -232,5 +237,6 @@ export class CallAsk {
         priority: priorityOf(i.labels.map((l) => l.name)),
       })),
     );
+    return { tickets, partial };
   }
 }

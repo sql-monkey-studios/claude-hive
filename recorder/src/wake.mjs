@@ -1,15 +1,20 @@
 // The wake phrase, "Listen up, Claude" (#635, docs/plans/635-call-bot-answers.md): found in what Whisper wrote, so there is no
 // separate listener. Pure text in, text out.
 
-// Whisper's spellings of the name
+// Whisper's spellings of the name, the right one and its mishearings
 const NAME = "(?:claude|cloud|clod|claud|clawed)";
 // between two words of the phrase: any punctuation and space
 const GAP = "[^\\p{L}\\p{N}]+";
+// the same without a sentence end
+const PLAIN_GAP = "[^\\p{L}\\p{N}.!?…]+";
+// the name said as one calls somebody: a pause after it, or nothing more
+const CALLED = "(?=\\s*$|[.,!?;:…]|\\s+[-–—])";
 
 // only at the start of the utterance or of a sentence in it, after an optional "okay", "so" or "hey": talking about the phrase
-// does not wake the bot
+// does not wake the bot. A mishearing ("cloud saves") and a sentence end before the name ("Listen up. Claude is down") are
+// ordinary speech too, so those wake it only when the name is followed by a pause
 const WAKE = new RegExp(
-  `(?:^|[.!?…]["'”’)\\]]*(?=\\s))[^\\p{L}\\p{N}]*(?:(?:okay|ok|so|hey)${GAP})?listen${GAP}up${GAP}${NAME}(?![\\p{L}\\p{N}]|['’]\\p{L})`,
+  `(?:^|[.!?…]["'”’)\\]]*(?=\\s))[^\\p{L}\\p{N}]*(?:(?:okay|ok|so|hey)${GAP})?listen${GAP}up(?:${PLAIN_GAP}claude|${GAP}${NAME}${CALLED})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
   "iu",
 );
 

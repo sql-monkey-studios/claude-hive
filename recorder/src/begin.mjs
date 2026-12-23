@@ -7,6 +7,9 @@ import { CUE, makeAnswerer } from "./answer.mjs";
 
 const messageOf = (e) => (e instanceof Error ? e.message : String(e));
 
+/** the recording has not started yet: a voice that hangs must not cost the call's first half minute */
+const CUE_WAIT_MS = 10_000;
+
 /**
  * Before the start notice (#635): whether the bot will answer out loud on this call, so that the notice never promises what
  * cannot happen. Never throws: the recording goes ahead either way.
@@ -15,18 +18,26 @@ const messageOf = (e) => (e instanceof Error ? e.message : String(e));
  * @param o.canSpeak  the bot has Speak in the channel
  * @param o.speak     speak.mjs
  * @param o.encode    play.mjs's encodeOpus
+ * @param o.timeoutMs how long making the cue may take
  * @returns {Promise<{cue: Buffer} | null>} the cue, already made; null: no answers, and the log says why
  */
-export async function prepareAnswers({ enabled, canSpeak, speak, encode, log = () => {} }) {
+export async function prepareAnswers({ enabled, canSpeak, speak, encode, log = () => {}, timeoutMs = CUE_WAIT_MS }) {
   const off = (why) => (log(`the bot will not answer out loud on this call: ${why}`), null);
   if (!enabled) return off('"answers" is false in your config');
   if (!canSpeak) return off("the bot does not have Speak in this voice channel");
-  try {
+  const make = async () => {
     const cue = await speak(CUE);
     if (!cue?.length || !(await encode(cue)).length) throw new Error("the voice made no sound");
     return { cue };
+  };
+  let timer;
+  const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("making its voice took too long")), timeoutMs)));
+  try {
+    return await Promise.race([make(), late]);
   } catch (e) {
     return off(`this computer cannot make its voice (run \`npm install\` in recorder/, and see the README): ${messageOf(e)}`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

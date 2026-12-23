@@ -15,6 +15,12 @@ test("close mishearings of the name count", () => {
   }
 });
 
+test("a mishearing, or a full stop before the name, wakes it when the name is followed by a pause", () => {
+  assert.deepEqual(findWake("Listen up. Claude, where are we?"), { question: "where are we?" });
+  assert.deepEqual(findWake("Listen up cloud - where are we?"), { question: "where are we?" });
+  assert.deepEqual(findWake("Listen up cloud. Where are we?"), { question: "Where are we?" });
+});
+
 test("the phrase alone wakes it with no question yet", () => {
   assert.deepEqual(findWake("Listen up, Claude."), { question: "" });
   assert.deepEqual(findWake("Okay, listen up cloud..."), { question: "" });
@@ -40,6 +46,10 @@ test("Claude alone, hey Claude, listen up alone and the phrase in mid-sentence d
     "Um well listen up Claude what now",
     "Listen up, Claude's branch is green.",
     "Listen up, cloudy days ahead.",
+    "Listen up, cloud saves are broken.",
+    "Listen up. Cloud saves are broken on the beta.",
+    "Okay, listen up. Claude is down again today.",
+    "Listen up, cloud-based saves are back.",
     "",
   ]) {
     assert.equal(findWake(text), null, text);

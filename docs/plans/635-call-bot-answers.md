@@ -111,6 +111,8 @@ New recorder modules:
 
 - `src/wake.mjs`, pure: `findWake(text)` gives `null` or `{question}`. Case and punctuation are ignored; `claude`, `cloud`, `clod`, `claud` and `clawed` are accepted after "listen up".
   The phrase counts only at the start of the utterance or of a sentence in it, after an optional "okay", "so" or "hey".
+  Amended at code review: a mishearing, or a sentence end between "up" and the name, wakes only when a pause (punctuation)
+  or nothing follows the name, so that "listen up, cloud saves are broken" and "Listen up. Claude is down" do not.
 - `src/answer.mjs`: `makeAnswerer({ask, speak, player, lines, addLine, now, log})` with `heard(utterance)`, `optedOut(userId)` and `close()`. It holds every rule about when to speak, with no Discord in it.
 - `src/speak.mjs`: `makeSpeaker({platform, exec, fs})`, text to 48 kHz stereo PCM. Text goes through a temp file, never an argument or shell line, and is deleted after.
 - `src/play.mjs`: the only file that plays audio: `play(pcm)` and `stop()` over one audio player.

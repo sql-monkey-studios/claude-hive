@@ -64,7 +64,7 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
 
 | Question | Decision |
 | --- | --- |
-| Wake phrase | **"Listen up, Claude"**, at the start of a sentence (close mishearings such as "cloud" count). "Claude" or "hey Claude" alone do nothing. |
+| Wake phrase | **"Listen up, Claude"**, at the start of a sentence. Close mishearings such as "cloud" count, and so does a full stop between "up" and the name, but both only when a pause follows the name: "listen up, cloud saves are broken" does nothing. "Claude" or "hey Claude" alone do nothing. |
 | Whose voice | The recording computer's own: macOS `say`, Windows speech, `espeak-ng` on Linux. No account, and no audio leaves the computer. |
 | Filing tickets mid-call | **Not yet.** The bot says the request will be in the call notes, which are read for tickets when the recording ends. |
 | What it may know | The last 5 minutes of what people said (never its own earlier answers) and the open tickets (number, title, priority) of the hive's **public** repos. No tools, no private repo, no writes. Anyone in the voice channel hears the answer. |

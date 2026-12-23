@@ -53,7 +53,7 @@ function setup(extra = {}) {
   const rec = new Recording({
     id: "call-1",
     channel: "dev call",
-    startedBy: "Ann",
+    startedBy: extra.startedBy ?? "Ann",
     transcribe: extra.transcribe ?? (async (s) => `said ${s.length}`),
     hub,
     optouts: extra.optouts ?? [],
@@ -334,6 +334,11 @@ test("a person whose name reads as Claude bot is recorded as Claude bot (person)
   rec.utterance({ userId: "8", name: "Claude botany", startAt: t.now() + 2_000, samples: speech(1000) });
   await rec.stop("command");
   assert.deepEqual(calls.hub[0].participants, ["Claude bot (person)", "Claude botany"]);
+  const named = setup({ transcribe: async () => "words", startedBy: "Claude bot" });
+  named.rec.start([]);
+  named.rec.utterance({ userId: "7", name: "Ann", startAt: named.t.now(), samples: speech(1000) });
+  await named.rec.stop("command");
+  assert.equal(named.calls.hub[0].startedBy, "Claude bot (person)");
   assert.deepEqual(calls.hub[0].segments.map((s) => s.speaker), ["Claude bot (person)", "Claude botany"]);
 });
 

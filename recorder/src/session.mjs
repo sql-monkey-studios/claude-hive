@@ -189,7 +189,7 @@ export class Recording {
     return {
       id: this.o.id,
       channel: this.o.channel,
-      startedBy: this.o.startedBy,
+      startedBy: personName(this.o.startedBy),
       startedAt: new Date(this.startedAt).toISOString(),
       endedAt: new Date(Math.max(endedAt, this.startedAt)).toISOString(),
       stopReason: reason,
