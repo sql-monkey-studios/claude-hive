@@ -119,9 +119,6 @@ void SegmentWorker::close(File &file) {
 	if (s.error.empty() && s.bytes == 0) {
 		s.error = "the video file is empty";
 	}
-	if (s.error.empty() && s.bytes > MAX_BYTES) {
-		s.error = "the segment is over 6 MB";
-	}
 	if (!s.error.empty()) {
 		remove_file(file.path);
 		s.path.clear();

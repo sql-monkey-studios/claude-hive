@@ -31,7 +31,9 @@ func make() -> Object:
 ## The game's whole picture, as {handle, width, height}.
 func game_picture(node: Node) -> Dictionary:
 	var root: Window = node.get_tree().root
-	var size: Vector2 = root.get_texture().get_size()
+	# Not get_texture().get_size(): in Godot 4.6 with stretch mode canvas_items that is the texture's size times the stretch
+	# once more, which would record one corner of a small window and run past the picture of a large one.
+	var size := (root.get_visible_rect().size * root.get_stretch_transform().get_scale()).round()
 	var handle: int = RenderingServer.texture_get_native_handle(RenderingServer.viewport_get_texture(root.get_viewport_rid()))
 	return {"handle": handle, "width": int(size.x), "height": int(size.y)}
 

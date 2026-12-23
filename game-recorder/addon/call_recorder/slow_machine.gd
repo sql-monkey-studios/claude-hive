@@ -4,6 +4,7 @@ extends RefCounted
 const WINDOW_US := 5000000
 const MAX_CAPTURE_US := 2000  # main thread, a captured frame, on average
 const MAX_DROPPED := 0.2
+const MAX_GPU_US := 2000  # the graphics card, a scaling copy, on average; where the driver has no timer, not judged
 
 ## The encoder thread's CPU time for a frame. 0: not judged, until the W0 measurement on integrated graphics sets it.
 var encoder_limit_us := 0
@@ -31,6 +32,9 @@ func judge(now_us: int, stats: Dictionary) -> int:
 	if captured > 0:  # nothing drawn says nothing
 		var encoded := _gained(stats, "encoded")
 		var over := _gained(stats, "main_us") > captured * MAX_CAPTURE_US or _gained(stats, "dropped") > captured * MAX_DROPPED
+		var timed := _gained(stats, "gpu_timed")
+		if timed > 0:
+			over = over or _gained(stats, "gpu_us") > timed * MAX_GPU_US
 		if encoder_limit_us > 0 and encoded > 0:
 			over = over or _gained(stats, "encoder_cpu_us") > encoded * encoder_limit_us
 		over_in_a_row = over_in_a_row + 1 if over else 0

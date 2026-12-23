@@ -20,11 +20,15 @@ public:
 	// One frame, from RenderingServer.texture_get_native_handle(RenderingServer.viewport_get_texture(viewport_rid)).
 	void capture(int64_t texture_handle, int src_w, int src_h);
 	// Call every frame while recording, and after stop() until stats().finished. Finished segments, each once:
-	// {path, at (Unix ms), dur (ms), bytes, error}. With an error, path is "" and there is no file.
+	// {path, at (Unix ms), dur (ms), bytes, error}. With an error, path is "" and there is no file. The caller judges the size.
 	godot::Array poll();
 	// Never waits: the last segment comes from poll().
 	void stop();
+	// gpu_us over gpu_timed is what a scaling copy costs the graphics card; both stay 0 where the driver has no timer query.
 	godot::Dictionary stats() const;
+	// For the bench's check: a few made-up pictures through this system's encoder, on a worker as in recording. Needs no window
+	// and no graphics card, and blocks until the file is closed. Gives one segment as poll() does.
+	godot::Dictionary encode_check(const godot::String &folder);
 
 protected:
 	static void _bind_methods();
@@ -36,6 +40,8 @@ private:
 		gl::Sync fence = nullptr;
 		int width = 0, height = 0;
 		int64_t at_us = 0, wall_ms = 0;
+		gl::Uint query = 0; // times this slot's scaling copy
+		bool timing = false; // its result has not been read yet
 	};
 
 	bool refuse(const std::string &why);
@@ -43,6 +49,7 @@ private:
 	bool make_target(int w, int h);
 	bool settle_size(int src_w, int src_h, int64_t now);
 	void collect();
+	void read_timers();
 	void free_gl();
 
 	gl::Api api{};
@@ -57,5 +64,6 @@ private:
 	bool running = false;
 	std::string reason;
 	int64_t captured = 0, dropped = 0, main_us = 0, main_worst_us = 0;
+	int64_t gpu_ns = 0, gpu_timed = 0;
 	std::unique_ptr<SegmentWorker> worker;
 };

@@ -111,7 +111,8 @@ and any hold. Do not call it between rounds or at a change of scene. To pause or
 
 The `● REC` badge, its Stop button, a ring at the pointer (the system's pointer is not in the picture) and "uploading, N
 left" after a call come with the addon. Set `show_badge = false` only if the game shows its own recording mark **and** Stop
-button.
+button. It also hides "uploading, N left", so such a game must show `pending_uploads()` itself after a call, or a tester
+may quit and lose what is left.
 
 ### 4. The rest of the interface
 
@@ -159,12 +160,21 @@ each event, `[CallRecorder] seq= at= status= action=`, and never the call code o
 cd game-recorder/native && ./fetch-godot-cpp.sh && scons && cd ../..   # needs scons and a C++ compiler
 bash game-recorder/tests/run.sh                                        # GODOT=<path> if godot is not on the PATH
 bash game-recorder/sample/export.sh macos                              # or windows, linux, web
+bash game-recorder/bench/export.sh macos                               # or windows; then the library's own check:
+game-recorder/bench/build/macos/call-recorder-bench.app/Contents/MacOS/call-recorder-bench -- check
 ```
+
+**The native check** (`-- check`, `bench/check.gd`) opens a window for about 80 seconds and checks the library itself. Run it
+again with `--rendering-driver opengl3_angle` before the `--` on macOS. With `--headless` it checks only that the library
+loads and that the system's encoder writes a file, which is what CI can run.
 
 **The sample** takes these after `--`: `hub=http://127.0.0.1:<port>` (a local hub, for tests), `game=<project id>` (default
 `match3`; only a label on the hub), `smoke`, and `bench [runs=5] [secs=60] [settle=5] [out=<file>]`. The bench caps the game
 at 60 frames a second, measures the frame time with recording off and on in turn, and uploads to a hub of its own inside the
 program. It says `BLOCKED` when the frame time is not steady with recording off (p99 of 20 ms or more).
+
+Automated tests and agent runs never use the real hub. The person running the plan's live check V2 does: they start the sample
+without `hub=`, and it then uses the real hub.
 
 **Releasing.** Push a tag `call-recorder-v<version>` on `main`. CI builds the three libraries and publishes the zip and its
 sha256 as a release that is not marked as the latest. The zip holds `addons/call_recorder/` with godot-cpp's MIT notice.

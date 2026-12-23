@@ -115,6 +115,28 @@ func test_a_call_ending_releases_the_hold() -> void:
 	check("everything sent, got %s" % str(seqs()), seqs() == [0, 1, 2])
 
 
+func test_a_new_call_s_hold_does_not_hold_an_ended_call_s_segments() -> void:
+	for next: String in ["ABCDEF", CODE]:  # another call, or the same one joined again
+		setup()
+		transport.sent.clear()
+		join()
+		segment()
+		segment()  # waits behind the first
+		rec.call_ended()
+		var ended: int = rec.pending_uploads()
+		rec.call_confirmed(next, "Tess")
+		rec.hold_uploads(true)
+		deliver()
+		check("%s: all %d of the ended call sent, got %s" % [next, ended, str(seqs())], ended == 3 and seqs() == [0, 1, 2])
+		rec.set_consent(true)
+		frames(10)
+		for i in 3:
+			segment()
+			deliver(2)
+		check("%s: the new call's are held, got %s" % [next, str(seqs())], seqs() == [0, 1, 2, 0] and rec.pending_uploads() == 2)
+		cleanup()
+
+
 ## The worst case the plan allows: at the call's end two wait (full hold), one is in flight and fails once, and the current one
 ## is still to be written. All must be in within the hub's 3-minute grace, at full size and the limited speed.
 func test_a_call_ending_with_a_full_hold_an_upload_in_flight_and_one_retry_finishes_within_3_minutes() -> void:

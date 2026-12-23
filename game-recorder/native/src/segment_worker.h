@@ -33,7 +33,6 @@ class SegmentWorker {
 public:
 	static constexpr int64_t SEGMENT_US = 60 * 1000000LL;
 	static constexpr int64_t IDLE_US = 2 * 1000000LL; // no frame for this long: the segment ends at its last frame
-	static constexpr int64_t MAX_BYTES = 6 * 1024 * 1024; // the hub's limit
 	static constexpr size_t MAX_QUEUE = 4;
 
 	SegmentWorker(std::string folder, EncoderSettings settings);

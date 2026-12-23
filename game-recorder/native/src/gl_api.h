@@ -44,6 +44,12 @@ enum : Enum {
 	CONDITION_SATISFIED = 0x911C,
 	WAIT_FAILED = 0x911D,
 	MAP_READ_BIT = 0x0001,
+	// Timer queries, core in OpenGL 3.3.
+	QUERY_COUNTER_BITS = 0x8864,
+	CURRENT_QUERY = 0x8865,
+	QUERY_RESULT = 0x8866,
+	QUERY_RESULT_AVAILABLE = 0x8867,
+	TIME_ELAPSED = 0x88BF,
 };
 
 struct Api {
@@ -74,12 +80,22 @@ struct Api {
 	Enum (*ClientWaitSync)(Sync, unsigned int, uint64_t);
 	void (*DeleteSync)(Sync);
 
+	// Optional: all set when has_timer, otherwise the GPU copy is simply not timed.
+	void (*GenQueries)(Int, Uint *);
+	void (*DeleteQueries)(Int, const Uint *);
+	void (*BeginQuery)(Enum, Uint);
+	void (*EndQuery)(Enum);
+	void (*GetQueryiv)(Enum, Enum, Int *);
+	void (*GetQueryObjectuiv)(Uint, Enum, Uint *);
+	void (*GetQueryObjectui64v)(Uint, Enum, uint64_t *);
+	bool has_timer;
+
 	void *(*current_context)(); // null when this thread has no context
 };
 
 // `driver` and `version` are what the running game reports, not the project setting. The wrong library crashes the game, so
 // this answers false, with a reason, unless both agree on the driver, a context is current on this thread, that context
-// reports the same version, and every function is found.
+// reports the same version, and every function is found. The timer query is the exception: without it has_timer is false.
 bool load(Api &api, const std::string &driver, const std::string &version, std::string &why);
 
 } // namespace gl

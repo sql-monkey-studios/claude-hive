@@ -307,6 +307,34 @@ func test_a_failed_segment_starts_the_recorder_again_and_three_stop_the_video() 
 	check("says why", statuses.back() == "screen recording stopped: the video could not be written")
 
 
+func test_a_segment_over_6_mb_is_no_encoder_failure() -> void:
+	setup()
+	join()
+	var recorder: Object = native.live()
+	for i in 3:
+		segment(60000, 6 * 1024 * 1024 + 1)
+	check("the same recorder goes on", rec.is_recording() and native.live() == recorder and statuses.is_empty())
+	for i in 2:
+		native.live().fail_segment()
+		frames(2)
+	segment(60000, 6 * 1024 * 1024 + 1)
+	native.live().fail_segment()
+	frames(2)
+	check("and it breaks a run of failures", rec.is_recording() and statuses.is_empty())
+
+
+func test_the_log_says_why_a_segment_failed() -> void:
+	setup()
+	join()
+	segment()
+	var session := transport.field(0, "session")
+	native.live().fail_segment()
+	frames(2)
+	var all := "\n".join(PackedStringArray(lines))
+	check("why, got %s" % all, all.contains("action=segment failed: the encoder failed"))
+	check("neither the code nor the session", not all.contains(CODE) and not all.contains(session.left(8)))
+
+
 func test_the_log_has_the_answer_and_neither_the_code_nor_the_session() -> void:
 	setup()
 	join()

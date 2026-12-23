@@ -9,7 +9,9 @@
 #include <godot_cpp/godot.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 using namespace godot;
 
@@ -17,6 +19,16 @@ static constexpr int64_t RESIZE_SETTLE_US = 500000; // while a window is dragged
 
 static std::string text(const String &s) { return std::string(s.utf8().get_data()); }
 static String text(const std::string &s) { return String::utf8(s.c_str(), (int64_t)s.size()); }
+
+static Dictionary described(const Segment &s) {
+	Dictionary d;
+	d["path"] = text(s.path);
+	d["at"] = s.at_ms;
+	d["dur"] = s.dur_ms;
+	d["bytes"] = s.bytes;
+	d["error"] = text(s.error);
+	return d;
+}
 
 // The bound objects and pixel settings a block changes, put back at its end.
 class KeepGlState {
@@ -112,6 +124,9 @@ bool CallRecorderNative::start(const String &folder, int w, int h, int fps, int 
 		api.GenTextures(1, &target);
 		for (Slot &s : slots) {
 			api.GenBuffers(1, &s.buffer);
+			if (api.has_timer) {
+				api.GenQueries(1, &s.query);
+			}
 		}
 		if (!make_target(w & ~1, h & ~1)) {
 			free_gl();
@@ -129,6 +144,7 @@ bool CallRecorderNative::start(const String &folder, int w, int h, int fps, int 
 	worker.reset(); // joins a worker that is still finishing
 	worker = std::make_unique<SegmentWorker>(text(path), settings);
 	captured = dropped = main_us = main_worst_us = 0;
+	gpu_ns = gpu_timed = 0;
 	reason.clear();
 	running = true;
 	return true;
@@ -140,9 +156,10 @@ bool CallRecorderNative::make_target(int w, int h) {
 	api.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA8, w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE, nullptr);
 	api.BindFramebuffer(gl::DRAW_FRAMEBUFFER, target_fbo);
 	api.FramebufferTexture2D(gl::DRAW_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, target, 0);
-	out_w = w;
-	out_h = h;
-	return api.CheckFramebufferStatus(gl::DRAW_FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
+	const bool complete = api.CheckFramebufferStatus(gl::DRAW_FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
+	out_w = complete ? w : 0; // 0: there is no target to use, and the next frame tries again
+	out_h = complete ? h : 0;
+	return complete;
 }
 
 // Works out the recorded size and, on a change, makes the new target. False: skip this frame.
@@ -197,7 +214,18 @@ void CallRecorderNative::capture(int64_t texture_handle, int src_w, int src_h) {
 			checked_texture = texture_handle;
 		}
 		api.BindFramebuffer(gl::DRAW_FRAMEBUFFER, target_fbo);
+		gl::Int active = 1; // one query of a kind at a time: not while the game or another library is timing something
+		if (api.has_timer) {
+			api.GetQueryiv(gl::TIME_ELAPSED, gl::CURRENT_QUERY, &active);
+		}
+		if (!active) {
+			api.BeginQuery(gl::TIME_ELAPSED, slot->query);
+		}
 		api.BlitFramebuffer(0, 0, src_w, src_h, 0, 0, out_w, out_h, gl::COLOR_BUFFER_BIT, gl::LINEAR);
+		if (!active) {
+			api.EndQuery(gl::TIME_ELAPSED);
+			slot->timing = true; // an earlier result nobody read is gone
+		}
 		// Let go of the game's texture, so that the game can free it.
 		api.FramebufferTexture2D(gl::READ_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, 0, 0);
 
@@ -227,6 +255,24 @@ void CallRecorderNative::capture(int64_t texture_handle, int src_w, int src_h) {
 	const int64_t took = steady_us() - begin;
 	main_us += took;
 	main_worst_us = std::max(main_worst_us, took);
+}
+
+// Adds up the times that are ready. One that is not is asked for again on a later frame; nothing here waits.
+void CallRecorderNative::read_timers() {
+	for (Slot &s : slots) {
+		if (!s.timing) {
+			continue;
+		}
+		gl::Uint ready = 0;
+		api.GetQueryObjectuiv(s.query, gl::QUERY_RESULT_AVAILABLE, &ready);
+		if (ready) {
+			uint64_t took = 0;
+			api.GetQueryObjectui64v(s.query, gl::QUERY_RESULT, &took);
+			gpu_ns += (int64_t)took;
+			gpu_timed++;
+			s.timing = false;
+		}
+	}
 }
 
 // Takes the pictures the graphics card has finished, and never waits for one that it has not.
@@ -268,21 +314,16 @@ Array CallRecorderNative::poll() {
 	if (!worker) {
 		return out;
 	}
-	if (running && !in_flight.empty() && context_is_ours()) {
+	if (running && context_is_ours()) {
 		const int64_t begin = steady_us();
 		collect();
+		read_timers();
 		const int64_t took = steady_us() - begin;
 		main_us += took;
 		main_worst_us = std::max(main_worst_us, took);
 	}
 	for (const Segment &s : worker->take()) {
-		Dictionary d;
-		d["path"] = text(s.path);
-		d["at"] = s.at_ms;
-		d["dur"] = s.dur_ms;
-		d["bytes"] = s.bytes;
-		d["error"] = text(s.error);
-		out.push_back(d);
+		out.push_back(described(s));
 	}
 	return out;
 }
@@ -294,6 +335,7 @@ void CallRecorderNative::stop() {
 	running = false;
 	if (context_is_ours()) {
 		collect();
+		read_timers();
 		KeepGlState keep(api);
 		free_gl();
 	} else { // the window is gone, and the objects with it
@@ -313,6 +355,9 @@ void CallRecorderNative::free_gl() {
 			api.DeleteSync(s.fence);
 		}
 		api.DeleteBuffers(1, &s.buffer);
+		if (s.query) {
+			api.DeleteQueries(1, &s.query);
+		}
 		s = Slot();
 	}
 	in_flight.clear();
@@ -332,6 +377,8 @@ Dictionary CallRecorderNative::stats() const {
 	d["encoded"] = worker ? worker->encoded.load() : 0;
 	d["main_us"] = main_us;
 	d["main_worst_us"] = main_worst_us;
+	d["gpu_us"] = gpu_ns / 1000;
+	d["gpu_timed"] = gpu_timed;
 	d["encoder_cpu_us"] = worker ? worker->cpu_us.load() : 0;
 	d["process_cpu_us"] = process_cpu_us(); // Windows encodes on threads of its own, which only this counts
 	d["encoder"] = worker ? text(worker->kind()) : String("none");
@@ -340,12 +387,43 @@ Dictionary CallRecorderNative::stats() const {
 	return d;
 }
 
+Dictionary CallRecorderNative::encode_check(const String &folder) {
+	std::string why;
+	const String path = ProjectSettings::get_singleton()->globalize_path(folder);
+	if (!encoder_available(why)) {
+		return described({ "", 0, 0, 0, why });
+	}
+	if (path.is_empty() || DirAccess::make_dir_recursive_absolute(path) != OK) {
+		return described({ "", 0, 0, 0, "the folder could not be made" });
+	}
+	EncoderSettings settings;
+	settings.hardware = encoder_hardware_by_default();
+	SegmentWorker check(text(path), settings);
+	const int64_t begin = steady_us();
+	for (int i = 0; i < (int)SegmentWorker::MAX_QUEUE; i++) { // as many as the queue surely takes
+		Frame f;
+		f.width = 320;
+		f.height = 240;
+		f.rgba.assign((size_t)f.width * f.height * 4, (uint8_t)(60 * i));
+		f.at_us = begin + i * 1000000LL / settings.fps;
+		f.wall_ms = ::wall_ms();
+		check.push(std::move(f));
+	}
+	check.finish();
+	while (!check.finished) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	const std::vector<Segment> done = check.take();
+	return described(done.size() == 1 ? done[0] : Segment{ "", 0, 0, 0, "the encoder gave no file" });
+}
+
 void CallRecorderNative::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("start", "folder", "w", "h", "fps", "kbps"), &CallRecorderNative::start);
 	ClassDB::bind_method(D_METHOD("capture", "texture_handle", "src_w", "src_h"), &CallRecorderNative::capture);
 	ClassDB::bind_method(D_METHOD("poll"), &CallRecorderNative::poll);
 	ClassDB::bind_method(D_METHOD("stop"), &CallRecorderNative::stop);
 	ClassDB::bind_method(D_METHOD("stats"), &CallRecorderNative::stats);
+	ClassDB::bind_method(D_METHOD("encode_check", "folder"), &CallRecorderNative::encode_check);
 }
 
 extern "C" GDE_EXPORT GDExtensionBool call_recorder_init(GDExtensionInterfaceGetProcAddress get_proc_address,

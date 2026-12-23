@@ -3,6 +3,7 @@ extends Node2D
 ## writes results.txt and one video per recording mode next to the program, then quits.
 ## Arguments after "--", all optional: out=<folder> secs=8 rounds=3 append=1 check (the native library's checks, see check.gd).
 
+const Native := preload("res://addons/call_recorder/native.gd")
 const MODES := ["no recording", "get_image", "extension, software", "extension, hardware"]
 const LOADS := {"light": 60, "heavy": 150}
 const W := 854
@@ -25,6 +26,7 @@ var failed := false
 # the run in progress
 var row: Row
 var rec: Object
+var addon := Native.new()  # for the game's picture, as a game hands it over
 var small: SubViewport
 var measuring := false
 var pending_cost := 0.0  # recorder time since the last capture, so that each capture carries its own polls
@@ -201,9 +203,8 @@ func _after_draw() -> void:
 	next_capture = maxi(next_capture + 1000000 / FPS, now)
 	var b := Time.get_ticks_usec()
 	if rec:
-		var viewport := get_viewport()
-		var size := viewport.get_texture().get_size()
-		rec.capture(RenderingServer.texture_get_native_handle(RenderingServer.viewport_get_texture(viewport.get_viewport_rid())), int(size.x), int(size.y))
+		var picture := addon.game_picture(self)
+		rec.capture(picture.handle, picture.width, picture.height)
 	else:
 		var img := small.get_texture().get_image()
 		tasks.append(WorkerThreadPool.add_task(func() -> void: img.save_jpg_to_buffer(0.6)))

@@ -213,6 +213,96 @@ func test_cancel_stops_an_upload_at_once() -> void:
 	check("which arrives", (await finish(u, hub)).get("code") == 200)
 
 
+## The system's resolver, answering what the test says.
+class Resolver extends RefCounted:
+	var addresses: Array = []
+	var waiting := false  # never answers
+	var asked: Array = []
+	var erased := 0
+
+	func resolve_hostname_queue_item(host: String) -> int:
+		asked.append(host)
+		return 0
+
+	func get_resolve_item_status(_id: int) -> int:
+		if waiting:
+			return IP.RESOLVER_STATUS_WAITING
+		return IP.RESOLVER_STATUS_ERROR if addresses.is_empty() else IP.RESOLVER_STATUS_DONE
+
+	func get_resolve_item_addresses(_id: int) -> Array:
+		return addresses
+
+	func erase_resolve_item(_id: int) -> void:
+		erased += 1
+
+
+func named(resolver: Resolver, port: int) -> Array:
+	var u := uploader()
+	u.resolver = resolver
+	u.connect_timeout_ms = 1000
+	return [u, {"url": "http://localhost:%d/x?a=1" % port, "at": 0, "file": make_file(100), "headers": PackedStringArray()}]
+
+
+func test_every_address_of_a_name_is_tried_within_the_connect_limit() -> void:
+	var hub := Hub.new()
+	var port := hub.start()  # 127.0.0.1 only
+	var resolver := Resolver.new()
+	resolver.addresses = ["127.0.0.2", "127.0.0.1"]  # nobody at the first: it refuses, or never answers
+	var made := named(resolver, port)
+	made[0].send(made[1])
+	var result := await finish(made[0], hub, 5000)
+	check("the second address is reached, got %s" % str(result), result.get("code") == 200 and hub.requests.size() == 1)
+	check("asked by name", resolver.asked == ["localhost"] and resolver.erased == 1)
+	check("the request still names it", not hub.requests.is_empty() and hub.requests[0].headers.get("host") == "localhost:%d" % port)
+
+
+func test_a_name_that_does_not_resolve_ends_at_the_connect_limit_or_at_cancel() -> void:
+	var hub := Hub.new()
+	var resolver := Resolver.new()
+	resolver.waiting = true
+	var made := named(resolver, 9)
+	var began := Time.get_ticks_msec()
+	made[0].send(made[1])
+	var result := await finish(made[0], hub, 5000)
+	check("the connect limit, got %s" % str(result), result.get("result") == HTTPRequest.RESULT_TIMEOUT and Time.get_ticks_msec() - began < 3000)
+	check("the query is given back", resolver.erased == 1)
+	made = named(resolver, 9)
+	made[0].connect_timeout_ms = 60000
+	made[0].send(made[1])
+	for i in 5:
+		await tree.process_frame
+	began = Time.get_ticks_msec()
+	made[0].cancel()
+	check("cancel at once", Time.get_ticks_msec() - began < 500 and resolver.erased == 2)
+	resolver.waiting = false
+	made = named(resolver, 9)
+	made[0].send(made[1])
+	check("no such name", (await finish(made[0], hub, 5000)).get("result") == HTTPRequest.RESULT_CANT_RESOLVE)
+
+
+class DeadThread extends RefCounted:
+	func start(_what: Callable) -> int:
+		return ERR_CANT_CREATE
+
+	func is_alive() -> bool:
+		return false
+
+	func wait_to_finish() -> Variant:
+		return null
+
+
+func test_a_thread_that_does_not_start_leaves_the_uploader_free() -> void:
+	var hub := Hub.new()
+	hub.start()
+	var u := uploader()
+	var real: Callable = u.new_thread
+	u.new_thread = func() -> Object: return DeadThread.new()
+	check("says why", u.send(request(hub, make_file(100))) == ERR_CANT_CREATE)
+	u.new_thread = real
+	check("the next send is taken", u.send(request(hub, make_file(100))) == OK)
+	check("and arrives", (await finish(u, hub)).get("code") == 200)
+
+
 ## Runs the recorder and the hub until `done`, at most 10 s.
 func drive(hub: RefCounted, done: Callable) -> void:
 	var began := Time.get_ticks_msec()

@@ -14,8 +14,10 @@ var tls_options: TLSOptions = null  # null: TLSOptions.client(), which checks th
 var bytes_per_second := 125000  # 1 Mbit/s
 var connect_timeout_ms := 10000
 var total_timeout_ms := 90000
+var resolver: Object = IP
+var new_thread: Callable = func() -> Object: return Thread.new()
 
-var _thread: Thread = null
+var _thread: Object = null  # a Thread
 var _cancelled := false
 
 
@@ -28,8 +30,11 @@ func send(request: Dictionary) -> int:
 	if target.is_empty():
 		return ERR_INVALID_PARAMETER
 	_cancelled = false
-	_thread = Thread.new()
-	return _thread.start(_run.bind(target, int(request.at), str(request.file), PackedStringArray(request.headers)))
+	_thread = new_thread.call()
+	var error: int = _thread.start(_run.bind(target, int(request.at), str(request.file), PackedStringArray(request.headers)))
+	if error != OK:
+		_thread = null
+	return error
 
 
 ## {} until the upload is over, then, once, {result (HTTPRequest.RESULT_*), code, retry_after}.
@@ -74,15 +79,10 @@ func _run(target: Dictionary, at: int, file: String, headers: PackedStringArray)
 	if body.is_empty():
 		return _failed(HTTPRequest.RESULT_REQUEST_FAILED)
 
-	var tcp := StreamPeerTCP.new()
-	if tcp.connect_to_host(target.host, target.port) != OK:
-		return _failed(HTTPRequest.RESULT_CANT_CONNECT)
-	while tcp.get_status() == StreamPeerTCP.STATUS_CONNECTING:
-		if not _wait(began, connect_timeout_ms):
-			return _failed(HTTPRequest.RESULT_TIMEOUT)
-		tcp.poll()
-	if tcp.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-		return _failed(HTTPRequest.RESULT_CANT_CONNECT)
+	var reached: Variant = _connect(target.host, target.port, began)
+	if not reached is StreamPeerTCP:
+		return _failed(reached)
+	var tcp: StreamPeerTCP = reached
 	var stream: StreamPeer = tcp
 	if target.tls:
 		var secure := StreamPeerTLS.new()
@@ -132,6 +132,41 @@ func _run(target: Dictionary, at: int, file: String, headers: PackedStringArray)
 	if _cancelled or Time.get_ticks_msec() - began >= total_timeout_ms:
 		return _failed(HTTPRequest.RESULT_TIMEOUT)
 	return _failed(HTTPRequest.RESULT_CONNECTION_ERROR)
+
+
+# A connection to the first of the name's addresses that takes one. The name is looked up on the resolver's own thread, so
+# that the connect limit and cancel() reach a slow name server too. An address that does not answer gets its share of the
+# time left, not all of it. Gives a StreamPeerTCP, or the HTTPRequest.RESULT_* that says why there is none.
+func _connect(host: String, port: int, began: int) -> Variant:
+	var id: int = resolver.resolve_hostname_queue_item(host)
+	if id == IP.RESOLVER_INVALID_ID:
+		return HTTPRequest.RESULT_CANT_RESOLVE
+	while resolver.get_resolve_item_status(id) == IP.RESOLVER_STATUS_WAITING and _wait(began, connect_timeout_ms):
+		pass
+	var status: int = resolver.get_resolve_item_status(id)
+	var addresses: Array = resolver.get_resolve_item_addresses(id) if status == IP.RESOLVER_STATUS_DONE else []
+	resolver.erase_resolve_item(id)
+	if status == IP.RESOLVER_STATUS_WAITING:
+		return HTTPRequest.RESULT_TIMEOUT
+	if addresses.is_empty():
+		return HTTPRequest.RESULT_CANT_RESOLVE
+	var why := HTTPRequest.RESULT_CANT_CONNECT
+	for i in addresses.size():
+		var left := connect_timeout_ms - (Time.get_ticks_msec() - began)
+		if _cancelled or left <= 0:
+			return HTTPRequest.RESULT_TIMEOUT
+		var tried := Time.get_ticks_msec()
+		var share: int = left / (addresses.size() - i)
+		var tcp := StreamPeerTCP.new()
+		if tcp.connect_to_host(str(addresses[i]), port) != OK:
+			continue
+		while tcp.get_status() == StreamPeerTCP.STATUS_CONNECTING and _wait(tried, share):
+			tcp.poll()
+		if tcp.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			return tcp
+		if tcp.get_status() == StreamPeerTCP.STATUS_CONNECTING:
+			why = HTTPRequest.RESULT_TIMEOUT
+	return why
 
 
 # A short sleep; false when cancelled or past the limit.

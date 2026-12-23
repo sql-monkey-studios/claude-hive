@@ -29,6 +29,7 @@ class Native extends RefCounted:
 	var us_per_capture := 300  # what one capture costs the main thread, in recorders made from now on
 	var drop_every := 0  # drop every nth frame
 	var encoder_us_per_frame := 2000
+	var gpu_us_per_capture := 0  # 0: the driver has no timer query
 
 	func _init(c: Clock) -> void:
 		clock = c
@@ -44,6 +45,7 @@ class Native extends RefCounted:
 		r.us_per_capture = us_per_capture
 		r.drop_every = drop_every
 		r.encoder_us_per_frame = encoder_us_per_frame
+		r.gpu_us_per_capture = gpu_us_per_capture
 		instances.append(r)
 		return r
 
@@ -82,6 +84,12 @@ class Instance extends RefCounted:
 	var us_per_capture := 300
 	var drop_every := 0
 	var encoder_us_per_frame := 2000
+	var gpu_us_per_capture := 0
+	var gpu_us := 0
+	var gpu_timed := 0
+	var slots := 3  # pictures the library can have on their way from the graphics card
+	var fence_us := 0  # how long one takes to arrive; only a poll() after that frees its slot
+	var arriving: Array = []  # when each busy slot's picture is there
 
 	func start(p_folder: String, _w: int, _h: int, p_fps: int, _kbps: int) -> bool:
 		folder = p_folder
@@ -97,14 +105,18 @@ class Instance extends RefCounted:
 		seen.append(handle)
 		captured += 1
 		main_us += us_per_capture
-		if drop_every and captured % drop_every == 0:
+		if arriving.size() >= slots or (drop_every and captured % drop_every == 0):
 			dropped += 1
 		else:
+			arriving.append(clock.us + fence_us)
+			gpu_us += gpu_us_per_capture
+			gpu_timed += 1 if gpu_us_per_capture else 0
 			encoded += 1
 			encoder_cpu_us += encoder_us_per_frame
 			unsaved += 0 if broken else 1
 
-	## A finished segment, with its file, for the next poll().
+	## A finished segment, with its file, for the next poll(). As the library: one over 6 MB comes like any other, and the
+	## addon judges it.
 	func segment(at: int = -1, dur: int = 60000, bytes: int = 64) -> String:
 		var path := folder.path_join("seg-%d-%d.mp4" % [get_instance_id(), files])
 		files += 1
@@ -123,6 +135,7 @@ class Instance extends RefCounted:
 		out.append({"path": "", "at": clock.wall, "dur": 0, "bytes": 0, "error": "the encoder failed"})
 
 	func poll() -> Array:
+		arriving = arriving.filter(func(there: int) -> bool: return there > clock.us)
 		if not running and not finishes:
 			return []  # the last file is not written yet
 		var got := out
@@ -138,7 +151,8 @@ class Instance extends RefCounted:
 
 	func stats() -> Dictionary:
 		return {"running": running, "finished": not running and finishes, "reason": "" if start_ok else "a GL function is missing",
-				"captured": captured, "dropped": dropped, "encoded": encoded, "main_us": main_us, "encoder_cpu_us": encoder_cpu_us}
+				"captured": captured, "dropped": dropped, "encoded": encoded, "main_us": main_us, "encoder_cpu_us": encoder_cpu_us,
+				"gpu_us": gpu_us, "gpu_timed": gpu_timed}
 
 
 class Transport extends RefCounted:

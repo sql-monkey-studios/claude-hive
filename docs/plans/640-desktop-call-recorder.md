@@ -1,7 +1,8 @@
 # Desktop call recorder for studio games: technical plan (issue #640)
 
-Status: **draft, not approved.** Planned at `f616519`, 2026-12-23. The macOS measurements are done. The Windows
-measurement (step 1, W0) is not, so "a plan names the chosen method, with measurements from both systems" is still open.
+Status: **draft, not approved.** Planned at `f616519`, 2026-12-23. The code of steps 2 to 8 has since been written on the
+ticket's branch. The macOS measurements below were taken with a spike, before the committed bench. The Windows measurement
+(step 1, W0) is not done, so "a plan names the chosen method, with measurements from both systems" is still open.
 
 The contract is issue #640. The hub's side and the consent rules come from `docs/hub/call-recorder.md` ("Screen
 recording (#536)") and `docs/plans/536-call-telemetry.md` Part II. This plan does not restate them.
@@ -38,7 +39,8 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - **Hitches.** Earlier runs showed one capture of 60 to 84 ms at the first start on each driver (TD4). One of the six ANGLE
   extension runs here had a single 151 ms frame that was not inside the recorder's calls; its cause is unknown. V3 looks for both.
 - No frames were dropped. The recorded pictures were viewed on both drivers: right way up, right colours.
-- The bench is not in the repo yet. Step 1 commits it, and V1 reruns macOS with it, so these numbers can be reproduced.
+- These numbers are the spike's. The bench is now in `game-recorder/bench/`; no results from it are recorded yet. V1 reruns
+  macOS with it, so that the numbers can be reproduced.
 - Invalidated by: a Godot upgrade, a change of renderer or driver, or a change to size, frame rate or readback code.
 
 ## 2. Facts this rests on
@@ -53,7 +55,8 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - **F4.** `ViewportTexture.get_rid()` gives native handle 0 and a black video. The handle must come from
   `RenderingServer.viewport_get_texture(viewport_rid)`.
 - **F5.** Derelict renders at 640x360 with `stretch/mode="viewport"`, so the source size is the viewport texture's size, not
-  the window's.
+  the window's. Godot 4.6's `get_texture().get_size()` does not give that size under stretch mode `canvas_items` (it applies
+  the stretch scale once more), so the addon takes the root's visible rect times its stretch scale.
 - **F6.** The macOS encoder's file starts with `ftyp`, has `moov` before `mdat`, and a key frame every 2 s. The hub already
   types it as MP4 and serves it with `Range`.
 - **F7.** An ad-hoc-signed universal export with the library passes `codesign --verify --deep --strict` and runs; Godot adds
@@ -112,6 +115,12 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
   captures are dropped, or if a GPU timer query around the scaling copy averages more than 2 ms (skipped where the
   driver has none), or if the encoder thread's CPU time per frame is over a limit set from W0's integrated-graphics run. One window over: go to 7 fps. The next also over: stop the video with "screen recording stopped: this computer
   is too slow". It never goes back up in that session. A slow game alone does not trigger it.
+  - **GPU timer, as built.** Desktop OpenGL only. On ANGLE it is not used: on the Metal backend of an Apple M1 the query
+    around the copy read the game's own GPU time (0.4 ms idle, 27 to 29 ms under the bench's heavy load, with or without a
+    flush around it), which would stop the video for a busy game. On macOS's own OpenGL it reads 0 there, so it never counts.
+    W0 reads `gpu_us` and `gpu_timed` (the stats line of `-- check`) on integrated graphics, under a heavy game, for the same fault.
+  - **Encoder CPU.** The limit stays off (0) until W0 sets it. On Windows `encoder_cpu_us` counts the recorder's own thread
+    only, not Media Foundation's threads, so W0 must also decide what to measure.
 - **TD7. Upload.** A thread sends HTTP/1.1 over `StreamPeerTLS` (certificate checked) in 4 KB pieces, at most 1 Mbit/s. That is twice
   the video rate, so a backlog clears. `sentAt` is taken just before the headers go out. One upload at a time.
   The hub can answer before the body is sent, so the client checks for an answer between pieces and stops sending when one arrives.

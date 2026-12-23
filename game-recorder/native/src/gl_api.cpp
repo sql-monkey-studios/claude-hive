@@ -1,5 +1,7 @@
 #include "gl_api.h"
 
+#include <cstdio>
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -32,6 +34,26 @@ static bool get_all(Find find, Api &a, std::string &why) {
 			GET(BufferData) && GET(MapBufferRange) && GET(UnmapBuffer) && GET(FenceSync) && GET(ClientWaitSync) &&
 			GET(DeleteSync);
 #undef GET
+}
+
+// Needs the context to be current. A driver without timer queries, or whose timer has no bits, leaves has_timer false.
+// Desktop OpenGL only. ANGLE's Metal backend, the one OpenGL ES the recorder runs on, has EXT_disjoint_timer_query, but its
+// time around the copy is the game's own work (tens of ms under a busy game), which would call a busy game a slow recorder.
+static void get_timer(Find find, Api &a, const char *version) {
+	int major = 0, minor = 0;
+	if (std::sscanf(version, "%d.%d", &major, &minor) != 2 || major * 10 + minor < 33) {
+		return;
+	}
+	std::string unused;
+#define GET(n) get(find, "gl" #n, a.n, unused)
+	const bool found = GET(GenQueries) && GET(DeleteQueries) && GET(BeginQuery) && GET(EndQuery) && GET(GetQueryiv) &&
+			GET(GetQueryObjectuiv) && GET(GetQueryObjectui64v);
+#undef GET
+	if (found) {
+		Int bits = 0;
+		a.GetQueryiv(TIME_ELAPSED, QUERY_COUNTER_BITS, &bits);
+		a.has_timer = bits > 0;
+	}
 }
 #endif
 
@@ -101,6 +123,9 @@ bool load(Api &api, const std::string &driver, const std::string &version, std::
 	if (!real || version != reinterpret_cast<const char *>(real)) {
 		why = "the OpenGL context is not the game's";
 		return false;
+	}
+	if (!says_angle && !says_es) {
+		get_timer(find, api, version.c_str());
 	}
 	return true;
 #else

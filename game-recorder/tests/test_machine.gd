@@ -44,8 +44,28 @@ func test_an_encoder_over_its_limit_slows_then_stops() -> void:
 	expect_the_fallback("9 ms an encoded frame")
 
 
+func test_a_scaling_copy_over_2_ms_on_the_gpu_slows_then_stops() -> void:
+	native.gpu_us_per_capture = 2500
+	setup()
+	join()
+	expect_the_fallback("2.5 ms on the graphics card")
+
+
+# A game bound by the graphics card: under 15 frames a second, and a picture takes three frames to arrive. The library has
+# three slots, so a finished one must be taken before the next capture.
+func test_a_game_under_15_frames_a_second_drops_nothing_and_is_not_too_slow() -> void:
+	setup()
+	join()
+	var recorder: Object = native.live()
+	recorder.fence_us = 600000
+	frames(100, 200)  # 5 frames a second for 20 s
+	check("nothing dropped, got %d" % recorder.dropped, recorder.dropped == 0)
+	check("still recording", rec.is_recording() and statuses.is_empty())
+
+
 func test_within_the_limits_nothing_changes() -> void:
 	native.us_per_capture = 1900
+	native.gpu_us_per_capture = 1900
 	native.drop_every = 6  # 17%
 	setup()
 	join()
@@ -108,6 +128,22 @@ func test_which_computers_can_record() -> void:
 	check("not without the library, as on a macOS too old to load it", not Native.supported("macOS", "macOS", "4.1 Metal", false))
 
 
+# With stretch mode canvas_items, Godot 4.6's get_texture().get_size() is the picture's size times the stretch again.
+func test_the_game_s_picture_is_handed_over_at_the_size_its_texture_has() -> void:
+	var root := tree.root
+	var was := [root.content_scale_mode, root.content_scale_size, root.size]
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	root.content_scale_size = Vector2i(1600, 900)
+	for wanted: Array in [[Vector2i(800, 800), Vector2i(800, 450)], [Vector2i(2400, 1350), Vector2i(2400, 1350)], [Vector2i(600, 600), Vector2i(600, 338)]]:
+		root.size = wanted[0]
+		var picture: Dictionary = Native.new().game_picture(root)
+		var got := Vector2i(picture.width, picture.height)
+		check("a window of %s holds %s, got %s" % [wanted[0], wanted[1], got], (got - wanted[1]).abs() <= Vector2i(0, 1))
+	root.content_scale_mode = was[0]
+	root.content_scale_size = was[1]
+	root.size = was[2]
+
+
 func expect_not_available(what: String) -> void:
 	check("%s: unticked" % what, not rec.consented() and not rec.is_recording())
 	check("%s: says so" % what, not statuses.is_empty() and statuses.back() == UNAVAILABLE)
@@ -160,6 +196,28 @@ func test_an_encoder_that_fails_in_the_warm_up() -> void:
 	native.instances[0].fail_segment()
 	frames(10)
 	expect_not_available("warm-up")
+
+
+func test_a_warm_up_that_never_finishes_is_given_up() -> void:
+	setup()
+	rec.call_confirmed(CODE, "Tess")
+	rec.set_consent(true)
+	native.instances[0].finishes = false
+	idle(6000)
+	check("not at once", rec.consented() and statuses.is_empty())
+	idle(10000)
+	expect_not_available("a warm-up that hangs")
+	check("the log says why", "\n".join(PackedStringArray(lines)).contains("action=unavailable: the warm-up did not finish"))
+
+
+func test_a_failed_warm_up_logs_the_encoder_s_error() -> void:
+	setup()
+	rec.call_confirmed(CODE, "Tess")
+	rec.set_consent(true)
+	native.instances[0].fail_segment()
+	frames(10)
+	var all := "\n".join(PackedStringArray(lines))
+	check("why, got %s" % all, all.contains("action=unavailable: the encoder failed") and not all.contains(CODE))
 
 
 func marks(name: String) -> Control:

@@ -46,6 +46,7 @@ const BACKOFF_SECONDS: Array[int] = [5, 10, 20, 40, 60]
 const WARM_FRAMES := 3  # captured, then a few frames for the graphics card to hand them over
 const WARM_STOP_FRAME := 5
 const WARM_LIMIT_US := 2000000
+const WARM_FINISH_LIMIT_US := 10000000  # for the warm-up's file, once it has been told to stop
 const DRAW_STALLED_US := 500000  # no frame this long (minimized): the timer collects finished segments instead
 
 var hub_url: String = HUB_URL
@@ -72,11 +73,13 @@ var _blocked := false  # the hub closed the call: no recording until it ends
 var _refused := false  # the library said no: not available for the rest of this run
 var _warmed := false
 var _warm: Dictionary = {}
+var _stuck: Object = null  # a warm-up's recorder that never finished: freeing it would wait for its thread
 var _live: Dictionary = {}  # the job recording the game: {native, session}
 var _draining: Array = []  # stopped jobs whose last segments are still being written
 var _queue: Array = []  # finished segments waiting to be sent, oldest first
 var _flying: Dictionary = {}  # the one segment being sent
 var _hold := false
+var _call := 0  # counts the calls that have ended: a hold is for this one's segments only
 var _wait_until_us := 0  # no send before this (429 wait or back-off)
 var _backoff_step := 0
 var _next_capture_us := 0
@@ -218,6 +221,7 @@ func call_ended() -> void:
 	_consent = false
 	_blocked = false
 	_hold = false
+	_call += 1
 	recording_changed.emit()
 
 
@@ -256,9 +260,10 @@ func frame() -> void:
 	if not _warm.is_empty():
 		_warm_frame()
 	elif not _live.is_empty():
-		_capture()
-		_take(_live)
-		_judge()
+		_take(_live)  # first: it frees the slots of the pictures that have arrived
+		if not _live.is_empty():  # a failed segment may have ended the video
+			_capture()
+			_judge()
 
 
 ## Once per process frame, drawn or not.
@@ -304,7 +309,7 @@ func _advance() -> void:
 		_start_warm_up()
 	elif _code != "":
 		_start_recording({"code": _code, "player": _player, "id": Crypto.new().generate_random_bytes(16).hex_encode(),
-				"seq": 0, "stored": false, "failed": 0, "dead": false})
+				"call": _call, "seq": 0, "stored": false, "failed": 0, "dead": false})
 		recording_changed.emit()
 
 
@@ -326,8 +331,8 @@ func _stop_live() -> void:
 	_live = {}
 
 
-func _refuse(recorder: Object) -> void:
-	_log(-1, 0, 0, "unavailable: " + str(recorder.stats().get("reason", "")))
+func _refuse(recorder: Object, why: String = "") -> void:
+	_log(-1, 0, 0, "unavailable: " + (why if why else str(recorder.stats().get("reason", ""))))
 	_refused = true
 	_consent = false
 	status_changed.emit(TEXT_UNAVAILABLE)
@@ -351,8 +356,9 @@ func _take(job: Dictionary) -> void:
 		if session.dead:
 			DirAccess.remove_absolute(path)
 		elif str(segment.error) != "" or path == "":
-			_segment_failed(job)
+			_segment_failed(job, str(segment.error))
 		elif int(segment.bytes) > MAX_SEGMENT_BYTES or int(segment.dur) < 1 or int(segment.dur) > MAX_DUR_MS or session.seq > MAX_SEQ:
+			session.failed = 0  # the encoder wrote it: the segment is bad, not the recorder
 			_log(session.seq, int(segment.at), 0, "invalid")
 			DirAccess.remove_absolute(path)
 		else:
@@ -363,9 +369,9 @@ func _take(job: Dictionary) -> void:
 
 
 # After an encoder error the library writes nothing more, so a new recorder takes over, three times at most.
-func _segment_failed(job: Dictionary) -> void:
+func _segment_failed(job: Dictionary, error: String) -> void:
 	var session: Dictionary = job.session
-	_log(session.seq, 0, 0, "segment failed")
+	_log(session.seq, 0, 0, "segment failed: " + error)
 	if not is_same(job, _live):
 		return
 	session.failed += 1
@@ -396,7 +402,7 @@ func _start_warm_up() -> void:
 	if not recorder.start(folder, WIDTH, HEIGHT, FPS, KBPS):
 		_refuse(recorder)
 		return
-	_warm = {"native": recorder, "folder": folder, "frames": 0, "since": clock.mono_us(), "stopped": false, "failed": false}
+	_warm = {"native": recorder, "folder": folder, "frames": 0, "since": clock.mono_us(), "stopped": false, "stopped_us": 0, "error": ""}
 
 
 func _warm_frame() -> void:
@@ -413,13 +419,14 @@ func _warm_frame() -> void:
 
 func _warm_stop() -> void:
 	_warm.stopped = true
+	_warm.stopped_us = clock.mono_us()
 	_warm.native.stop()
 
 
 func _warm_poll() -> void:
 	for segment: Dictionary in _warm.native.poll():
 		if str(segment.error) != "":
-			_warm.failed = true
+			_warm.error = str(segment.error)
 		else:
 			DirAccess.remove_absolute(str(segment.path))
 
@@ -434,12 +441,16 @@ func _warm_check() -> void:
 	var finished: bool = _warm.native.stats().finished
 	_warm_poll()
 	if not finished:
+		if clock.mono_us() - int(_warm.stopped_us) >= WARM_FINISH_LIMIT_US:
+			_stuck = _warm.native
+			_warm = {}
+			_refuse(_stuck, "the warm-up did not finish")
 		return
 	var warm := _warm
 	_warm = {}
 	RunFolder.remove(str(warm.folder))
-	if warm.failed:
-		_refuse(warm.native)
+	if warm.error:
+		_refuse(warm.native, str(warm.error))
 		return
 	_warmed = true
 	_advance()
@@ -465,9 +476,13 @@ func _next() -> Dictionary:
 	for item: Dictionary in _queue:
 		if not item.session.stored:
 			return item
-	if _queue.is_empty() or (_hold and _queue.size() <= HELD_WAITING):
-		return {}
-	return _queue[0]
+	if _hold:
+		for item: Dictionary in _queue:
+			if item.session.call != _call:  # an ended call's are released
+				return item
+		if _queue.size() <= HELD_WAITING:
+			return {}
+	return {} if _queue.is_empty() else _queue[0]
 
 
 func _cap() -> void:

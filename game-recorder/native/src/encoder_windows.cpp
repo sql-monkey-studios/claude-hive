@@ -86,6 +86,7 @@ class WindowsEncoder : public Encoder {
 	EncoderSettings s;
 	std::string used = "unknown";
 	bool started = false;
+	const HRESULT startup; // MFShutdown only undoes a startup that succeeded
 
 	bool video_type(ComPtr<IMFMediaType> &type, const GUID &subtype) {
 		TRY("MFCreateMediaType", mf().CreateMediaType(&type));
@@ -154,14 +155,18 @@ class WindowsEncoder : public Encoder {
 	}
 
 public:
-	WindowsEncoder() { mf().Startup(MF_VERSION, MFSTARTUP_LITE); }
+	WindowsEncoder() :
+			startup(mf().Startup(MF_VERSION, MFSTARTUP_LITE)) {}
 	~WindowsEncoder() override {
 		writer.Reset();
-		mf().Shutdown();
+		if (SUCCEEDED(startup)) {
+			mf().Shutdown();
+		}
 	}
 
 	bool open(const std::string &path, const EncoderSettings &settings) {
 		s = settings;
+		TRY("MFStartup", startup);
 		ComPtr<IMFAttributes> options;
 		TRY("MFCreateAttributes", mf().CreateAttributes(&options, 4));
 		TRY("options", options->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, s.hardware ? TRUE : FALSE));
