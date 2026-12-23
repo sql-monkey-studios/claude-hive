@@ -48,6 +48,7 @@ const WARM_STOP_FRAME := 5
 const WARM_LIMIT_US := 2000000
 const WARM_FINISH_LIMIT_US := 10000000  # for the warm-up's file, once it has been told to stop
 const DRAW_STALLED_US := 500000  # no frame this long (minimized): the timer collects finished segments instead
+const NOTICE_US := 10 * 1000000  # how long the screen says why a recording ended
 
 var hub_url: String = HUB_URL
 var folder_root: String = "user://call_recorder"
@@ -87,6 +88,8 @@ var _last_frame_us := 0
 var _fps := FPS  # goes down on a slow machine, and never back up
 var _slow := SlowMachine.new()
 var _marks := Marks.new()
+var _notice := ""  # why the last recording ended by itself
+var _notice_until_us := 0
 var _run_dir := ""
 var _stamped_us := 0
 
@@ -282,7 +285,15 @@ func tick() -> void:
 
 func _show_marks() -> void:
 	var left := pending_uploads() if _code == "" else 0
-	_marks.show_state(show_badge and is_recording(), is_recording(), left if show_badge else 0)
+	var notice := _notice if clock.mono_us() < _notice_until_us else ""
+	_marks.show_state(show_badge and is_recording(), is_recording(), left if show_badge else 0, notice if show_badge else "")
+
+
+# A recording ended by itself: the game is told, and so is the tester, on the screen.
+func _tell(text: String) -> void:
+	_notice = text
+	_notice_until_us = clock.mono_us() + NOTICE_US
+	status_changed.emit(text)
 
 
 # A slow machine gets half the frames; still too much, and the video stops. The segments there are still go up.
@@ -295,7 +306,7 @@ func _judge() -> void:
 	if over >= 2:
 		_stop_live()
 		_consent = false
-		status_changed.emit(TEXT_SLOW)
+		_tell(TEXT_SLOW)
 		recording_changed.emit()
 
 
@@ -318,6 +329,7 @@ func _start_recording(session: Dictionary) -> void:
 	if not recorder.start(_run_dir, WIDTH, HEIGHT, _fps, KBPS):
 		_refuse(recorder)
 		return
+	_notice = ""
 	_live = {"native": recorder, "session": session}
 	_next_capture_us = 0
 	_slow.reset(clock.mono_us())
@@ -335,7 +347,10 @@ func _refuse(recorder: Object, why: String = "") -> void:
 	_log(-1, 0, 0, "unavailable: " + (why if why else str(recorder.stats().get("reason", ""))))
 	_refused = true
 	_consent = false
-	status_changed.emit(TEXT_UNAVAILABLE)
+	if _warmed:
+		_tell(TEXT_UNAVAILABLE)
+	else:  # the warm-up: the box's own screen is open
+		status_changed.emit(TEXT_UNAVAILABLE)
 	recording_changed.emit()
 
 
@@ -380,7 +395,7 @@ func _segment_failed(job: Dictionary, error: String) -> void:
 		_start_recording(session)
 		return
 	_consent = false
-	status_changed.emit(TEXT_FAILED)
+	_tell(TEXT_FAILED)
 	recording_changed.emit()
 
 
@@ -560,10 +575,14 @@ func _delete_footage(answered: Dictionary, block: bool, text: String) -> void:
 			status_changed.emit(text)
 		return
 	_hold = false
+	var recording := is_recording()
 	_stop_live()
 	_consent = false
 	_blocked = _blocked or block
-	status_changed.emit(text)
+	if recording:
+		_tell(text)
+	else:
+		status_changed.emit(text)
 	recording_changed.emit()
 
 

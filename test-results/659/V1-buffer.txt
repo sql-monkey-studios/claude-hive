@@ -1,0 +1,17 @@
+Godot Engine v4.6.2.stable.official.71f334935 - https://godotengine.org
+OpenGL API OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40) - Compatibility - Using Device: Google Inc. (AMD) - ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Version 26.7.5 (Build 25G450))
+
+macOS 26.7.5, Godot 4.6.2-stable (official)
+Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz, driver opengl3_angle, OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40)
+Window (3584, 1958), capped at 60 fps, vsync off, 1 runs of 60 s each way, settle 5 s, shader load 400
+run 1 off: mean 50.04 ms, p99 60.78 ms, worst 81.1 ms, 1172 over 33 ms, 1200 frames
+recorder: screen recording stopped: this computer is too slow
+[CallRecorder] seq=0 at=1798048913482 status=200 action=ok
+run 1 on:  mean 49.80 ms, p99 60.91 ms, worst 147.0 ms, 1176 over 33 ms, 1205 frames, uploads begun while measuring 1, RECORDING STOPPED
+run 1 recorder: 111 captured, 0 dropped, 4.76 ms of the main thread each, readback buffer, 7 fps
+
+all off: mean 50.04 ms, p99 60.78 ms, worst 81.1 ms, 1172 over 33 ms, 1200 frames
+all on:  mean 49.80 ms, p99 60.91 ms, worst 147.0 ms, 1176 over 33 ms, 1205 frames
+rise: mean -0.24 ms (limit 0.5), p99 +0.13 ms (limit 2.0), frames over 33 ms 1172 off and 1176 on; 1 uploads, 611703 bytes
+BENCH BLOCKED: the baseline was not steady (a run with recording off had p99 of 20 ms or more)
+exit 1

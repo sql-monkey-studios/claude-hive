@@ -113,6 +113,10 @@ bool CallRecorderNative::start(const String &folder, int w, int h, int fps, int 
 		return refuse(why);
 	}
 	context = api.current_context();
+	// On ANGLE with an AMD card, mapping a pixel buffer waits for all the card has queued (#659). ANGLE's own test for that
+	// is the same. CALL_RECORDER_READBACK=buffer is for the bench only.
+	shared = text(rs->get_current_rendering_driver_name()) == "opengl3_angle" && rs->get_video_adapter_vendor().contains("AMD") &&
+			OS::get_singleton()->get_environment("CALL_RECORDER_READBACK") != "buffer";
 	box_w = w;
 	box_h = h;
 	out_w = out_h = wanted_w = wanted_h = 0;
@@ -131,6 +135,14 @@ bool CallRecorderNative::start(const String &folder, int w, int h, int fps, int 
 		if (!make_target(w & ~1, h & ~1)) {
 			free_gl();
 			return refuse("the graphics card refused the small picture");
+		}
+		for (Slot &s : slots) { // a refusal here leaves every slot on the pixel buffer
+			ready_picture(s);
+		}
+		if (!shared) {
+			for (Slot &s : slots) {
+				drop_picture(s);
+			}
 		}
 	}
 	out_w = out_h = 0; // the first frame sets the real size
@@ -162,6 +174,25 @@ bool CallRecorderNative::make_target(int w, int h) {
 	return complete;
 }
 
+void CallRecorderNative::drop_picture(Slot &slot) {
+	if (slot.picture) {
+		slot.picture->free_gl(api);
+		slot.picture.reset();
+	}
+}
+
+// The free slot's picture at the recorded size. One that is refused now sends the rest of the recording through the buffers.
+void CallRecorderNative::ready_picture(Slot &slot) {
+	if (shared && slot.picture && slot.picture->width == out_w && slot.picture->height == out_h) {
+		return;
+	}
+	drop_picture(slot);
+	if (shared) {
+		slot.picture = make_shared_picture(api, out_w, out_h);
+		shared = slot.picture != nullptr;
+	}
+}
+
 // Works out the recorded size and, on a change, makes the new target. False: skip this frame.
 bool CallRecorderNative::settle_size(int src_w, int src_h, int64_t now) {
 	const double scale = std::min({ 1.0, (double)box_w / src_w, (double)box_h / src_h });
@@ -191,8 +222,11 @@ void CallRecorderNative::capture(int64_t texture_handle, int src_w, int src_h) {
 	}
 	const int64_t begin = steady_us();
 	captured++;
-	const auto slot = std::find_if(std::begin(slots), std::end(slots), [](const Slot &s) { return !s.fence; });
-	if (slot == std::end(slots) || !context_is_ours()) {
+	// A slot whose shared picture the worker still has to read is as busy as one the graphics card is still filling.
+	const auto last = shared ? std::end(slots) : std::begin(slots) + BUFFER_SLOTS;
+	const auto slot = std::find_if(std::begin(slots), last,
+			[](const Slot &s) { return !s.fence && !(s.picture && s.picture->busy()); });
+	if (slot == last || !context_is_ours()) {
 		dropped++;
 		return;
 	}
@@ -213,7 +247,8 @@ void CallRecorderNative::capture(int64_t texture_handle, int src_w, int src_h) {
 			}
 			checked_texture = texture_handle;
 		}
-		api.BindFramebuffer(gl::DRAW_FRAMEBUFFER, target_fbo);
+		ready_picture(*slot);
+		api.BindFramebuffer(gl::DRAW_FRAMEBUFFER, slot->picture ? slot->picture->framebuffer : target_fbo);
 		gl::Int active = 1; // one query of a kind at a time: not while the game or another library is timing something
 		if (api.has_timer) {
 			api.GetQueryiv(gl::TIME_ELAPSED, gl::CURRENT_QUERY, &active);
@@ -229,18 +264,20 @@ void CallRecorderNative::capture(int64_t texture_handle, int src_w, int src_h) {
 		// Let go of the game's texture, so that the game can free it.
 		api.FramebufferTexture2D(gl::READ_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, 0, 0);
 
-		api.BindFramebuffer(gl::READ_FRAMEBUFFER, target_fbo);
-		api.BindBuffer(gl::PIXEL_PACK_BUFFER, slot->buffer);
-		const size_t size = (size_t)out_w * out_h * 4;
-		if (slot->size != size) {
-			api.BufferData(gl::PIXEL_PACK_BUFFER, (ptrdiff_t)size, nullptr, gl::STREAM_READ);
-			slot->size = size;
+		if (!slot->picture) {
+			api.BindFramebuffer(gl::READ_FRAMEBUFFER, target_fbo);
+			api.BindBuffer(gl::PIXEL_PACK_BUFFER, slot->buffer);
+			const size_t size = (size_t)out_w * out_h * 4;
+			if (slot->size != size) {
+				api.BufferData(gl::PIXEL_PACK_BUFFER, (ptrdiff_t)size, nullptr, gl::STREAM_READ);
+				slot->size = size;
+			}
+			api.PixelStorei(gl::PACK_ALIGNMENT, 4);
+			api.PixelStorei(gl::PACK_ROW_LENGTH, 0);
+			api.PixelStorei(gl::PACK_SKIP_ROWS, 0);
+			api.PixelStorei(gl::PACK_SKIP_PIXELS, 0);
+			api.ReadPixels(0, 0, out_w, out_h, gl::RGBA, gl::UNSIGNED_BYTE, nullptr); // into the buffer, later
 		}
-		api.PixelStorei(gl::PACK_ALIGNMENT, 4);
-		api.PixelStorei(gl::PACK_ROW_LENGTH, 0);
-		api.PixelStorei(gl::PACK_SKIP_ROWS, 0);
-		api.PixelStorei(gl::PACK_SKIP_PIXELS, 0);
-		api.ReadPixels(0, 0, out_w, out_h, gl::RGBA, gl::UNSIGNED_BYTE, nullptr); // into the buffer, later
 		slot->fence = api.FenceSync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
 	}
 	if (!slot->fence) {
@@ -284,7 +321,16 @@ void CallRecorderNative::collect() {
 			return;
 		}
 		bool kept = false;
-		if (state != gl::WAIT_FAILED) {
+		if (state != gl::WAIT_FAILED && s.picture) {
+			Frame f;
+			f.rgba = worker->spare_buffer();
+			f.picture = s.picture->hand_over(); // the worker reads it; a frame that is not taken gives it back at once
+			f.width = s.width;
+			f.height = s.height;
+			f.at_us = s.at_us;
+			f.wall_ms = s.wall_ms;
+			kept = worker->push(std::move(f));
+		} else if (state != gl::WAIT_FAILED) {
 			gl::Int before = 0;
 			api.GetIntegerv(gl::PIXEL_PACK_BUFFER_BINDING, &before);
 			api.BindBuffer(gl::PIXEL_PACK_BUFFER, s.buffer);
@@ -358,6 +404,7 @@ void CallRecorderNative::free_gl() {
 		if (s.query) {
 			api.DeleteQueries(1, &s.query);
 		}
+		drop_picture(s); // the worker may still be reading its memory, which stays until it has
 		s = Slot();
 	}
 	in_flight.clear();
@@ -373,7 +420,7 @@ Dictionary CallRecorderNative::stats() const {
 	d["finished"] = !worker || worker->finished.load(); // every segment is ready for poll()
 	d["reason"] = text(reason);
 	d["captured"] = captured;
-	d["dropped"] = dropped;
+	d["dropped"] = dropped + (worker ? worker->unread.load() : 0);
 	d["encoded"] = worker ? worker->encoded.load() : 0;
 	d["main_us"] = main_us;
 	d["main_worst_us"] = main_worst_us;
@@ -382,6 +429,7 @@ Dictionary CallRecorderNative::stats() const {
 	d["encoder_cpu_us"] = worker ? worker->cpu_us.load() : 0;
 	d["process_cpu_us"] = process_cpu_us(); // Windows encodes on threads of its own, which only this counts
 	d["encoder"] = worker ? text(worker->kind()) : String("none");
+	d["readback"] = shared ? "surface" : "buffer";
 	d["width"] = out_w;
 	d["height"] = out_h;
 	return d;

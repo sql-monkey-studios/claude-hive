@@ -1,7 +1,8 @@
 extends Node2D
 ## Measures what recording costs, for the table in docs/plans/640-desktop-call-recorder.md section 1. Runs every mode by itself,
 ## writes results.txt and one video per recording mode next to the program, then quits.
-## Arguments after "--", all optional: out=<folder> secs=8 rounds=3 append=1 check (the native library's checks, see check.gd).
+## Arguments after "--", all optional: out=<folder> secs=8 rounds=3 append=1 check (the native library's checks, see check.gd),
+## size=<w>x<h> (the window; default the project's) load=<steps> (one shader load of that many steps in place of light and heavy).
 
 const Native := preload("res://addons/call_recorder/native.gd")
 const MODES := ["no recording", "get_image", "extension, software", "extension, hardware"]
@@ -17,6 +18,8 @@ var secs := 8.0
 var rounds := 3
 var append := false
 var video_driver := ""
+var readback := "-"  # how the library read its pictures
+var loads: Dictionary = LOADS
 
 var clock: Label
 var load_rect: ColorRect
@@ -57,6 +60,8 @@ func _ready() -> void:
 			"rounds": rounds = int(kv[1])
 			"append": append = kv[1] == "1"
 			"check": check = true
+			"size": get_window().size = Vector2i(int(kv[1].get_slice("x", 0)), int(kv[1].get_slice("x", 1)))
+			"load": loads = {kv[1]: int(kv[1])}
 	if out.is_empty():
 		out = OS.get_executable_path().get_base_dir()
 		if OS.get_name() == "macOS":
@@ -93,8 +98,8 @@ func _draw() -> void:
 
 func _run_all() -> void:
 	for r in rounds:
-		for l: String in LOADS:
-			_set_load(LOADS[l])
+		for l: String in loads:
+			_set_load(loads[l])
 			for mode: String in MODES:
 				print("%s: round %d of %d, %s load, %s" % [video_driver, r + 1, rounds, l, mode])
 				var key := l + "/" + mode
@@ -164,6 +169,7 @@ func _run(mode: String, load_name: String) -> void:
 		row.encoder_cpu.append(100.0 * (after.encoder_cpu_us - before.encoder_cpu_us) / elapsed)
 		row.dropped += after.dropped
 		row.encoder = after.encoder
+		readback = after.readback
 		rec = null
 		meter.stop()
 		var segments: Array = meter.poll()
@@ -221,7 +227,7 @@ func _write_results() -> void:
 	t.append("%s %s, Godot %s" % [OS.get_distribution_name(), OS.get_version(), Engine.get_version_info().string])
 	t.append("%s, %d threads" % [OS.get_processor_name(), OS.get_processor_count()])
 	t.append("%s, %s" % [RenderingServer.get_video_adapter_name(), RenderingServer.get_video_adapter_vendor()])
-	t.append("Driver %s: %s" % [video_driver, RenderingServer.get_video_adapter_api_version()])
+	t.append("Driver %s: %s, readback %s" % [video_driver, RenderingServer.get_video_adapter_api_version(), readback])
 	t.append("Window %s, recording fits %dx%d at %d fps and %d kbit/s, %d runs of %.0f s for each line" % [
 			get_window().size, W, H, FPS, KBPS, rounds, secs])
 	t.append("")

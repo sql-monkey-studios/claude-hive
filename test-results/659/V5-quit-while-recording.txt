@@ -1,0 +1,13 @@
+-- quit after 1.0 s, stop first 0
+QUIT after 1.00 s: recording=true captured=3 dropped=0 readback=surface
+exit 0
+-- quit after 2.5 s, stop first 0
+QUIT after 2.50 s: recording=true captured=28 dropped=0 readback=surface
+exit 0
+-- quit after 5.0 s, stop first 0
+QUIT after 5.00 s: recording=true captured=65 dropped=0 readback=surface
+exit 0
+-- quit after 5.0 s, stop first 1
+QUIT after 5.00 s: recording=true captured=66 dropped=0 readback=surface
+QUIT stopped first: finished, { "running": false, "finished": true, "reason": "", "captured": 66, "dropped": 0, "encoded": 65, "main_us": 13421, "main_worst_us": 235, "gpu_us": 0, "gpu_timed": 0, "encoder_cpu_us": 124986, "process_cpu_us": 3421943, "encoder": "hardware allowed", "readback": "surface", "width": 854, "height": 480 }
+exit 0

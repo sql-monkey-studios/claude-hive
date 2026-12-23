@@ -170,7 +170,8 @@ this method, is `docs/plans/640-desktop-call-recorder.md`. **The hub is the same
 route, limits, answers, notes and links.
 
 - **What is recorded.** The game's own picture, read from its own texture: no other windows, no desktop, no system pointer
-  (a ring marks where it is), no sound and no audio track. The computer asks for no screen-recording permission.
+  (a ring marks where it is, except while the game has the mouse captured), no sound and no audio track.
+  The computer asks for no screen-recording permission.
 - **Consent.** As above: the call code, confirmed by the hub, and the separate unticked box. Neither is saved. Before both,
   the game's picture is never read; ticking the box only warms the encoder up on a blank picture.
 - **Format.** H.264 in MP4 from the system's own encoder, fitted within 854x480 at 15 frames a second and 500 kbit/s, in
@@ -180,7 +181,9 @@ route, limits, answers, notes and links.
 - **Dropped footage.** A segment is deleted when uploaded, after 2 minutes of failing, at 9 minutes old, when more than 4
   wait, and when the game quits. 404, 410 and 507 delete what that call recorded. Testers behind one router share the hub's
   rate limit and may lose their last segment.
-- **Slow computers** get 7 frames a second, then no video; game state goes on.
+- **Slow computers** get 7 frames a second, then no video; game state goes on. A recording that ends by itself says why on
+  the screen for 10 seconds, unless the game hides the badge. On an AMD card under ANGLE the picture is read through shared
+  memory, so that a large window does not count as a slow computer (#659, `docs/plans/659-recorder-large-window.md`).
 - **Not available** on Linux, the web export of a desktop game, Windows on ANGLE, Windows without Media Foundation and
   headless runs: the box is disabled and says so.
 - **Not yet known:** what recording costs on Windows (the plan's step 1).
