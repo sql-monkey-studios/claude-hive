@@ -17,6 +17,9 @@ const step = (name: string, conclusion: string | null) => ({ name, conclusion })
 /** Docker Hub answered 504 while the job pulled its container */
 const SETUP_STEPS = [step("Set up job", "success"), step("Initialize containers", "failure"), step("Run actions/checkout@v4", "skipped"), step("Complete job", "success")];
 const REAL_STEPS = [step("Set up job", "success"), step("Run actions/checkout@v4", "success"), step("Run tests", "failure"), step("Complete job", "success")];
+const PASSED = { conclusion: "success", runner_name: "GitHub Actions 2", steps: [step("Set up job", "success"), step("Run tests", "success")] };
+/** #651, claude-hive run 51345008234: no hosted macOS runner took the job, so it was cancelled with no steps and no runner */
+const UNACQUIRED = { conclusion: "cancelled", runner_name: "", steps: [] };
 
 interface RunSpec {
   id: number;
@@ -25,6 +28,8 @@ interface RunSpec {
   attempt?: number;
   steps?: { name: string; conclusion: string | null }[];
   updatedAt?: string;
+  /** the run's jobs as GitHub lists them; default: one failed job with `steps` */
+  jobs?: { conclusion: string; runner_name?: string; steps: { name: string; conclusion: string | null }[] }[];
 }
 
 /** a repository whose main is red at abc1234def with these runs; the re-run calls are recorded in io.calls */
@@ -47,7 +52,7 @@ function redMain(runs: RunSpec[]) {
       }),
     ),
   );
-  for (const r of runs) io.on(`gh api repos/${PROJ}/actions/runs/${r.id}/jobs`, out(JSON.stringify({ jobs: [{ conclusion: "failure", steps: r.steps ?? SETUP_STEPS }] })));
+  for (const r of runs) io.on(`gh api repos/${PROJ}/actions/runs/${r.id}/jobs`, out(JSON.stringify({ jobs: r.jobs ?? [{ conclusion: "failure", steps: r.steps ?? SETUP_STEPS }] })));
   io.on("gh run rerun", out(""));
   return io;
 }
@@ -112,6 +117,37 @@ describe("P06 with a setup-only failure", () => {
   });
   it("fails as before when main is red with no failed run to show for it", async () => {
     expect((await p06(redMain([]))).status).toBe("FAIL");
+  });
+});
+
+describe("a job no runner ever picked up (#651)", () => {
+  const skipped = { conclusion: "skipped", runner_name: "", steps: [] };
+  const unacquired = { id: 5, jobs: [PASSED, PASSED, UNACQUIRED, skipped] };
+
+  it("is re-run once, and P06 passes while the re-run is due", async () => {
+    const io = redMain([unacquired]);
+    const s = await tick(io, P, { ...opts, live: async () => live("m-1") });
+    expect(reruns(io)).toEqual([`gh run rerun 5 --failed -R ${PROJ}`]);
+    expect(s.results.find((r) => r.id === "P06")?.status).toBe("PASS");
+  });
+  it("fails P06 when the re-run got no runner either", async () => {
+    expect(await p06(redMain([{ ...unacquired, attempt: 2 }]))).toMatchObject({ status: "FAIL", detail: expect.stringContaining("re-run failed too") });
+  });
+  it.each([
+    ["a job cancelled while running", [UNACQUIRED, { conclusion: "cancelled", runner_name: "GitHub Actions 3", steps: REAL_STEPS }]],
+    ["a job cancelled after a runner took it", [{ conclusion: "cancelled", runner_name: "GitHub Actions 3", steps: [] }]],
+    ["a job that failed in a real step", [UNACQUIRED, { conclusion: "failure", runner_name: "GitHub Actions 3", steps: REAL_STEPS }]],
+    ["no failed or unacquired job", [PASSED, skipped]],
+  ])("fails at once for %s", async (_name, jobs) => {
+    const io = redMain([{ id: 5, jobs }]);
+    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    expect(reruns(io)).toEqual([]);
+    expect((await p06(io)).status).toBe("FAIL");
+  });
+  it("leaves a run that was cancelled as a whole alone", async () => {
+    const io = redMain([{ id: 5, conclusion: "cancelled", jobs: [UNACQUIRED] }]);
+    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    expect(reruns(io)).toEqual([]);
   });
 });
 
