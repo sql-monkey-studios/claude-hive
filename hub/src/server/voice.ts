@@ -106,7 +106,8 @@ export interface VoiceOptions {
    */
   machines?: {
     admit(login: string): Promise<Parsed<boolean>>;
-    handle(login: string, msg: MachineToHub): Promise<HubToMachine[]>;
+    /** `machineId`: the one this connection's reports name, null before its first */
+    handle(login: string, msg: MachineToHub, machineId: string | null): Promise<HubToMachine[]>;
     live(login: string, machineId: string): Promise<LiveMsg>;
     /** the agent channel (#383): the sender's answer and the frame to relay; absent: channel frames get a protocol-error */
     channel?(login: string, msg: ChannelMsg): Promise<ChannelRelay>;
@@ -466,7 +467,7 @@ export class VoiceHub extends EventEmitter<VoiceEvents> {
     if (msg.type === "report") host.canAsk = msg.asks === true;
     try {
       if (msg.type === "channel") return await this.channelFrame(host, msg);
-      for (const out of await this.opts.machines.handle(host.verified, msg)) this.send(host, out);
+      for (const out of await this.opts.machines.handle(host.verified, msg, host.machineId)) this.send(host, out);
       // an activity frame is sent every few seconds while a machine works: it does not need a `live` answer each time
       if (msg.type !== "fire" && msg.type !== "activity" && host.machineId) this.send(host, await this.opts.machines.live(host.verified, host.machineId));
       // a machine that reports may be the TM's: it takes the chat's tabs now, not at the next re-rank (#376)

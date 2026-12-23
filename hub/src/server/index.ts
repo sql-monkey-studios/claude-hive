@@ -145,7 +145,7 @@ const voice: VoiceHub = new VoiceHub({
     ? {
         machines: {
           admit: (l: string) => hiveProtocol.admit(l),
-          handle: (l, m) => hiveProtocol.handle(l, m),
+          handle: (l, m, id) => hiveProtocol.handle(l, m, id),
           live: (l, id) => hiveProtocol.liveFor(l, id),
           channel: (l, m) => hiveProtocol.channel(l, m),
           memberOf: (h, l) => hiveProtocol.memberOf(h, l),
