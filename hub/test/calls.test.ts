@@ -265,6 +265,23 @@ describe("the proposal", () => {
       }
     });
 
+    // the model may write an item's keys in any order: with "decision" early, a sound "}" left out lets it swallow the rest
+    const early = { kind: "decision", decision: decision.decision, repo: GAME, title: "second", body: "b", speaker: "tommy", quotes: [lines[1]] };
+    const swapped = JSON.stringify({ summary: ["one"], items: [early, ticket("third")] });
+
+    it.each(["{", "}"])("a %s anywhere never costs an item, its repo or its decision, whatever the key order", (bracket) => {
+      for (const text of [good, swapped]) {
+        const whole = read(text)!;
+        const spots = [...text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]/g)].map((m) => m.index + m[0].length);
+        for (const at of spots) expect(read(text.slice(0, at) + bracket + text.slice(at)), `${text.slice(0, at)}${bracket}`).toEqual(whole);
+      }
+    });
+
+    it("refuses two items folded into one by two lost brackets, and a runaway answer", () => {
+      expect(read(good.replace("},{", ","))).toBeNull();
+      expect(read(`{"summary":[],"items":[${"{}".repeat(5_000)}`.concat("x}"))).toBeNull();
+    });
+
     it("never turns a lost bracket into a shorter list", () => {
       const lostOpen = good.replace("},{", "},");
       expect(read(lostOpen)).toBeNull();

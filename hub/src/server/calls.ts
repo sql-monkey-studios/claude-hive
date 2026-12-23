@@ -386,33 +386,50 @@ function objectsIn(text: string): string[] | null {
   return depth === 0 && tail.includes("]") && !/["\p{L}\p{N}]/u.test(between + tail) ? found : null;
 }
 
+/** the most curly brackets outside strings an answer may hold and still be tried with one left out (ten items use under 50) */
+const MAX_BRACES = 200;
+const ITEM_KEYS = ["kind", "repo", "title", "body", "speaker", "quotes", "decision"];
+type ReadItem = { kind?: unknown; title?: unknown; decision?: unknown } | null;
+const itemsOf = (answer: unknown): ReadItem[] | null => {
+  const items = (answer as { items?: unknown } | null)?.items;
+  return Array.isArray(items) ? (items as ReadItem[]) : null;
+};
+/** an item as it was written: it has its title, and its decision did not swallow the item's own fields */
+const isWhole = (item: ReadItem) =>
+  typeof item?.title === "string" && !(typeof item.decision === "object" && item.decision !== null && ITEM_KEYS.some((k) => k in (item.decision as object)));
+
 /**
  * the answer as an object. Models slip on the punctuation BETWEEN the parts (a list closed twice, a full-width comma), so an
- * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. A model also slips in
- * a stray curly bracket, so an answer that still does not read is tried again with one curly bracket left out, each in turn.
- * An item that does not read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for
- * the full one.
+ * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. They also slip in a
+ * stray curly bracket, so each way of reading is tried with one curly bracket left out, each in turn. An item that does not
+ * read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for the full one.
  */
 function readAnswer(json: string): unknown {
-  const read = readParts(json);
-  if (read !== null) return read;
-  // leaving out a sound bracket can fold two items into one; every item names its kind, so none may go missing
+  // every item names its kind: a reading with fewer items than that has lost one, or folded two into one
   const kinds = json.match(/"kind"[\s{}]*:/g)?.length ?? 0;
-  for (const m of json.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gs)) {
-    if (m[0] !== "{" && m[0] !== "}") continue;
-    const again = readParts(json.slice(0, m.index) + json.slice(m.index + 1)) as { items?: unknown } | null;
-    if (Array.isArray(again?.items) && again.items.filter((x) => (x as { kind?: unknown } | null)?.kind).length >= kinds) return again;
+  const allThere = (answer: unknown) => (itemsOf(answer)?.filter((x) => x?.kind).length ?? 0) >= kinds;
+  const braces = [...json.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gs)].filter((m) => m[0] === "{" || m[0] === "}");
+  const cuts = braces.length > MAX_BRACES ? [] : braces.map((m) => json.slice(0, m.index) + json.slice(m.index + 1));
+  for (const read of [readWhole, readPieces]) {
+    const asSent = read(json);
+    if (asSent !== null && allThere(asSent)) return asSent;
+    for (const cut of cuts) {
+      const again = read(cut);
+      if (allThere(again) && itemsOf(again)?.every(isWhole)) return again;
+    }
   }
   return null;
 }
 
-/** `json` parsed whole, else its summary and items piece by piece; null when neither reads */
-function readParts(json: string): unknown {
+function readWhole(json: string): unknown {
   try {
     return JSON.parse(json);
   } catch {
-    /* piece by piece */
+    return null;
   }
+}
+
+function readPieces(json: string): unknown {
   const key = /"items"\s*:\s*\[/.exec(json);
   if (!key) return null;
   const items = objectsIn(json.slice(key.index + key[0].length));
