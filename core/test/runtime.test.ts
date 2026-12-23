@@ -7,7 +7,7 @@ import { reconcileCheckouts } from "../src/reconcile.js";
 import { isOldLaunchd, isOldWinTask, oldProcesses, scanRemnants } from "../src/remnants.js";
 import { resolve, servedHives, type ChildSpec } from "../src/resolve.js";
 import { ok } from "../src/result.js";
-import { CRASH_LOOP_STARTS, readChildren, supervise } from "../src/supervise.js";
+import { CRASH_LOOP_STARTS, readChildren, stopAll, supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, world } from "./helpers.js";
 
 const machine: MachineConfig = {
@@ -109,6 +109,58 @@ describe("supervise", () => {
     expect(readChildren(io, P)[0]!.crashLoop).toBe(true);
     io.setNow(io.now() + 31 * 60_000);
     expect(supervise(io, P, [spec]).started).toEqual([spec.id]);
+  });
+});
+
+// #636: the pass's claude leads its own process group, and each of its tool shells leads another, so ending the runner
+// alone left them running with no parent, beside the new daemon's pass
+describe("ending a session child ends its whole pass (#636)", () => {
+  const spec: ChildSpec = { id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "node", args: ["cli.js", "session", HIVE, "alice"] };
+
+  /** the daemon's runner, its claude pass, two tool shells under it and a command one of them runs; plus a stranger */
+  function running() {
+    const io = world();
+    supervise(io, P, [spec]);
+    const runner = readChildren(io, P)[0]!.pid!;
+    io.procs.set(2000, { pid: 2000, ppid: runner, command: "claude -p Start your pass now." });
+    io.procs.set(2001, { pid: 2001, ppid: 2000, command: "zsh -c npm test" });
+    io.procs.set(2002, { pid: 2002, ppid: 2000, command: "zsh -c sleep 600" });
+    io.procs.set(2003, { pid: 2003, ppid: 2001, command: "node vitest" });
+    io.procs.set(3000, { pid: 3000, ppid: 1, command: "vim notes.txt" });
+    return { io, runner };
+  }
+
+  it("on daemon stop or restart", () => {
+    const { io } = running();
+    stopAll(io, P);
+    expect([...io.procs.keys()]).toEqual([3000]);
+    expect(readChildren(io, P)).toEqual([]);
+  });
+
+  it("when the supervisor drops the child", () => {
+    const { io } = running();
+    expect(supervise(io, P, []).stopped).toEqual([spec.id]);
+    expect([...io.procs.keys()]).toEqual([3000]);
+  });
+
+  // the TM moving to another account rewrites a running merger's record with the new login
+  it("also a child whose record has since taken another account", () => {
+    const io = world();
+    const merger = (login: string): ChildSpec => ({ id: `merger:${HIVE}:acme/game`, kind: "merger", hive: HIVE, cmd: "node", args: ["/releases/v1/cli.js", "merger", HIVE, "acme/game", login] });
+    supervise(io, P, [merger("alice")]);
+    const pid = readChildren(io, P)[0]!.pid!;
+    supervise(io, P, [merger("bob")]);
+    stopAll(io, P);
+    expect(io.procs.has(pid)).toBe(false);
+  });
+
+  // after a reboot or a killed daemon the recorded pid may be anything: a terminal with every session in it, say
+  it("but not the tree of a stranger on the child's reused pid", () => {
+    const { io, runner } = running();
+    io.procs.set(runner, { pid: runner, ppid: 1, command: "/Applications/Terminal.app/Contents/MacOS/Terminal" });
+    stopAll(io, P);
+    expect(io.killed).toEqual([]);
+    expect([...io.procs.keys()]).toContain(2000);
   });
 });
 

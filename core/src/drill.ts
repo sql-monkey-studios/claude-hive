@@ -291,8 +291,8 @@ function idleAndHealthy(io: Io, p: Paths, deps: DrillDeps): string | null {
 async function breakIt(io: Io, p: Paths, deps: DrillDeps, c: Chosen): Promise<Result<void>> {
   const a = c.active;
   if (a.kind === "child") {
-    const k = io.kill(a.oldPid!);
-    return k;
+    // with whatever it started (#636), so a drilled session child leaves no pass behind
+    return io.killTree(a.oldPid!);
   }
   if (a.kind === "hub") {
     deps.hub!.block(HUB_BLOCK_MS);

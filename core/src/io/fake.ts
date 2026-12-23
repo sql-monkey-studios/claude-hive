@@ -21,7 +21,10 @@ export interface FakeIo extends Io {
   exits: Map<number, (code: number | null) => void>;
   /** called on every sleep, after the clock moved; tests use it to end a child mid-wait */
   onSleep?: (ms: number) => void | Promise<void>;
+  /** the root of every kill and killTree, in order */
   killed: number[];
+  /** every killTree call, with the words it was told to expect */
+  trees: { pid: number; expect?: string[] }[];
   on(prefix: string, h: Handler | RunOutput): FakeIo;
   setNow(ms: number): void;
 }
@@ -85,6 +88,7 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
     spawned: [],
     exits: new Map(),
     killed: [],
+    trees: [],
     now: () => now,
     setNow: (ms) => {
       now = ms;
@@ -199,6 +203,20 @@ export function fakeIo(init: { platform?: Platform; home?: string; now?: number;
       io.killed.push(pid);
       io.procs.delete(pid);
       io.exits.get(pid)?.(null);
+      return ok(undefined);
+    },
+    killTree: (pid, expect) => {
+      io.trees.push({ pid, expect });
+      const root = io.procs.get(pid);
+      if (root && !(expect ?? []).every((w) => root.command.includes(w))) return ok(undefined);
+      io.killed.push(pid);
+      // the whole list is walked before anything ends, as the real one does
+      const tree = new Set([pid]);
+      for (const parent of tree) for (const p of io.procs.values()) if (p.ppid === parent && p.pid !== io.pid) tree.add(p.pid);
+      for (const p of tree) {
+        io.procs.delete(p);
+        io.exits.get(p)?.(null);
+      }
       return ok(undefined);
     },
     processes: async () => ok([...io.procs.values()]),

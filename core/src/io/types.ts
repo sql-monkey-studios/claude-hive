@@ -83,6 +83,12 @@ export interface Io {
   sleep(ms: number): Promise<void>;
   alive(pid: number): boolean;
   kill(pid: number): Result<void>;
+  /**
+   * end a process and everything under it, whatever process groups they lead (#636): SIGTERM, then SIGKILL for what is
+   * left (Windows: forced at once). Never this process or one above it (Windows checks this one and its parent). With `expect`, a `pid` whose command line lacks
+   * one of those words is left alone: a recorded pid may have been reused. Synchronous: stopAll runs from a signal handler.
+   */
+  killTree(pid: number, expect?: string[]): Result<void>;
   processes(): Promise<Result<ProcessInfo[]>>;
   /** an HTTP request; any status comes back as a value, only not reaching the server is an error */
   http(url: string, req: HttpRequest): Promise<Result<{ status: number; body: string; /** lower-cased names */ headers: Record<string, string> }>>;

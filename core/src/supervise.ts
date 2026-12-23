@@ -47,7 +47,8 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
   for (const [id, rec] of prev) {
     if (want.has(id)) continue;
     if (rec.pid !== null && io.alive(rec.pid)) {
-      const k = io.kill(rec.pid);
+      // the whole tree (#636): a session child's claude and its tool shells lead groups of their own
+      const k = io.killTree(rec.pid, identity(rec));
       if (k.ok) report.stopped.push(id);
       else report.problems.push({ id, error: k.error });
       if (!k.ok) report.records.push(rec);
@@ -90,8 +91,14 @@ export function supervise(io: Io, p: Paths, desired: ChildSpec[]): SuperviseRepo
   return report;
 }
 
-/** on daemon exit: stop every child it recorded */
+/**
+ * What the child's command line holds as long as it lives: its command and hive (`session <hive>`, `merger <hive>`). The
+ * release's path before them and the account after them can change under a running child, whose record takes the new spec.
+ */
+const identity = (rec: ChildRecord) => rec.spec?.args.slice(1, 3);
+
+/** on daemon exit: stop every child it recorded, and everything each one started (#636) */
 export function stopAll(io: Io, p: Paths): void {
-  for (const rec of readChildren(io, p)) if (rec.pid !== null && io.alive(rec.pid)) io.kill(rec.pid);
+  for (const rec of readChildren(io, p)) if (rec.pid !== null && io.alive(rec.pid)) io.killTree(rec.pid, identity(rec));
   writeJson(io, p.children, []);
 }
