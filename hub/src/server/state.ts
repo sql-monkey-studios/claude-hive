@@ -224,8 +224,8 @@ const DISCORD_ID = /Discord message:\s*(\d{5,})/i;
 const SOURCE = /Source:\s*([^,\n]+?)\s+in\s+#([\w-]+)/i;
 const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
 /**
- * an in-game report's body (feedback.ts): the player's words, between its Type/Build lines and the game state. Anchored to
- * the start of the body, so nothing inside the game state can be picked up
+ * an in-game report's body (feedback.ts, in discord.ts intakeBody's shape): the player's words, between its Type/Build lines
+ * and the game state or intakeBody's closing line. Anchored to the start of the body, so the game state is never picked up
  */
 const IN_GAME = new RegExp(
   `^Discord message:[^\\n]*\\n\\nSource:[^\\n]*\\n\\nType: (?:${FEEDBACK_TYPES.join("|")})\\n(?:Build: [^\\n]*\\n)?\\n([\\s\\S]*?)\\n\\n(?:Context:\\n|A message is a player's report)`,
