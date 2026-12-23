@@ -121,7 +121,7 @@ New recorder modules:
 
 1. **Hub.** Add `hub/src/server/call-ask.ts` (validation, limits, prompt, cleaning), the route in `app.ts`, and wiring in `index.ts`
    (`voice.summarize`, open tickets through a new accessor in `store.ts`, the public check). An open ticket is every open issue the hub holds
-   for a public hive repo, except epics and `needs-triage` ones (anyone can file those without signing in). The prompt gets the totals per
+   for a public project repo, except epics and `needs-triage` ones (anyone can file those without signing in). The prompt gets the totals per
    priority, counted before any trimming. Reuse `cleanName`, `cleanText`, `scrub` and `CALL_ID`, and expose
    `CallNotes`' cached privacy check rather than copy it. Add to `proposalPrompt`: `Claude bot` lines are the bot's own answers, and nothing is proposed from them alone.
    Tests: `hub/test/call-ask.test.ts`, and a case in `calls.test.ts`.

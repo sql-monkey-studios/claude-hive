@@ -315,8 +315,8 @@ re-invited and a model file); the first real call is the live check.
 ## Human prerequisites
 
 - On ClaudeChat's application page (Discord Developer Portal, OAuth2), re-invite it with the `bot` scope and the View
-  Channel, Connect, Send Messages, Add Reactions, Read Message History and Change Nickname permissions. No privileged
-  intents.
+  Channel, Connect, Speak (to answer out loud, #635), Send Messages, Add Reactions, Read Message History and Change
+  Nickname permissions. No privileged intents.
 - `"calls": {"repo": "sql-monkey-studios/sqlmonkey-hive"}` in the hub's `HUB_CONFIG_JSON`. The hub's `GITHUB_TOKEN` must
   be able to create issues there and in every project repo.
 - Each member who will run the recorder: whisper.cpp installed (`brew install whisper-cpp` on a Mac, the release zip on

@@ -71,7 +71,7 @@ is none). A 🚫 still counts while it reads.
 Say **"Listen up, Claude"** and your question in one go, at the start of a sentence: "Listen up, Claude, how many open tickets
 are high priority?" The bot says "One sec." and answers about 10 seconds later. It speaks only when asked this way.
 
-- It knows the last 5 minutes of the call's text and the open tickets (titles only) of the hive's public repos. Your question
+- It knows the last 5 minutes of the call's text and the open tickets (titles only) of the hive's public project repos. Your question
   and those lines go to the hive **at once**, and everyone in the voice channel hears the answer. The start notice says so.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
 - It cannot file or change anything. A request for a ticket is in the call notes, read for tickets when the recording ends.
