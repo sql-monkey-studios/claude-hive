@@ -9,13 +9,23 @@ import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 import type { Launcher } from "./resolve.js";
-import { checksDoneAndGreen, isReviewComment, REVIEW_MARKER, reviewedHead, type Pr } from "./tracker.js";
+import { checksDoneAndGreen, isReviewComment, REVIEW_MARKER, reviewedHead, type Pr, type PrCheck } from "./tracker.js";
 
 export const MERGE_PASS_MS = 3 * 60_000;
 /** a skip that holds with the same reason is logged again only this often (#561) */
 export const SKIP_LOG_REPEAT_MS = 60 * 60_000;
 /** checks can register late: a head with none is reported on the PR only this long after review-passed (#613) */
 export const NO_CHECKS_GRACE_MS = 15 * 60_000;
+/** after a base change, CI that never ran on the old base gets this long after the reopen to show up (#628) */
+export const REOPEN_SETTLE_MS = 5 * 60_000;
+/** the merger closes a PR for one base change at most this often (#628) */
+const RECHECK_REPEAT_MS = 60 * 60_000;
+/** a close this soon after the merger's notice is taken to be the merger's own (#628) */
+const NOTICE_TO_CLOSE_MS = 5 * 60_000;
+/** how long after such a close the merger still tries to reopen the PR (#628) */
+const REOPEN_OWED_MS = 24 * 3600_000;
+const REOPEN_TRIES = 3;
+const REOPEN_RETRY_MS = 2_000;
 /** first line of a PR comment carrying the TM reviewer's findings (rule 12 audit trail) */
 export { REVIEW_MARKER };
 export const INTEGRATOR_MARKER = "[INTEGRATOR]";
@@ -31,6 +41,11 @@ export const STACKED_NOTICE = `${MERGER_MARKER} Open PRs are stacked on this bra
  * leave the PRs into it that no notice names (#626)
  */
 export const KEPT_NOTICE = `${MERGER_MARKER} This branch is kept`;
+/**
+ * starts the comment the merger puts on a PR before it closes and reopens it to run CI against its new base. A later pass
+ * knows by it that a PR it finds closed is owed a reopen (#628)
+ */
+const RECHECK_NOTICE = `${MERGER_MARKER} Closing and reopening to check this against its new base`;
 /** how many of a merged PR's newest comments are searched for that notice (#626) */
 const NOTICE_WINDOW = 100;
 /** anyone can comment on a public repo, so only these can have written a notice that counts (#626) */
@@ -44,8 +59,10 @@ export type MergeMethod = "merge" | "squash" | "rebase";
 
 export type Verdict =
   | { kind: "merge"; sha: string }
-  /** tell: the head sha to report on the PR as having no check, so the stall does not go unseen (#613) */
-  | { kind: "skip"; why: string; tell?: string }
+  /** tell: the head sha to report on the PR as having no check, so the stall does not go unseen (#613). say: a comment to post on the PR unless it is already there (#628) */
+  | { kind: "skip"; why: string; tell?: string; say?: string }
+  /** the base changed (at `since`) and the PR has not been reopened since: the merger closes and reopens it (#628) */
+  | { kind: "recheck"; sha: string; since: string }
   /** review-passed does not stand for a review of this head, against this base, by someone who may pass it: the merger drops the label so the PR reads as unreviewed and wakes the TM (#620) */
   | { kind: "stale"; sha: string; why: string }
   /** conflicts with the default branch: the author is asked once to rebase */
@@ -55,9 +72,9 @@ export type Verdict =
 export interface GateReads {
   /**
    * ISO time of the latest "labeled review-passed" event and who added it; null when never added. retargetedAt is when
-   * the PR's base branch last changed, null when it never did (#624).
+   * the PR's base branch last changed, null when it never did (#624). reopenedAt is when the PR was last reopened (#628).
    */
-  reviewPassed(): Promise<Result<{ at: string; by: string; retargetedAt: string | null } | null>>;
+  reviewPassed(): Promise<Result<{ at: string; by: string; retargetedAt: string | null; reopenedAt: string | null } | null>>;
   /** the newest REVIEW_MARKER comment by this login: the head it names, when it was posted and when it was last edited; null when there is none */
   newestReview(by: string): Promise<Result<{ head: string | null; postedAt: string; at: string } | null>>;
 }
@@ -71,6 +88,64 @@ export interface GateContext {
 /** GitHub logins are the same account whatever their case */
 const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
+/** runs of these events test the head alone, so a change of base leaves their result standing (#628) */
+const HEAD_ONLY_EVENTS = ["push", "workflow_dispatch", "schedule"];
+const headOnly = (c: PrCheck) => HEAD_ONLY_EVENTS.includes(String(c.event));
+/**
+ * did the check start strictly after `since`. An Actions run goes by its suite, whose time a re-run keeps along with the
+ * base it tests. A missing or unreadable time is not after (#628)
+ */
+const ranAfter = (c: PrCheck, since: string) => Date.parse((c.workflow != null ? c.suiteAt : c.startedAt) ?? "") > Date.parse(since);
+
+/**
+ * the jobs (workflow and name) that ran against an older base and have not run again since. A run that tests the head
+ * alone does not stand in for one, nor does a skipped run for one that ran (#628)
+ */
+function jobsNotRunAgain(checks: PrCheck[], since: string): string[] {
+  const job = (c: PrCheck) => `${c.workflow ?? ""}\u0000${c.name}`;
+  const onBase = checks.filter((c) => !headOnly(c));
+  const old = onBase.filter((c) => !ranAfter(c, since));
+  const again = onBase.filter((c) => ranAfter(c, since));
+  const skippedBefore = (o: PrCheck) => old.every((x) => job(x) !== job(o) || x.conclusion === "SKIPPED");
+  const covered = (o: PrCheck) => again.some((n) => job(n) === job(o) && (n.conclusion !== "SKIPPED" || skippedBefore(o)));
+  return [...new Set(old.filter((o) => !covered(o)).map((o) => o.name))];
+}
+
+/**
+ * checksDoneAndGreen once the base has changed (#628). Old checks are dropped before the runs of a job collapse to the
+ * newest, or an old re-run would hide the new one. Runs that test the head alone are judged apart from the others, or a
+ * later one would hide a failed or running run against the new base
+ */
+function doneAndGreenSince(pr: Pr, since: string): ReturnType<typeof checksDoneAndGreen> {
+  const alone = checksDoneAndGreen({ ...pr, checks: pr.checks.filter(headOnly) });
+  const onBase = checksDoneAndGreen({ ...pr, checks: pr.checks.filter((x) => !headOnly(x) && ranAfter(x, since)) });
+  return { done: alone.done && onBase.done, green: alone.green && onBase.green, pending: [...onBase.pending, ...alone.pending], failed: [...onBase.failed, ...alone.failed] };
+}
+
+/** the comment on a reopened PR whose jobs have not all run again (#628); nothing in it changes until the base does */
+const notRunAgainBody = (since: string) =>
+  [
+    `${MERGER_MARKER} Checks have not run since this PR's base changed (${since}), so the merger does not merge it.`,
+    "",
+    "It has been reopened since, and not every job that ran against the old base has run again.",
+    "Whoever holds this PR: push a commit (an empty one will do) to run them. A new head needs a new review.",
+  ].join("\n");
+
+const recheckBody = (base: string, since: string) =>
+  [
+    `${RECHECK_NOTICE}: it changed to ${base} at ${since}.`,
+    "",
+    "Checks run before that tested this head against another base. The merger closes and reopens this PR to run CI again. It merges it once every job has run again and is green, 5 minutes or more after that.",
+    "review-passed still counts. Push nothing for this.",
+  ].join("\n");
+
+const leftClosedBody = (closedAt: string) =>
+  [
+    `${MERGER_MARKER} Please reopen this PR: the merger closed it (${closedAt}) to run its checks against its new base and could not reopen it.`,
+    "",
+    "It keeps trying for 24 hours. review-passed still counts.",
+  ].join("\n");
+
 /**
  * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; then, on every PR, the label stands
  * for a review of this head (#620): the account that added it is not the PR's author (the TM's own PRs excepted, grill R2
@@ -80,6 +155,10 @@ const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  * then every check finished and green, and at least one check exists.
  * A head with no check is never merged; NO_CHECKS_GRACE_MS after review-passed was added its skip also carries `tell`,
  * and the pass says so on the PR (#613).
+ * Once the base has changed (#628), only checks that test the head alone or started after that change count, and the PR
+ * is merged only when it has also been reopened since (else "recheck"), REOPEN_SETTLE_MS ago or more, and every job that
+ * ran against the old base has run again; NO_CHECKS_GRACE_MS after the reopen a skip for a job that has not also carries
+ * `say`, the comment that asks for a push.
  */
 export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise<Verdict> {
   if (pr.isDraft) return { kind: "skip", why: "draft" };
@@ -113,9 +192,20 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
     const overdue = ctx.now - Date.parse(passed.at) >= NO_CHECKS_GRACE_MS;
     return { kind: "skip", why: "no CI checks", ...(overdue ? { tell: pr.headSha } : {}) };
   }
-  const c = checksDoneAndGreen(pr);
+  const since = passed.retargetedAt;
+  const c = since === null ? checksDoneAndGreen(pr) : doneAndGreenSince(pr, since);
   if (!c.green) return { kind: "skip", why: `checks failed: ${c.failed.join(", ")}` };
   if (!c.done) return { kind: "skip", why: `checks still running: ${c.pending.join(", ")}` };
+  if (since === null) return { kind: "merge", sha: pr.headSha };
+  const reopened = Date.parse(passed.reopenedAt ?? "");
+  // both negated, so a time that cannot be read is no reopen
+  if (!(reopened > Date.parse(since))) return { kind: "recheck", sha: pr.headSha, since };
+  if (!(ctx.now - reopened >= REOPEN_SETTLE_MS)) return { kind: "skip", why: `reopened less than ${REOPEN_SETTLE_MS / 60_000} minutes ago: waiting for its checks to start` };
+  const missing = jobsNotRunAgain(pr.checks, since);
+  if (missing.length) {
+    const overdue = ctx.now - reopened >= NO_CHECKS_GRACE_MS;
+    return { kind: "skip", why: `checks have not run since its base changed (${since}): ${missing.join(", ")}`, ...(overdue ? { say: notRunAgainBody(since) } : {}) };
+  }
   return { kind: "merge", sha: pr.headSha };
 }
 
@@ -137,7 +227,9 @@ export function githubReads(gh: GhAs, login: string, repo: string, pr: Pr): Gate
       const last = ev.value.filter((e) => e.event === "labeled" && e.label?.name === "review-passed").pop();
       // not automatic_base_change_failed: the base did not move
       const moved = ev.value.filter((e) => e.event === "base_ref_changed" || e.event === "automatic_base_change_succeeded").pop();
-      return ok(last ? { at: String(last.created_at), by: String(last.actor?.login ?? ""), retargetedAt: moved ? String(moved.created_at) : null } : null);
+      const reopened = ev.value.filter((e) => e.event === "reopened").pop();
+      const when = (e: any) => (e ? String(e.created_at) : null);
+      return ok(last ? { at: String(last.created_at), by: String(last.actor?.login ?? ""), retargetedAt: when(moved), reopenedAt: when(reopened) } : null);
     },
     async newestReview(by) {
       const all = await list("comments");
@@ -200,6 +292,8 @@ export async function mergePass(
   const mayBeGone = new Set<string>();
   const holds: Holds = { kept: new Set(), owed: new Set(), waiting: new Set(), unread: new Set(), targets: new Set() };
   const state = readMergerState(io, p, o.hive, o.repo);
+  // before anything is merged, and also when the open PRs cannot be listed (#628)
+  await reopenOwed(io, gh, o.account, o.repo, holds, res.errors, notes);
   if (!o.prs.ok) {
     res.errors.push(`cannot list PRs: ${o.prs.error}`);
   } else {
@@ -223,6 +317,16 @@ export async function mergePass(
           if (said.ok) (state.told ??= {})[pr.number] = v.tell;
           else res.errors.push(`#${pr.number}: could not say on the PR that it has no check: ${said.error}`);
         }
+        if (v.say) {
+          const said = await sayOnce(gh, o.account, o.repo, pr.number, v.say);
+          if (!said.ok) res.errors.push(`#${pr.number}: could not say on the PR that its checks have not run: ${said.error}`);
+        }
+        continue;
+      }
+      if (v.kind === "recheck") {
+        res.skipped.push({ pr: pr.number, why: `not reopened since its base changed (${v.since}): to be closed and reopened` });
+        const again = await closeAndReopen(io, gh, o.account, o.repo, pr, v.since, holds);
+        if (!again.ok) res.errors.push(`#${pr.number}: ${again.error}`);
         continue;
       }
       if (v.kind === "stale") {
@@ -305,6 +409,7 @@ export async function mergePass(
 async function branchPlan(gh: GhAs, login: string, repo: string, pr: Pr, holds: Holds): Promise<Result<"delete" | "keep" | "move">> {
   if (pr.fork) return ok("delete");
   if (pr.headRef === holds.defaultBranch || holds.kept.has(pr.headRef)) return ok("keep");
+  if (holds.closedUnread) return err(`cannot tell whether a PR the merger closed still needs ${pr.headRef}, which merging would delete`);
   const stacked = await stackedOn(gh, login, repo, pr.headRef);
   if (!stacked.ok) return err(`cannot list the PRs stacked on ${pr.headRef}: ${stacked.error}`);
   if (!stacked.value.length) return ok("delete");
@@ -347,6 +452,8 @@ async function tellStacked(gh: GhAs, login: string, repo: string, n: number, bas
 interface Holds {
   /** as the query about branches answered it */
   defaultBranch?: string;
+  /** the closed PRs could not be read, so one left closed may need any branch: none is deleted (#628) */
+  closedUnread?: boolean;
   /** branches GitHub refused to delete before */
   kept: Set<string>;
   /** merged branches that every PR had to be moved off, done or not */
@@ -355,7 +462,7 @@ interface Holds {
   waiting: Set<number>;
   /** branches that could not be read, so they may be merged ones */
   unread: Set<string>;
-  /** where a move that did not finish leads: merging a PR from such a branch would delete it */
+  /** where a move that did not finish leads, and the base of a PR left closed (#628): merging a PR from such a branch would delete it */
   targets: Set<string>;
 }
 
@@ -364,7 +471,7 @@ function heldBy(h: Holds, pr: Pr): string | null {
   if (h.waiting.has(pr.number)) return `it has to be moved off ${pr.baseRef}, whose PR it was stacked on was merged`;
   if (h.unread.has(pr.baseRef)) return `cannot tell whether its base branch ${pr.baseRef} is already merged`;
   // the default branch is never deleted, so a PR from it has nothing to wait for
-  if (!pr.fork && pr.headRef !== h.defaultBranch && h.targets.has(pr.headRef)) return `PRs still have to be moved to its head branch ${pr.headRef}, which merging it would delete`;
+  if (!pr.fork && pr.headRef !== h.defaultBranch && h.targets.has(pr.headRef)) return `PRs still wait for its head branch ${pr.headRef} (to be moved to it, or reopened on it), which merging it would delete`;
   return null;
 }
 
@@ -425,6 +532,8 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
     if (!whole && !move.length) continue;
     if (whole) holds.owed.add(branch);
     else for (const n of move) holds.waiting.add(n);
+    // a PR left closed may be based on it: the whole move waits, so that a later pass can still delete the branch (#628)
+    if (whole && holds.closedUnread) continue;
     const stuck: string[] = [];
     for (const n of move) {
       const e = await gh.run(login, ["pr", "edit", String(n), "-R", repo, "--base", target]);
@@ -435,7 +544,8 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
       say(`could not retarget ${stuck.join("; ")}`);
       continue;
     }
-    if (!whole) continue;
+    // nor while a PR based on it is left closed (#628): GitHub would not reopen that one
+    if (!whole || holds.targets.has(branch)) continue;
     const d = await gh.api(login, `repos/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "-X", "DELETE");
     // GitHub may have deleted it already. A delete that failed holds no target: every PR is off the branch
     if (d.ok || d.error.includes("Reference does not exist")) continue;
@@ -449,11 +559,122 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
+/** OPEN, CLOSED or MERGED */
+async function prState(gh: GhAs, login: string, repo: string, n: number): Promise<Result<string>> {
+  const r = await gh.run(login, ["pr", "view", String(n), "-R", repo, "--json", "state", "--jq", ".state"]);
+  return r.ok ? ok(r.value.trim()) : r;
+}
+
 /** true only when GitHub says so: an answer that cannot be read is false */
 async function stillOpen(gh: GhAs, login: string, repo: string, n: number): Promise<boolean> {
-  const r = await gh.run(login, ["pr", "view", String(n), "-R", repo, "--json", "state", "--jq", ".state"]);
-  return r.ok && r.value.trim() === "OPEN";
+  const r = await prState(gh, login, repo, n);
+  return r.ok && r.value === "OPEN";
 }
+
+async function commentsOf(gh: GhAs, login: string, repo: string, n: number): Promise<Result<{ body?: string; author_association?: string; created_at?: string }[]>> {
+  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
+  if (!c.ok) return c;
+  try {
+    return ok((JSON.parse(c.value) as { body?: string; author_association?: string; created_at?: string }[][]).flat());
+  } catch {
+    return err("comments are not JSON");
+  }
+}
+
+/** posts the comment unless the PR already carries exactly it, so it is said once, also across TM machines */
+async function sayOnce(gh: GhAs, login: string, repo: string, n: number, body: string): Promise<Result<void>> {
+  const c = await commentsOf(gh, login, repo, n);
+  if (!c.ok) return c;
+  if (c.value.some((x) => x.body === body)) return ok(undefined);
+  const r = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", body]);
+  return r.ok ? ok(undefined) : r;
+}
+
+async function reopen(io: Io, gh: GhAs, login: string, repo: string, n: number): Promise<Result<string>> {
+  const once = () => gh.run(login, ["pr", "reopen", String(n), "-R", repo]);
+  let r = await once();
+  for (let i = 1; i < REOPEN_TRIES && !r.ok; i++) {
+    await io.sleep(REOPEN_RETRY_MS);
+    r = await once();
+  }
+  return r;
+}
+
+/**
+ * closes and reopens a PR so that CI runs against its new base (#628). The notice goes on first: by it a later pass knows
+ * that a PR left closed is the merger's to reopen
+ */
+async function closeAndReopen(io: Io, gh: GhAs, login: string, repo: string, pr: Pr, since: string, holds: Holds): Promise<Result<void>> {
+  const n = pr.number;
+  const state = await prState(gh, login, repo, n);
+  if (!state.ok) return err(`not closed, cannot read its state: ${state.error}`);
+  if (state.value !== "OPEN") return ok(undefined);
+  const body = recheckBody(pr.baseRef, since);
+  const said = await commentsOf(gh, login, repo, n);
+  if (!said.ok) return err(`not closed, cannot read its comments: ${said.error}`);
+  // negated, so a comment time that cannot be read counts as just posted
+  if (said.value.some((x) => x.body === body && isNotice(RECHECK_NOTICE, x.body, x.author_association) && !(io.now() - Date.parse(x.created_at ?? "") >= RECHECK_REPEAT_MS))) return ok(undefined);
+  const posted = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", body]);
+  if (!posted.ok) return err(`not closed, could not say on the PR why it would be: ${posted.error}`);
+  // no --delete-branch: the PR comes straight back
+  const closed = await gh.run(login, ["pr", "close", String(n), "-R", repo]);
+  if (!closed.ok) {
+    const now = await prState(gh, login, repo, n);
+    if (!(now.ok && now.value === "CLOSED")) return err(`could not close it to run its checks again: ${closed.error}`);
+  }
+  const back = await reopen(io, gh, login, repo, n);
+  if (back.ok) return ok(undefined);
+  holds.targets.add(pr.baseRef);
+  return err(`closed to run its checks again and could not be reopened, so it is left closed until a later pass can: ${back.error}`);
+}
+
+const CLOSED_PRS = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){closed: pullRequests(states: CLOSED, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}){nodes{number closedAt baseRefName comments(last: 20){nodes{body createdAt authorAssociation}} timelineItems(last: 1, itemTypes: [REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}}}}`;
+
+/**
+ * reopens the PRs the merger closed and did not get reopened, this pass or an earlier one, on this machine or another:
+ * all of it is read from GitHub. It looks at the 20 most recently updated closed PRs, for REOPEN_OWED_MS after the close
+ * (#628)
+ */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+async function reopenOwed(io: Io, gh: GhAs, login: string, repo: string, holds: Holds, errors: string[], notes: string[]): Promise<void> {
+  const [owner, name] = repo.split("/");
+  const r = await gh.api(login, "graphql", "-f", `query=${CLOSED_PRS}`, "-f", `owner=${owner}`, "-f", `name=${name}`);
+  let found: any;
+  if (r.ok) {
+    try {
+      found = JSON.parse(r.value)?.data?.repository;
+    } catch {
+      // not JSON
+    }
+  }
+  const nodes = found?.closed?.nodes;
+  if (!Array.isArray(nodes)) {
+    holds.closedUnread = true;
+    errors.push(`cannot tell whether a PR the merger closed is still closed: ${r.ok ? "GitHub's answer cannot be read" : r.error}`);
+    return;
+  }
+  for (const pr of nodes) {
+    const closedAt = Date.parse(pr.closedAt);
+    if (!(io.now() - closedAt < REOPEN_OWED_MS)) continue;
+    const reopenedAt = Date.parse(pr.timelineItems?.nodes?.[0]?.createdAt ?? "");
+    const owed = (pr.comments?.nodes ?? []).some((c: any) => {
+      if (!isNotice(RECHECK_NOTICE, c.body, c.authorAssociation)) return false;
+      const at = Date.parse(c.createdAt);
+      return closedAt >= at && closedAt - at <= NOTICE_TO_CLOSE_MS && !(reopenedAt >= at);
+    });
+    if (!owed) continue;
+    const back = await reopen(io, gh, login, repo, pr.number);
+    if (back.ok) {
+      notes.push(`#${pr.number} reopened: the merger had closed it and it had stayed closed`);
+      continue;
+    }
+    holds.targets.add(String(pr.baseRefName));
+    errors.push(`#${pr.number}: the merger closed it and cannot reopen it, so it is left closed: ${back.error}`);
+    const asked = await sayOnce(gh, login, repo, pr.number, leftClosedBody(String(pr.closedAt)));
+    if (!asked.ok) errors.push(`#${pr.number}: could not ask on the PR for someone to reopen it: ${asked.error}`);
+  }
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Promise<Result<void>> {
   const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
@@ -494,15 +715,7 @@ async function tellStale(gh: GhAs, login: string, repo: string, n: number, sha: 
     "",
     "That account must not be the PR's author (the triagemaster's own PR excepted). Review the head again before marking it.",
   ].join("\n");
-  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
-  if (!c.ok) return c;
-  try {
-    if ((JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => x.body === body)) return ok(undefined);
-  } catch {
-    return err("comments are not JSON");
-  }
-  const r = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", body]);
-  return r.ok ? ok(undefined) : r;
+  return sayOnce(gh, login, repo, n, body);
 }
 
 /** one comment per head, also across TM machines: a MERGER_MARKER comment naming the full sha counts as said */
