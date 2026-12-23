@@ -66,6 +66,7 @@ function gh() {
     .on("gh api graphql", out(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
     .on(`gh api repos/${PROJ}/issues/12`, out("false\n"))
     .on("gh pr merge", out(""))
+    .on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`))
     .on(`gh api repos/${PROJ}/issues/9/comments`, commentPage(review()))
     .on("gh pr comment", out(""));
   return io;
@@ -266,13 +267,14 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
     const io = gh();
     io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
     io.on(`gh pr merge 8 -R ${PROJ}`, merge).on(`gh pr view 8 -R ${PROJ} --json state`, parentState);
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`)).on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out("feat/parent\n"));
     const parent = pr({ number: 8, headRef: "feat/parent", ...parentIs });
     const child = pr({ baseRef: "feat/parent" });
     return mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([parent, child]) });
   };
   const WAITS = [{ pr: 9, why: "the merger tried to merge its base branch feat/parent in this pass, which can retarget it" }];
 
-  it("#624: a PR stacked on a branch merged in this same pass waits for the next one, when GitHub has recorded its retarget", async () => {
+  it("#624: a PR stacked on a branch merged in this same pass is not merged in that pass", async () => {
     const r = await stacked(out(""));
     expect(r.merged).toEqual([8]);
     expect(r.skipped).toEqual(WAITS);
@@ -298,6 +300,25 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
   it("#624: a fork's head branch name holds nothing back", async () => {
     const r = await stacked(out(""), { fork: true });
     expect(r.merged).toEqual([8, 9]);
+  });
+
+  /** a pass over #9, which passes the gate, when the read of its base just before the merge answers `now` */
+  const passed = async (now: ReturnType<typeof out>) => {
+    const io = gh();
+    io.on(`gh pr view 9 -R ${PROJ} --json baseRefName`, now);
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr()]) });
+    expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+    return r;
+  };
+
+  it("#624: a retarget after the gate read the events, seen just before the merge, is not merged", async () => {
+    const r = await passed(out("release\n"));
+    expect(r.skipped).toEqual([{ pr: 9, why: `its base branch is no longer ${base.baseRef}: the next pass judges it again` }]);
+  });
+
+  it("#624: a base branch that cannot be read just before the merge is not merged", async () => {
+    const r = await passed(out("", 1, "HTTP 502"));
+    expect(r.errors[0]).toContain("cannot read its base branch");
   });
 
   it("#624: automatic_base_change_failed leaves the base where it was, so it still merges", async () => {

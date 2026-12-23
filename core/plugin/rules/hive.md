@@ -26,8 +26,7 @@ owner merges"): in a hive, the merger merges.
    `review-passed` added by an account other than the PR's author (the triagemaster's own PR excepted), together
    with that account's `[HIVE-REVIEW]` comment naming the PR's current head and posted after the PR's base branch
    last changed (otherwise the merger takes the label off, says why in a `[MERGER]` comment, and the PR is reviewed
-   again), not `review-blocked`, every
-   check finished and green (and at least one check: a PR with none is never merged, and after 15 minutes the merger
+   again), not `review-blocked`, every check finished and green (and at least one check: a PR with none is never merged, and after 15 minutes the merger
    says so on it in a `[MERGER]` comment). Never merge a PR yourself, by any route (`gh pr merge`,
    the merge API or an MCP merge tool). Never push to a default
    branch, never force-push one, and never push to another account's branch, with one exception: a ticket that changes

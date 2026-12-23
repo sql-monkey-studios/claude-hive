@@ -28,7 +28,7 @@ export type Verdict =
   | { kind: "merge"; sha: string }
   /** tell: the head sha to report on the PR as having no check, so the stall does not go unseen (#613) */
   | { kind: "skip"; why: string; tell?: string }
-  /** review-passed does not stand for a review of this head by someone who may pass it: the merger drops the label so the PR reads as unreviewed and wakes the TM (#620) */
+  /** review-passed does not stand for a review of this head, against this base, by someone who may pass it: the merger drops the label so the PR reads as unreviewed and wakes the TM (#620) */
   | { kind: "stale"; sha: string; why: string }
   /** conflicts with the default branch: the author is asked once to rebase */
   | { kind: "conflict"; sha: string };
@@ -177,7 +177,7 @@ export async function mergePass(
 ): Promise<PassResult> {
   const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
   const notes: string[] = [];
-  // merging deletes the head branch, which retargets the PRs stacked on it; their events may not say so yet (#624)
+  // merging deletes the head branch, which can retarget the PRs stacked on it; their events may not say so yet (#624)
   const mayBeGone = new Set<string>();
   const state = readMergerState(io, p, o.hive, o.repo);
   if (!o.prs.ok) {
@@ -222,6 +222,16 @@ export async function mergePass(
           state.asked[pr.number] = v.sha;
           res.asked.push(pr.number);
         } else res.errors.push(`#${pr.number}: could not ask for a rebase: ${posted.error}`);
+        continue;
+      }
+      // --match-head-commit does not catch a retarget made since the gate read the events: read the base once more (#624)
+      const base = await gh.run(o.account, ["pr", "view", String(pr.number), "-R", o.repo, "--json", "baseRefName", "--jq", ".baseRefName"]);
+      if (!base.ok) {
+        res.errors.push(`#${pr.number}: not merged, cannot read its base branch: ${base.error}`);
+        continue;
+      }
+      if (base.value.trim() !== pr.baseRef) {
+        res.skipped.push({ pr: pr.number, why: `its base branch is no longer ${pr.baseRef}: the next pass judges it again` });
         continue;
       }
       const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, "--delete-branch"]);
@@ -328,7 +338,7 @@ async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sh
     `${MERGER_MARKER} No check has reported on head ${sha}, so the merger does not merge it. It never merges a PR with no check.`,
     "",
     "Either no workflow covers this PR (add one that runs on pull requests), or its run was skipped or is waiting for approval.",
-    "If CI is only added on the default branch, close and reopen this PR to start it. review-passed still counts. A new push needs a new review.",
+    "If CI is only added on the default branch, close and reopen this PR to start it. review-passed still counts. A new push or a new base branch needs a new review.",
     "If checks are only late, the merger merges this by itself once they are green.",
     "This is for the triagemaster or a person. Push nothing just for this unless asked.",
   ].join("\n");
