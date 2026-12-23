@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 import { ASKING_MODES, decideConfirm, mayDecide, plainWords, settledArgs } from "../src/decideconfirm.js";
 import { snapshotPath, type DecisionItem } from "../src/decide.js";
 import { out } from "../src/io/fake.js";
+import { guard } from "../src/plugin/guard.js";
+import { onlyCarries } from "../src/plugin/inert.js";
 import { P, PROJ, HIVE, HOME, hiveFiles, world } from "./helpers.js";
 
 const CWD = "/work/game";
@@ -375,7 +377,126 @@ describe("mayDecide reads the command as bash does", () => {
   });
 });
 
+// #643: a command that only carries the words as data passes; everything that could run them is judged as before
+describe("words carried as data (#643)", () => {
+  const SESSION = { HIVE_SESSION: "acme/acme-hive:alice" };
+  const WORDS = "hive decide 12 --project acme/game --yes";
+  const bashHook = (command: string) => guard({ tool_name: "Bash", tool_input: { command }, cwd: CWD }, "/hive");
+  const heredoc = (first: string, body = WORDS, end = "EOF") => `${first}\n${body}\n${end}`;
+
+  const inert = [
+    // the ticket: a read-only search over the docs, and a heredoc appending unit tests
+    `grep -rn "${WORDS}" docs`,
+    "grep -rn 'hive decide' docs core/test",
+    "grep -n -A3 -B 2 -e 'hive decide' -e '--unprompted' docs/spec/core.md",
+    "rg -n --glob=*.md 'hive decide' docs".replace("--glob=*.md", "'--glob=*.md'"),
+    "rg -in -g '*.ts' 'hive decide' core",
+    "git grep -n 'hive decide' -- docs",
+    "egrep -c 'hive +decide' docs/SETUP.md",
+    // the comment on the ticket: a search for the flag
+    "grep -rn -- --unprompted /work/claude-hive/core/src/decide.ts",
+    "grep -n -e --unprompted claude-hive/core/plugin-member/bin/decide-confirm.mjs",
+    "rg -- --unprompted claude-hive/core/src/decide.ts",
+    "git grep -n -e --unprompted -- core/src/decide.ts core/src/cli.js",
+    heredoc("cat >> core/test/x.test.ts <<'EOF'", `it("${WORDS}", () => {\n  run(\`$(${WORDS})\`);\n});\n${WORDS} --unprompted`),
+    heredoc("cat > '/work/a b/notes.md' <<'END_1'", `bash -c '${WORDS}'`, "END_1"),
+    heredoc("cat <<'EOF' > notes.md") + "\n",
+  ];
+  it.each(inert)("passes, in a member's session and in a hive session: %s", async (cmd) => {
+    expect(await hook(cmd)).toBeNull();
+    expect(await hook(cmd, { env: SESSION })).toBeNull();
+    expect(await hook(cmd, { mode: "bypassPermissions" })).toBeNull();
+    expect(bashHook(cmd)).toBeNull();
+  });
+
+  const runs: [string, string][] = [
+    ["an unquoted heredoc delimiter, which expands the body", heredoc("cat > a.md <<EOF", `$(${WORDS})`)],
+    ["a heredoc fed to bash", heredoc("bash <<'EOF'")],
+    ["a heredoc fed to sh", heredoc("sh <<'EOF'")],
+    ["a heredoc fed to pwsh", heredoc("pwsh -Command - <<'EOF'")],
+    ["a heredoc fed to node", heredoc("node <<'EOF'", `require("child_process").execSync("${WORDS}")`)],
+    ["a heredoc fed to python", heredoc("python3 - <<'EOF'", `import os; os.system("${WORDS}")`)],
+    ["a heredoc fed to xargs", heredoc("xargs -I{} sh -c {} <<'EOF'")],
+    ["a heredoc fed to source", heredoc("source /dev/stdin <<'EOF'")],
+    ["a heredoc fed to ssh", heredoc("ssh host <<'EOF'")],
+    ["a heredoc eval'd", `eval "$(cat <<'EOF'\n${WORDS}\nEOF\n)"`],
+    ["a heredoc piped to bash", heredoc("cat <<'EOF' | bash")],
+    ["a heredoc piped to bash, the pipe after the delimiter of a redirect", heredoc("cat > a.sh <<'EOF' | bash")],
+    ["a script written and then run", `${heredoc("cat > a.sh <<'EOF'")}\nbash a.sh`],
+    ["a script written and run on the first line", heredoc("cat > a.sh <<'EOF' && bash a.sh")],
+    ["a command after the terminator", `${heredoc("cat > a.md <<'EOF'")}\n${WORDS}`],
+    ["an early terminator inside the body", `${heredoc("cat > a.md <<'EOF'", `x\nEOF\n${WORDS}`)}`],
+    ["no terminator line", `cat > a.md <<'EOF'\n${WORDS}`],
+    ["a second heredoc", `cat > a.md <<'EOF' <<X\n$(${WORDS})\nX\nEOF`],
+    ["a process substitution as the target", heredoc("cat > >(bash) <<'EOF'")],
+    ["a command substitution in the target", heredoc(`cat > "$(${WORDS})" <<'EOF'`)],
+    ["a network device as the target", heredoc("cat > /dev/tcp/hub/80 <<'EOF'")],
+    ["a line continuation on the first line", heredoc("cat > a.md <<'EOF' \\", `| bash\n${WORDS}`)],
+    ["CRLF line ends", heredoc("cat > a.md <<'EOF'").replace(/\n/g, "\r\n")],
+    ["a here-string", `bash <<< '${WORDS}'`],
+    ["a here-string to a search", `grep x <<< "$(${WORDS})"`],
+    ["echo piped to a shell", `echo '${WORDS}' | sh`],
+    ["printf piped to a shell", `printf '%s\\n' '${WORDS}' | bash`],
+    ["a search piped to a shell", `grep -h '${WORDS}' a.md | sh`],
+    ["a search piped to xargs", `grep -l 'hive decide' docs | xargs sh -c '${WORDS}'`],
+    ["a search written to a script that is then run", `grep -h '${WORDS}' a.md > a.sh; sh a.sh`],
+    ["a command after a search", `grep x a.md; ${WORDS}`],
+    ["a command on the line after a search", `grep x a.md\n${WORDS}`],
+    ["a command substitution in double quotes", `grep "$(${WORDS})" a.md`],
+    ["backticks in double quotes", `grep "\`${WORDS}\`" a.md`],
+    ["a process substitution", `grep x <(${WORDS})`],
+    ["rg --pre", `rg --pre 'hive decide' x .`],
+    ["rg --pre=", `rg '--pre=${WORDS}' x .`],
+    ["rg --hostname-bin", `rg '--hostname-bin=${WORDS}' x .`],
+    ["git grep -O", `git grep -O'sh -c "${WORDS}"' x`],
+    ["git grep -O bundled with other flags", `git grep -nO'sh -c "${WORDS}"' x`],
+    ["git grep --open-files-in-pager", `git grep '--open-files-in-pager=sh -c "${WORDS}"' x`],
+    ["git grep, an abbreviated pager option", `git grep '--open=${WORDS}' x`],
+    ["git grep, -O after a -- that -f consumes", `git grep -f -- -O'sh -c "${WORDS}"'`],
+    ["rg --pre, after a -- that -e consumes", `rg -e -- '--pre=${WORDS}' x`],
+    ["a digit target against the delimiter", heredoc("cat > 2<<'EOF'")],
+    ["git grep -O hidden behind a backslash-newline in double quotes", `git grep "\\\n-Osh -c '${WORDS}'" x`],
+    ["rg --pre hidden behind a backslash-newline in double quotes", `rg "\\\n--pre=${WORDS}" x`],
+    ["git -c before grep", `git -c core.pager='${WORDS}' grep x`],
+    ["find -exec", `find . -exec ${WORDS} +`],
+    ["sed's e command", `sed 'e ${WORDS}' a.md`],
+    ["awk's system()", `awk 'BEGIN { system("${WORDS}") }'`],
+    ["an alias", `alias grep='${WORDS}'; grep x`],
+    ["a function", `grep() { ${WORDS}; }; grep x`],
+    ["a search program by path, which may be any script", `./grep '${WORDS}'`],
+    ["a variable prefix on a search", `PATH=. grep '${WORDS}'`],
+    ["words spliced with backslashes, after a search", String.raw`grep x a.md && h\ive de\cide 12 --yes`],
+    ["words spliced over a line continuation", "grep x a.md && hive dec\\\nide 12 --yes"],
+  ];
+  it.each(runs)("%s is still refused", async (_what, cmd) => {
+    expect(await hook(cmd, { env: SESSION })).toMatchObject({ permissionDecision: "deny" });
+    expect((await hook(cmd))?.permissionDecision).toMatch(/^(ask|deny)$/);
+    expect((await hook(cmd, { mode: "bypassPermissions" }))?.permissionDecision).toBe("deny");
+    expect(bashHook(cmd)).toMatch(/person's to make/);
+  });
+
+  it.each(["rg --pre x hive decide", "git grep -O hive decide", "grep -f hive decide", "rg -z hive decide", "grep '--color' hive decide"])("an option outside the list is not inert: %s", (cmd) => {
+    expect(onlyCarries(cmd)).toBe(false);
+  });
+
+  it("a search for the flag does not cover the flag on a real command", async () => {
+    expect(await hook(`grep -n x a.md; ${D} --yes --unprompted`)).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("only this hook adds") });
+  });
+
+  it("PowerShell has no inert shape: it is judged as before", async () => {
+    for (const command of ["grep -rn 'hive decide' docs", heredoc("cat > a.md <<'EOF'")]) {
+      const said = await decideConfirm(rig(), P, JSON.stringify({ tool_name: "PowerShell", tool_input: { command }, cwd: CWD }), SESSION);
+      expect(JSON.parse(said!).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(guard({ tool_name: "PowerShell", tool_input: { command }, cwd: CWD }, "/hive")).toMatch(/person's to make/);
+    }
+  });
+});
+
 describe("plainWords reads one plain command and nothing else", () => {
+  it("drops a backslash-newline inside double quotes, as bash does, so the flag it splits is still the flag (#643)", async () => {
+    expect(plainWords('a "\\\n--un\\\nprompted"', "/h")).toEqual(["a", "--unprompted"]);
+    expect(await hook(`${D} --yes "--unpro\\\nmpted"`)).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("only this hook adds") });
+  });
   it("splits quoted words and expands a leading ~", () => {
     expect(plainWords(`hive decide 'a b' "c d" ~/x e\\ f`, "/h")).toEqual(["hive", "decide", "a b", "c d", "/h/x", "e f"]);
   });
