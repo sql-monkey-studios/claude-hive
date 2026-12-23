@@ -253,7 +253,7 @@ describe("answerOf", () => {
   });
   it("reads no answer from a question or from talk about the answers", () => {
     for (const t of ["Same cause?", "same cause or another cause?", "Another cause?", "Is it the same cause", "I think same cause", "", null,
-      "Same cause: no, this is the runner", "Same cause as #651, so another cause than this fix", "> - `Same cause`: the hub reopens the ticket"]) expect(answerOf(t)).toBeNull();
+      "Another cause is unlikely: this is the same", "Same cause: no, this is the runner", "Same cause as #651, so another cause than this fix", "> - `Same cause`: the hub reopens the ticket"]) expect(answerOf(t)).toBeNull();
   });
 });
 
@@ -365,6 +365,56 @@ describe("a live check that fails again (#668)", () => {
     p06("FAIL", "PASS"); // it passed everywhere in between: a new failure
     await r.v.check();
     expect(r.issues.has(901)).toBe(true);
+  });
+
+  it("a check that reports each machine under a wider scope is one failure per machine: a second machine's is asked about (M05)", async () => {
+    const r = rig({ pulls: [pull(55, "Closes #45\nLive check: M05")] });
+    r.setMachines([mach("m1", "new1"), mach("m2", "new1")]);
+    await track(r);
+    const m05 = (id: string, version: number) => chk(id, "M05", "FAIL", `this machine runs v${version}: the upgrade was switched but the daemon has not restarted`, "hive:h");
+    r.setChecks([m05("m1", 34)]);
+    r.at(r.now + WATCH_GRACE_SEC);
+    await r.v.check();
+    await r.answer(900, "Another cause: m1's disk is full");
+    r.setChecks([m05("m1", 34), m05("m2", 35)]);
+    await r.v.check();
+    expect(r.v.list()[0]).toMatchObject({ status: "asked", question: 901 });
+    expect(r.issues.get(901)!.body).toContain("m2 reports M05");
+    expect(r.issues.get(901)!.body).not.toContain("m1 reports M05");
+  });
+
+  it("a check that sends a row only while it fails has passed once a fresh report is without it (D06)", async () => {
+    const r = await failedAgain("D06", "could not download v35");
+    await r.answer(900, "Another cause: GitHub was down");
+    const cleared = r.now;
+    r.setChecks([]);
+    await r.v.check();
+    r.at(cleared + WATCH_SEC - 1);
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("watching");
+    r.setChecks([chk("m1", "D06", "FAIL", "could not download v36")]);
+    await r.v.check();
+    expect(r.v.list()[0]).toMatchObject({ status: "asked", question: 901 });
+    await r.answer(901, "Another cause: GitHub was down again");
+    r.setChecks([]);
+    await r.v.check();
+    r.at(r.now + WATCH_SEC);
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("verified");
+  });
+
+  it("a long ticket title still makes a question GitHub takes (at most 256 characters)", async () => {
+    const r = await failedAgain("H02", "still broken");
+    expect(r.issues.get(900)!.title.length).toBeLessThan(256);
+    const long = rig({ pulls: [{ ...pull(55, "Closes #45\nLive check: H02"), title: "t".repeat(250) }] });
+    long.ticket(45).title = "t".repeat(250);
+    long.setMachines([mach("m1", "new1")]);
+    await track(long);
+    long.setChecks([chk("m1", "H02", "FAIL")]);
+    long.at(long.now + WATCH_GRACE_SEC);
+    await long.v.check();
+    expect(long.issues.get(900)!.title).toContain("ttt…");
+    expect(long.issues.get(900)!.title.length).toBeLessThanOrEqual(256);
   });
 
   it("the same words about another ticket are another failure", async () => {

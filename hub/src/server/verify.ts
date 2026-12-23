@@ -143,6 +143,8 @@ export function isMachineCode(files: string[]): boolean {
 export const INSIDERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const insider = (x: { author_association?: string }) => INSIDERS.has(x.author_association ?? "");
 const REASON_MAX = 1000;
+/** GitHub refuses a title over 256 characters, and the question's own words take about 50 */
+const TITLE_MAX = 180;
 
 export type Answer = { same: true } | { same: false; reason: string };
 
@@ -156,7 +158,7 @@ export function answerOf(body: string | null | undefined): Answer | null {
   for (const t of [text, text.replace(/^\[[^\]\n]{1,40}\]/, ""), text.replace(/^\[[^\]\n]{1,40}\][^\n:]{0,60}:/, "")]) {
     const said = t.replace(/^[\s*_`-]+/, "");
     if (/^same cause[*_`]*(?:[.!]|[ \t]*(?:\n|$))/i.test(said)) return { same: true };
-    const other = /^another cause\b(?![*_`\s]*(?:\?|or\b))[\s:.,*_`\u2013\u2014-]*([\s\S]*)$/i.exec(said);
+    const other = /^another cause\b[*_`\s]*[:\u2013\u2014-]+[\s*_`]*([\s\S]*)$/i.exec(said);
     const reason = other?.[1].replace(/[\s*_`]+$/, "");
     if (reason) return { same: false, reason: reason.length > REASON_MAX ? `${reason.slice(0, REASON_MAX - 1)}…` : reason };
   }
@@ -167,12 +169,15 @@ export function answerOf(body: string | null | undefined): Answer | null {
 const ASK_NOTE = "<!-- hive-fix-check-note -->";
 const HOW = "Comment again with `Same cause` alone on the first line, or `Another cause: <why>`, and the hub closes this.";
 
+/** the checks that read the same thing on GitHub from every machine, so one failure shows on all of them */
+const SHARED_CHECKS = new Set(["p03", "p04", "p05", "p06", "p07", "p09"]);
 /**
  * one failure of a check: where, and its text with the numbers taken out (a count or a time in it is not a new failure; a ticket
- * number is). Every machine reports a scope wider than itself (a project, a hive), so there the machine is left out: "".
+ * number is). The machine is part of it whatever the scope (M05 reports one machine's release under its hive), and "" only for a
+ * shared check. One missing from that list costs a second question; one wrongly on it would hide a real failure.
  */
 type Failure = [machine: string, scope: string, detail: string];
-const failureOf = (c: CheckResult): Failure => [c.scope === "machine" ? c.machineId : "", c.scope, c.detail.replace(/(?<![#\d])\d+/g, "#")];
+const failureOf = (c: CheckResult): Failure => [SHARED_CHECKS.has(c.id.toLowerCase()) ? "" : c.machineId, c.scope, c.detail.replace(/(?<![#\d])\d+/g, "#")];
 const sameFailure = (a: readonly unknown[], b: Failure) => b.every((x, i) => x === a[i]);
 /** a failure answered `Another cause`, and when it was last seen (epoch s) */
 type Excused = [...Failure, seen: number];
@@ -411,7 +416,8 @@ export class FixVerifier {
     const excused = had.flatMap((e): Excused[] => {
       if (bad.some((c) => sameFailure(e, failureOf(c)))) return [[e[0], e[1], e[2], now]];
       const there = results.filter((c) => c.scope === e[1] && (!e[0] || c.machineId === e[0]));
-      const passes = there.length > 0 && there.every((c) => c.status === "PASS");
+      // the daemon's own checks (D..) mostly send a row only while they fail: gone from a fresh report is a pass
+      const passes = there.length > 0 ? there.every((c) => c.status === "PASS") : f.liveKey!.startsWith("d") && fresh.has(e[0]);
       return passes || now - e[3] >= WATCH_SEC ? [] : [e];
     });
     const quietFrom = excused.length < had.length ? now : (row.quiet_from ?? 0);
@@ -476,7 +482,7 @@ export class FixVerifier {
       "",
       "The hub reads the answer within minutes and closes this ticket. Do not assign, relabel or close it: with no answer it is raised again.",
     ].join("\n");
-    const q = (await this.landed(f)) ?? (await this.deps.github.createIssue(f.repo, `Did the fix for "${f.title}" fail? Its check ${key} failed again`, body, ["needs-triage", "high"])).number;
+    const q = (await this.landed(f)) ?? (await this.deps.github.createIssue(f.repo, `Did the fix for "${f.title.length > TITLE_MAX ? `${f.title.slice(0, TITLE_MAX - 1)}…` : f.title}" fail? Its check ${key} failed again`, body, ["needs-triage", "high"])).number;
     this.deps.db.prepare("UPDATE fix_verify SET question = ? WHERE repo = ? AND issue = ?").run(q, f.repo, f.issue);
   }
 
