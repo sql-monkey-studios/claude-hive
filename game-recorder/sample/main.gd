@@ -6,6 +6,7 @@ extends Node2D
 ##   game=<id>                    the hub takes state only under one of its projects' ids; this is only a label there
 ##   smoke                        say whether the recorder's library loaded, and quit
 ##   bench                        measure what recording costs (bench.gd)
+##   record=<code> secs=<n>       with hub= only: join that code, tick the box itself, record n seconds, upload and quit
 
 const CallLink := preload("call_link.gd")
 
@@ -51,6 +52,45 @@ func _ready() -> void:
 		CallRecorder.hub_url = hub
 	game = args.get("game", game)
 	_build_controls()
+	if args.has("record"):
+		# The box is ticked for nobody, so only ever against a hub on this computer.
+		if not args.has("hub"):
+			printerr("record= needs hub=")
+			set_process(false)
+			get_tree().quit(1)
+			return
+		_record(str(args.record), float(args.get("secs", "90")))
+
+
+func _record(code: String, secs: float) -> void:
+	CallRecorder.status_changed.connect(func(text: String) -> void: print("RECORD status: ", text))
+	code_field.text = code
+	name_field.text = "sample"
+	_on_join()
+	if not await _until(func() -> bool: return link_status.text == "in the call", 30.0):
+		printerr("RECORD FAILED: the hub did not confirm the code")
+		get_tree().quit(1)
+		return
+	CallRecorder.set_consent(true)
+	if not await _until(func() -> bool: return CallRecorder.is_recording(), 15.0):
+		printerr("RECORD FAILED: recording did not start")
+		get_tree().quit(1)
+		return
+	print("RECORD started %d" % int(Time.get_unix_time_from_system() * 1000.0))
+	await get_tree().create_timer(secs).timeout
+	_on_join()  # leaves the call, which ends the recording
+	var sent := await _until(func() -> bool: return CallRecorder.pending_uploads() == 0, 180.0)
+	print("RECORD DONE" if sent else "RECORD FAILED: uploads still waiting")
+	get_tree().quit(0 if sent else 1)
+
+
+func _until(done: Callable, limit_s: float) -> bool:
+	var began := Time.get_ticks_msec()
+	while not done.call():
+		if Time.get_ticks_msec() - began > limit_s * 1000:
+			return false
+		await get_tree().process_frame
+	return true
 
 
 func _process(_delta: float) -> void:

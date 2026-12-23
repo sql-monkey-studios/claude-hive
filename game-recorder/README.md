@@ -9,8 +9,8 @@ no sound)". While it records it shows `● REC` with a Stop button. Nothing is r
 
 **Needs** Godot 4.6 (4.5 or later loads it) with the Compatibility renderer, and macOS 11 or later, or Windows x86_64 on
 native OpenGL. On Windows on ANGLE, a Windows without Media Foundation, Linux, the web and headless runs, the box is disabled
-and says that screen recording isn't available on this computer. What it costs is measured on macOS
-([the plan](../docs/plans/640-desktop-call-recorder.md), section 1); **on Windows it is not measured yet**.
+and says that screen recording isn't available on this computer. What it costs is measured on both
+([the plan](../docs/plans/640-desktop-call-recorder.md), section 1): under 1 ms for each captured frame.
 
 ## Add this to a game
 
@@ -169,12 +169,22 @@ again with `--rendering-driver opengl3_angle` before the `--` on macOS. With `--
 loads and that the system's encoder writes a file, which is what CI can run.
 
 **The sample** takes these after `--`: `hub=http://127.0.0.1:<port>` (a local hub, for tests), `game=<project id>` (default
-`match3`; only a label on the hub), `smoke`, and `bench [runs=5] [secs=60] [settle=5] [out=<file>]`. The bench caps the game
+`match3`; only a label on the hub), `smoke`, `record=<code> secs=<n>` (with `hub=` only: join, tick the box itself, record,
+upload and quit), and `bench [runs=5] [secs=60] [settle=5] [out=<file>]`. The bench caps the game
 at 60 frames a second, measures the frame time with recording off and on in turn, and uploads to a hub of its own inside the
 program. It says `BLOCKED` when the frame time is not steady with recording off (p99 of 20 ms or more).
 
 Automated tests and agent runs never use the real hub. The person running the plan's live check V2 does: they start the sample
 without `hub=`, and it then uses the real hub.
+
+**End to end without a call.** `hub/test/local-call-hub.ts` is a hub on 127.0.0.1 with the real call routes: it prints a
+call code, takes the sample's segments and says where each landed on the call's clock. The sample's wall clock in the video
+then checks the alignment.
+
+```bash
+(cd hub && npx tsx test/local-call-hub.ts /tmp/recorded 3)      # prints CODE <code>
+godot --path game-recorder/sample -- hub=http://127.0.0.1:8787 record=<code> secs=90    # after copying the addon, as export.sh does
+```
 
 **Releasing.** Push a tag `call-recorder-v<version>` on `main`. CI builds the three libraries and publishes the zip and its
 sha256 as a release that is not marked as the latest. The zip holds `addons/call_recorder/` with godot-cpp's MIT notice.

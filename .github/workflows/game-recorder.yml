@@ -157,6 +157,12 @@ jobs:
           path: ${{ matrix.system == 'macos' && 'game-recorder/bench/build/call-recorder-bench-macos.zip' || 'game-recorder/bench/build/windows' }}
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        if: matrix.system == 'windows'
+        with:
+          name: call-recorder-sample-windows
+          path: game-recorder/sample/build/windows
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         with:
           name: library-${{ matrix.system }}
           path: game-recorder/addon/call_recorder/bin/*call_recorder.*

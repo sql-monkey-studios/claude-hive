@@ -1,8 +1,7 @@
 # Desktop call recorder for studio games: technical plan (issue #640)
 
-Status: **draft, not approved.** Planned at `f616519`, 2026-12-23. The code of steps 2 to 8 has since been written on the
-ticket's branch. The macOS measurements below were taken with a spike, before the committed bench. The Windows measurement
-(step 1, W0) is not done, so "a plan names the chosen method, with measurements from both systems" is still open.
+Status: **built.** Planned at `f616519`, 2026-12-23; the code of steps 2 to 8 is on the ticket's branch. Measurements
+from both systems are in §1. Still open: a run on a PC with only integrated graphics, and the live call check (V2).
 
 The contract is issue #640. The hub's side and the consent rules come from `docs/hub/call-recorder.md` ("Screen
 recording (#536)") and `docs/plans/536-call-telemetry.md` Part II. This plan does not restate them.
@@ -19,7 +18,27 @@ retries are GDScript, as in match3's `CallScreen.gd`. **The hub needs no code ch
 | Bundled encoder (libvpx, x264) | For the same 12 s clip: VP9 1.7 s CPU, x264 1.7 s, VP8 16.8 s, against 0.08 s for VideoToolbox. Still needs the same native readback, adds a library per platform, and x264 is GPL | rejected |
 | JPEG frames | 21 to 73 KB a frame at 854x480: 19 to 65 MB a minute at 15 fps, against the hub's 6 MB segment limit. It fits only at about 1 to 4 fps. Turning it into video would put an encoder on the hub's 2 shared CPUs and 512 MB. Uses Godot's blocking readback | rejected |
 
-### Measurements on macOS (candidate evidence)
+### Measurements with the committed bench (W0, 2026-12-23)
+
+`game-recorder/bench/` at `9268553`: 1600x900 window, Compatibility renderer, 3 runs of 8 s for each line. "Per capture" is
+the recorder's main-thread time for each captured frame, the worst of the light and heavy loads shown.
+
+| System, driver, graphics | Extension, mean | Extension, p99 | Extension, worst after warm-up | `get_image()`, mean | Result |
+| --- | --- | --- | --- | --- | --- |
+| Windows, OpenGL, GTX 1650 Ti, software H.264 | 0.42 to 0.49 ms | 0.58 to 0.62 ms | 0.65 ms | 1.49 to 2.21 ms | PASS |
+| Windows, OpenGL, GTX 1650 Ti, hardware H.264 | 0.45 to 0.52 ms | 0.68 to 0.76 ms | 0.84 ms | - | PASS |
+| macOS, OpenGL, Apple M1, software | 0.30 to 0.35 ms | 0.57 to 0.63 ms | 0.90 ms | 0.95 to 1.26 ms | PASS |
+| macOS, ANGLE, Apple M1, software | 0.29 to 0.38 ms | 0.53 to 0.81 ms | 0.91 ms | 7.50 to 11.53 ms | PASS |
+
+- Windows 10.0.26300, i7-10750H, Godot 4.6.2, run by a member's session; full tables on issue #640. No frames were dropped.
+  Encoder thread: 0.8 to 1.6% of one core.
+- **Warm-up.** The worst capture while warming up was 38 to 49 ms on Windows, against under 1 ms afterwards. That is the
+  first-start cost TD4 expects: it is paid once, when the tester ticks the box.
+- **Windows files put `moov` after `mdat`** (macOS puts it first). The hub serves every segment with `Range`, which is
+  what a browser needs to read the index at the end. Playing one in a browser is part of V2.
+- Not measured: a PC with only integrated graphics.
+
+### Measurements on macOS with the spike (candidate evidence)
 
 MacBook, Apple M1, macOS 26.6.2, Godot 4.6.2, Compatibility renderer, 1600x900 window, vsync off, recording 854x480 at
 15 fps and 500 kbit/s. Every run used the same exported release app: three runs of 6 s per cell, shown as the range of the
@@ -39,8 +58,7 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - **Hitches.** Earlier runs showed one capture of 60 to 84 ms at the first start on each driver (TD4). One of the six ANGLE
   extension runs here had a single 151 ms frame that was not inside the recorder's calls; its cause is unknown. V3 looks for both.
 - No frames were dropped. The recorded pictures were viewed on both drivers: right way up, right colours.
-- These numbers are the spike's. The bench is now in `game-recorder/bench/`; no results from it are recorded yet. V1 reruns
-  macOS with it, so that the numbers can be reproduced.
+- These numbers are the spike's; the committed bench's are above.
 - Invalidated by: a Godot upgrade, a change of renderer or driver, or a change to size, frame rate or readback code.
 
 ## 2. Facts this rests on
@@ -119,8 +137,9 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
     around the copy read the game's own GPU time (0.4 ms idle, 27 to 29 ms under the bench's heavy load, with or without a
     flush around it), which would stop the video for a busy game. On macOS's own OpenGL it reads 0 there, so it never counts.
     W0 reads `gpu_us` and `gpu_timed` (the stats line of `-- check`) on integrated graphics, under a heavy game, for the same fault.
-  - **Encoder CPU.** The limit stays off (0) until W0 sets it. On Windows `encoder_cpu_us` counts the recorder's own thread
-    only, not Media Foundation's threads, so W0 must also decide what to measure.
+  - **Encoder CPU.** Not judged (the limit stays 0), decided after W0. An encoder that cannot keep up fills its queue of 4
+    frames, and the dropped frames already count against the 20% rule. A CPU limit would measure less: on Windows
+    `encoder_cpu_us` counts the recorder's own thread only, not Media Foundation's. W0's encoder used under 2% of one core.
 - **TD7. Upload.** A thread sends HTTP/1.1 over `StreamPeerTLS` (certificate checked) in 4 KB pieces, at most 1 Mbit/s. That is twice
   the video rate, so a backlog clears. `sentAt` is taken just before the headers go out. One upload at a time.
   The hub can answer before the body is sent, so the client checks for an answer between pieces and stops sending when one arrives.

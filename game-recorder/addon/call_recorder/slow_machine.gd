@@ -6,7 +6,7 @@ const MAX_CAPTURE_US := 2000  # main thread, a captured frame, on average
 const MAX_DROPPED := 0.2
 const MAX_GPU_US := 2000  # the graphics card, a scaling copy, on average; where the driver has no timer, not judged
 
-## The encoder thread's CPU time for a frame. 0: not judged, until the W0 measurement on integrated graphics sets it.
+## The encoder thread's CPU time for a frame. 0: not judged, as an encoder that falls behind shows up as dropped frames.
 var encoder_limit_us := 0
 var over_in_a_row := 0
 
