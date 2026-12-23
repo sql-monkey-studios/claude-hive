@@ -29,9 +29,10 @@ case $out in *"channel=ok"*) ok "fallback status says ok" 0;; *) ok "fallback st
 [ ! -s "$T/calls.log" ]; ok "fresh status: nothing restarted" $?
 
 touch -t 202001010000 "$T/state/msg-status.json"
-mkdir "$T/state/.hive-join.lock"; : > "$T/calls.log"; run >/dev/null
-[ ! -s "$T/calls.log" ]; ok "lock held by another session: no second restart" $?
-rmdir "$T/state/.hive-join.lock"
+hive_stub_mkdir "$T/nomkdir" || exit 1
+: > "$T/state/.hive-join.lock"; : > "$T/calls.log"; PATH="$T/nomkdir:$PATH" run >/dev/null
+[ ! -s "$T/calls.log" ]; ok "lock held by another session, mkdir always exits 0 (#616): no second restart" $?
+rm -f "$T/state/.hive-join.lock"
 : > "$T/calls.log"; HIVE_TEST_PGREP=4242 run > "$T/o.txt"
 [ ! -s "$T/calls.log" ]; ok "bare/keepalive hive-msg.sh listen running: no second listener" $?
 ! grep -q restarted "$T/o.txt"; ok "...and no false restarted line" $?

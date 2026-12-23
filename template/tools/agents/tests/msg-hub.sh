@@ -297,5 +297,6 @@ rm -f "$S/hub-link" "$S/.msg-silent-bob" "$WAKE"; touch "$T/nolink"
 HIVE_MSG_NOSEND=1 bash "$AG/hive-msg.sh" heartbeat >/dev/null 2>&1
 check "no runner ever (no hub-link file): ntfy-only behaviour unchanged" "$(cut -c1-24 "$WAKE" 2>/dev/null)" "MSG FIRE peer-silent bob"
 
+check "the inbox lock is released after delivery (#616)" "$([ -e "$S/.msg-deliver.lock" ] && echo held || echo free)" free
 kill $RUNNER 2>/dev/null; wait $RUNNER 2>/dev/null
 [ "$fail" = 0 ] && echo "msg-hub: $pass checks passed" || { echo "msg-hub: $fail failed, $pass passed"; exit 1; }

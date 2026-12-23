@@ -257,10 +257,10 @@ twin_seen() {
   return $rc
 }
 LOCKD=$HIVE_STATE/.msg-deliver.lock
-lock_take() {  # a mkdir lock around the inbox append (two readers: ntfy and hub); 0 held, 1 gave up (deliver anyway: never lose a message)
+lock_take() {  # a lock around the inbox append (two readers: ntfy and hub); 0 held, 1 gave up (deliver anyway: never lose a message)
   local i=0
-  while ! mkdir "$LOCKD" 2>/dev/null; do
-    i=$((i + 1)); [ "$i" -ge 30 ] && { rmdir "$LOCKD" 2>/dev/null; mkdir "$LOCKD" 2>/dev/null && return 0; return 1; }
+  while ! hive_lock "$LOCKD"; do
+    i=$((i + 1)); [ "$i" -ge 30 ] && { hive_unlock "$LOCKD"; hive_lock "$LOCKD" && return 0; return 1; }
     sleep 0.1
   done
   return 0
@@ -278,7 +278,7 @@ deliver() {
       tail -n 2000 "$INBOX" > "$INBOX.tmp" && mv "$INBOX.tmp" "$INBOX"
     fi
   fi
-  [ "$held" = 1 ] && rmdir "$LOCKD" 2>/dev/null
+  [ "$held" = 1 ] && hive_unlock "$LOCKD"
   [ "$dup" = 0 ] || return 1
   case $type in
     # an ASK addressed `@other` is not ours to wake on; `@me ...` and an unaddressed broadcast are
