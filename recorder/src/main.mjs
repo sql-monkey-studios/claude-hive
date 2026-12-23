@@ -7,11 +7,13 @@ import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
 import { ghToken, makeHub, retryable } from "./hub.mjs";
-import { beginRecording, startInterrupt } from "./begin.mjs";
+import { beginRecording, prepareAnswers, startInterrupt } from "./begin.mjs";
 import { makeFinish } from "./finish.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
+import { encodeOpus } from "./play.mjs";
 import { callId, Recording, startProblem } from "./session.mjs";
+import { makeSpeaker } from "./speak.mjs";
 import { makeTranscriber } from "./whisper.mjs";
 
 const log = (m) => console.log(`[recorder] ${m}`);
@@ -71,21 +73,26 @@ async function main() {
     onError(e);
   });
 
+  // answering out loud (#635): settled before the notice, which says so only when it can happen
+  const speak = makeSpeaker();
+  const ready = await prepareAnswers({ enabled: cfg.answers, canSpeak: discord.canSpeak(channel), speak, encode: encodeOpus, log });
+  const answering = ready && { ...ready, speak, ask: (q) => hub.ask({ id: rec.o.id, ...q }) };
+
   // game state (#536): register the call only now, so a refused start opens no code. It never throws and answers within 5 s;
   // without a code the recording goes ahead and the notice just has no code line.
   const live = await hub.live(rec.o.id, Date.now());
   if (live) log(`call code ${live.code}`);
 
   const notices = makeNotices({ channel, me: discord.me, log });
-  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, signal: startup.signal, log }).catch(async (e) => {
+  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, answering, signal: startup.signal, log }).catch(async (e) => {
     if (live) await hub.closeLive(rec.o.id); // the call never started: free the code at once
     closeAndDie(e.message);
   });
-  const { link, stops } = begun;
+  const { link, stops, answerer } = begun;
   link.onLost(() => void finish("error"));
   log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
 
-  const end = makeFinish({ rec, hub, registered: Boolean(live), link, notices, stops, log });
+  const end = makeFinish({ rec, hub, registered: Boolean(live), link, answerer, notices, stops, log });
   let finishing = null;
   function finish(reason) {
     finishing ??= end(reason)

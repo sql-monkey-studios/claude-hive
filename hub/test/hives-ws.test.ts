@@ -53,7 +53,7 @@ async function start(opts: Partial<VoiceOptions> = {}, machines = true) {
       ? {
           machines: {
             admit: (l) => protocol.admit(l),
-            handle: (l, m) => protocol.handle(l, m),
+            handle: (l, m, id) => protocol.handle(l, m, id),
             live: (l, id) => protocol.liveFor(l, id),
             channel: (l, m) => protocol.channel(l, m),
             memberOf: (h, l) => protocol.memberOf(h, l),
@@ -149,6 +149,17 @@ describe("hive machine frames on /voice/ws", () => {
     expect(await next(c.inbox, "presence" as never)).toMatchObject({ type: "presence" });
     c.ws.send(JSON.stringify(report("m9", "tk")));
     expect((await next(c.inbox, "live")).hives[0]).toMatchObject({ tm: { login: "tk", machineId: "m9" } });
+  });
+
+  it("#674: a FIRE is kept under the machine its connection reports as", async () => {
+    const protocol = await start();
+    const c = await connect("tok-ann");
+    if (typeof c === "number") throw new Error(`refused ${c}`);
+    c.ws.send(JSON.stringify(report("m1", "ann")));
+    await next(c.inbox, "live");
+    c.ws.send(JSON.stringify({ type: "fire", hive: HIVE, key: "D01|machine", text: "old system" }));
+    for (let i = 0; i < 300 && !(await protocol.view(HIVE)).fires.length; i++) await sleep(10);
+    expect((await protocol.view(HIVE)).fires.map((f) => f.key)).toEqual(["machine:D01|machine@m1"]);
   });
 
   it("answers a claim, and refuses an account live on another machine", async () => {

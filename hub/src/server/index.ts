@@ -19,6 +19,7 @@ import { Followups } from "./followups.js";
 import { STUDIO_SETTINGS_SPEC, isStudioOwner, type Attachment } from "../shared/types.js";
 import { CallNotes } from "./calls.js";
 import { CallGame } from "./call-game.js";
+import { CallAsk } from "./call-ask.js";
 import { CallScreen } from "./call-screen.js";
 import { CallerAuth } from "./hives/caller.js";
 import { attachmentLink } from "./attachments.js";
@@ -144,7 +145,7 @@ const voice: VoiceHub = new VoiceHub({
     ? {
         machines: {
           admit: (l: string) => hiveProtocol.admit(l),
-          handle: (l, m) => hiveProtocol.handle(l, m),
+          handle: (l, m, id) => hiveProtocol.handle(l, m, id),
           live: (l, id) => hiveProtocol.liveFor(l, id),
           channel: (l, m) => hiveProtocol.channel(l, m),
           memberOf: (h, l) => hiveProtocol.memberOf(h, l),
@@ -479,6 +480,14 @@ const calls = new CallNotes({
   log: (line) => console.log(`hub: ${line}`),
 });
 if (calls.enabled) setInterval(() => void calls.tick().catch((e: unknown) => console.log(`hub: calls: tick failed: ${e instanceof Error ? e.message : String(e)}`)), 60_000).unref();
+// a question asked out loud in a recorded call (#635): answered by the same no-tools ask, with the public repos' open tickets
+const callAsk = new CallAsk({
+  tab: config.calls?.tab ?? "studio",
+  summarize: (tab, prompt, timeoutMs) => voice.summarize(tab, prompt, timeoutMs),
+  issues: () => store.openIssues(),
+  isPrivate: (repo) => calls.isPrivate(repo),
+  log: (line) => console.log(`hub: ${line}`),
+});
 // the `hive` CLI's board and available routes (#493): the same caller check as the recorder's, a member's own GitHub token
 const hiveCaller = hiveProtocol && siteName ? new CallerAuth({ verify: (t) => GitHub.loginOf(t), isMember: (login) => hiveMembership.isMember(siteName, login) }) : undefined;
 // team memory (#596): the lines sessions add with `hive memory`, each one announced in the studio (Overview) chat
@@ -492,7 +501,7 @@ const teamMemory = hiveWriter && siteName
     })
   : null;
 const app = createApp({
-  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), ...(teamMemory ? { memory: teamMemory } : {}), transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, callAsk, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), ...(teamMemory ? { memory: teamMemory } : {}), transcript: db.chat.transcriptPath, whatsnew,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });

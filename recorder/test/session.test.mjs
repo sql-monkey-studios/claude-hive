@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { callId, CAP_MS, EMPTY_MS, Recording } from "../src/session.mjs";
+import { callId, CAP_MS, EMPTY_MS, RECENT_MS, Recording } from "../src/session.mjs";
 import { HubError, closeThenStop, retryable } from "../src/hub.mjs";
 
 /** a clock and timers the test drives by hand */
@@ -53,7 +53,7 @@ function setup(extra = {}) {
   const rec = new Recording({
     id: "call-1",
     channel: "dev call",
-    startedBy: "Ann",
+    startedBy: extra.startedBy ?? "Ann",
     transcribe: extra.transcribe ?? (async (s) => `said ${s.length}`),
     hub,
     optouts: extra.optouts ?? [],
@@ -282,4 +282,84 @@ test("after the stop, a late arrival is not listed, and an opt-out made while Wh
   await stopped;
   assert.deepEqual(calls.hub[0].participants, ["Ann"]);
   assert.deepEqual(calls.hub[0].segments.map((s) => s.speaker), ["Ann"]);
+});
+
+// Answering out loud (#635): what the recording gives the answerer and takes back from it.
+
+const both = [{ id: "1", name: "Ann" }, { id: "2", name: "Bob" }];
+
+test("onText gets each kept utterance with its real start and end, and is not awaited", async () => {
+  const { t, rec } = setup({ transcribe: async () => "the lamp is lit" });
+  const heard = [];
+  rec.onText = (u) => (heard.push(u), new Promise(() => {})); // never settles: the queue must not wait for it
+  rec.start(both);
+  t.advance(9_000);
+  // one second of samples, but the last packet arrived six seconds after the first: a pause the samples leave out
+  rec.utterance({ userId: "1", name: "Ann", startAt: t.now() - 6_000, endAt: t.now(), samples: speech(1000) });
+  await rec.queue;
+  assert.deepEqual(heard, [{ userId: "1", speaker: "Ann", text: "the lamp is lit", startAt: t.now() - 6_000, endAt: t.now(), duringPlayback: false }]);
+});
+
+test("an onText that throws or rejects is logged and the rest of the call is still kept", async () => {
+  for (const onText of [() => { throw new Error("boom"); }, async () => { throw new Error("boom"); }]) {
+    const { t, rec, calls } = setup({ transcribe: async () => "words" });
+    const logs = [];
+    rec.log = (m) => logs.push(m);
+    rec.onText = onText;
+    rec.start(both);
+    rec.utterance({ userId: "1", name: "Ann", startAt: t.now(), samples: speech(1000) });
+    rec.utterance({ userId: "2", name: "Bob", startAt: t.now() + 2_000, samples: speech(1000) });
+    await rec.stop("command");
+    assert.equal(calls.hub[0].segments.length, 2);
+    assert.ok(logs.some((l) => /boom/.test(l)));
+  }
+});
+
+test("the bot's own line is in the transcript as Claude bot, and the bot is not a participant", async () => {
+  const { t, rec, calls } = setup({ transcribe: async () => "what is left" });
+  rec.start(both);
+  rec.utterance({ userId: "1", name: "Ann", startAt: t.now(), samples: speech(1000) });
+  await rec.queue;
+  t.advance(4_000);
+  rec.addLine({ text: "Two lamps are left.", tiedIds: ["1"] });
+  await rec.stop("command");
+  assert.deepEqual(calls.hub[0].segments.at(-1), { speaker: "Claude bot", start: 4000, end: 4000, text: "Two lamps are left." });
+  assert.deepEqual(calls.hub[0].participants.sort(), ["Ann", "Bob"]);
+});
+
+test("a person whose name reads as Claude bot is recorded as Claude bot (person)", async () => {
+  const { t, rec, calls } = setup({ transcribe: async () => "words" });
+  rec.start([{ id: "7", name: "claude  BOT!" }, { id: "8", name: "Claude botany" }]);
+  rec.utterance({ userId: "7", name: "claude  BOT!", startAt: t.now(), samples: speech(1000) });
+  rec.utterance({ userId: "8", name: "Claude botany", startAt: t.now() + 2_000, samples: speech(1000) });
+  await rec.stop("command");
+  assert.deepEqual(calls.hub[0].participants, ["Claude bot (person)", "Claude botany"]);
+  const named = setup({ transcribe: async () => "words", startedBy: "Claude bot" });
+  named.rec.start([]);
+  named.rec.utterance({ userId: "7", name: "Ann", startAt: named.t.now(), samples: speech(1000) });
+  await named.rec.stop("command");
+  assert.equal(named.calls.hub[0].startedBy, "Claude bot (person)");
+  assert.deepEqual(calls.hub[0].segments.map((s) => s.speaker), ["Claude bot (person)", "Claude botany"]);
+});
+
+test("recent lines are the last 5 minutes of what people said: no bot line, nothing from a playback window", async () => {
+  const texts = ["old words", "newer words", "talked over the bot"];
+  const { t, rec } = setup({ transcribe: async (s) => texts[s[0]] });
+  const sayNow = async (id) => {
+    rec.utterance({ userId: "1", name: "Ann", startAt: t.now() - 1_000, endAt: t.now(), samples: speech(1000).fill(id) });
+    await rec.queue;
+  };
+  rec.start(both);
+  t.advance(2_000);
+  await sayNow(0);
+  t.advance(RECENT_MS);
+  t.advance(1);
+  await sayNow(1);
+  rec.addLine({ text: "A bot answer.", tiedIds: ["1"] });
+  t.advance(10_000);
+  const end = rec.playback({ text: "A bot answer.", tiedIds: ["1"] });
+  t.advance(1_500);
+  await sayNow(2);
+  end();
+  assert.deepEqual(rec.recentLines(), [{ userId: "1", speaker: "Ann", text: "newer words" }]);
 });

@@ -73,6 +73,8 @@ export class LiveStore {
       CREATE TABLE IF NOT EXISTS hive_machine_activity (hive TEXT NOT NULL, machine_id TEXT NOT NULL, reported_at INTEGER NOT NULL, json TEXT NOT NULL,
         PRIMARY KEY (hive, machine_id));`);
     if (!(db.prepare("PRAGMA table_info(hive_tm)").all() as { name: string }[]).some((c) => c.name === "why")) db.exec("ALTER TABLE hive_tm ADD COLUMN why TEXT");
+    // the machine that raised a FIRE itself (#674); null for the hub's own, and for one raised without a machine named
+    if (!(db.prepare("PRAGMA table_info(hive_fire)").all() as { name: string }[]).some((c) => c.name === "machine_id")) db.exec("ALTER TABLE hive_fire ADD COLUMN machine_id TEXT");
   }
 
   putMachine(m: MachineRow): void {
@@ -218,8 +220,8 @@ export class LiveStore {
   }
 
   /** a new FIRE, or null when one for this key is already open (one FIRE per problem per episode) */
-  raiseFire(hive: string, key: string, source: string, text: string, at: number): FireRow | null {
-    const r = this.db.prepare("INSERT OR IGNORE INTO hive_fire (hive, key, source, text, raised_at) VALUES (?, ?, ?, ?, ?)").run(hive, key, source, text, at);
+  raiseFire(hive: string, key: string, source: string, text: string, at: number, machineId: string | null = null): FireRow | null {
+    const r = this.db.prepare("INSERT OR IGNORE INTO hive_fire (hive, key, source, text, raised_at, machine_id) VALUES (?, ?, ?, ?, ?, ?)").run(hive, key, source, text, at, machineId);
     if (r.changes === 0) return null;
     return this.db.prepare(`${FIRE_SELECT} WHERE id = ?`).get(r.lastInsertRowid) as FireRow;
   }
@@ -227,6 +229,18 @@ export class LiveStore {
   /** end the open FIRE for this key; false when none was open */
   clearFire(hive: string, key: string, at: number): boolean {
     return this.db.prepare("UPDATE hive_fire SET cleared_at = ? WHERE hive = ? AND key = ? AND cleared_at IS NULL").run(at, hive, key).changes > 0;
+  }
+
+  /** the open FIREs machines raised themselves, each with the machine that raised it (null: none was named) */
+  openMachineFires(hive: string): (Pick<FireRow, "key" | "source" | "raisedAt"> & { machineId: string | null })[] {
+    return this.db
+      .prepare("SELECT key, source, raised_at AS raisedAt, machine_id AS machineId FROM hive_fire WHERE hive = ? AND cleared_at IS NULL AND source LIKE 'machine:%' ORDER BY raised_at, id")
+      .all(hive) as (Pick<FireRow, "key" | "source" | "raisedAt"> & { machineId: string | null })[];
+  }
+
+  /** give an open FIRE that names no machine its machine (and the key that goes with it) */
+  nameFire(hive: string, from: string, to: string, machineId: string): void {
+    this.db.prepare("UPDATE OR IGNORE hive_fire SET key = ?, machine_id = ? WHERE hive = ? AND key = ? AND cleared_at IS NULL").run(to, machineId, hive, from);
   }
 
   setDelivery(id: number, delivery: string): void {

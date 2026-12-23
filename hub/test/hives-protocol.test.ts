@@ -377,6 +377,168 @@ describe("the hub's own FIREs", () => {
   });
 });
 
+describe("a FIRE a machine raised itself ends from its reports (#674)", () => {
+  const D01 = "D01|machine";
+  const raise = (login: string, machineId?: string, key = D01) => protocol.handle(login, { type: "fire", hive: HIVE, key, text: "the old system is on this machine" }, machineId);
+  const clear = (login: string, machineId?: string) => protocol.handle(login, { type: "fire", hive: HIVE, key: D01, text: "", clear: true }, machineId);
+  /** a report from `login`'s connection on a machine; D01 is in it only while it FAILs, as a daemon sends it */
+  const tell = (login: string, machineId: string, checks: CheckReport[] = []) => protocol.handle(login, report(machineId, [{ login }], checks));
+
+  it("is cleared by its machine's next healthy report when the clear message is lost", async () => {
+    await tell("tk", "m1", [fail("D01")]);
+    await raise("tk", "m1");
+    expect(openKeys()).toHaveLength(1);
+    // no `clear` frame arrives
+    await tell("tk", "m1");
+    expect(openKeys()).toEqual([]);
+    expect(logs).toContain("hives: acme/acme-hive: D01 machine on m1 is no longer failing; its FIRE is cleared");
+  });
+
+  it("stays open while its check still fails, clears once it PASSes, and a key that names no check is left alone", async () => {
+    await tell("tk", "m1", [fail("M06")]);
+    await raise("tk", "m1", "M06|machine");
+    await raise("tk", "m1", "crash-loop:merger");
+    await tell("tk", "m1", [fail("M06")]);
+    await tell("tk", "m1", [fail("M06", "machine", "UNKNOWN")]);
+    expect(openKeys()).toEqual(["machine:M06|machine@m1", "machine:crash-loop:merger@m1"]);
+    await tell("tk", "m1", [pass("M06")]);
+    expect(openKeys()).toEqual(["machine:crash-loop:merger@m1"]);
+  });
+
+  it("is not cleared by another machine's report, under the same account or another", async () => {
+    await tell("tk", "m1", [fail("D01")]);
+    await raise("tk", "m1");
+    await tell("tk", "m2");
+    await tell("sam", "m3");
+    expect(openKeys()).toEqual(["machine:D01|machine@m1"]);
+  });
+
+  it("two machines raising the same problem get two FIREs, each cleared by its own machine", async () => {
+    await tell("tk", "m1", [fail("D01")]);
+    await raise("tk", "m1");
+    await tell("tk", "m2", [fail("D01")]);
+    await raise("tk", "m2");
+    expect(openKeys()).toEqual(["machine:D01|machine@m1", "machine:D01|machine@m2"]);
+    await tell("tk", "m2");
+    expect(openKeys()).toEqual(["machine:D01|machine@m1"]);
+    await tell("tk", "m1");
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("says which machine it is in its text", async () => {
+    await raise("tk", "m1");
+    expect(store.openFires(HIVE)[0]!.text).toBe("the old system is on this machine (machine m1)");
+  });
+
+  it("stays open when its machine stops reporting", async () => {
+    await tell("tk", "m1", [fail("D01")]);
+    await raise("tk", "m1");
+    now += 60 * 60_000;
+    await tell("tk", "m2");
+    await protocol.tick();
+    expect(openKeys()).toEqual(["machine:D01|machine@m1"]);
+  });
+
+  it("a `clear` message ends its own machine's FIRE and the unnamed one, not another machine's", async () => {
+    await raise("tk", "m1");
+    await raise("tk", "m2");
+    await raise("tk");
+    await clear("tk", "m1");
+    expect(openKeys()).toEqual(["machine:D01|machine@m2"]);
+  });
+
+  describe("raised before FIREs named their machine", () => {
+    const open = ["machine:D01|machine"];
+
+    it("is cleared by a healthy report of the account that raised it, not of another account", async () => {
+      await raise("tk");
+      await tell("sam", "m2");
+      expect(openKeys()).toEqual(open);
+      // another member listing the account does not speak for it
+      await protocol.handle("sam", report("m1", [{ login: "tk" }]));
+      expect(openKeys()).toEqual(open);
+      await tell("TK", "m1");
+      expect(openKeys()).toEqual([]);
+    });
+
+    it("stays open while a machine now reporting under another account still fails the check", async () => {
+      await raise("tk");
+      // m1 runs tk and sam: sam's report is the last one in
+      await tell("tk", "m1", [fail("D01")]);
+      await tell("sam", "m1", [fail("D01")]);
+      await tell("tk", "m2");
+      expect(openKeys()).toEqual(open);
+    });
+
+    it("becomes its machine's when that machine raises it again: one FIRE, not two", async () => {
+      await raise("tk");
+      await tell("tk", "m1", [fail("D01")]);
+      await raise("tk", "m1");
+      expect(openKeys()).toEqual(["machine:D01|machine@m1"]);
+      await tell("tk", "m1");
+      expect(openKeys()).toEqual([]);
+    });
+
+    it("is not taken over by a raise while another machine of the account may have raised it", async () => {
+      await tell("tk", "m1", [fail("D01")]);
+      await raise("tk");
+      await tell("tk", "m2", [fail("D01")]);
+      await raise("tk", "m2");
+      expect(openKeys()).toEqual(["machine:D01|machine", "machine:D01|machine@m2"]);
+    });
+
+    it("stays open while the reporting machine still fails the check", async () => {
+      await raise("tk");
+      await tell("tk", "m1", [fail("D01")]);
+      expect(openKeys()).toEqual(open);
+    });
+
+    it("stays open while another machine of the account fails the check", async () => {
+      await tell("tk", "m1", [fail("D01")]);
+      await raise("tk");
+      await tell("tk", "m2");
+      expect(openKeys()).toEqual(open);
+      await tell("tk", "m1");
+      expect(openKeys()).toEqual([]);
+    });
+
+    it("stays open while another machine of the account has been quiet since it was raised", async () => {
+      await tell("tk", "m1");
+      await raise("tk");
+      now += STALE_MS + 1;
+      await tell("tk", "m2");
+      expect(openKeys()).toEqual(open);
+      // also just after a hub restart, which gives every machine 3 ticks to report
+      make(true);
+      await tell("tk", "m2");
+      expect(openKeys()).toEqual(open);
+      await tell("tk", "m1");
+      await tell("tk", "m2");
+      expect(openKeys()).toEqual([]);
+    });
+
+    it("is not held open by a machine that stopped reporting long before it was raised", async () => {
+      await tell("tk", "m-old", [fail("D01")]);
+      now += 24 * 60 * 60_000;
+      await raise("tk");
+      await tell("tk", "m1");
+      expect(openKeys()).toEqual([]);
+    });
+
+    it("survives a hub restart on a database from before the column, and still clears", async () => {
+      db = new HubDb(":memory:");
+      db.raw.exec(`CREATE TABLE hive_fire (id INTEGER PRIMARY KEY AUTOINCREMENT, hive TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL,
+        text TEXT NOT NULL, raised_at INTEGER NOT NULL, cleared_at INTEGER, delivery TEXT)`);
+      db.raw.prepare("INSERT INTO hive_fire (hive, key, source, text, raised_at) VALUES (?, ?, ?, ?, ?)").run(HIVE, open[0], "machine:tk", "stuck", now);
+      make(true);
+      expect(openKeys()).toEqual(open);
+      make(true); // the column is added once
+      await tell("tk", "m1");
+      expect(openKeys()).toEqual([]);
+    });
+  });
+});
+
 describe("claims", () => {
   it("refuses an account live on another machine, raises a FIRE, and accepts once that machine goes silent", async () => {
     expect(await protocol.handle("tk", { type: "claim", login: "tk", machineId: "m1" })).toEqual([{ type: "claim-result", login: "tk", machineId: "m1", ok: true }]);
