@@ -107,7 +107,7 @@ h2 { font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: u
 .who { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .who img { width: 26px; height: 26px; border-radius: 50%; }
 
-.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "decisions decisions" "map map" "tickets tickets" "settled settled" "stream stream"; }
+.grid { display: grid; gap: 16px; padding-top: 0; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "banner banner" "decisions decisions" "tickets tickets" "map map" "settled settled" "stream stream"; }
 .banner { grid-area: banner; background: var(--warn-soft); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; }
 .accounts { grid-area: accounts; }
 .tickets { grid-area: tickets; }
@@ -465,7 +465,7 @@ body.dragging { cursor: ns-resize; user-select: none; }
 }
 
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "decisions" "map" "tickets" "settled" "stream"; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "banner" "decisions" "tickets" "map" "settled" "stream"; }
   .lanes { grid-template-columns: minmax(0, 1fr); }
   .who span, .refresh span { display: none; }
   .refresh { padding: 7px; }
