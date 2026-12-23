@@ -67,7 +67,7 @@ function gh() {
     .on(`gh api repos/${PROJ}/commits/`, out("2026-12-04T09:30:00Z\n"))
     // #626: no branch is a merged one with PRs left on it, and no PR is stacked on a head
     // #628: no closed PR is owed a reopen
-    .on(CLOSED_QUERY, out(JSON.stringify({ data: { repository: {} } })))
+    .on(CLOSED_QUERY, out(JSON.stringify({ data: { repository: { closed: { nodes: [] } } } })))
     .on("gh api graphql", out(JSON.stringify({ data: { repository: { defaultBranchRef: { name: "main" }, pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
     .on(`gh api repos/${PROJ}/pulls?`, out("[[]]"))
     .on(`gh api repos/${PROJ}/issues/12`, out("false\n"))
@@ -1041,6 +1041,13 @@ describe("merge gate: after a base change only checks of the new base count (#62
     expect(await gate([run({ conclusion: "FAILURE" })], null)).toEqual(RECHECK);
   });
 
+  it.each(["push", "workflow_dispatch", "schedule"])("a later green %s run does not hide a failed or running run of the new base", async (event) => {
+    const later = fresh({ event, startedAt: "2026-12-04T10:20:00Z", suiteAt: "2026-12-04T10:20:00Z" });
+    expect(await gate([run(), fresh({ conclusion: "FAILURE" }), later])).toEqual({ kind: "skip", why: "checks failed: ci" });
+    expect(await gate([run(), fresh({ conclusion: null, status: "IN_PROGRESS" }), later])).toEqual({ kind: "skip", why: "checks still running: ci" });
+    expect(await gate([fresh(), { ...later, conclusion: "FAILURE" }])).toEqual({ kind: "skip", why: "checks failed: ci" });
+  });
+
   it("a skipped run does not stand in for one that ran, only for one that was skipped too", async () => {
     expect(await gate([run(), fresh({ conclusion: "SKIPPED" })])).toEqual(notRun("ci"));
     expect(await gate([run({ conclusion: "SKIPPED" }), fresh({ conclusion: "SKIPPED" })])).toEqual(MERGE);
@@ -1277,11 +1284,21 @@ describe("merge pass: closing and reopening a PR after a base change (#628)", ()
     ["the answer is not JSON", out("<html>")],
     ["the answer holds no repository", out(JSON.stringify({ data: { repository: null } }))],
     ["the closed PRs cannot be read in it", out(JSON.stringify({ data: { repository: { closed: null } } }))],
+    ["the closed PRs are missing from it", out(JSON.stringify({ data: { repository: {} } }))],
   ])("#628: when %s for the closed PRs, that is one error", async (_n, answer) => {
     const io = retargeted();
     io.on(CLOSED_QUERY, answer);
     const r = await pass(io);
     expect(r.errors).toEqual([expect.stringContaining("closed")]);
+  });
+
+  it("#628: while the closed PRs cannot be read, a merge that would delete a branch waits: one of them may be based on it", async () => {
+    const io = gh();
+    io.on(CLOSED_QUERY, out("", 1, "HTTP 502"));
+    const r = await pass(io, pr());
+    expect(r.merged).toEqual([]);
+    expect(writes(io)).toEqual([]);
+    expect(r.errors).toEqual([expect.stringContaining("closed"), expect.stringMatching(/^#9: not merged, .*fix\/issue-12-thing/)]);
   });
 
   it("#628: a PR that cannot be reopened is left to the next pass, said once, and its base branch is not merged away", async () => {

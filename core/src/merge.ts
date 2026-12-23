@@ -111,6 +111,17 @@ function jobsNotRunAgain(checks: PrCheck[], since: string): string[] {
   return [...new Set(old.filter((o) => !covered(o)).map((o) => o.name))];
 }
 
+/**
+ * checksDoneAndGreen once the base has changed (#628). Old checks are dropped before the runs of a job collapse to the
+ * newest, or an old re-run would hide the new one. Runs that test the head alone are judged apart from the others, or a
+ * later one would hide a failed or running run against the new base
+ */
+function doneAndGreenSince(pr: Pr, since: string): ReturnType<typeof checksDoneAndGreen> {
+  const alone = checksDoneAndGreen({ ...pr, checks: pr.checks.filter(headOnly) });
+  const onBase = checksDoneAndGreen({ ...pr, checks: pr.checks.filter((x) => !headOnly(x) && ranAfter(x, since)) });
+  return { done: alone.done && onBase.done, green: alone.green && onBase.green, pending: [...onBase.pending, ...alone.pending], failed: [...onBase.failed, ...alone.failed] };
+}
+
 /** the comment on a reopened PR whose jobs have not all run again (#628); nothing in it changes until the base does */
 const notRunAgainBody = (since: string) =>
   [
@@ -182,8 +193,7 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
     return { kind: "skip", why: "no CI checks", ...(overdue ? { tell: pr.headSha } : {}) };
   }
   const since = passed.retargetedAt;
-  // old checks are dropped before the runs of a job collapse to the newest, or an old re-run would hide the new one
-  const c = checksDoneAndGreen(since === null ? pr : { ...pr, checks: pr.checks.filter((x) => headOnly(x) || ranAfter(x, since)) });
+  const c = since === null ? checksDoneAndGreen(pr) : doneAndGreenSince(pr, since);
   if (!c.green) return { kind: "skip", why: `checks failed: ${c.failed.join(", ")}` };
   if (!c.done) return { kind: "skip", why: `checks still running: ${c.pending.join(", ")}` };
   if (since === null) return { kind: "merge", sha: pr.headSha };
@@ -399,6 +409,7 @@ export async function mergePass(
 async function branchPlan(gh: GhAs, login: string, repo: string, pr: Pr, holds: Holds): Promise<Result<"delete" | "keep" | "move">> {
   if (pr.fork) return ok("delete");
   if (pr.headRef === holds.defaultBranch || holds.kept.has(pr.headRef)) return ok("keep");
+  if (holds.closedUnread) return err(`cannot tell whether a PR the merger closed still needs ${pr.headRef}, which merging would delete`);
   const stacked = await stackedOn(gh, login, repo, pr.headRef);
   if (!stacked.ok) return err(`cannot list the PRs stacked on ${pr.headRef}: ${stacked.error}`);
   if (!stacked.value.length) return ok("delete");
@@ -441,6 +452,8 @@ async function tellStacked(gh: GhAs, login: string, repo: string, n: number, bas
 interface Holds {
   /** as the query about branches answered it */
   defaultBranch?: string;
+  /** the closed PRs could not be read, so one left closed may need any branch: none is deleted (#628) */
+  closedUnread?: boolean;
   /** branches GitHub refused to delete before */
   kept: Set<string>;
   /** merged branches that every PR had to be moved off, done or not */
@@ -530,7 +543,7 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
       continue;
     }
     // nor while a PR based on it is left closed (#628): GitHub would not reopen that one
-    if (!whole || holds.targets.has(branch)) continue;
+    if (!whole || holds.closedUnread || holds.targets.has(branch)) continue;
     const d = await gh.api(login, `repos/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "-X", "DELETE");
     // GitHub may have deleted it already. A delete that failed holds no target: every PR is off the branch
     if (d.ok || d.error.includes("Reference does not exist")) continue;
@@ -631,8 +644,9 @@ async function reopenOwed(io: Io, gh: GhAs, login: string, repo: string, holds: 
       // not JSON
     }
   }
-  const nodes = found && !("closed" in found) ? [] : found?.closed?.nodes;
+  const nodes = found?.closed?.nodes;
   if (!Array.isArray(nodes)) {
+    holds.closedUnread = true;
     errors.push(`cannot tell whether a PR the merger closed is still closed: ${r.ok ? "GitHub's answer cannot be read" : r.error}`);
     return;
   }
