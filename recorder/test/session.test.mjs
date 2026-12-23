@@ -273,6 +273,8 @@ test("after the stop, a late arrival is not listed, and an opt-out made while Wh
   rec.start([{ id: "1", name: "Ann" }, { id: "2", name: "Bob" }]);
   rec.utterance({ userId: "1", name: "Ann", startAt: t.now(), samples: speech(1000) });
   rec.utterance({ userId: "2", name: "Bob", startAt: t.now(), samples: speech(1000) });
+  rec.closing();
+  rec.present("4", "Di"); // arrives while the live code is closing, before rec.stop
   const stopped = rec.stop("command");
   rec.present("3", "Cy");
   await rec.optOut("2");
