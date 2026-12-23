@@ -1124,7 +1124,7 @@ describe("merge pass: closing and reopening a PR after a base change (#628)", ()
     expect(r.merged).toEqual([]);
     expect(r.errors).toEqual([]);
     expect(writes(io)).toEqual([COMMENT, CLOSE, REOPEN]);
-    expect(r.skipped).toEqual([{ pr: 9, why: `its checks have not run since its base changed (${MOVED}): to be closed and reopened` }]);
+    expect(r.skipped).toEqual([{ pr: 9, why: `not reopened since its base changed (${MOVED}): to be closed and reopened` }]);
     const body = bodies(io)[0]!;
     expect(body.split("\n")[0]).toBe(`${NOTICE}: it changed to main at ${MOVED}.`);
     for (const marker of ["[INTEGRATOR]", "[HIVE-REVIEW]", "[CLAIM]", HEAD]) expect(body).not.toContain(marker);
@@ -1335,6 +1335,18 @@ describe("merge pass: closing and reopening a PR after a base change (#628)", ()
     io.calls.length = 0;
     await pass(io);
     expect(writes(io)).toEqual([REOPEN]);
+  });
+
+  it("#628: while the closed PRs cannot be read, a merged branch's stacked PRs are not moved, so a later pass still moves them and deletes it", async () => {
+    const io = retargeted();
+    io.on(CLOSED_QUERY, out("", 1, "HTTP 502"));
+    const merged = { number: 8, baseRefName: "main", headRefOid: HEAD, isCrossRepository: false, comments: { nodes: [{ body: "[MERGER] Open PRs are stacked on this branch: #10.", authorAssociation: "COLLABORATOR" }] } };
+    const at = { target: { oid: HEAD }, associatedPullRequests: { nodes: [merged] }, open: { nodes: [] } };
+    io.on("gh api graphql -f query=query($owner:String!,$name:String!,$b0", out(JSON.stringify({ data: { repository: { defaultBranchRef: { name: "main" }, b0: at } } })));
+    io.on(`gh api repos/${PROJ}/pulls?`, out(JSON.stringify([[{ number: 10, base: { ref: "feat/grand" } }]])));
+    const r = await pass(io, pr({ number: 10, baseRef: "feat/grand" }));
+    expect(io.calls.filter((x) => x.startsWith("gh pr edit") || x.includes("-X DELETE"))).toEqual([]);
+    expect(r.skipped).toEqual([{ pr: 10, why: expect.stringContaining("being moved off that branch") }]);
   });
 
   it.each([

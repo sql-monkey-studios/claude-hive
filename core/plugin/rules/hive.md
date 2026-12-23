@@ -27,7 +27,8 @@ owner merges"): in a hive, the merger merges.
    with that account's `[HIVE-REVIEW]` comment naming the PR's current head and posted after the PR's base branch
    last changed (otherwise the merger takes the label off, says why in a `[MERGER]` comment, and the PR is reviewed
    again), not `review-blocked`, every check finished and green (and at least one check: a PR with none is never merged, and after 15 minutes the merger
-   says so on it in a `[MERGER]` comment). Never merge a PR yourself, by any route (`gh pr merge`,
+   says so on it in a `[MERGER]` comment). After a PR's base changes, the merger closes and reopens it itself to run its checks against the
+   new base: leave it to that, unless its `[MERGER]` comment asks you to reopen it. Never merge a PR yourself, by any route (`gh pr merge`,
    the merge API or an MCP merge tool). Never push to a default
    branch, never force-push one, and never push to another account's branch, with one exception: a ticket that changes
    hands (a member's released human claim given to you) continues on the member's branch and PR, in the project repo (rule 4.3 and ADR 0005). When the merger asks you to rebase

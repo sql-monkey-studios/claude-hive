@@ -61,7 +61,7 @@ export type Verdict =
   | { kind: "merge"; sha: string }
   /** tell: the head sha to report on the PR as having no check, so the stall does not go unseen (#613). say: a comment to post on the PR unless it is already there (#628) */
   | { kind: "skip"; why: string; tell?: string; say?: string }
-  /** the base changed (at `since`) and nothing has started CI since: the merger closes and reopens the PR (#628) */
+  /** the base changed (at `since`) and the PR has not been reopened since: the merger closes and reopens it (#628) */
   | { kind: "recheck"; sha: string; since: string }
   /** review-passed does not stand for a review of this head, against this base, by someone who may pass it: the merger drops the label so the PR reads as unreviewed and wakes the TM (#620) */
   | { kind: "stale"; sha: string; why: string }
@@ -135,7 +135,7 @@ const recheckBody = (base: string, since: string) =>
   [
     `${RECHECK_NOTICE}: it changed to ${base} at ${since}.`,
     "",
-    "Checks run before that tested this head against another base. The merger closes and reopens this PR to run CI again, and merges it once those checks are green.",
+    "Checks run before that tested this head against another base. The merger closes and reopens this PR to run CI again. It merges it once every job has run again and is green, 5 minutes or more after that.",
     "review-passed still counts. Push nothing for this.",
   ].join("\n");
 
@@ -324,7 +324,7 @@ export async function mergePass(
         continue;
       }
       if (v.kind === "recheck") {
-        res.skipped.push({ pr: pr.number, why: `its checks have not run since its base changed (${v.since}): to be closed and reopened` });
+        res.skipped.push({ pr: pr.number, why: `not reopened since its base changed (${v.since}): to be closed and reopened` });
         const again = await closeAndReopen(io, gh, o.account, o.repo, pr, v.since, holds);
         if (!again.ok) res.errors.push(`#${pr.number}: ${again.error}`);
         continue;
@@ -532,6 +532,8 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
     if (!whole && !move.length) continue;
     if (whole) holds.owed.add(branch);
     else for (const n of move) holds.waiting.add(n);
+    // a PR left closed may be based on it: the whole move waits, so that a later pass can still delete the branch (#628)
+    if (whole && holds.closedUnread) continue;
     const stuck: string[] = [];
     for (const n of move) {
       const e = await gh.run(login, ["pr", "edit", String(n), "-R", repo, "--base", target]);
@@ -543,7 +545,7 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
       continue;
     }
     // nor while a PR based on it is left closed (#628): GitHub would not reopen that one
-    if (!whole || holds.closedUnread || holds.targets.has(branch)) continue;
+    if (!whole || holds.targets.has(branch)) continue;
     const d = await gh.api(login, `repos/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "-X", "DELETE");
     // GitHub may have deleted it already. A delete that failed holds no target: every PR is off the branch
     if (d.ok || d.error.includes("Reference does not exist")) continue;
@@ -629,8 +631,9 @@ async function closeAndReopen(io: Io, gh: GhAs, login: string, repo: string, pr:
 const CLOSED_PRS = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){closed: pullRequests(states: CLOSED, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}){nodes{number closedAt baseRefName comments(last: 20){nodes{body createdAt authorAssociation}} timelineItems(last: 1, itemTypes: [REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}}}}`;
 
 /**
- * reopens every PR the merger closed and did not get reopened, this pass or an earlier one, on this machine or another:
- * all of it is read from GitHub (#628)
+ * reopens the PRs the merger closed and did not get reopened, this pass or an earlier one, on this machine or another:
+ * all of it is read from GitHub. It looks at the 20 most recently updated closed PRs, for REOPEN_OWED_MS after the close
+ * (#628)
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function reopenOwed(io: Io, gh: GhAs, login: string, repo: string, holds: Holds, errors: string[], notes: string[]): Promise<void> {
