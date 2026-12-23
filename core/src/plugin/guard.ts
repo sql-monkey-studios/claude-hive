@@ -3,6 +3,7 @@
 // tool call with the call as JSON on stdin; exit 2 refuses the call and shows stderr to the session. It is a
 // backstop for the rules, not a security boundary: the rules are what a session follows.
 import { isAbsolute, relative, resolve } from "node:path";
+import { onlyCarries } from "./inert.js";
 
 export interface ToolCall {
   tool_name: string;
@@ -31,7 +32,8 @@ export function guard(call: ToolCall, hiveDir: string): string | null {
   if (t === "Bash" || t === "PowerShell") {
     const cmd = String(call.tool_input.command ?? "");
     if (mergesPr(cmd)) return MERGE_WHY;
-    if (decidesAnswer(cmd)) return DECIDE_WHY;
+    // #643: a search or a quoted heredoc to a file only carries the words
+    if (!(t === "Bash" && onlyCarries(cmd)) && decidesAnswer(cmd)) return DECIDE_WHY;
     let dir = call.cwd ?? hiveDir;
     for (const part of cmd.split(/&&|\|\||;|\n|\|/)) {
       const words = part.trim().split(/\s+/);

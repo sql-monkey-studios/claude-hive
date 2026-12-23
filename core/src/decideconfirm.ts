@@ -11,6 +11,7 @@
 //   a decide inside a longer command (chaining, redirection, substitution,
 //   `bash -c`, `env`, `xargs`, ...)                                            -> deny: run `hive decide` alone. The files it reads are
 //                                                                                 read now, before the rest of the command could rewrite them
+//   a search for the words, or a quoted heredoc to a file (#643, plugin/inert.ts)           -> nothing: they are only data
 //   exactly one plain `hive settled ...` command (#565: its text may say "decide")  -> nothing; chained, it is judged as above
 //   words that only mention it, or any PowerShell call that looks like one     -> ask (PowerShell: the raw command shown)
 //   in a hive session (HIVE_SESSION)                                           -> deny a decide, pass the rest
@@ -23,6 +24,7 @@
 // the signed-in member for themselves: no token a terminal holds writes it there. It is read here with the member's token from
 // the hub address in this machine's copy of the hive config, and whatever cannot be read is off. ADR 0008 states the limits.
 import { bashRead, decidesAnswer } from "./plugin/guard.js";
+import { onlyCarries, plainWords } from "./plugin/inert.js";
 import { describePrepared, prepareDecide } from "./decide.js";
 import { hubRequest, type Ctx } from "./claim.js";
 import type { Io } from "./io/types.js";
@@ -41,56 +43,7 @@ export const mayDecide = (cmd: string): boolean => {
   return /\bdecide\b/i.test(text) && /hive|cli\.js/i.test(text);
 };
 
-/**
- * The words of a command that is one plain invocation, or null: any unquoted control operator, redirection, substitution,
- * expansion, glob, comment or newline, and any quoting left open, makes it not plain. `~` at the start of a word is the home folder.
- */
-export function plainWords(cmd: string, home: string): string[] | null {
-  const words: string[] = [];
-  let cur = "";
-  let started = false;
-  let quote: "'" | '"' | null = null;
-  const text = cmd.trim();
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (quote === "'") {
-      if (c === "'") quote = null;
-      else cur += c;
-      continue;
-    }
-    if (quote === '"') {
-      if (c === '"') quote = null;
-      else if (c === "$" || c === "`") return null;
-      else if (c === "\\") {
-        const d = text[++i];
-        if (d === undefined) return null;
-        cur += /["\\$`]/.test(d) ? d : c + d;
-      } else cur += c;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      quote = c;
-      started = true;
-    } else if (c === "\\") {
-      const d = text[++i];
-      if (d === undefined || d === "\n") return null;
-      cur += d;
-      started = true;
-    } else if (c === " " || c === "\t") {
-      if (started) words.push(cur);
-      cur = "";
-      started = false;
-    } else if (/[&;|<>(){}$`*?[\]!#\n\r]/.test(c)) return null;
-    else {
-      // `~` and `~/x` at the start of a word are the home folder
-      cur += c === "~" && !started && (text[i + 1] === undefined || text[i + 1] === "/" || text[i + 1] === " ") ? home : c;
-      started = true;
-    }
-  }
-  if (quote) return null;
-  if (started) words.push(cur);
-  return words;
-}
+export { plainWords };
 
 const base = (w: string) => w.split(/[\\/]/).pop() ?? w;
 
@@ -146,6 +99,8 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
   if (tool !== "Bash" && tool !== "PowerShell") return null;
   const cmd = typeof call.tool_input?.command === "string" ? call.tool_input.command : "";
   if (!mayDecide(cmd)) return null;
+  // #643: a search for the words, or a quoted heredoc that writes them to a file, runs none of them (plugin/inert.ts)
+  if (tool === "Bash" && onlyCarries(cmd)) return null;
 
   // `hive settled ...` carries free text (an answer may say "decide"). Only a command that parses as exactly one plain `hive settled ...`
   // is exempt: anything chained, piped, substituted or wrapped (`bash -c`) is not plain, so it is judged below as it always was. PowerShell is
