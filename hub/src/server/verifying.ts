@@ -1,4 +1,5 @@
-// Closing what nothing else closes (#457). Two kinds of claude-hive issue stayed open after all their work was done:
+// Closing what nothing else closes (#457). Two kinds of issue stayed open after all their work was done. In the hive's own repo
+// (claude-hive) they are:
 //   verifying  a ticket labelled `verifying` (hive rule 4.6): its code merged, its PRs said `Refs #N`, so GitHub did not close it, and
 //              no pass ever looks at it again. The hub closes it when its live condition is met:
 //                - it names a `Live check: <id>` (issue body or a comment): the fix runs everywhere (see below), and that check has
@@ -10,24 +11,33 @@
 //              A ticket the hub cannot judge (no merged PR names it; nothing reports its check) or whose check has failed for
 //              ESCALATE_SEC is handed to a person after ESCALATE_SEC: a decision block, `ready-for-human`, no longer `verifying`.
 //   epic       an open `epic` closes once every one of its sub-issues is closed.
+// In every other project (#661) only `verifying` tickets are watched, and none is ever closed: the hub cannot check another project's fix
+// live, so it reads no `Live check:` line. After ESCALATE_SEC the ticket is handed to a person the same way, quoting the last
+// note an insider of its repo wrote about it; one the hub has asked about before is asked about again only after REASK_SEC.
+// In every repo the clock of a ticket ends when it is no longer open and `verifying`, so labelling it again starts a new one.
 // Comments name the evidence. Everything is retried by the next check; a GitHub error never stops the rest.
 import type Database from "better-sqlite3";
-import { DECISION_MARK } from "./decision-block.js";
+import { DECISION_MARK, parseDecisionBlock } from "./decision-block.js";
 import { HUB_RAISED_MARK } from "../shared/core/settled.js";
 import type { GhComment, GhIssue, GhMergedPull } from "./github.js";
-import { type CheckResult, HUB_DEPLOY_SEC, type MachineReport, MACHINE_FRESH_SEC, WATCH_SEC, isMachineCode, liveKeyOf, versionOf } from "./verify.js";
+import { type CheckResult, HUB_DEPLOY_SEC, INSIDERS, type MachineReport, MACHINE_FRESH_SEC, WATCH_SEC, isMachineCode, liveKeyOf, versionOf } from "./verify.js";
 
 /** the question of the escalation block; core's `isHubRaised` knows it by the marker line (its wording patterns are only for blocks posted before the marker, which numbered the ticket) */
 export const VERIFYING_QUESTION = (title: string): string => `Is "${title}" done: can it be closed, or what work is left?`;
 export const ESCALATE_SEC = 24 * 3600;
+/** how long after it was labelled again a ticket of another project is asked about a second time */
+export const REASK_SEC = 7 * 24 * 3600;
 export const CLOSE_EVERY_SEC = 600;
 /** how far back the merged PRs that name a `verifying` ticket are read */
 export const TICKET_PR_DAYS = 30;
+const NOTE_MAX = 500;
 
 export interface ClosureDeps {
   db: Database.Database;
   /** the claude-hive repo (owner/name), or null when the hub has no hive project */
   hiveRepo: () => string | null;
+  /** every project's repo (owner/name); the hive's own may be among them */
+  repos: () => string[];
   github: {
     openIssues(repo: string): Promise<GhIssue[]>;
     issueComments(repo: string, n: number): Promise<GhComment[]>;
@@ -56,14 +66,38 @@ interface WatchRow {
 const names = (i: GhIssue) => i.labels.map((l) => l.name);
 const mentions = (text: string | null, n: number) => new RegExp(`(?<![\\w/])#${n}(?!\\d)`).test(text ?? "");
 
+/** a verifying block the hub raised earlier, for any title the ticket had then */
+function askedBefore(c: GhComment): boolean {
+  const body = c.body ?? "";
+  if (!body.includes(DECISION_MARK) || !body.includes(HUB_RAISED_MARK)) return false;
+  const [head, tail] = VERIFYING_QUESTION("\0").split("\0") as [string, string];
+  const question = parseDecisionBlock(body)?.question ?? "";
+  return question.startsWith(head) && question.endsWith(tail);
+}
+
+/** a comment made safe to quote inside a decision block: one line, no HTML, no code fence, no ticket numbers */
+function quotable(text: string): string {
+  const line = text
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/^\s*(?:```|~~~).*$/gm, " ")
+    .replace(/</g, "‹")
+    .replace(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+(?:#[\w-]+)?/gi, "another ticket")
+    .replace(/(?:[\w.-]+\/[\w.-]+)?#\d+|\bGH-\d+/gi, "another ticket")
+    .replace(/\s+/g, " ")
+    .replace(/@/g, "@\u200b") // quoting a name must not notify it again
+    .trim();
+  const chars = [...line];
+  return chars.length > NOTE_MAX ? `${chars.slice(0, NOTE_MAX - 1).join("").trimEnd()}…` : line;
+}
+
 export class ClosureWatcher {
   private now: () => number;
   private checkedAt = 0;
   private busy = false;
   /** compare results that cannot change: "<merge>...<version>" -> contains */
   private contains = new Map<string, boolean>();
-  /** what holds each open `verifying` ticket right now (kept for the tests and the logs; not a health reason) */
-  readonly waiting = new Map<number, string>();
+  /** what holds each open `verifying` ticket right now, by `owner/name#n` (kept for the tests and the logs; not a health reason) */
+  readonly waiting = new Map<string, string>();
 
   constructor(private deps: ClosureDeps) {
     this.now = deps.now ?? (() => Math.floor(Date.now() / 1000));
@@ -74,14 +108,18 @@ export class ClosureWatcher {
 
   /** run at most once per CLOSE_EVERY_SEC; one run at a time. Errors never escape (the next run retries). */
   async check(): Promise<void> {
-    if (this.busy) return;
-    const repo = this.deps.hiveRepo();
-    if (!repo || this.now() - this.checkedAt < CLOSE_EVERY_SEC) return;
+    if (this.busy || this.now() - this.checkedAt < CLOSE_EVERY_SEC) return;
+    const hive = this.deps.hiveRepo();
+    const others = this.deps.repos().filter((r) => r.toLowerCase() !== hive?.toLowerCase());
+    if (!hive && !others.length) return;
     this.busy = true;
     this.checkedAt = this.now();
     try {
-      await this.closeVerifying(repo).catch(() => undefined);
-      await this.closeEpics(repo).catch(() => undefined);
+      if (hive) {
+        await this.closeVerifying(hive).catch(() => undefined);
+        await this.closeEpics(hive).catch(() => undefined);
+      }
+      for (const repo of others) await this.handOverVerifying(repo).catch(() => undefined);
     } finally {
       this.busy = false;
     }
@@ -99,9 +137,28 @@ export class ClosureWatcher {
     this.deps.db.prepare("UPDATE verifying_watch SET quiet_since = ?, bad_since = ? WHERE repo = ? AND issue = ?").run(quiet, bad, repo, n);
   }
 
-  private async closeVerifying(repo: string): Promise<void> {
+  private noteEscalated(repo: string, n: number): void {
+    this.deps.db.prepare("UPDATE verifying_watch SET escalated = 1 WHERE repo = ? AND issue = ?").run(repo, n);
+  }
+
+  private forget(repo: string, n: number): void {
+    this.deps.db.prepare("DELETE FROM verifying_watch WHERE repo = ? AND issue = ?").run(repo, n);
+    this.waiting.delete(`${repo}#${n}`);
+  }
+
+  /** a repo's open `verifying` tickets; the clocks of its other tickets are dropped (only once the list was read) */
+  private async watched(repo: string): Promise<GhIssue[]> {
     const open = (await this.deps.github.openIssues(repo)).filter((i) => !i.pull_request && names(i).includes("verifying") && !names(i).includes("fix-failed"));
-    this.waiting.clear();
+    const live = new Set(open.map((i) => i.number));
+    for (const r of this.deps.db.prepare("SELECT issue FROM verifying_watch WHERE repo = ?").all(repo) as { issue: number }[]) {
+      if (!live.has(r.issue)) this.forget(repo, r.issue);
+    }
+    for (const key of this.waiting.keys()) if (key.startsWith(`${repo}#`)) this.waiting.delete(key);
+    return open;
+  }
+
+  private async closeVerifying(repo: string): Promise<void> {
+    const open = await this.watched(repo);
     if (!open.length) return;
     const pulls = (await this.deps.github.mergedPulls(repo, TICKET_PR_DAYS)).filter((p) => p.merge_commit_sha && (!p.base || p.base.ref === (p.base.repo?.default_branch ?? "main")));
     for (const issue of open) await this.judge(repo, issue, pulls).catch(() => undefined);
@@ -112,8 +169,15 @@ export class ClosureWatcher {
     const now = this.now();
     const w = this.row(repo, n);
     if (w.escalated) return await this.finishEscalation(repo, issue);
-    const hold = (why: string) => void this.waiting.set(n, why);
-    const stuck = (why: string, since: number) => (now - since >= ESCALATE_SEC ? this.escalate(repo, issue, why) : hold(why));
+    const hold = (why: string) => void this.waiting.set(`${repo}#${n}`, why);
+    const stuck = (why: string, since: number) =>
+      now - since >= ESCALATE_SEC
+        ? this.escalate(repo, issue, [
+            "All the code for this ticket merged, and it was labelled `verifying` so the hub would close it once the fix is seen working live.",
+            `The hub cannot do that: ${why}.`,
+            `It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours, so it is handed to a person.`,
+          ])
+        : hold(why);
 
     const last = pulls.filter((p) => mentions(p.body, n) || mentions(p.title, n)).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0];
     if (!last) return stuck(`no merged PR in the last ${TICKET_PR_DAYS} days names this ticket, so the hub cannot tell what has to run`, w.first_seen);
@@ -194,28 +258,57 @@ export class ClosureWatcher {
     await this.deps.github.comment(repo, issue.number, `✅ Verified live, closing: ${evidence}`);
     await this.deps.github.close(repo, issue.number);
     await this.deps.github.addLabel(repo, issue.number, "verified", "0e8a16", "the fix runs everywhere and its live check stayed quiet").catch(() => undefined);
-    this.deps.db.prepare("DELETE FROM verifying_watch WHERE repo = ? AND issue = ?").run(repo, issue.number);
-    this.waiting.delete(issue.number);
+    this.forget(repo, issue.number);
+  }
+
+  // ---------- verifying tickets of the other projects ----------
+
+  private async handOverVerifying(repo: string): Promise<void> {
+    for (const issue of await this.watched(repo)) await this.handOver(repo, issue).catch(() => undefined);
+  }
+
+  /** a ticket the hub has no way to check: after ESCALATE_SEC (REASK_SEC if it asked before), a person */
+  private async handOver(repo: string, issue: GhIssue): Promise<void> {
+    const key = `${repo}#${issue.number}`;
+    const w = this.row(repo, issue.number);
+    if (w.escalated) return await this.finishEscalation(repo, issue);
+    const waited = this.now() - w.first_seen;
+    if (waited < ESCALATE_SEC) return void this.waiting.set(key, "waits on a check a person makes");
+    const said = (await this.deps.github.issueComments(repo, issue.number)).filter((c) => INSIDERS.has(c.author_association ?? ""));
+    // a block posted since this clock started landed although its call failed, or the hub stopped before noting it
+    // one already answered on the site is not that: the ticket was labelled `verifying` again after the answer
+    const landed = said.map((c) => askedBefore(c) && Date.parse(c.created_at ?? "") >= w.first_seen * 1000).lastIndexOf(true);
+    if (landed >= 0 && !said.slice(landed + 1).some((c) => /^Decision \(via site,/.test(c.body ?? ""))) {
+      this.noteEscalated(repo, issue.number);
+      return await this.finishEscalation(repo, issue);
+    }
+    if (waited < REASK_SEC && said.some(askedBefore)) return void this.waiting.set(key, "a person was asked before: asked again later");
+    const last = said.filter((c) => /\bverifying\b/i.test(c.body ?? "") && !c.body!.includes(DECISION_MARK)).at(-1);
+    const note = quotable(last?.body ?? "");
+    await this.escalate(repo, issue, [
+      "The code merged and the ticket waits on a check a person makes.",
+      "The hub cannot check this project's fix live, so a person has to.",
+      `It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours.`,
+      ...(note ? [`Last note on the ticket: ${note}`] : []),
+    ]);
   }
 
   /** hand a ticket the hub cannot judge to a person: one decision block, then `ready-for-human` instead of `verifying` */
-  private async escalate(repo: string, issue: GhIssue, why: string): Promise<void> {
+  private async escalate(repo: string, issue: GhIssue, context: string[]): Promise<void> {
     const n = issue.number;
     const body = [
       DECISION_MARK,
       HUB_RAISED_MARK,
-      `**Question:** ${VERIFYING_QUESTION(issue.title)}`,
+      `**Question:** ${VERIFYING_QUESTION(quotable(issue.title))}`,
       "**Context:**",
-      `All the code for this ticket merged, and it was labelled \`verifying\` so the hub would close it once the fix is seen working live.`,
-      `The hub cannot do that: ${why}.`,
-      `It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours, so it is handed to a person.`,
+      ...context,
       "**Options:**",
       "- Close it: the fix works (or the remaining step is done)",
       "- Keep it open and say what is left to do or check",
       "**Recommended:** Close it if you have seen the fix working; otherwise answer with what is left, and the hive will turn it back into work.",
     ].join("\n");
     await this.deps.github.comment(repo, n, body);
-    this.deps.db.prepare("UPDATE verifying_watch SET escalated = 1 WHERE repo = ? AND issue = ?").run(repo, n);
+    this.noteEscalated(repo, n);
     await this.finishEscalation(repo, issue);
   }
 
@@ -223,8 +316,7 @@ export class ClosureWatcher {
     const labels = names(issue).filter((l) => l !== "verifying" && l !== "ready-for-agent");
     if (!labels.includes("ready-for-human")) labels.push("ready-for-human");
     await this.deps.github.setLabels(repo, issue.number, labels);
-    this.deps.db.prepare("DELETE FROM verifying_watch WHERE repo = ? AND issue = ?").run(repo, issue.number);
-    this.waiting.delete(issue.number);
+    this.forget(repo, issue.number);
   }
 
   // ---------- epics ----------

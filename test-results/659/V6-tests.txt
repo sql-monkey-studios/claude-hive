@@ -1,0 +1,4 @@
+FAIL nobody there
+CHECKS FAILED (315 checks, 1 failed)
+FAIL Godot exited with 1
+FAIL the tests did not finish

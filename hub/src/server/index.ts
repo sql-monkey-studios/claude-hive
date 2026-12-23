@@ -100,6 +100,7 @@ const feedback = new Feedback({
   github,
   log: (line) => console.log(`hub: ${line}`),
 });
+feedback.resume(); // reports posted before a restart whose issues are still to be filed
 // the settled decisions log as the site reads it (#565 TD10): built below with the recorder, read by the Decisions panel's prior-decision guard
 let settledSite: SettledSite | undefined;
 const store: HubStore = new HubStore({
@@ -376,10 +377,12 @@ const verifier = new FixVerifier({
   tab: hiveProject()?.id ?? "studio",
 });
 store.extraReasons = () => verifier.reasons();
-// closing what nothing else closes (#457): `verifying` tickets once they are seen working live, epics once every sub-issue is closed
+// closing what nothing else closes (#457): in the hive's repo, `verifying` tickets once they are seen working live and epics once
+// every sub-issue is closed; in every other project, `verifying` tickets go to a person (#661)
 const closer = new ClosureWatcher({
   db: db.raw,
   hiveRepo: () => hiveProject()?.repo ?? null,
+  repos: () => store.projects().map((p) => p.repo),
   github,
   machines: () => liveStore.latestMachines().map((m) => ({ ...m, reportedAt: Math.floor(m.reportedAt / 1000) })),
   checks: () => liveStore.allChecks(),

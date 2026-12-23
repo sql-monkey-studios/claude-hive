@@ -335,3 +335,139 @@ func test_driven_by_the_engine_it_hangs_on_the_drawn_frames() -> void:
 	check("processing, paused games too", r.is_processing() and r.process_mode == Node.PROCESS_MODE_ALWAYS)
 	cleanup()
 	check("no connections left", RenderingServer.frame_post_draw.get_connections().size() == others)
+
+
+func notice() -> String:
+	return (marks("RecNotice") as Label).text if shown("RecNotice") else ""
+
+
+## The line is up for 10 s from now, and was also sent as the status.
+func expect_a_notice(text: String) -> void:
+	check("%s: shown, got '%s'" % [text, notice()], notice() == text and not rec.is_recording())
+	check("%s: also sent as the status" % text, not statuses.is_empty() and statuses.back() == text)
+	idle(9000)
+	check("%s: still there after 9 s" % text, notice() == text)
+	idle(2000)
+	check("%s: gone after 10 s" % text, notice() == "")
+
+
+func until_stopped() -> void:
+	for i in 1000:
+		if not rec.is_recording():
+			return
+		frames(1, 16)
+
+
+func test_the_tester_is_told_that_the_computer_is_too_slow() -> void:
+	native.us_per_capture = 2500
+	setup()
+	join()
+	check("no line while recording", notice() == "")
+	until_stopped()
+	expect_a_notice(SLOW)
+
+
+func test_the_tester_is_told_that_the_video_could_not_be_written() -> void:
+	setup()
+	join()
+	for i in 3:
+		check("no line while it tries again", notice() == "")
+		native.live().fail_segment()
+		frames(1)
+	expect_a_notice("screen recording stopped: the video could not be written")
+
+
+func test_the_tester_is_told_that_the_call_ended_or_is_full() -> void:
+	for answered: Array in [[404, "screen recording stopped: the call ended"], [410, "screen recording stopped: the call ended"],
+			[507, "screen recording stopped: the call's limit was reached"]]:
+		setup()
+		join()
+		segment()
+		answer(answered[0])
+		expect_a_notice(answered[1])
+		cleanup()
+
+
+func test_the_tester_is_told_of_a_refusal_after_the_warm_up() -> void:
+	setup()
+	join()
+	rec.stop()
+	native.start_ok = false
+	rec.set_consent(true)
+	expect_a_notice(UNAVAILABLE)
+
+
+func test_the_line_goes_when_recording_starts_again() -> void:
+	native.us_per_capture = 2500
+	setup()
+	join()
+	until_stopped()
+	check("the line", notice() == SLOW)
+	rec.set_consent(true)
+	frames(2)
+	check("gone at the new recording, got '%s'" % notice(), rec.is_recording() and notice() == "")
+
+
+func test_no_line_for_the_tester_s_own_stop_or_untick_or_a_left_call() -> void:
+	setup()
+	join()
+	(marks("RecStop") as Button).pressed.emit()
+	check("Stop", not rec.is_recording() and notice() == "")
+	rec.set_consent(true)
+	frames(2)
+	rec.set_consent(false)
+	check("untick", not rec.is_recording() and notice() == "")
+	rec.set_consent(true)
+	frames(2)
+	rec.call_ended()
+	check("the game's own call_ended", not rec.is_recording() and notice() == "")
+
+
+func test_no_line_when_the_hub_ends_a_call_that_was_not_being_recorded() -> void:
+	setup()
+	join()
+	segment()
+	rec.stop()
+	answer(410)
+	check("told as a status", statuses.back() == "screen recording stopped: the call ended")
+	check("but no line, got '%s'" % notice(), notice() == "")
+
+
+func test_no_line_for_a_refused_warm_up() -> void:
+	native.start_ok = false
+	setup()
+	rec.set_consent(true)
+	frames(2)
+	check("the library refuses the start", statuses.back() == UNAVAILABLE and notice() == "")
+	cleanup()
+	native.start_ok = true
+	setup()
+	rec.set_consent(true)
+	native.instances.back().fail_segment()
+	frames(10)
+	check("the encoder fails in it", statuses.back() == UNAVAILABLE and notice() == "")
+
+
+func test_a_game_that_hides_the_badge_hides_the_line_too() -> void:
+	native.us_per_capture = 2500
+	setup()
+	rec.show_badge = false
+	join()
+	until_stopped()
+	check("still sent as the status", statuses.back() == SLOW)
+	check("no line, got '%s'" % notice(), notice() == "")
+
+
+# Headless Godot never reports a captured mouse, so the marks are told the mode.
+func test_no_pointer_ring_while_the_mouse_is_captured() -> void:
+	setup()
+	join()
+	var mode := [Input.MOUSE_MODE_CAPTURED]
+	marks("PointerRing").get_parent().mouse_mode = func() -> Input.MouseMode: return mode[0]
+	frames(1)
+	check("captured: no ring", rec.is_recording() and not shown("PointerRing"))
+	check("the badge stays", shown("RecBadge"))
+	for other: Input.MouseMode in [Input.MOUSE_MODE_VISIBLE, Input.MOUSE_MODE_HIDDEN, Input.MOUSE_MODE_CONFINED, Input.MOUSE_MODE_CONFINED_HIDDEN]:
+		mode[0] = other
+		frames(1)
+		check("mode %d: the ring" % other, shown("PointerRing"))

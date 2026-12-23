@@ -39,6 +39,22 @@ the recorder's main-thread time for each captured frame, the worst of the light 
 - Integrated graphics (Intel UHD on the same laptop, chosen by Windows' per-program setting), later that day: all four
   limit rows pass (`test-results/640/windows/results-integrated.txt`).
 
+### AMD cards under ANGLE (#659)
+
+The numbers above hold for the cards they were taken on. On an AMD card under ANGLE, mapping the pixel buffer makes the main
+thread wait for everything the card has queued, so a large window looked like a slow computer. There the recorder now reads
+through shared memory; the cause, the choice and these measurements are in
+[`659-recorder-large-window.md`](659-recorder-large-window.md) (AMD Radeon Pro 5300M, ms on the main thread per capture,
+from its scratch build; the built code's own runs are in `test-results/659/`):
+
+| Window, load | Per capture, pixel buffer (1.0.0) | Per capture, shared memory (1.1.0) | Worst, shared memory | Worker's lock |
+| --- | --- | --- | --- | --- |
+| 640x360, none | 3.77 | 0.26 | 68.0 (first start) | 1.97 |
+| 1280x720, none | 9.30 | 0.22 | 0.5 | 6.97 |
+| 3584x1958, none | 4.83 | 0.28 | 1.2 | 6.29 |
+| 3584x1958, load 400 | 23.13 | 0.34 | 1.3 | 0.53 |
+| 3584x1958, load 900 | 52.60 | 0.31 | 1.4 | 0.53 |
+
 ### Measurements on macOS with the spike (candidate evidence)
 
 MacBook, Apple M1, macOS 26.6.2, Godot 4.6.2, Compatibility renderer, 1600x900 window, vsync off, recording 854x480 at
@@ -108,8 +124,8 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
   `{path, at, dur, bytes, error}`.
   - **GL loading.** `start` asks the running game, not the project setting, which driver is active (the adapter's API version string names
     ANGLE), loads functions the matching way, and answers false if any is missing or in doubt. The wrong choice crashes.
-  - Capture runs on `RenderingServer.frame_post_draw`: scale on the GPU with a blit, read into one of three pixel buffers,
-    add a fence. `poll()` never waits: it takes a buffer only once its fence has passed. No free buffer means a dropped frame.
+  - Capture runs on `RenderingServer.frame_post_draw`: scale on the GPU with a blit, read into one of three pixel buffers (on an AMD
+    card under ANGLE, shared memory instead, #659), add a fence. `poll()` never waits: it takes a buffer only once its fence has passed. No free buffer means a dropped frame.
   - All changed GL state is put back. The copy keeps the picture's shape: fit within 854x480, even width and height.
   - Encoding and file writing are on one worker thread with a queue of 4 frames; a full queue drops the frame.
   - Frame times are real elapsed times, so dropped frames never shift the clock.
@@ -170,7 +186,7 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - **TD10. Consent and marks.** The addon supplies the exact label "Also record the game screen (only the game, no sound)", an
   unticked state that is never saved, and a `● REC` badge with Stop (the dot is drawn, not a glyph).
   The badge is on by default; a game may hide it only if it shows its own mark and Stop button. A ring marks the pointer while
-  recording, because the system pointer is not in the picture. Recording needs both
+  recording (not while the mouse is captured, #659), because the system pointer is not in the picture. Recording needs both
   a confirmed call and the ticked box. The box is cleared when the call ends. Each start makes a new random 32-hex session id.
 - **TD11. The game's API:** `CallRecorder` node with `available()`, `set_consent(bool)`, `call_confirmed(code, player)`,
   `call_ended()`, `stop()`, `hold_uploads(bool)`, and signals `recording_changed`, `status_changed`. It logs `seq`, `at`, status and

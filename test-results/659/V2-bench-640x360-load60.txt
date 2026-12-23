@@ -1,0 +1,16 @@
+macOS 26.7.5, Godot 4.6.2-stable (official)
+Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz, 12 threads
+ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Version 26.7.5 (Build 25G450)), Google Inc. (AMD)
+Driver opengl3_angle: OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40), readback surface
+Window (640, 360), recording fits 854x480 at 15 fps and 500 kbit/s, 3 runs of 8 s for each line
+
+| Load | Mode | Frame ms, mean (range of runs) | Frame ms, p99 | Per capture ms: mean | p99 | worst | worst in warm-up | Encoder thread, % of a core | Whole program, % of a core | Dropped | Encoder |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 60 | no recording | 35.07 (34.46 to 35.57) | 47.36 | - | - | - | - | - | 42 | 0 | - |
+| 60 | get_image | 45.50 (44.96 to 46.47) | 55.02 | 5.27 | 22.80 | 23.20 | 24.12 | - | 54 | 0 | - |
+| 60 | extension, software | 22.11 (22.00 to 22.27) | 24.89 | 0.25 | 0.36 | 0.48 | 22.46 | 1.2 | 54 | 0 | software |
+| 60 | extension, hardware | 22.02 (21.84 to 22.15) | 24.32 | 0.25 | 0.34 | 0.39 | 2.31 | 1.2 | 53 | 0 | hardware allowed |
+
+60 load, extension, software: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+60 load, extension, hardware: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+

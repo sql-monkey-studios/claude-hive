@@ -178,9 +178,12 @@ owner merges"): in a hive, the merger merges.
 5. **A hive fix is done when it works live, not when it merges.** The hub verifies each claude-hive PR that merges with
    `Fixes #N` (or Closes / Resolves): it is verified once every machine with a fresh report runs a release containing
    the merge (a PR that touches only the hub or docs counts once the hub redeploys), then it is commented with the
-   releases seen and labelled `verified`. If the live check named below fires again after that, the issue is reopened
-   as `fix-failed`, and a root-cause ticket is filed. Releases need nobody (#593): the hub tags green main, one machine tries
-   the release, then every machine moves. Never file a ticket or a decision asking someone to cut, pin or approve a release;
+   releases seen and labelled `verified`. If the live check named below fails again while the hub watches it, that is first
+   a question, because one check covers many causes: the hub opens a `needs-triage` ticket with the failure text, and the
+   triagemaster answers it (`claude-hive:hive-triage`). Same cause: the issue is reopened as `fix-failed`, unassigned and
+   without `claimed-by-human`, and a root-cause ticket is filed. Another cause: it stays closed with the reason on it, and
+   the 24 quiet hours start again once the check passes. Until the answer, the fix is neither failed nor verified.
+   Releases need nobody (#593): the hub tags green main, one machine tries the release, then every machine moves. Never file a ticket or a decision asking someone to cut, pin or approve a release;
    a release that stops is a FIRE naming the check that broke, and the fix for that is an ordinary bug ticket. A bug ticket names its live check as a line
    `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 6. **Waiting on live verification:** a ticket whose code has all merged but that stays open until the fix works live
@@ -191,9 +194,10 @@ owner merges"): in a hive, the merger merges.
    docs PR, once the hub has redeployed) and that check has passed on every such machine for 24 hours without a break;
    with no live check, once the PR runs everywhere. The closing comment names the evidence. A failing check keeps it open.
    If the hub cannot judge it (no merged PR names the ticket, nothing reports its check, or the check has failed for
-   24 hours), the hub turns it into a `ready-for-human` decision block after 24 hours: answer it on the site. The hub also
-   closes an open epic once every sub-issue is closed. Remove the label if more code work turns up; a `fix-failed`
-   reopen makes it work again.
+   24 hours), the hub turns it into a `ready-for-human` decision block after 24 hours: answer it on the site. In any other
+   project the hub cannot check the fix live, so after 24 hours (7 days when it has asked about the ticket before) it hands
+   the ticket to a person as a `ready-for-human` decision. The hub also closes an open epic of the hive's own repo once every sub-issue is closed. Remove the label if
+   more code work turns up; a `fix-failed` reopen makes it work again.
 7. **Hand-over.** When your account is turned off on the site, your session runs one last pass before it stops, and this
    prompt says it is your hand-over. Start nothing. For every ticket you hold and every PR you opened: push each
    work-in-progress branch (never to a default branch), comment on it with where it got to (the branch, the PR if there is

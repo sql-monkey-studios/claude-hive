@@ -19,18 +19,18 @@ sources = [env.SharedObject("src/" + f) for f in ("call_recorder_native.cpp", "g
 if platform == "macos":
     objc = env.Clone()
     objc.Append(CCFLAGS=["-fobjc-arc"])
-    sources.append(objc.SharedObject("src/encoder_macos.mm"))
-    for framework in ("Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"):
+    sources += [objc.SharedObject("src/" + f) for f in ("encoder_macos.mm", "shared_picture_macos.mm")]
+    for framework in ("Foundation", "AVFoundation", "CoreFoundation", "CoreMedia", "CoreVideo", "IOSurface", "VideoToolbox"):
         env.Append(LINKFLAGS=["-framework", framework])
     env.Append(LIBS=["objc"])
     name = "libcall_recorder.macos.universal.dylib"
     env.Append(LINKFLAGS=["-Wl,-install_name,@rpath/" + name])
 elif platform == "windows":
-    sources.append(env.SharedObject("src/encoder_windows.cpp"))
+    sources += [env.SharedObject("src/" + f) for f in ("encoder_windows.cpp", "shared_picture_none.cpp")]
     env.Append(LIBS=["mfuuid", "ole32", "user32"])
     name = "call_recorder.windows.x86_64.dll"
 else:
-    sources.append(env.SharedObject("src/encoder_stub.cpp"))
+    sources += [env.SharedObject("src/" + f) for f in ("encoder_stub.cpp", "shared_picture_none.cpp")]
     name = "libcall_recorder.linux.x86_64.so"
 
 if platform == "windows":

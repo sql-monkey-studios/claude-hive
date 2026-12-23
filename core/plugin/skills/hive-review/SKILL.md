@@ -72,9 +72,10 @@ never ships.
      wherever it shows, also in a file the PR does not touch.
    - Style and cleanup notes are advisory: say them, never block on them.
    - A confirmed bug outside the PR's scope is not fixed in this PR. Post it as `[REVIEW-BUG] <file:line> <one line>`
-     on the PR. In `full` ticket-maker mode file it as a `ready-for-agent` ticket (search for a duplicate first;
-     source: this PR). In `suggestions` mode file it as `ready-for-human`, titled `Approve? <one line>`, with its decision
-     block (hive.md section 2, item 9), for a member to approve. In `off` mode leave it on the PR.
+     on the PR. In `full` and `suggestions` ticket-maker mode, search for a duplicate, then file it (source: this PR): a
+     cut-and-dry bug (the `claude-hive:hive-triage` skill, Filing) as `ready-for-agent` with a priority, without asking;
+     any other as `ready-for-human`, titled `Approve? <one line>`, with its decision block (hive.md section 2, item 9).
+     In `off` mode leave it on the PR.
 4. **Post the findings** as one PR comment. Its first line is exactly `[HIVE-REVIEW]` and its second line is exactly
    `Head:` and the full `<head sha>` from step 2, the commit you reviewed. The third says what you read:
 

@@ -197,8 +197,8 @@ export function fileSetting(job: ModelJob, raw: unknown): JobModel {
 export interface ProjectEntry {
   repo: string;
   paused: boolean;
-  /** full: own ideas and bug hunting too; suggestions (the default: every ticket-maker stays on suggestions until a member changes it): members' requests and CI only, the
-   * rest waits for a member's approval; off: nothing new is filed */
+  /** full: own ideas and bug hunting too; suggestions (the default: every ticket-maker stays on suggestions until a member changes it): members' requests, CI and
+   * cut-and-dry bugs the hive comes across, the rest waits for a member's approval; off: nothing new is filed */
   ticketMaker: "full" | "suggestions" | "off";
   /** how the merger merges this project's PRs */
   mergeMethod: "merge" | "squash" | "rebase";
