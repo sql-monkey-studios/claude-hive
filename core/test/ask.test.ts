@@ -62,6 +62,9 @@ describe("ask: running claude", () => {
     // default mode and user settings only: a bypassing user setting cannot make the allow list meaningless
     expect(a[a.indexOf("--permission-mode") + 1]).toBe("default");
     expect(a[a.indexOf("--setting-sources") + 1]).toBe("user");
+    // #681: `--tools` covers built-in tools only; this keeps the account's MCP servers out
+    expect(a).toContain("--strict-mcp-config");
+    expect(a).not.toContain("--mcp-config");
     const allowed = a[a.indexOf("--allowedTools") + 1]!;
     // ticket upkeep a member asks for, only in the hive's repos; never delete, transfer, or any other repo
     for (const v of ["create", "close", "reopen", "edit", "comment"]) expect(allowed).toContain(`Bash(gh issue ${v} -R ${PROJ}:*)`);
@@ -188,6 +191,8 @@ describe("ask: running claude", () => {
     expect(a).not.toContain("--allowedTools");
     expect(a[a.indexOf("--permission-mode") + 1]).toBe("default");
     expect(a[a.indexOf("--setting-sources") + 1]).toBe("user");
+    expect(a).toContain("--strict-mcp-config");
+    expect(a).not.toContain("--mcp-config");
   });
 
   it("an error result, a crash and a timeout each end as one error answer", async () => {
