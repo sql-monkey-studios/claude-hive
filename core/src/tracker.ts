@@ -108,7 +108,8 @@ export interface MainFailure {
   /** 1 for the first try; 2 after one re-run (GitHub counts it, so "re-run once" needs no memory of ours) */
   attempt: number;
   updatedAt: string;
-  /** every failed job died in "Set up job" or "Initialize containers" (or never started): the runner, not the code */
+  /** every failed job died in "Set up job" or "Initialize containers", or no job failed and a runner never took the ones
+   *  that did not pass (#651): the runner, not the code */
   setupOnly: boolean;
 }
 
@@ -118,6 +119,15 @@ const SETUP_STEPS = ["Set up job", "Initialize containers", "Complete job"];
 /** did this job fail without running any real step of its own (#461). Pure. */
 export function jobDiedInSetup(steps: { name: string; conclusion: string | null }[]): boolean {
   return steps.every((s) => SETUP_STEPS.includes(s.name) || s.conclusion === null || s.conclusion === "skipped");
+}
+
+/** GitHub's own runner labels: `ubuntu-latest`, `macos-15`, `windows-2022` and the like */
+const HOSTED_LABEL = /^(ubuntu|windows|macos)-(latest|\d)/;
+
+/** was this job cancelled before any hosted runner took it (#651): an empty runner name, no steps, and only GitHub's labels.
+ *  A self-hosted job is not: a re-run would only queue for the same absent machine and keep main from reading red. Pure. */
+export function jobNeverAcquired(job: { conclusion: string | null; runner_name?: string | null; labels?: string[]; steps?: unknown[] }): boolean {
+  return job.conclusion === "cancelled" && job.runner_name === "" && (job.steps ?? []).length === 0 && (job.labels ?? []).every((l) => HOSTED_LABEL.test(l));
 }
 
 /** the failed runs to re-run once: there are some, every one died in setup, and none has been re-run yet (#461). Else null. */
@@ -382,15 +392,23 @@ async function readMainFailures(gh: GhAs, login: string | null, repo: string, sh
       const jobsRaw = await gh.api(login, `repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`);
       if (!jobsRaw.ok) return null;
       let jobs: any[];
+      let total: number;
       try {
-        jobs = JSON.parse(jobsRaw.value).jobs;
+        ({ jobs, total_count: total } = JSON.parse(jobsRaw.value));
       } catch {
         return null;
       }
       if (!Array.isArray(jobs)) return null;
       const failed = jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out");
-      // a failed run with no failed job (cancelled around it, or unreadable) is not shown to be a setup failure
-      setupOnly = failed.length > 0 && failed.every((j) => jobDiedInSetup(j.steps ?? []));
+      if (failed.length > 0) setupOnly = failed.every((j) => jobDiedInSetup(j.steps ?? []));
+      else {
+        // #651: a job no runner ever took ends "cancelled" while its run ends "failure". Any other run with no failed job
+        // (cancelled around it, or unreadable) is not shown to be a setup failure
+        const unpassed = jobs.filter((j) => j.conclusion !== "success" && j.conclusion !== "skipped");
+        setupOnly = unpassed.length > 0 && unpassed.every(jobNeverAcquired);
+      }
+      // jobs past the first page are unread, and one of them could be a real failure
+      if (total > jobs.length) setupOnly = false;
     }
     out.push({ runId: r.id, workflow: r.name ?? String(r.workflow_id), attempt: r.run_attempt ?? 1, updatedAt: r.updated_at ?? "", setupOnly });
   }
