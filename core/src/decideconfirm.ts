@@ -14,9 +14,17 @@
 //   exactly one plain `hive settled ...` command (#565: its text may say "decide")  -> nothing; chained, it is judged as above
 //   words that only mention it, or any PowerShell call that looks like one     -> ask (PowerShell: the raw command shown)
 //   in a hive session (HIVE_SESSION)                                           -> deny a decide, pass the rest
+//   a command that already carries `--unprompted` (#642: only this hook adds it)    -> deny, in every mode
 //   a permission mode in which `ask` would not stop for the member             -> deny instead of ask
+//   but in bypassPermissions, with the member's own setting on (#642)          -> allow the one plain command, adding --unprompted
+//                                                                                 so the recorded answer says no prompt was shown
+//
+// That setting is off by default. Its stored value is in the hub's database, written only through the site's Settings page by
+// the signed-in member for themselves: no token a terminal holds writes it there. It is read here with the member's token from
+// the hub address in this machine's copy of the hive config, and whatever cannot be read is off. ADR 0008 states the limits.
 import { bashRead, decidesAnswer } from "./plugin/guard.js";
 import { describePrepared, prepareDecide } from "./decide.js";
+import { hubRequest, type Ctx } from "./claim.js";
 import type { Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 
@@ -86,9 +94,12 @@ export function plainWords(cmd: string, home: string): string[] | null {
 
 const base = (w: string) => w.split(/[\\/]/).pop() ?? w;
 
+/** `NAME=value` in front of a command: bash sets the variable and runs the NEXT word, whatever the value ends in */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+
 /** the arguments after `sub`, when the words are `hive <sub> ...` or `node <path>/cli.js <sub> ...` */
 function subcommandArgs(words: string[], sub: string): string[] | null {
-  if (words.length === 0) return null;
+  if (words.length === 0 || ASSIGNMENT.test(words[0]!)) return null;
   let at = -1;
   if (/^hive(\.exe|\.cmd)?$/i.test(base(words[0]!))) at = 1;
   else if (/^node(\.exe)?$/.test(base(words[0]!)) && words[1] !== undefined && base(words[1]) === "cli.js") at = 2;
@@ -101,12 +112,29 @@ export const decideArgs = (words: string[]): string[] | null => subcommandArgs(w
 /** the arguments after `settled`, when the words are `hive settled ...` or `node <path>/cli.js settled ...` */
 export const settledArgs = (words: string[]): string[] | null => subcommandArgs(words, "settled");
 
-const answer = (decision: "ask" | "deny", reason: string) =>
-  JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason } });
+const answer = (decision: "ask" | "deny" | "allow", reason: string, updatedInput?: Record<string, unknown>) =>
+  JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason, ...(updatedInput ? { updatedInput } : {}) } });
+
+/** the setting's name, as the hub's Settings page shows it */
+export const BYPASS_SETTING = "Answer decisions in bypass permissions mode";
+/** short, so a slow hub ends in "off" well before the launcher gives up on this whole check */
+const SETTING_READ_MS = 4_000;
+
+/** the member's own setting on the hub: true or false as the hub says it, null when it could not be read (which counts as off) */
+async function bypassSetting(io: Io, ctx: Ctx): Promise<boolean | null> {
+  try {
+    const res = await hubRequest(io, ctx, "GET", "/decide-bypass", undefined, SETTING_READ_MS);
+    if (!res.ok || res.value.status !== 200) return null;
+    const on = (JSON.parse(res.value.body) as { on?: unknown } | null)?.on;
+    return typeof on === "boolean" ? on : null;
+  } catch {
+    return null;
+  }
+}
 
 /** the hook's whole job: the JSON to print for this tool call, or null to say nothing */
 export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<string, string | undefined>): Promise<string | null> {
-  let call: { tool_name?: unknown; tool_input?: { command?: unknown }; cwd?: unknown; permission_mode?: unknown };
+  let call: { tool_name?: unknown; tool_input?: Record<string, unknown>; cwd?: unknown; permission_mode?: unknown };
   try {
     call = JSON.parse(raw);
   } catch {
@@ -131,13 +159,24 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
   const invoked = decidesAnswer(cmd);
   if (env.HIVE_SESSION !== undefined) return invoked ? answer("deny", "A hive session never answers decisions: they are a person's to make. `hive decide` is for a member's own terminal.") : null;
 
+  // the mark says no prompt was shown, so one that arrives already written is refused: a plain command by its words, anything
+  // else by its text
+  const written = tool === "Bash" ? plainWords(cmd, io.home) : null;
+  if (written ? written.includes("--unprompted") : bashRead(cmd).includes("--unprompted"))
+    return answer("deny", "This command already carries `--unprompted`, and only this hook adds `--unprompted`, to a command it ran without a prompt. Run the command without it. If it is only text (a commit message or a comment), put it in a file.");
+
   const mode = typeof call.permission_mode === "string" ? call.permission_mode : "default";
   /** an ask that cannot be relied on to stop for the member is a deny, saying how to answer */
-  const asking = (reason: string) =>
-    ASKING_MODES.has(mode) ? answer("ask", reason) : answer("deny", `${reason}\n\nThis session's permission mode (${mode}) would not stop to ask the member, so \`hive decide\` is not run. Leave that mode to answer decisions.`);
+  const asking = (reason: string, more = "") =>
+    ASKING_MODES.has(mode) ? answer("ask", reason) : answer("deny", `${reason}\n\nThis session's permission mode (${mode}) would not stop to ask the member, so \`hive decide\` is not run. Leave that mode to answer decisions.${more}`);
+  const bypass = mode === "bypassPermissions";
 
   // the bash-style word parse does not read PowerShell: any call that looks like a decide asks, showing the raw command
-  if (tool === "PowerShell") return asking(["A PowerShell command mentions `hive decide`, which answers a decision as you (the hub records it under your login):", "", cmd.slice(0, 2000), "", "Allow only if this is the answer you chose."].join("\n"));
+  if (tool === "PowerShell")
+    return asking(
+      ["A PowerShell command mentions `hive decide`, which answers a decision as you (the hub records it under your login):", "", cmd.slice(0, 2000), "", "Allow only if this is the answer you chose."].join("\n"),
+      bypass ? ` The "${BYPASS_SETTING}" setting covers only the one plain command in a Bash call.` : "",
+    );
 
   const words = plainWords(cmd, io.home);
   const args = words ? decideArgs(words) : null;
@@ -150,5 +189,17 @@ export async function decideConfirm(io: Io, p: Paths, raw: string, env: Record<s
   const cwd = typeof call.cwd === "string" && call.cwd ? call.cwd : process.cwd();
   const prep = await prepareDecide(io, p, args, { say: () => {}, cwd, env });
   if (!prep.ok) return answer("deny", `This \`hive decide\` would be refused before anything is sent: ${prep.error}`);
-  return asking(["The session wants to answer a decision as you (the hub records it under your login):", ...describePrepared(prep.value), "", "Allow only if this is the answer you chose."].join("\n"));
+  const shown = ["The session wants to answer a decision as you (the hub records it under your login):", ...describePrepared(prep.value), "", "Allow only if this is the answer you chose."].join("\n");
+  if (!bypass) return asking(shown);
+
+  // the member's own setting, asked only here: the one plain command, readable and one the hub would take, in this one mode
+  const on = await bypassSetting(io, prep.value.ctx);
+  if (on)
+    return answer("allow", `"${BYPASS_SETTING}" is on for ${prep.value.ctx.login}: the answer is recorded as given without a prompt.`, { ...call.tool_input, command: `${cmd.trim()} --unprompted` });
+  return asking(
+    shown,
+    on === false
+      ? ` Or the member can turn on "${BYPASS_SETTING}" for themselves on the Settings page of the hive's site (off by default, and only there).`
+      : ` "${BYPASS_SETTING}", the member's own setting on the Settings page of the hive's site, could not be read from the hub, so it counts as off.`,
+  );
 }

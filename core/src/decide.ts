@@ -5,6 +5,7 @@
 //       item read fresh from GitHub, refreshing its snapshot entry. Read-only, so a hive session may run it.
 //   decide <n> --project P (--yes | --option <i> | --answer-file F | --approve [--note-file F] | --deny [--note-file F])
 //       one answer, through the hub's own store.decide (the same `expect` check, the same comment and relabel as a tab answer).
+//       --unprompted is added by the member plugin's hook when it ran the command without a prompt (#642): the comment says so.
 //
 // Every answer needs the item in the snapshot `hive decisions` wrote, and the verb must fit the item's kind: --yes, --option and
 // --answer-file answer a question that has a decision block; --approve and --deny answer a suggestion. `expect` is never typed by
@@ -113,6 +114,8 @@ function failure(ctx: Ctx, r: Reply, post: boolean): string {
   if (!r.json && (r.status === 200 || r.status === 404)) return OLDER_HUB;
   if (r.status === 401) return "the hub did not accept your GitHub sign-in: run `gh auth login` and try again.";
   if (r.status === 403) {
+    // an answer marked as given without a prompt, and the member's setting for that is off on the hub (#642)
+    if (post && r.error.includes("without a prompt")) return `the hub refused it: ${r.error}. Nothing was changed.`;
     // hiveRoute's 403 is "not a member"; store.decide's is a site with no hive writer (the old studio-member check applies)
     return post && !/not a member of the hive/.test(r.error)
       ? `the hub does not let ${ctx.login} answer decisions (${r.error || "403"}). That is the hub's setup, not your membership: its site has no hive writer configured; tell the hub's owner. Nothing was changed.`
@@ -192,7 +195,7 @@ function parseArgs(args: string[], values: string[], bools: string[]): Result<Pa
 }
 
 const DECIDE_VALUES = ["--hive", "--project", "--option", "--answer-file", "--note-file", "--as"];
-const DECIDE_BOOLS = ["--yes", "--approve", "--deny"];
+const DECIDE_BOOLS = ["--yes", "--approve", "--deny", "--unprompted"];
 
 // ---------- hive decide: what would be sent ----------
 
@@ -213,7 +216,7 @@ export interface Prepared {
   file: string | null;
   snapshotFile: string;
   /** what the hub is sent */
-  body: { verdict: "approve" | "deny"; text?: string; option?: number; expect?: string };
+  body: { verdict: "approve" | "deny"; text?: string; option?: number; expect?: string; unprompted?: true };
 }
 
 const oneNewline = (t: string) => t.replace(/\r?\n$/, "");
@@ -300,7 +303,8 @@ export async function prepareDecide(io: Io, p: Paths, args: string[], o: DecideO
     text = t.value;
     file = named;
   }
-  return ok({ ctx: ctx.value, project, n, item, verb, optionNumber, text, file, snapshotFile, body: bodyOf(verb, item, optionNumber, text) });
+  const body = { ...bodyOf(verb, item, optionNumber, text), ...(bools.has("--unprompted") ? { unprompted: true as const } : {}) };
+  return ok({ ctx: ctx.value, project, n, item, verb, optionNumber, text, file, snapshotFile, body });
 }
 
 /** what an answer says, for the member to confirm: the item and the exact words that would be recorded */

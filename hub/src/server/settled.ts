@@ -68,6 +68,7 @@ interface Row {
   title: string;
   block: string | null;
   links: string;
+  unprompted: number;
 }
 
 /** what the outbox shows a caller: enough to see what is waiting and why */
@@ -168,12 +169,12 @@ export class Recorder {
       const answeredAt = this.now().toISOString();
       this.d.db
         .prepare(
-          `INSERT OR IGNORE INTO settled_outbox (origin, projectId, repo, n, login, verdict, reason, isCall, notesUrl, answeredAt, firstAt, title, block)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR IGNORE INTO settled_outbox (origin, projectId, repo, n, login, verdict, reason, isCall, notesUrl, answeredAt, firstAt, title, block, unprompted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           `${repo}#${d.item.number}@${answeredAt}`, d.project, repo, d.item.number, d.login, d.verdict, d.reason, d.item.call ? 1 : 0, d.item.call?.notesUrl ?? null,
-          answeredAt, this.now().getTime(), d.item.title, d.item.call && d.item.block ? JSON.stringify(d.item.block) : null,
+          answeredAt, this.now().getTime(), d.item.title, d.item.call && d.item.block ? JSON.stringify(d.item.block) : null, d.unprompted ? 1 : 0,
         );
       void this.flush();
     } catch (e) {
@@ -519,7 +520,7 @@ export class Recorder {
       block = source ? blockOf(source.text) : null;
     }
     // 2. the answer
-    const read = answerOf({ verdict: row.verdict, reason: row.reason }, block);
+    const read = answerOf({ verdict: row.verdict, reason: row.reason, unprompted: row.unprompted === 1 }, block);
     if (!read) return { step: { kind: "dead", path, error: "the answer says nothing to record" } };
     let answer = read.answer;
     let confirmed = true;

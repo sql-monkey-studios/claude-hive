@@ -21,6 +21,27 @@ const input = (over: Partial<EntryInput> = {}): EntryInput => ({
 });
 const NOW = new Date("2026-12-06T08:00:00.000Z");
 
+describe("an answer comment that says no prompt was shown (#642)", () => {
+  const note = "\n\n_Given in a member's own session without a permission prompt._";
+  it.each([
+    ["one line", "Decision (via site, mia): Five dollars.", "Five dollars."],
+    ["quoted lines", "Decision (via site, mia):\n\n> Five dollars.\n> Six in May.", "Five dollars.\nSix in May."],
+    ["a refusal", "**Declined** by @mia.\n\n> not now\n\n_via the hive hub, as signed in by @mia_", "Declined: not now"],
+  ])("%s: the note is not part of the answer, and tags it `unprompted`", (_what, body, answer) => {
+    expect(answerOf(body + note)).toEqual({ answer, tags: ["unprompted"], sameAs: null, by: "mia" });
+    expect(answerOf((body + note).replace(/\n/g, "\r\n"))).toEqual(answerOf(body + note));
+    expect(answerOf(body)?.tags).toEqual([]);
+  });
+
+  it("a quoted Yes keeps its own tag beside the mark, and the hub's event carries the mark too", () => {
+    const both = { answer: "Ship it.", tags: ["accepted-recommendation", "unprompted"], sameAs: null };
+    expect(answerOf(`Decision (via site, mia):\n\n> yes, go with the recommendation: Ship it.${note}`)).toEqual({ ...both, by: "mia" });
+    expect(answerOf({ verdict: "approve", reason: "yes, go with the recommendation: Ship it.", unprompted: true })).toEqual({ ...both, by: null });
+    expect(answerOf({ verdict: "deny", reason: null, unprompted: true })?.tags).toEqual(["unprompted"]);
+    expect(answerOf({ verdict: "approve", reason: null, unprompted: true })).toBeNull();
+  });
+});
+
 describe("scopeFile, refOf, parseRef", () => {
   it("names a project's file by lower-cased owner and repo, and the hive's file", () => {
     expect(scopeFile("Acme/Game")).toBe("decisions/acme__game.json");

@@ -27,6 +27,7 @@ import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
 import type { HubConfig, HubEnv } from "./config.js";
+import type { HubDb } from "./db.js";
 import type { WhatsNew } from "./whatsnew.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
 import { DECISION_NOT_WAITING } from "../shared/core/decisions.js";
@@ -63,7 +64,7 @@ export interface StoreView {
   setOrder(login: string, handles: string[]): Promise<void>;
   epicDetail(id: string, n: number): Promise<EpicDetail | null>;
   /** a member answers something waiting on a human: comments as the member (named in the body) and relabels */
-  decide(login: string, id: string, n: number, verdict: "approve" | "deny", text: string | null, option: number | null, expect?: string | null): Promise<void>;
+  decide(login: string, id: string, n: number, verdict: "approve" | "deny", text: string | null, option: number | null, expect?: string | null, unprompted?: boolean): Promise<void>;
   /** re-read GitHub for every project and the studio now */
   refreshAll(): Promise<void>;
   /** the hive's board and available tickets (#493); null when the site shows no hive */
@@ -131,9 +132,9 @@ export const MAX_SETTLED_BODY_BYTES = 256 * 1024;
  * the two cannot drift. A refusal carries the status and message both routes answer with.
  */
 function parseDecideBody(body: unknown):
-  | { ok: true; verdict: "approve" | "deny"; text: string | null; option: number | null; expect: string | null }
+  | { ok: true; verdict: "approve" | "deny"; text: string | null; option: number | null; expect: string | null; unprompted: boolean }
   | { ok: false; status: 400 | 413; error: string } {
-  const b = (body && typeof body === "object" ? body : null) as { verdict?: unknown; text?: unknown; option?: unknown; expect?: unknown } | null;
+  const b = (body && typeof body === "object" ? body : null) as { verdict?: unknown; text?: unknown; option?: unknown; expect?: unknown; unprompted?: unknown } | null;
   const verdict = b?.verdict;
   if (verdict !== "approve" && verdict !== "deny") return { ok: false, status: 400, error: "verdict must be approve or deny" };
   if (b?.text !== undefined && b.text !== null && typeof b.text !== "string") return { ok: false, status: 400, error: "text must be a string" };
@@ -142,7 +143,8 @@ function parseDecideBody(body: unknown):
   const option = typeof b?.option === "number" ? b.option : null;
   if (b?.option !== undefined && b.option !== null && (option === null || !Number.isInteger(option) || option < 0 || option > 99)) return { ok: false, status: 400, error: "option must be the index of an option" };
   if (b?.expect !== undefined && b.expect !== null && typeof b.expect !== "string") return { ok: false, status: 400, error: "expect must be a string" };
-  return { ok: true, verdict, text, option, expect: typeof b?.expect === "string" ? b.expect : null };
+  // the terminal's mark that no prompt was shown (#642); the tab's route does not read it
+  return { ok: true, verdict, text, option, expect: typeof b?.expect === "string" ? b.expect : null, unprompted: b?.unprompted === true };
 }
 
 /** change-event id for studio state (same as store.STUDIO) */
@@ -162,6 +164,8 @@ export interface AppDeps {
   whatsnew?: WhatsNew;
   /** where chat attachments live and how a stored message's attachment is found by id (chat.ts); missing: uploads answer 404 */
   attachments?: { dir: string; find(id: string): Attachment | null };
+  /** a member's own settings (db.ts, #642): `/api/me/decide-bypass` and `GET /hives/:o/:r/decide-bypass`; missing: they answer 404 */
+  memberSettings?: Pick<HubDb, "decideBypass" | "setDecideBypass">;
   /** the site's hive's config-repo membership (hives/github.ts, cached there); missing: the site shows no hive */
   hives?: { membership: { isMember(hive: string, login: string): Promise<Parsed<boolean>> }; log?: (line: string) => void };
   /**
@@ -428,13 +432,20 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const b = await jsonBody(c);
     const parsed = parseDecideBody(b.ok ? b.body : null);
     if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
+    // the mark is taken only from a member whose own setting is on now (#642); unreadable counts as off
+    if (parsed.unprompted && !deps.memberSettings?.decideBypass(c.get("login")))
+      return c.json({ error: "this answer says it was given without a prompt, and answering that way is not turned on for you on this site" }, 403);
     try {
-      await store.decide(c.get("login"), p.id, n, parsed.verdict, parsed.text, parsed.option, parsed.expect);
+      await store.decide(c.get("login"), p.id, n, parsed.verdict, parsed.text, parsed.option, parsed.expect, ...((parsed.unprompted ? [true] : []) as [unprompted?: boolean]));
       return c.body(null, 204);
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, statusOf(e));
     }
   });
+
+  // the member's own setting as their `hive decide` hook reads it (#642): read only, and only their own (the token's login).
+  // There is deliberately no write here: a terminal holds this token, and a session must not be able to turn the setting on.
+  app.get("/hives/:owner/:repo/decide-bypass", hiveRoute, (c) => (deps.memberSettings ? c.json({ on: deps.memberSettings.decideBypass(c.get("login")) }) : c.json({ error: "not found" }, 404)));
 
   // the settled decisions log (#565, TD5): entries that did not come through an answer in the hub, always unconfirmed
   app.post("/hives/:owner/:repo/settled", hiveRoute, bodyLimit({ maxSize: MAX_SETTLED_BODY_BYTES, onError: (c) => c.json({ error: "the import is too large (256 KB at most)" }, 413) }), async (c) => {
@@ -506,6 +517,19 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   app.get("/api/me", (c) => c.json<Me>({ login: c.get("login"), hiveName: config.hiveName, studioName: config.studioName }));
+
+  // a member's own setting (#642). Only here can it be written: the session cookie of a signed-in browser (the /api/* check
+  // above; no GitHub or machine token is read), for that cookie's login. The body names nothing but the value.
+  const MINE = "/api/me/decide-bypass";
+  app.get(MINE, (c) => (deps.memberSettings ? c.json({ on: deps.memberSettings.decideBypass(c.get("login")) }) : c.json({ error: "not found" }, 404)));
+  app.put(MINE, bodyLimit({ maxSize: 1024, onError: (c) => c.json({ error: "the request is too large" }, 413) }), async (c) => {
+    if (!deps.memberSettings) return c.json({ error: "not found" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { on?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).join() !== "on" || typeof body.on !== "boolean")
+      return c.json({ error: "body must be {on: boolean}: the setting is always your own" }, 400);
+    deps.memberSettings.setDecideBypass(c.get("login"), body.on);
+    return c.json({ on: deps.memberSettings.decideBypass(c.get("login")) });
+  });
 
   app.get("/api/projects", (c) => c.json(store.projects()));
 

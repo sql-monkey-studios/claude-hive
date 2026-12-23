@@ -439,6 +439,13 @@ describe("hive decide: the hub's refusals", () => {
     expect(text).not.toContain("not a member of acme/acme-hive");
   });
 
+  it("403 for an answer marked as given without a prompt (#642) keeps the hub's words, not the no-writer advice", async () => {
+    const { code, text } = await refusal(403, "this answer says it was given without a prompt, and that setting is off for mia", ["--yes", "--unprompted"]);
+    expect(code).toBe(1);
+    expect(text).toContain("given without a prompt, and that setting is off for mia");
+    expect(text).not.toContain("no hive writer");
+  });
+
   it("400, 413 and 502 keep the hub's words and exit 1; an older hub's HTML 200 is the older-hub message", async () => {
     for (const [status, error] of [[400, "an answer is required"], [413, "text is limited to 2000 characters"], [502, "could not read the issue from GitHub"]] as const) {
       const { code, text } = await refusal(status, error);
@@ -451,5 +458,17 @@ describe("hive decide: the hub's refusals", () => {
     expect(await r.run("decide", ["12", "--project", PROJ, "--yes"])).toBe(1);
     expect(r.said.join("\n")).toContain("does not serve decisions to the terminal yet");
     expect(r.snapshot()!.items.map((i) => i.number)).toEqual([12]);
+  });
+});
+
+describe("an answer given without a prompt (#642)", () => {
+  it("--unprompted tells the hub so; without it nothing is said", async () => {
+    const r = rig();
+    const q = question(12);
+    await r.listed([q]);
+    expect(await r.run("decide", ["12", "--project", PROJ, "--yes", "--unprompted"])).toBe(0);
+    await r.listed([q]);
+    expect(await r.run("decide", ["12", "--project", PROJ, "--yes"])).toBe(0);
+    expect(r.hub.posts.map((x) => x.body)).toEqual([{ verdict: "approve", expect: q.block!.recommended, unprompted: true }, { verdict: "approve", expect: q.block!.recommended }]);
   });
 });
