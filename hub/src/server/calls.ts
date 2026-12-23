@@ -386,59 +386,24 @@ function objectsIn(text: string): string[] | null {
   return depth === 0 && tail.includes("]") && !/["\p{L}\p{N}]/u.test(between + tail) ? found : null;
 }
 
-/** `json` without the curly brackets (outside strings) that cannot be where they are */
-function dropStrayBrackets(json: string): string {
-  const open: string[] = [];
-  const opensObject = /\s*(?:\}|"(?:[^"\\]|\\.)*"[\s{}]*:)/sy; // the brackets before ":" are stray themselves
-  const keyNext = /\s*"(?:[^"\\]|\\.)*"\s*:/sy;
-  const keyAfterClose = /\s*,?\s*"(?:[^"\\]|\\.)*"\s*:/sy;
-  const closeNext = /\s*\}/y;
-  const colonNext = /\s*:/y;
-  const next = (re: RegExp, i: number) => ((re.lastIndex = i), re.test(json));
-  let out = "";
-  let from = 0;
-  for (const m of json.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]]/gs)) {
-    const token = m[0];
-    const top = open.at(-1);
-    if (token === "[") open.push(token);
-    if (token === "]" && top === "[") open.pop();
-    if (token !== "{" && token !== "}") continue;
-    const end = m.index + 1;
-    const before = (out + json.slice(from, m.index)).trimEnd();
-    let stray: boolean;
-    if (token === "{") {
-      // inside an item an object is only ever a key's value; the answer's own level is left alone
-      const inItem = top === "{" && open.includes("[");
-      stray = !next(opensObject, end) || (inItem && !before.endsWith(":")) || (before.endsWith("]") && next(closeNext, end));
-      if (!stray) open.push(token);
-    } else {
-      // no object ends next to ":", after ",", or between "{" and a key; closing an item or the answer must not leave a key behind it
-      const misplaced = /[:,]$/.test(before) || next(colonNext, end) || (before.endsWith("{") && next(keyNext, end));
-      stray = top !== "{" || misplaced || (open.at(-2) !== "{" && next(keyAfterClose, end));
-      if (!stray) open.pop();
-    }
-    if (stray) {
-      out += json.slice(from, m.index);
-      from = end;
-    }
-  }
-  return out + json.slice(from);
-}
-
 /**
  * the answer as an object. Models slip on the punctuation BETWEEN the parts (a list closed twice, a full-width comma), so an
- * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. One that still does not
- * read is tried once more without its stray curly brackets. An item that does not read, or an answer that is cut off, refuses
- * the whole answer: a partial list is never taken for the full one.
+ * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. A model also slips in
+ * a stray curly bracket, so an answer that still does not read is tried again with one curly bracket left out, each in turn.
+ * An item that does not read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for
+ * the full one.
  */
 function readAnswer(json: string): unknown {
   const read = readParts(json);
   if (read !== null) return read;
-  const repaired = readParts(dropStrayBrackets(json)) as { items?: unknown } | null;
-  const items = (Array.isArray(repaired?.items) ? repaired.items : []) as ({ kind?: unknown } | null)[];
-  // a lost bracket can make a sound one look stray and fold two items into one; every item names its kind, so count them
+  // leaving out a sound bracket can fold two items into one; every item names its kind, so none may go missing
   const kinds = json.match(/"kind"[\s{}]*:/g)?.length ?? 0;
-  return items.filter((x) => x?.kind).length >= kinds ? repaired : null;
+  for (const m of json.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gs)) {
+    if (m[0] !== "{" && m[0] !== "}") continue;
+    const again = readParts(json.slice(0, m.index) + json.slice(m.index + 1)) as { items?: unknown } | null;
+    if (Array.isArray(again?.items) && again.items.filter((x) => (x as { kind?: unknown } | null)?.kind).length >= kinds) return again;
+  }
+  return null;
 }
 
 /** `json` parsed whole, else its summary and items piece by piece; null when neither reads */
