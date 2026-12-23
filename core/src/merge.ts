@@ -234,11 +234,27 @@ export async function mergePass(
         res.skipped.push({ pr: pr.number, why: `its base branch is no longer ${pr.baseRef}: the next pass judges it again` });
         continue;
       }
-      const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, "--delete-branch"]);
-      // gh merges first and deletes the branch after, so a failure can follow a merge: only a PR read as still OPEN keeps
-      // its branch for sure. A refusal that repeats every pass must not hold the stacked PRs back for good. A fork's
-      // branch name is not one of ours, and its branch is not deleted
-      if (!pr.fork && (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number)))) mayBeGone.add(pr.headRef);
+      // open PRs stacked on this PR's head branch: deleting that branch makes GitHub close them, not retarget them (#626)
+      const stacked = pr.fork ? [] : o.prs.value.filter((x) => x.number !== pr.number && x.baseRef === pr.headRef);
+      const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, ...(stacked.length ? [] : ["--delete-branch"])]);
+      if (stacked.length) {
+        // the branch is kept until the stacked PRs point at the default branch, then deleted: nothing is closed (#626)
+        // a refusal can still follow a merge, so the stacked PRs wait this pass unless the PR is read as still OPEN (#624)
+        if (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number))) mayBeGone.add(pr.headRef);
+        if (m.ok) {
+          const moved = await retargetStacked(gh, o.account, o.repo, stacked, pr.baseRef);
+          if (!moved.ok) res.errors.push(`#${pr.number}: merged, but could not retarget ${moved.error}`);
+          else {
+            const d = await gh.api(o.account, `repos/${o.repo}/git/refs/heads/${pr.headRef}`, "-X", "DELETE");
+            if (!d.ok) res.errors.push(`#${pr.number}: merged, but could not delete ${pr.headRef}: ${d.error}`);
+          }
+        }
+      } else if (!pr.fork && (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number)))) {
+        // gh merges first and deletes the branch after, so a failure can follow a merge: only a PR read as still OPEN keeps
+        // its branch for sure. A refusal that repeats every pass must not hold the stacked PRs back for good. A fork's
+        // branch name is not one of ours, and its branch is not deleted
+        mayBeGone.add(pr.headRef);
+      }
       if (m.ok) res.merged.push(pr.number);
       // GitHub refuses when a push landed after the gate judged the head: the next pass judges the new head
       else res.errors.push(`#${pr.number}: merge refused: ${m.error}`);
@@ -262,6 +278,15 @@ export async function mergePass(
   const w = writeJson(io, mergerStateFile(p, o.hive, o.repo), state);
   if (!w.ok) res.errors.push(w.error);
   return res;
+}
+
+/** points each PR stacked on a merged branch at the default branch; the first failure stops the rest (#626) */
+async function retargetStacked(gh: GhAs, login: string, repo: string, stacked: Pr[], base: string): Promise<Result<void>> {
+  for (const s of stacked) {
+    const r = await gh.run(login, ["pr", "edit", String(s.number), "-R", repo, "--base", base]);
+    if (!r.ok) return err(`#${s.number} to ${base}: ${r.error}`);
+  }
+  return ok(undefined);
 }
 
 /** true only when GitHub says so: an answer that cannot be read is false */

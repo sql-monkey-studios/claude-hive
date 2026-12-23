@@ -336,6 +336,34 @@ describe("merge pass", () => {
     expect(io.calls).toContain(`gh pr merge 9 -R ${PROJ} --squash --match-head-commit ${HEAD} --delete-branch`);
   });
 
+  it("#626: a PR stacked on the merged head is kept open: its branch is kept, and it is retargeted to the default branch", async () => {
+    const io = gh();
+    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
+    io.on("gh pr edit 9", out("")).on(`gh api repos/${PROJ}/git/refs/heads/feat/parent -X DELETE`, out(""));
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`));
+    const parent = pr({ number: 8, headRef: "feat/parent" });
+    const child = pr({ baseRef: "feat/parent" });
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([parent, child]) });
+    expect(r.merged).toEqual([8]);
+    expect(io.calls.some((x) => x.startsWith("gh pr merge 8") && x.includes("--delete-branch"))).toBe(false);
+    expect(io.calls).toContain(`gh pr edit 9 -R ${PROJ} --base main`);
+    expect(io.calls).toContain(`gh api repos/${PROJ}/git/refs/heads/feat/parent -X DELETE`);
+    expect(r.errors).toEqual([]);
+  });
+
+  it("#626: a failed retarget leaves the stacked branch in place", async () => {
+    const io = gh();
+    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
+    io.on("gh pr edit 9", out("", 1, "HTTP 502"));
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`));
+    const parent = pr({ number: 8, headRef: "feat/parent" });
+    const child = pr({ baseRef: "feat/parent" });
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([parent, child]) });
+    expect(r.merged).toEqual([8]);
+    expect(io.calls.some((x) => x.includes("-X DELETE"))).toBe(false);
+    expect(r.errors[0]).toContain("could not retarget");
+  });
+
   it("records a refused merge (a push landed) as an error, not a merge", async () => {
     const io = gh();
     io.on("gh pr merge", out("", 1, "GraphQL: Head branch was modified. Review and try the merge again."));
