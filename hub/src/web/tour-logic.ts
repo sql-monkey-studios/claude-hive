@@ -67,17 +67,17 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     tab: "project",
-    target: "roadmap",
-    chapter: "A project",
-    title: "The plan",
-    body: "Epics, how far along each one is, and what it waits on. Click one to see its tickets.",
-  },
-  {
-    tab: "project",
     target: "tickets",
     chapter: "A project",
     title: "The work",
     body: "Tickets not started, in development and in acceptance, plus what merged lately.",
+  },
+  {
+    tab: "project",
+    target: "roadmap",
+    chapter: "A project",
+    title: "The plan",
+    body: "Epics, how far along each one is, and what it waits on. Click one to see its tickets.",
   },
   {
     tab: "any",

@@ -239,15 +239,15 @@ function Project({ id }: { id: string }) {
         {state.decisions.length === 0 ? <p className="calm">Nothing to decide.</p> : <DecisionList project={state.id} items={state.decisions} />}
         {state.intake && state.intake.state !== "on" && <p className="muted small">Discord intake off: {state.intake.reason}</p>}
       </section>
-      <section className="panel map" data-tour="roadmap">
-        <h2>Roadmap</h2>
-        <EpicTree epics={state.epics} gates={state.gates} repo={state.repo} scope={state.id} />
-      </section>
       <section className="panel tickets" data-tour="tickets">
         <h2>
           Tickets <span className="count"><Num value={state.tickets.length} /></span>
         </h2>
         <Tickets project={state.id} tickets={state.tickets} prs={state.prs} merges={state.merges} now={now} />
+      </section>
+      <section className="panel map" data-tour="roadmap">
+        <h2>Roadmap</h2>
+        <EpicTree epics={state.epics} gates={state.gates} repo={state.repo} scope={state.id} />
       </section>
       <section className="panel settled" data-tour="settled">
         <SettledView key={state.id} repo={state.repo} />
