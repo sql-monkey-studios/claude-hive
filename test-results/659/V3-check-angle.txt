@@ -14,22 +14,22 @@ ok   the second ends by itself when frames stop
 ok   a new window size starts a new segment
 ok   the addon hands over the size the picture has, (800, 800)
 ok   which keeps the picture's shape
-stats { "running": false, "finished": true, "reason": "already recording", "captured": 1041, "dropped": 0, "encoded": 1041, "main_us": 193980, "main_worst_us": 76059, "gpu_us": 0, "gpu_timed": 0, "encoder_cpu_us": 1335202, "process_cpu_us": 33868243, "encoder": "hardware allowed", "readback": "surface", "width": 480, "height": 480 }
-ok   a captured frame costs the main thread under 1 ms on average (0.19 ms)
+stats { "running": false, "finished": true, "reason": "already recording", "captured": 1041, "dropped": 0, "encoded": 1041, "main_us": 227114, "main_worst_us": 1091, "gpu_us": 0, "gpu_timed": 0, "encoder_cpu_us": 1915496, "process_cpu_us": 34641068, "encoder": "hardware allowed", "readback": "surface", "width": 480, "height": 480 }
+ok   a captured frame costs the main thread under 1 ms on average (0.22 ms)
 ok   on ANGLE with an AMD card the picture is read through shared memory (surface)
-segment { "path": "/private/tmp/claude-501/659-run/check-angle/check/seg-1798044717318-0.mp4", "at": 1798044717503, "dur": 59997, "bytes": 3768104, "error": "" }
-segment { "path": "/private/tmp/claude-501/659-run/check-angle/check/seg-1798044717318-1.mp4", "at": 1798044777439, "dur": 2868, "bytes": 198237, "error": "" }
-segment { "path": "/private/tmp/claude-501/659-run/check-angle/check/seg-1798044717318-2.mp4", "at": 1798044783298, "dur": 3019, "bytes": 202113, "error": "" }
-segment { "path": "/private/tmp/claude-501/659-run/check-angle/check/seg-1798044717318-3.mp4", "at": 1798044786835, "dur": 3479, "bytes": 228952, "error": "" }
+segment { "path": "/private/tmp/claude-501/plan659/logs/check/seg-1798046564358-0.mp4", "at": 1798046564502, "dur": 60038, "bytes": 3771617, "error": "" }
+segment { "path": "/private/tmp/claude-501/plan659/logs/check/seg-1798046564358-1.mp4", "at": 1798046624506, "dur": 2829, "bytes": 197119, "error": "" }
+segment { "path": "/private/tmp/claude-501/plan659/logs/check/seg-1798046564358-2.mp4", "at": 1798046630304, "dur": 3004, "bytes": 201639, "error": "" }
+segment { "path": "/private/tmp/claude-501/plan659/logs/check/seg-1798046564358-3.mp4", "at": 1798046633856, "dur": 3464, "bytes": 230054, "error": "" }
 ok   stop hands over the last segment
 ok   the first began at the start
 ok   the first lasts 60 s
 ok   the second follows without a gap
-ok   the time without frames is a gap (2991 ms)
-ok   seg-1798044717318-0.mp4 is an MP4 of the size it says
-ok   seg-1798044717318-1.mp4 is an MP4 of the size it says
-ok   seg-1798044717318-2.mp4 is an MP4 of the size it says
-ok   seg-1798044717318-3.mp4 is an MP4 of the size it says
+ok   the time without frames is a gap (2969 ms)
+ok   seg-1798046564358-0.mp4 is an MP4 of the size it says
+ok   seg-1798046564358-1.mp4 is an MP4 of the size it says
+ok   seg-1798046564358-2.mp4 is an MP4 of the size it says
+ok   seg-1798046564358-3.mp4 is an MP4 of the size it says
 ok   it can start again
 CHECK PASSED
 exit 0
