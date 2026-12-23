@@ -59,5 +59,12 @@ check "...and they are dead" "$(g beacon_alive_after_all)$(g msg_alive_after_all
 check "nothing left: nothing stopped" "$(g r3_count)" "0"
 [ "$fail" -gt 0 ] && printf '%s\n' "$out" | head -30
 sleep 0.5; rm -rf "$T" 2>/dev/null
+# The rebuilt core's tree kill on real Windows processes (claude-hive#636): its other tests run on Linux only. Run from here
+# since the workflow names these scripts. CI only: it installs the core's packages into the checkout.
+core=$D/../../../core
+if [ -n "${GITHUB_ACTIONS:-}" ] && [ -f "$core/test/io-tree.test.ts" ]; then
+  if (cd "$core" && npm ci --no-audit --no-fund && npx vitest run test/io-tree.test.ts); then pass=$((pass+1))
+  else fail=$((fail+1)); echo "FAIL core/test/io-tree.test.ts on Windows"; fi
+fi
 echo "windows-daemons: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -237,8 +237,10 @@ describe("kill a child", () => {
   it("kills the child, writes the drill down first, and passes when the supervisor restarts it in time", async () => {
     const r = rig(0);
     addChild(r.io, "merger:acme/game", 2000);
+    r.io.procs.set(2100, { pid: 2100, ppid: 2000, command: "gh pr list" });
     const rep = await r.step();
     expect(r.io.killed).toEqual([2000]);
+    expect(r.io.procs.has(2100)).toBe(false);
     expect(rep.actions[0]).toMatch(/killed child merger:acme\/game \(pid 2000\)/);
     expect(r.state()).toMatchObject({ lastRunAt: r.io.now(), active: { kind: "child", target: "merger:acme/game", oldPid: 2000 } });
     // the supervisor starts it again on the next tick

@@ -1,7 +1,9 @@
 // The session runner (spec section 9, module 12, #329): one child per account per hive, running headless `claude -p`
 // passes back to back. Lessons carried over from hive-at-headless.sh, hive-keepalive.sh and hive-pass.sh:
 //  - a pass ends at PASS_MAX_MS (2 h), or when its prompt changes (config or rules moved on), so it never runs on stale rules
-//    (#124); the whole process group is killed, so no child of claude survives the pass (2026-11-17: four loops at once);
+//    (#124); its whole process tree is killed, so no child of claude survives the pass (2026-11-17: four loops at once);
+//  - when the runner starts, and before each pass, any pass of this account left running is ended, and none starts
+//    while one survives, so that one account never runs two passes on a machine (#636);
 //  - a pass that ends by itself in under SHORT_PASS_MS without the session saying it worked (`hive pass-done`) is a short
 //    pass: claude exiting at once (CLI broke, 401, API down). A healthy idle pass also ends fast, so the done marker, not
 //    the duration alone, decides (2026-12-02: three healthy idle passes dropped a working TM). SHORT_PASS_MAX in a row is
@@ -45,6 +47,10 @@ export const SHORT_PASS_MS = 60_000;
 export const SHORT_PASS_MAX = 3;
 export const BETWEEN_PASSES_MS = 30_000;
 export const BACKOFF_MAX_MS = 15 * 60_000;
+/** how long a leftover pass is waited for before the runner gives up until the next tick (#636) */
+export const LEFTOVER_GRACE_MS = 10_000;
+const LEFTOVER_CHECK_MS = 1000;
+const PROMPT_FLAG = "--append-system-prompt-file";
 
 export const sessionId = (hive: string, login: string) => `session:${hive}:${login}`;
 
@@ -294,6 +300,51 @@ export const cmdLine = (parts: string[]): string => parts.map((x) => (/\s/.test(
 
 export const fingerprint = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
+/**
+ * Whether a command line is a pass that was given `promptFile` (#636): the exact path after the flag, spaces and all
+ * (Windows quotes it then). Only the last flag counts: the start message comes before it and may quote one.
+ */
+export function isPassOf(command: string, promptFile: string): boolean {
+  const at = command.lastIndexOf(`${PROMPT_FLAG} `);
+  if (at < 0) return false;
+  const rest = command.slice(at + PROMPT_FLAG.length + 1);
+  return [promptFile, `"${promptFile}"`].some((x) => rest === x || rest.startsWith(`${x} `));
+}
+
+/**
+ * End every pass of this account left running on this machine (#636): one a daemon's stop missed, or whose runner was
+ * killed. Returns why no pass may start, or null. A process list that cannot be read stops no work.
+ */
+async function endLeftoverPasses(io: Io, promptFile: string, login: string, log: (s: string) => void): Promise<string | null> {
+  const find = async (): Promise<Result<number[]>> => {
+    const r = await io.processes();
+    return r.ok ? ok(r.value.filter((x) => x.pid !== io.pid && isPassOf(x.command, promptFile)).map((x) => x.pid)) : r;
+  };
+  const first = await find();
+  if (!first.ok) {
+    log(`session ${login}: cannot look for a leftover pass: ${first.error}`);
+    return null;
+  }
+  let left = first.value;
+  if (!left.length) return null;
+  const found = left.join(", ");
+  for (const pid of left) {
+    const k = io.killTree(pid);
+    if (!k.ok) log(`session ${login}: ${k.error}`);
+  }
+  for (let waited = 0; waited < LEFTOVER_GRACE_MS; waited += LEFTOVER_CHECK_MS) {
+    await io.sleep(LEFTOVER_CHECK_MS);
+    const now = await find();
+    // a list that cannot be read now does not show that they ended
+    left = now.ok ? now.value : left.filter((pid) => io.alive(pid));
+    if (!left.length) {
+      log(`session ${login}: ended a leftover pass (pid ${found}) before starting`);
+      return null;
+    }
+  }
+  return `a leftover pass is still running (pid ${left.join(", ")}): no new pass until it ends`;
+}
+
 export interface LoopOptions {
   hive: string;
   login: string;
@@ -334,10 +385,28 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const m = readTeamMemory(io, p, o.hive);
     return m.ok ? m.value : null;
   };
+  // false: a leftover pass survives, so this tick starts nothing (it has said why and waited)
+  const noLeftover = async (st: SessionState): Promise<boolean> => {
+    const why = await endLeftoverPasses(io, f.prompt, o.login, o.log);
+    if (!why) return true;
+    const changed = st.idleWhy !== why;
+    st.idleWhy = why;
+    writeJson(io, f.state, st);
+    if (changed) o.log(`session ${o.login}: no pass: ${why}`);
+    await io.sleep(CHECK_MS);
+    return false;
+  };
   let passes = 0;
+  // an orphan appears when a runner dies, so the next runner looks at once, work or not: an idle, paused or out-of-usage
+  // account must not keep one running past its cap and stops (#636)
+  let swept = false;
   for (;;) {
     if (o.maxPasses !== undefined && passes >= o.maxPasses) return;
     const st = readSession(io, f);
+    if (!swept) {
+      if (!(await noLeftover(st))) continue;
+      swept = true;
+    }
     const cur = o.current();
     if (!cur.hive || cur.why) {
       st.idleWhy = cur.why ?? "config unreadable";
@@ -404,6 +473,8 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
+    // before the prompt is rewritten and the log rotated: both are still the leftover pass's (#636)
+    if (!(await noLeftover(st))) continue;
     // the pass's model and effort are the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
     const job = passJob(role, wake.why, wake.messagesOnly === true);
     const setting = passSetting(cur.hive.settings, job, (job === "review" || job === "tmPass") && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker, job)));
@@ -495,7 +566,8 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
         }
         if (why) {
           o.log(`session ${o.login}: ending pass: ${why}`);
-          io.kill(run.value.pid);
+          const k = io.killTree(run.value.pid);
+          if (!k.ok) o.log(`session ${o.login}: ${k.error}`);
           code = await run.value.exited;
           break;
         }

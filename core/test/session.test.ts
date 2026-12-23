@@ -12,7 +12,7 @@ import { clock } from "../src/wake.js";
 import type { Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { err, ok, type Result } from "../src/result.js";
-import { BETWEEN_PASSES_MS, buildPrompt, canonicalNames, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
+import { BETWEEN_PASSES_MS, buildPrompt, canonicalNames, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, isPassOf, CHECK_MS, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
 import { supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 import { out, slash } from "../src/io/fake.js";
@@ -993,5 +993,119 @@ describe("session runner: long-lived token", () => {
     const text = buildPrompt({ login: "alice", hive, live, doneCmd: "d", msgCmd: "m", rules: RULES, usage: {}, memory: null });
     expect(text).toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(text).toContain("Never print");
+  });
+});
+
+// #636: a pass no runner owns (the old daemon of the upgrade that ships this left one, or its runner was SIGKILLed)
+describe("a leftover pass of the account (#636)", () => {
+  const passCommand = (prompt: string) => `claude -p Start your pass now. --model sonnet --append-system-prompt-file ${prompt} --plugin-dir /old/core/plugin --verbose`;
+  const short = (_n: number, t: number, end: (code: number) => void) => t >= 5 * 60_000 && end(0);
+
+  /** the leftover claude, and a tool shell under it */
+  function orphaned(files_: Record<string, string> = {}) {
+    const io = world(files_);
+    io.procs.set(500, { pid: 500, ppid: 1, command: passCommand(files.prompt) });
+    io.procs.set(501, { pid: 501, ppid: 500, command: "zsh -c sleep 600" });
+    return io;
+  }
+
+  it("is ended, with what it started, before the runner starts a pass or moves the log", async () => {
+    const io = orphaned({ [files.log]: "the leftover pass's stream\n" });
+    const logs: string[] = [];
+    let atKill: string | undefined;
+    const killTree = io.killTree;
+    io.killTree = (pid, expect) => {
+      atKill = io.files.get(files.log);
+      return killTree(pid, expect);
+    };
+    let atStart: number[] = [];
+    await loop(io, 1, short, { log: (l) => logs.push(l) }, () => (atStart = [...io.procs.keys()]));
+    expect(atStart).toEqual([io.spawned[0]!.pid]);
+    expect(io.trees).toEqual([{ pid: 500, expect: undefined }]);
+    expect(atKill).toBe("the leftover pass's stream\n");
+    expect(logs.filter((l) => l.includes("ended a leftover pass (pid 500)"))).toHaveLength(1);
+  });
+
+  it("keeps the runner from starting any pass while it survives, and says why", async () => {
+    const io = orphaned();
+    io.killTree = () => ok(undefined);
+    const logs: string[] = [];
+    const sleep = io.sleep;
+    let ticks = 0;
+    let idleWhy: string | null = null;
+    io.sleep = (ms) => {
+      if (ms === CHECK_MS && io.procs.has(500) && ++ticks === 5) {
+        expect(io.spawned).toEqual([]);
+        idleWhy = readSession(io, files).idleWhy;
+        io.procs.delete(500);
+      }
+      return sleep(ms);
+    };
+    await loop(io, 1, short, { log: (l) => logs.push(l) });
+    expect(idleWhy).toBe("a leftover pass is still running (pid 500): no new pass until it ends");
+    expect(logs.filter((l) => l.includes("no pass: a leftover pass"))).toHaveLength(1);
+    expect(io.spawned).toHaveLength(1);
+  });
+
+  it("is ended when the runner starts, also with no pass to start", async () => {
+    const io = orphaned();
+    const sleep = io.sleep;
+    let ticks = 0;
+    io.sleep = (ms) => {
+      if (ms === CHECK_MS && ++ticks > 1) throw new Error("stop");
+      return sleep(ms);
+    };
+    await expect(loop(io, 1, short, { current: () => ({ hive, live: null, why: "no live state from the hub" }) })).rejects.toThrow("stop");
+    expect(io.spawned).toEqual([]);
+    expect([...io.procs.keys()]).toEqual([]);
+  });
+
+  it("is only this account's pass in this hive: every other process is left alone", async () => {
+    const io = world();
+    const others = [
+      passCommand(sessionFiles(P, HIVE, "bob").prompt),
+      passCommand(sessionFiles(P, "acme/solo-hive", "alice").prompt),
+      passCommand(`${files.prompt}.bak`),
+      "claude --resume",
+      `vim ${files.prompt}`,
+      // another pass whose start message quotes alice's: the flag claude got is the last one
+      `claude -p run --append-system-prompt-file ${files.prompt} then --append-system-prompt-file ${sessionFiles(P, HIVE, "bob").prompt} --verbose`,
+    ];
+    others.forEach((command, i) => io.procs.set(600 + i, { pid: 600 + i, ppid: 1, command }));
+    await loop(io, 1, short);
+    expect(io.killed).toEqual([]);
+    expect(io.spawned).toHaveLength(1);
+    expect([...io.procs.keys()]).toEqual(others.map((_, i) => 600 + i));
+  });
+
+  it("does not stop the work when the process list cannot be read", async () => {
+    const io = world();
+    io.processes = async () => err("ps: not found");
+    const logs: string[] = [];
+    await loop(io, 1, short, { log: (l) => logs.push(l) });
+    expect(io.spawned).toHaveLength(1);
+    expect(logs.some((l) => l.includes("cannot look for a leftover pass: ps: not found"))).toBe(true);
+  });
+
+  it("is found by its prompt file, also where the path holds spaces and Windows quotes it", () => {
+    const unix = "/Users/A B/.claude-hive/cache/session.acme__hive.alice.prompt.md";
+    const win = "C:\\Users\\A B\\.claude-hive\\cache\\session.acme__hive.alice.prompt.md";
+    expect(isPassOf(passCommand(unix), unix)).toBe(true);
+    expect(isPassOf(`claude -p x --append-system-prompt-file ${unix}`, unix)).toBe(true);
+    expect(isPassOf(`"C:\\bin\\claude.exe" -p "Start your pass now." --append-system-prompt-file "${win}" --verbose`, win)).toBe(true);
+    expect(isPassOf(`claude.exe -p x --append-system-prompt-file "${win}.bak"`, win)).toBe(false);
+    expect(isPassOf(`type "${win}"`, win)).toBe(false);
+  });
+});
+
+describe("ending a pass (#636)", () => {
+  it("ends what the pass started too, in groups of their own", async () => {
+    const io = world();
+    await loop(io, 1, () => {
+      const claude = io.spawned[0]!.pid;
+      io.procs.set(700, { pid: 700, ppid: claude, command: "zsh -c sleep 600" });
+    });
+    expect(readSession(io, files).last?.why).toBe("pass reached the 2 h cap");
+    expect(io.procs.has(700)).toBe(false);
   });
 });

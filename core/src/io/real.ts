@@ -1,9 +1,9 @@
-import { execFile, spawn as nodeSpawn } from "node:child_process";
+import { execFile, execFileSync, spawn as nodeSpawn } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { err, errorText, ok, type Result } from "../result.js";
-import type { Io, Platform, ProcessInfo, RunOptions, RunOutput, SpawnOptions } from "./types.js";
+import { stripBom, type Io, type Platform, type ProcessInfo, type RunOptions, type RunOutput, type SpawnOptions } from "./types.js";
 
 function attempt<T>(f: () => T, what: string): Result<T> {
   try {
@@ -201,6 +201,13 @@ export function realIo(): Io {
           process.kill(pid, "SIGTERM");
         }
       }, `kill ${pid}`),
+    killTree: (pid, expect) =>
+      attempt(() => {
+        // a word the OS may have quoted or re-wrapped cannot be looked for in a command line
+        const words = (expect ?? []).filter((w) => !/[\s"']/.test(w));
+        if (platform === "win32") killWindowsTree(pid, words);
+        else killUnixTree(pid, words);
+      }, `kill the process tree of ${pid}`),
 
     http: async (url, req) => {
       try {
@@ -216,24 +223,127 @@ export function realIo(): Io {
         const r = await io.run("powershell", [
           "-NoProfile",
           "-Command",
-          "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CommandLine)\" }",
+          // one line per process (#636): a pass's start message holds newlines and comes before the flag that names it
+          "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CommandLine -replace '[\\r\\n]+', ' ')\" }",
         ]);
         if (!r.ok) return r;
         if (r.value.code !== 0) return err(`process list failed: ${r.value.stderr.trim()}`);
-        return ok(parseTabbed(r.value.stdout));
+        return ok(parseTabbed(stripBom(r.value.stdout)));
       }
-      const r = await io.run("ps", ["-axo", "pid=,ppid=,command="]);
+      // whole lines and whole paths (#636): see psEnv
+      const r = await io.run("ps", ["-axwwo", "pid=,ppid=,command="], { env: psEnv() });
       if (!r.ok) return r;
       if (r.value.code !== 0) return err(`ps failed: ${r.value.stderr.trim()}`);
       const list: ProcessInfo[] = [];
       for (const line of r.value.stdout.split("\n")) {
-        const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+        const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/s.exec(line);
         if (m) list.push({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] ?? "" });
       }
       return ok(list);
     },
   };
   return io;
+}
+
+/** what is left after SIGTERM is killed; short, since a stopping daemon waits this long for each child (launchd gives it 20 s) */
+const KILL_GRACE_MS = 3000;
+const KILL_CHECK_MS = 100;
+
+/** -ww: never cut a command line. A UTF-8 locale: under launchd there is none, and ps then writes non-ASCII paths as escapes */
+const psEnv = () => ({ LC_ALL: process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" });
+
+interface Row {
+  pid: number;
+  ppid: number;
+  pgid: number;
+  dead: boolean;
+  command: string;
+}
+
+/** the process list, synchronously (stopAll runs from a signal handler); null when it cannot be read */
+function psRows(): Row[] | null {
+  try {
+    const text = execFileSync("ps", ["-axwwo", "pid=,ppid=,pgid=,stat=,command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...psEnv() } });
+    return text.split("\n").flatMap((line) => {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/s.exec(line);
+      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), dead: m[4]!.startsWith("Z"), command: m[5]! }] : [];
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * End `root`, every descendant and the group of each that leads one (#636): claude and each of its tool shells lead their
+ * own. The list is read before anything is signalled: a child is reparented the moment its parent dies. SIGTERM first,
+ * SIGKILL for what outlives the grace. A `root` whose command line lacks one of `words` is a stranger on a reused pid and
+ * is left alone. With no process list, only the root and its group are ended.
+ */
+function killUnixTree(root: number, words: string[]): void {
+  const rows = psRows() ?? [];
+  const parents = new Map(rows.map((r) => [r.pid, r.ppid]));
+  // this process and everything above it
+  const mine = new Set([process.pid, process.ppid]);
+  for (let p = parents.get(process.ppid); p !== undefined && p > 1 && !mine.has(p); p = parents.get(p)) mine.add(p);
+  if (root <= 1 || mine.has(root)) throw new Error("that is this process or one above it");
+  const at = rows.find((r) => r.pid === root);
+  if (at && !words.every((w) => at.command.includes(w))) return;
+  const myGroup = rows.find((r) => r.pid === process.pid)?.pgid;
+  const tree = new Set([root]);
+  // a Set also visits what is added while it is iterated: the children, then theirs
+  for (const parent of tree) for (const r of rows) if (r.ppid === parent && r.pid > 1 && !mine.has(r.pid)) tree.add(r.pid);
+  let failed: unknown;
+  const signal = (pids: Iterable<number>, name: NodeJS.Signals) => {
+    for (const pid of pids) {
+      for (const target of pid === myGroup ? [pid] : [-pid, pid]) {
+        try {
+          process.kill(target, name);
+        } catch (e) {
+          // no such group (it leads none) or already gone; only a root that cannot be signalled is a failure
+          if (target === root && (e as NodeJS.ErrnoException).code !== "ESRCH") failed = e;
+        }
+      }
+    }
+  };
+  signal(tree, "SIGTERM");
+  let left = [...tree];
+  const clock = new Int32Array(new SharedArrayBuffer(4));
+  for (let waited = 0; left.length && waited < KILL_GRACE_MS; waited += KILL_CHECK_MS) {
+    Atomics.wait(clock, 0, 0, KILL_CHECK_MS);
+    const now = psRows();
+    if (!now) break;
+    // the tree and whatever is still in a group it led, also once the leader is gone. A zombie has ended: its parent is
+    // this process, waiting right here
+    left = now.filter((r) => !r.dead && !mine.has(r.pid) && (tree.has(r.pid) || (tree.has(r.pgid) && r.pgid !== myGroup))).map((r) => r.pid);
+  }
+  signal(left, "SIGKILL");
+  if (failed) throw failed;
+}
+
+/** Windows: `taskkill /T /F` ends the tree at once; `words` guard a reused pid as on unix, where the command line can be read */
+function killWindowsTree(root: number, words: string[]): void {
+  if (root <= 1 || root === process.pid || root === process.ppid) throw new Error("that is this process or its parent");
+  if (words.length) {
+    let command = "";
+    try {
+      command = execFileSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(root)}').CommandLine`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000, windowsHide: true }).trim();
+    } catch {
+      // cannot tell: end it
+    }
+    if (command && !words.every((w) => command.includes(w))) return;
+  }
+  try {
+    execFileSync("taskkill", ["/PID", String(root), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 30_000 });
+  } catch (e) {
+    // 128: no such process. A member that ends mid-kill also makes it fail, which is no failure once the root is gone
+    if ((e as { status?: number }).status === 128) return;
+    try {
+      process.kill(root, 0);
+    } catch {
+      return;
+    }
+    throw e;
+  }
 }
 
 function parseTabbed(text: string): ProcessInfo[] {
