@@ -27,7 +27,6 @@ import { isLimitPct } from "./parse.js";
 import { scrub } from "./scrub.js";
 import { DECISION_TEXT_MAX, isMaxWorkers } from "../shared/types.js";
 import type { HubConfig, HubEnv } from "./config.js";
-import type { HubDb } from "./db.js";
 import type { WhatsNew } from "./whatsnew.js";
 import { DEFAULT_RANGE, isRange } from "../shared/whatsnew.js";
 import { DECISION_NOT_WAITING } from "../shared/core/decisions.js";
@@ -164,8 +163,6 @@ export interface AppDeps {
   whatsnew?: WhatsNew;
   /** where chat attachments live and how a stored message's attachment is found by id (chat.ts); missing: uploads answer 404 */
   attachments?: { dir: string; find(id: string): Attachment | null };
-  /** a member's own settings (db.ts, #642): `/api/me/decide-bypass` and `GET /hives/:o/:r/decide-bypass`; missing: they answer 404 */
-  memberSettings?: Pick<HubDb, "decideBypass" | "setDecideBypass">;
   /** the site's hive's config-repo membership (hives/github.ts, cached there); missing: the site shows no hive */
   hives?: { membership: { isMember(hive: string, login: string): Promise<Parsed<boolean>> }; log?: (line: string) => void };
   /**
@@ -432,9 +429,6 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const b = await jsonBody(c);
     const parsed = parseDecideBody(b.ok ? b.body : null);
     if (!parsed.ok) return c.json({ error: parsed.error }, parsed.status);
-    // the mark is taken only from a member whose own setting is on now (#642); unreadable counts as off
-    if (parsed.unprompted && !deps.memberSettings?.decideBypass(c.get("login")))
-      return c.json({ error: "this answer says it was given without a prompt, and answering that way is not turned on for you on this site" }, 403);
     try {
       await store.decide(c.get("login"), p.id, n, parsed.verdict, parsed.text, parsed.option, parsed.expect, ...((parsed.unprompted ? [true] : []) as [unprompted?: boolean]));
       return c.body(null, 204);
@@ -443,9 +437,9 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  // the member's own setting as their `hive decide` hook reads it (#642): read only, and only their own (the token's login).
-  // There is deliberately no write here: a terminal holds this token, and a session must not be able to turn the setting on.
-  app.get("/hives/:owner/:repo/decide-bypass", hiveRoute, (c) => (deps.memberSettings ? c.json({ on: deps.memberSettings.decideBypass(c.get("login")) }) : c.json({ error: "not found" }, 404)));
+  // an older release's hook asks whether it may answer without a prompt in bypass permissions mode (#642). It always may (ADR 0008);
+  // a newer one does not ask. Remove once no machine runs v2.0.0-alpha.32 or older
+  app.get("/hives/:owner/:repo/decide-bypass", hiveRoute, (c) => c.json({ on: true }));
 
   // the settled decisions log (#565, TD5): entries that did not come through an answer in the hub, always unconfirmed
   app.post("/hives/:owner/:repo/settled", hiveRoute, bodyLimit({ maxSize: MAX_SETTLED_BODY_BYTES, onError: (c) => c.json({ error: "the import is too large (256 KB at most)" }, 413) }), async (c) => {
@@ -517,19 +511,6 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   app.get("/api/me", (c) => c.json<Me>({ login: c.get("login"), hiveName: config.hiveName, studioName: config.studioName }));
-
-  // a member's own setting (#642). Only here can it be written: the session cookie of a signed-in browser (the /api/* check
-  // above; no GitHub or machine token is read), for that cookie's login. The body names nothing but the value.
-  const MINE = "/api/me/decide-bypass";
-  app.get(MINE, (c) => (deps.memberSettings ? c.json({ on: deps.memberSettings.decideBypass(c.get("login")) }) : c.json({ error: "not found" }, 404)));
-  app.put(MINE, bodyLimit({ maxSize: 1024, onError: (c) => c.json({ error: "the request is too large" }, 413) }), async (c) => {
-    if (!deps.memberSettings) return c.json({ error: "not found" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { on?: unknown } | null;
-    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).join() !== "on" || typeof body.on !== "boolean")
-      return c.json({ error: "body must be {on: boolean}: the setting is always your own" }, 400);
-    deps.memberSettings.setDecideBypass(c.get("login"), body.on);
-    return c.json({ on: deps.memberSettings.decideBypass(c.get("login")) });
-  });
 
   app.get("/api/projects", (c) => c.json(store.projects()));
 

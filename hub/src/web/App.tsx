@@ -1177,59 +1177,6 @@ const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string
   { mode: "off", label: "Off", hint: "Files nothing." },
 ];
 
-/** a member's own setting (#642): whether their session may answer decisions in bypass permissions mode without the prompt; `on` null is not loaded */
-export function BypassSetting({ on, busy, onChange }: { on: boolean | null; busy: boolean; onChange: (on: boolean) => void }) {
-  const name = "Answer decisions in bypass permissions mode";
-  return (
-    <div className="settings">
-      <div className="setting">
-        <div className="setting-row">
-          <span className="setting-label">{name}</span>
-          <label className={busy ? "switch busy" : "switch"}>
-            <input type="checkbox" role="switch" checked={on === true} disabled={on === null || busy} onChange={(e) => onChange(e.target.checked)} aria-label={name} />
-            <span className="slider" />
-            <span className="switch-label">{on === null ? "…" : on ? "On" : "Off"}</span>
-          </label>
-        </div>
-        <p className="setting-help muted small">
-          Yours only. On, your own Claude Code session records your decision answers in bypass permissions mode without asking you to confirm. Text from a ticket or
-          Discord reaches that session, so you accept that it could record an answer you did not give. Other members keep the prompt.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-const MY_BYPASS = "/api/me/decide-bypass";
-
-/** the signed-in member's own settings (#642): read and saved apart from the hive's, which every member sees alike */
-function MySettings() {
-  const [on, setOn] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    getJson<{ on: boolean }>(MY_BYPASS).then((r) => setOn(r.on), (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, []);
-  const save = async (next: boolean) => {
-    setBusy(true);
-    setError(null);
-    try {
-      setOn((await putJson<{ on: boolean }>(MY_BYPASS, { on: next })).on);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <section className="panel">
-      <h2>Your settings</h2>
-      {error && <p className="muted small" role="status">{error}</p>}
-      <BypassSetting on={on} busy={busy} onChange={(next) => void save(next)} />
-    </section>
-  );
-}
-
 /** the hive's config (#469): accounts, hive settings, models, ticket-maker, project priority and what changed */
 function Settings({ login }: { login: string }) {
   const { state, connected, setState } = useStudioState();
@@ -1340,7 +1287,6 @@ function Settings({ login }: { login: string }) {
           <p className="muted small">Waiting for the config repo.</p>
         )}
       </section>
-      <MySettings />
       {state.hive && (
         <section className="panel" data-tour="models">
           <h2>Models</h2>

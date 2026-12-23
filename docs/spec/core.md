@@ -275,11 +275,9 @@ claimed PR), the `hive-grill-decisions` skill (answer a project's Decisions pane
 hook and a PreToolUse hook on Bash and PowerShell that confirms every `hive decide` (`bin/decide-confirm.mjs`, which runs `hive decide-confirm`
 of the installed release: one plain `hive decide` makes Claude Code ask the member, quoting the option or recommendation text and
 the answer or note file's words; a decide inside a longer command, or in a permission mode where an ask would not stop the
-member, or in a hive session, is denied; anything else passes untouched, ahead of any process start. One opt-in exception, #642:
-in `bypassPermissions` mode, when the member has turned on "Answer decisions in bypass permissions mode" for themselves on the hub's
-Settings page, the one plain Bash command is allowed without a prompt, with `--unprompted` added so the ticket comment and the settled
-log entry (tag `unprompted`) say so. The hook reads the setting from the hub with the member's token; off or unreadable is today's
-refusal, and the hub answers 403 to a marked answer from a login whose setting is off. `dontAsk`, `auto`, unknown modes, PowerShell,
+member, or in a hive session, is denied; anything else passes untouched, ahead of any process start. One exception, #642:
+in `bypassPermissions` mode the one plain Bash command is allowed without a prompt, with `--unprompted` added so the ticket comment and the settled
+log entry (tag `unprompted`) say so; there is no setting for it (ADR 0008). `dontAsk`, `auto`, unknown modes, PowerShell,
 hive sessions and anything not one plain command stay refused. Only the hook adds `--unprompted`: a command that arrives with it is
 denied in every mode). Words carried only as data pass, here and in the hive plugin's guard (#643, `core/src/plugin/inert.ts`),
 in two Bash shapes: one plain `grep`, `egrep`, `fgrep`, `rg` or `git grep`, by that bare name, with listed options only (none
