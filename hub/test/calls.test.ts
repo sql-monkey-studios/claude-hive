@@ -8,6 +8,7 @@ import {
   MAX_FILED,
   PROMPT_TRANSCRIPT,
   RETRY_FOR_MS,
+  ASK_TRIES,
   RETRY_MS,
   callBody,
   channelSlug,
@@ -84,6 +85,7 @@ function setup(o: { game?: boolean; screen?: boolean; notesPrivate?: boolean | n
     },
     comment: async (repo: string, n: number, body: string) => void comments.push({ repo, n, body }),
     close: async (repo: string, n: number) => void closed.push(`${repo}#${n}`),
+    issue: async (repo: string, n: number) => ({ state: closed.includes(`${repo}#${n}`) ? "closed" : "open" }) as GhIssue,
     repoPrivate: async (repo: string) => priv[repo] ?? null,
     searchOpenIssues: async (repo: string) => (repo === GAME ? [{ number: 7, title: "Shop bug", html_url: `https://github.com/${GAME}/issues/7` }] : []),
   };
@@ -197,6 +199,28 @@ describe("the proposal", () => {
     expect(parseProposal('{"items": [{"kind": "rm -rf", "title": "x"}]}', [GAME], transcript)?.items).toEqual([]);
   });
 
+  it("reads an answer with a typo between its parts, and refuses one that is cut off or has a broken item", () => {
+    const item = (title: string) => ({ kind: "ticket", repo: GAME, title, body: 'a "]} and \\ then {[ "items": [', speaker: "a", quotes: [] });
+    const good = JSON.stringify({ summary: ["one ]] two", 'say "hi"'], items: [item("first"), item("second")] });
+    const read = (s: string) => parseProposal(s, [GAME], "");
+    const want = read(good);
+    expect(want!.items).toHaveLength(2);
+    expect(want!.summary).toHaveLength(2);
+    // the two answers that blocked a real call's tickets: the summary list closed twice, and a full-width comma after it
+    expect(read(good.replace('"],"items"', '"]],"items"'))).toEqual(want);
+    expect(read(good.replace('"],"items"', '"]、"items"'))).toEqual(want);
+    expect(read(good.replace("},{", "}、{"))).toEqual(want);
+    expect(read(good.replace("},{", "} {"))).toEqual(want);
+    expect(read(good.replace(/\]\}$/, "]]}"))).toEqual(want);
+    // an item that lost its opening brace: the others are not the full list
+    expect(read(good.replace("},{", "},"))).toBeNull();
+    // cut off after an item or inside one, an item that does not read, not JSON at all
+    expect(read(good.slice(0, good.indexOf("},{") + 1))).toBeNull();
+    expect(read(good.slice(0, good.lastIndexOf("speaker")) + "}")).toBeNull();
+    expect(read(good.replace('"kind":"ticket"', '"kind":ticket'))).toBeNull();
+    expect(read('{"summary": [oops]}')).toBeNull();
+  });
+
   it("writes the Decisions marker on line one and quotes only when asked", () => {
     const item = { kind: "ticket" as const, repo: GAME, title: "t", body: "b", speaker: "austin", quotes: ["[00:12] austin: hi"] };
     const pub = itemBody(item, `${NOTES}#100`, "https://x/100", "dev-call", { quotes: false, related: [] });
@@ -288,6 +312,38 @@ describe("CallNotes", () => {
     await g.notes.tick();
     expect(g.notes.row("call-1")).toMatchObject({ status: "failed", call: null });
     expect(g.comments.at(-1)!.body).toContain("within a day");
+  });
+
+  it("asks again at once when the answer is not JSON, and waits only after ASK_TRIES of them", async () => {
+    let n = 0;
+    const s = setup({ answer: async () => (++n < ASK_TRIES ? "Sure! Here are the tickets." : ANSWER) });
+    await s.notes.submit(call(), "austin-gh");
+    await s.notes.work("call-1");
+    expect(s.prompts).toHaveLength(ASK_TRIES);
+    expect(s.notes.row("call-1")!.status).toBe("done");
+    expect(s.created.filter((x) => x.repo === GAME)).toHaveLength(1);
+
+    const g = setup({ answer: "no JSON here" });
+    await g.notes.submit(call(), "austin-gh");
+    await g.notes.work("call-1");
+    expect(g.prompts).toHaveLength(ASK_TRIES);
+    expect(g.notes.row("call-1")).toMatchObject({ status: "filed", next_at: g.clock.now + RETRY_MS });
+    expect(g.created.filter((x) => x.repo !== NOTES)).toHaveLength(0);
+  });
+
+  it("files nothing from notes a member closed by hand while the hub was still retrying", async () => {
+    let answer = "no JSON here";
+    const s = setup({ answer: async () => answer });
+    await s.notes.submit(call(), "austin-gh");
+    await s.notes.work("call-1");
+    const asked = s.prompts.length;
+    s.closed.push(`${NOTES}#${s.notes.row("call-1")!.issue}`);
+    answer = ANSWER;
+    s.clock.now += RETRY_MS;
+    await s.notes.tick();
+    expect(s.prompts).toHaveLength(asked);
+    expect(s.created.filter((x) => x.repo !== NOTES)).toHaveLength(0);
+    expect(s.notes.row("call-1")).toMatchObject({ status: "done", call: null });
   });
 
   it("never files an item twice when filing stops part way", async () => {

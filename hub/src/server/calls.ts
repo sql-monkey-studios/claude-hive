@@ -13,6 +13,7 @@
 // (only the hive's projects, at most MAX_FILED), quotes go only into private repos and only when they really are in the
 // transcript, and the transcript sits in code blocks (no @mentions, #links or HTML on GitHub). scrub() removes written
 // secrets ("token: ...") but cannot catch a secret said aloud, which is why the notes repo must be private.
+// An answer with a typo between its parts is still read, and one that cannot be is asked for again at once (ASK_TRIES in all).
 // A call whose proposal fails (no triagemaster connected, a timeout, GitHub down) is retried every RETRY_MS for a day;
 // what was already filed is never filed twice.
 import type Database from "better-sqlite3";
@@ -52,6 +53,8 @@ export const RETRY_MS = 15 * 60_000;
 /** a claim or a half-posted transcript older than this is a hub that died mid-filing: it is cleared or carried on */
 const CREATING_TTL_MS = 10 * 60_000;
 export const RETRY_FOR_MS = 24 * 60 * 60_000;
+/** how often one part is asked for in a row when the answer is not the JSON asked for, before RETRY_MS applies */
+export const ASK_TRIES = 3;
 export const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** a Discord user id (a snowflake) */
 export const DISCORD_ID = /^\d{5,25}$/;
@@ -359,17 +362,62 @@ export function decisionText(d: DecisionBlock): string {
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
+/** the complete `{...}` objects in a list's `text`, brackets inside strings ignored; null when the list is
+ *  cut off (nothing closes it) or holds more than punctuation between them (an item that lost its brace) */
+function objectsIn(text: string): string[] | null {
+  const found: string[] = [];
+  let depth = 0;
+  let from = 0;
+  let end = 0;
+  let between = "";
+  for (const m of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}"]/gs)) {
+    if (m[0] === '"') return null; // a string that never ends
+    if (m[0] === "{" && depth++ === 0) {
+      from = m.index;
+      between += text.slice(end, from);
+    }
+    if (m[0] === "}" && depth > 0 && --depth === 0) {
+      end = m.index + 1;
+      found.push(text.slice(from, end));
+    }
+  }
+  const tail = text.slice(end);
+  return depth === 0 && tail.includes("]") && !/["\p{L}\p{N}]/u.test(between + tail) ? found : null;
+}
+
+/**
+ * the answer as an object. Models slip on the punctuation BETWEEN the parts (a list closed twice, a full-width comma), so an
+ * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. An item that does not
+ * read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for the full one.
+ */
+function readAnswer(json: string): unknown {
+  try {
+    return JSON.parse(json);
+  } catch {
+    /* piece by piece */
+  }
+  const key = /"items"\s*:\s*\[/.exec(json);
+  if (!key) return null;
+  const items = objectsIn(json.slice(key.index + key[0].length));
+  if (!items) return null;
+  const head = json.slice(0, key.index);
+  const list = /"summary"\s*:\s*\[/.exec(head);
+  try {
+    return {
+      summary: list ? [...head.slice(list.index + list[0].length).matchAll(/"(?:[^"\\]|\\.)*"/gs)].map((m) => JSON.parse(m[0])) : [],
+      items: items.map((x) => JSON.parse(x)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** the model's answer, checked: anything not in the expected shape is dropped, and a quote must really be in `transcript` */
 export function parseProposal(answer: string, repos: string[], transcript: string): Proposal | null {
   const start = answer.indexOf("{");
   const end = answer.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
-  let j: unknown;
-  try {
-    j = JSON.parse(answer.slice(start, end + 1));
-  } catch {
-    return null;
-  }
+  const j = readAnswer(answer.slice(start, end + 1));
   if (typeof j !== "object" || j === null) return null;
   const o = j as Record<string, unknown>;
   const summary = (Array.isArray(o.summary) ? o.summary : [])
@@ -441,7 +489,7 @@ export interface CallNotesOptions {
   tab: string;
   /** the site hive's project repos, read when filing: items go only to these */
   projects: () => { repo: string }[];
-  github: Pick<GitHub, "createIssue" | "comment" | "close" | "repoPrivate" | "searchOpenIssues">;
+  github: Pick<GitHub, "createIssue" | "comment" | "close" | "repoPrivate" | "searchOpenIssues" | "issue">;
   /** voice.summarize: one no-tools model answer from the triagemaster's machine */
   summarize: (tab: string, prompt: string, timeoutMs?: number) => Promise<string>;
   db: Database.Database;
@@ -663,17 +711,28 @@ export class CallNotes {
     let proposal: Proposal;
     if (r.proposal) proposal = JSON.parse(r.proposal) as Proposal;
     else {
+      // closed by a member before the hub filed anything: they dealt with the call by hand, so filing it now would double it
+      const notes = await this.o.github.issue(r.repo, r.issue).catch(() => null);
+      if (notes?.state === "closed") {
+        this.o.db.prepare("UPDATE call_notes SET status = 'done', call = NULL WHERE call_id = ?").run(id);
+        this.o.log(`calls: ${notesRef} was closed by hand, so nothing is filed from it`);
+        return;
+      }
       proposal = { summary: [], items: [] };
       const parts = transcriptChunks(call, PROMPT_TRANSCRIPT);
       for (const [i, part] of parts.entries()) {
-        let answer: string;
-        try {
-          answer = await this.o.summarize(this.o.tab, proposalPrompt(part, repos, i + 1, parts.length), PROPOSE_TIMEOUT_MS);
-        } catch (e) {
-          return retry(`the triagemaster did not read part ${i + 1} of ${parts.length}: ${errText(e)}`);
+        let p: Proposal | null = null;
+        for (let ask = 1; !p && ask <= ASK_TRIES; ask++) {
+          let answer: string;
+          try {
+            answer = await this.o.summarize(this.o.tab, proposalPrompt(part, repos, i + 1, parts.length), PROPOSE_TIMEOUT_MS);
+          } catch (e) {
+            return retry(`the triagemaster did not read part ${i + 1} of ${parts.length}: ${errText(e)}`);
+          }
+          p = parseProposal(answer, repos, part);
+          if (!p) this.o.log(`calls: ${notesRef}: the answer for part ${i + 1} of ${parts.length} was not the JSON asked for (ask ${ask} of ${ASK_TRIES})`);
         }
-        const p = parseProposal(answer, repos, part);
-        if (!p) return retry(`the answer for part ${i + 1} of ${parts.length} was not the JSON asked for`);
+        if (!p) return retry(`no usable answer for part ${i + 1} of ${parts.length} in ${ASK_TRIES} asks`);
         proposal.summary.push(...p.summary);
         proposal.items.push(...p.items);
       }
