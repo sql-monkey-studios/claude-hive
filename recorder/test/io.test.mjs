@@ -8,8 +8,10 @@ import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
 import { emptyText, failedText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
-import { beginRecording, startInterrupt } from "../src/begin.mjs";
-import { startProblem } from "../src/session.mjs";
+import { beginRecording, prepareAnswers, startInterrupt } from "../src/begin.mjs";
+import { Recording, startProblem } from "../src/session.mjs";
+import { APOLOGY, CUE } from "../src/answer.mjs";
+import { encodeOpus } from "../src/play.mjs";
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
@@ -351,4 +353,153 @@ test("starting: a Ctrl+C delivered twice fails the start once; only a later one 
   now = 2_000;
   press();
   assert.equal(quits, 1);
+});
+
+// Answering out loud (#635): the wiring. All the words are invented.
+
+const SENTENCE = `Say "Listen up, Claude" and a question, and the bot answers out loud: the question and the last 5 minutes of the call's text are then sent to the hive at once.`;
+
+test("hub client: ask() posts the question signed in, and gives up after its limit", async () => {
+  const seen = [];
+  const fetchFn = async (url, init) => (seen.push({ url, method: init.method, auth: init.headers.Authorization, body: init.body }), res(200, { say: "Two." }));
+  const hub = makeHub({ url: "https://h", token: async () => "t", fetchFn });
+  const q = { id: "call-1", speaker: "Ann", question: "how many?", lines: [] };
+  assert.deepEqual(await hub.ask(q), { say: "Two." });
+  assert.deepEqual(seen, [{ url: "https://h/calls/ask", method: "POST", auth: "GitHub t", body: JSON.stringify(q) }]);
+  const silent = makeHub({ url: "https://h", token: async () => "t", fetchFn: () => new Promise(() => {}), askTimeoutMs: 20 });
+  await assert.rejects(silent.ask(q), (e) => e instanceof HubError && e.status === 0 && /0.02 s/.test(e.message));
+  const old = makeHub({ url: "https://h", token: async () => "t", fetchFn: async () => res(404, {}) });
+  await assert.rejects(old.ask(q), (e) => e.status === 404);
+});
+
+test("config: answers are on unless the member turns them off", () => {
+  const base = { hubUrl: "https://h", discordUserId: "123456789", whisperModel: "m" };
+  assert.equal(checkConfig(base, {}).answers, true);
+  assert.equal(checkConfig({ ...base, answers: false }, {}).answers, false);
+});
+
+test("the start notice says the bot answers only when it does", async () => {
+  assert.ok(!startText("Ann").includes("Listen up"));
+  assert.ok(startText("Ann", null, true).includes(SENTENCE));
+  assert.ok(startText("Ann", "K7M2XQ", true).includes(SENTENCE));
+  assert.match(startText("Ann", "K7M2XQ", true), /K7M2XQ/);
+  const d = fakeDiscord();
+  await makeNotices(d).start("Ann", null, true);
+  assert.equal(d.log.sent[0].content, startText("Ann", null, true));
+});
+
+test("before the notice: answers are on only when the cue can be said and encoded, the bot may speak and the member wants it", async () => {
+  const logged = [];
+  const ok = { enabled: true, canSpeak: true, speak: async (t) => Buffer.from(t), encode: async () => [Buffer.alloc(3)], log: (m) => logged.push(m) };
+  assert.deepEqual(await prepareAnswers(ok), { cue: Buffer.from(CUE) });
+  assert.deepEqual(logged, []);
+  const missingEncoder = () => encodeOpus(Buffer.alloc(3840), { create: () => { throw new Error("Cannot find module 'opusscript'"); } });
+  for (const [change, why] of [
+    [{ enabled: false }, /"answers" is false/],
+    [{ canSpeak: false }, /Speak/],
+    [{ speak: async () => { throw new Error("spawn espeak-ng ENOENT"); } }, /espeak-ng ENOENT/],
+    [{ speak: async () => Buffer.alloc(0) }, /no sound/],
+    [{ encode: missingEncoder }, /npm install[^]*opusscript/],
+  ]) {
+    logged.length = 0;
+    assert.equal(await prepareAnswers({ ...ok, ...change }), null);
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], why);
+  }
+});
+
+/** the real recording and answerer behind beginRecording; the join, the player, the hub and Whisper are faked */
+async function startAnswering({ play, ask, player = true, answering = true } = {}) {
+  const d = fakeDiscord();
+  const logged = [];
+  const plays = [];
+  const asks = [];
+  let sent = null;
+  let joined;
+  let optOut;
+  let text = "";
+  const stopped = [];
+  const link = {
+    player: player ? { play: play ?? (async (pcm) => void plays.push(pcm.toString())), stop: () => stopped.push(true) } : null,
+  };
+  const discord = {
+    watchOptOut: (id, cb) => ((optOut = cb), () => {}),
+    watchPresence: () => () => {},
+    join: async (channel, opts) => ((joined = opts), link),
+  };
+  const rec = new Recording({
+    id: "call-1",
+    channel: "dev",
+    startedBy: "Ann",
+    transcribe: async () => text,
+    hub: { postCall: async (p) => ((sent = p), { issue: 1, url: "https://x/1" }), setOptout: async () => {} },
+    timers: { setTimeout: () => 0, clearTimeout() {} },
+    log: (m) => logged.push(m),
+  });
+  const begun = await beginRecording({
+    notices: makeNotices(d),
+    discord,
+    channel: { ...d.channel, name: "dev" },
+    rec,
+    humans: [{ id: "1", name: "Ann" }],
+    starter: "Ann",
+    answering: answering ? { cue: Buffer.from(CUE), speak: async (t) => Buffer.from(t), ask: async (q) => (asks.push(q), ask ? ask(q) : { say: "Two lamps." }) } : null,
+    log: (m) => logged.push(m),
+  });
+  const hear = async (words) => {
+    text = words;
+    joined.onUtterance({ userId: "1", name: "Ann", startAt: Date.now() - 1_000, endAt: Date.now(), samples: new Int16Array(16_000) });
+    await rec.queue;
+    await new Promise((r) => setTimeout(r, 10));
+  };
+  return { d, rec, begun, hear, plays, asks, logged, stopped, optOut: (id) => optOut(id), joined: () => joined, transcript: async () => (await rec.stop("command"), sent.segments.map((s) => `${s.speaker}: ${s.text}`)) };
+}
+
+test("starting with answers: unmuted, the notice says so, and a question heard is asked, played and kept", async () => {
+  const s = await startAnswering();
+  assert.equal(s.joined().speak, true);
+  assert.ok(s.d.log.sent[0].content.includes(SENTENCE));
+  await s.hear("Listen up, Claude, how many lamps?");
+  assert.deepEqual(s.asks, [{ speaker: "Ann", question: "how many lamps?", lines: [{ speaker: "Ann", text: "Listen up, Claude, how many lamps?" }] }]);
+  assert.deepEqual(s.plays, [CUE, "Two lamps."]);
+  assert.deepEqual(await s.transcript(), ["Ann: Listen up, Claude, how many lamps?", "Claude bot: Two lamps."]);
+});
+
+test("starting without answers: muted, no sentence, and the phrase does nothing", async () => {
+  const s = await startAnswering({ answering: false });
+  assert.equal(s.joined().speak, false);
+  assert.ok(!s.d.log.sent[0].content.includes("Listen up"));
+  assert.equal(s.begun.answerer, null);
+  await s.hear("Listen up, Claude, how many lamps?");
+  assert.deepEqual(s.asks, []);
+});
+
+test("a 🚫 reaches both the recording and the answerer: the answer in the making is dropped", async () => {
+  let release;
+  const s = await startAnswering({ ask: () => new Promise((r) => (release = r)) });
+  await s.hear("Listen up, Claude, how many lamps?");
+  s.optOut("1");
+  release({ say: "Two lamps." });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(s.plays, [CUE]);
+  assert.equal(s.rec.allowed("1"), false);
+});
+
+test("no failure in answering stops the recording: the hub, the player, or no player at all", async () => {
+  const broken = async () => { throw new Error("the player broke"); };
+  for (const [setup, played] of [
+    [{ ask: () => { throw new HubError("the hub said 404", 404); } }, [CUE, APOLOGY]],
+    [{ ask: () => { throw new HubError("the hub said 429", 429); } }, [CUE, APOLOGY]],
+    [{ ask: () => { throw new HubError("the hub said 502", 502); } }, [CUE, APOLOGY]],
+    [{ play: broken }, []],
+    [{ player: false }, []],
+  ]) {
+    const s = await startAnswering(setup);
+    await s.hear("Listen up, Claude, how many lamps?");
+    await s.hear("The door still sticks.");
+    assert.deepEqual(s.plays, played);
+    // the second sentence came within 2 s of the bot's sound, so it is kept with its mark
+    const anns = (await s.transcript()).filter((l) => l.startsWith("Ann")).map((l) => l.replace("(while the bot spoke) ", ""));
+    assert.deepEqual(anns, ["Ann: Listen up, Claude, how many lamps?", "Ann: The door still sticks."]);
+  }
 });

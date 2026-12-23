@@ -1,13 +1,16 @@
 // EVERY write the recorder makes on Discord is in this file, and nothing else in recorder/ writes (the guard test
-// template/tools/agents/tests/discord-post-guard.sh checks that). The allowed writes are the narrow exception to issue #273 that
+// template/tools/agents/tests/discord-post-guard.sh checks that; what the bot says out loud is play.mjs's). The allowed writes are the narrow exception to issue #273 that
 // docs/hub/call-recorder.md documents: the start notice (with its 🚫 reaction and the "🔴 Recording" nickname), the stop notice,
 // and one link to the call-notes issue (or why there is none). Hive agents and scripts still never post on Discord.
 
 export const RECORDING_NICK = "🔴 Recording";
 export const OPTOUT_EMOJI = "🚫";
 
-export const startText = (who, code = null) =>
-  `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).${code ? ` Testing a game? Enter call code \`${code}\` in the game's Feedback panel to add its game state, and tick the box to add a recording of the game screen (never your voice or other windows) to these notes. Members can watch it for 30 days.` : ""}`;
+/** in the start notice only when the bot will answer out loud (#635) */
+const ANSWERS = ` Say "Listen up, Claude" and a question, and the bot answers out loud: the question and the last 5 minutes of the call's text are then sent to the hive at once.`;
+
+export const startText = (who, code = null, answers = false) =>
+  `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).${answers ? ANSWERS : ""}${code ? ` Testing a game? Enter call code \`${code}\` in the game's Feedback panel to add its game state, and tick the box to add a recording of the game screen (never your voice or other windows) to these notes. Members can watch it for 30 days.` : ""}`;
 export const stopText = (reason) =>
   `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)", failed: " (the recorder could not join the call, so nothing was recorded)" }[reason] ?? ""}.${reason === "failed" ? "" : " The call notes are on their way: the link is posted here when they are ready."}`;
 export const linkText = (url) => `📝 Call notes: ${url}`;
@@ -31,8 +34,8 @@ export function makeNotices({ channel, me, log = () => {} }) {
   let nickBefore;
   return {
     /** posts the start notice (with the call code, when there is one) and the opt-out reaction; returns its message id (null if it could not be posted; the nickname is then left alone) */
-    async start(who, code = null) {
-      const msg = await tryTo("post the start notice", () => channel.send({ content: startText(who, code), allowedMentions: { parse: [] } }));
+    async start(who, code = null, answers = false) {
+      const msg = await tryTo("post the start notice", () => channel.send({ content: startText(who, code, answers), allowedMentions: { parse: [] } }));
       if (!msg) return null; // nothing was announced: the caller must not record
       await tryTo("add the opt-out reaction", () => msg.react(OPTOUT_EMOJI));
       if (me) {

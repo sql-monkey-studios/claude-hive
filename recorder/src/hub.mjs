@@ -21,7 +21,7 @@ export class HubError extends Error {
 }
 
 /** a hub client; `fetchFn` and `token` are injected so tests need no network and no gh */
-export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeoutMs = 5_000 }) {
+export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeoutMs = 5_000, askTimeoutMs = 35_000 }) {
   const base = url.replace(/\/+$/, "");
   async function call(method, path, body, signal) {
     let res;
@@ -63,6 +63,8 @@ export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeo
     setOptout: (user, out) => call("POST", "/calls/optouts", { user, out }),
     /** {issue, url} */
     postCall: (payload) => call("POST", "/calls", payload),
+    /** a question asked in the call (#635): {id, speaker, question, lines} -> {say}. The hub itself gives up after 30 s */
+    ask: (body) => within(askTimeoutMs, (signal) => call("POST", "/calls/ask", body, signal)),
     /**
      * Registers the call for game state (#536): {code, expiresAt}, or null when there is no code to show (an older hub answers 404,
      * a timeout, or any other error). It never throws: game state must not stop a recording.

@@ -3,6 +3,33 @@
 // nickname behind. So is `signal` aborting while starting (an error nobody caught, or Ctrl+C):
 // the voice library can throw outside any promise, and the join would then never settle. A failure throws; the caller closes Discord and exits.
 
+import { CUE, makeAnswerer } from "./answer.mjs";
+
+const messageOf = (e) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Before the start notice (#635): whether the bot will answer out loud on this call, so that the notice never promises what
+ * cannot happen. Never throws: the recording goes ahead either way.
+ *
+ * @param o.enabled   the member's `answers` setting
+ * @param o.canSpeak  the bot has Speak in the channel
+ * @param o.speak     speak.mjs
+ * @param o.encode    play.mjs's encodeOpus
+ * @returns {Promise<{cue: Buffer} | null>} the cue, already made; null: no answers, and the log says why
+ */
+export async function prepareAnswers({ enabled, canSpeak, speak, encode, log = () => {} }) {
+  const off = (why) => (log(`the bot will not answer out loud on this call: ${why}`), null);
+  if (!enabled) return off('"answers" is false in your config');
+  if (!canSpeak) return off("the bot does not have Speak in this voice channel");
+  try {
+    const cue = await speak(CUE);
+    if (!cue?.length || !(await encode(cue)).length) throw new Error("the voice made no sound");
+    return { cue };
+  } catch (e) {
+    return off(`this computer cannot make its voice (run \`npm install\` in recorder/, and see the README): ${messageOf(e)}`);
+  }
+}
+
 /** one Ctrl+C can arrive twice (the terminal signals the process group and `npm run` forwards it too): repeats this close are one */
 const SAME_PRESS_MS = 1_000;
 
@@ -18,15 +45,41 @@ export function startInterrupt(controller, quit, now = Date.now) {
 }
 
 /**
- * @returns {Promise<{link, stops: Function[]}>} the voice link, and the watchers to stop when the recording ends
+ * @param o.answering  null (no answers), or {cue, speak, ask} from prepareAnswers and the hub
+ * @returns {Promise<{link, stops: Function[], answerer}>} the voice link, the watchers to stop when the recording ends, and
+ * the answerer to close first (null without answers)
  */
-export async function beginRecording({ notices, discord, channel, rec, humans, starter, code = null, signal, log = () => {} }) {
+export async function beginRecording({ notices, discord, channel, rec, humans, starter, code = null, answering = null, signal, log = () => {} }) {
   if (signal?.aborted) throw new Error(`the call was not recorded: ${signal.reason?.message ?? signal.reason}`);
-  const noticeId = await notices.start(starter, code);
+  const noticeId = await notices.start(starter, code, Boolean(answering));
   if (!noticeId) throw new Error(`the start notice could not be posted in #${channel.name} (does the bot have Send Messages there?), so the call was not recorded`);
   rec.start(humans);
+  let link = null;
+  // the player is the voice link's, which exists only once joined
+  const answerer =
+    answering &&
+    makeAnswerer({
+      ...answering,
+      player: {
+        play: async (pcm) => {
+          if (!link?.player) throw new Error("there is no audio player");
+          await link.player.play(pcm);
+        },
+        stop: () => link?.player?.stop(),
+      },
+      lines: () => rec.recentLines(),
+      addLine: (line) => rec.addLine(line),
+      playback: (sound) => rec.playback(sound),
+      log,
+    });
+  if (answerer) rec.onText = (u) => answerer.heard(u);
   const stops = [];
-  stops.push(discord.watchOptOut(noticeId, (id) => void rec.optOut(id).then(() => log("someone opted out; what was recorded from them is dropped"))));
+  stops.push(
+    discord.watchOptOut(noticeId, (id) => {
+      void rec.optOut(id).then(() => log("someone opted out; what was recorded from them is dropped"));
+      answerer?.optedOut(id);
+    }),
+  );
   stops.push(discord.watchPresence(channel, (e) => (e.joined ? rec.present(e.id, e.name) : rec.left(e.id))));
   try {
     signal?.throwIfAborted();
@@ -36,10 +89,12 @@ export async function beginRecording({ notices, discord, channel, rec, humans, s
       allowed: (id) => !signal?.aborted && rec.allowed(id),
       onUtterance: (u) => void (signal?.aborted || rec.utterance(u)),
       signal,
+      speak: Boolean(answerer),
     });
-    const link = await Promise.race([join, aborted]);
-    return { link, stops };
+    link = await Promise.race([join, aborted]);
+    return { link, stops, answerer };
   } catch (e) {
+    answerer?.close();
     for (const s of stops) s();
     await notices.stop("failed"); // says the recording did not start, and puts the nickname back
     throw new Error(`could not join the voice channel: ${e instanceof Error ? e.message : e}`);

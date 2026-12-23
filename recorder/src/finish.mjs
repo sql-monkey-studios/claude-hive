@@ -12,7 +12,7 @@ const messageOf = (e) => (e instanceof Error ? e.message : String(e));
  * @returns {(reason: string) => Promise<object>} ends the recording once, whoever asks and however often (leaving the channel can
  * itself look like a lost connection); resolves the outcome of rec.stop, or {error} when that failed
  */
-export function makeFinish({ rec, hub, registered, link, notices, stops, log = () => {}, goodbyeMs = GOODBYE_MS }) {
+export function makeFinish({ rec, hub, registered, link, answerer = null, notices, stops, log = () => {}, goodbyeMs = GOODBYE_MS }) {
   const tryTo = async (what, f) => {
     try {
       await f();
@@ -30,6 +30,8 @@ export function makeFinish({ rec, hub, registered, link, notices, stops, log = (
     await tryTo("leave the voice channel", () => link.leave());
   };
   const run = async (reason) => {
+    // first, and not waited for: the bot goes quiet at once, and reading the backlog wakes nothing (#635)
+    void tryTo("stop answering", () => answerer?.close());
     log(`stopping (${reason}); reading what is left...`);
     rec.closing(); // who arrives from now on was not on the call
     // nothing new is heard from here on; what is being said now still goes into the notes
