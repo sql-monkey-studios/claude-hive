@@ -6,8 +6,9 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
-import { closeThenStop, ghToken, makeHub, retryable } from "./hub.mjs";
+import { ghToken, makeHub, retryable } from "./hub.mjs";
 import { beginRecording, startInterrupt } from "./begin.mjs";
+import { makeFinish } from "./finish.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
 import { callId, Recording, startProblem } from "./session.mjs";
@@ -84,27 +85,19 @@ async function main() {
   link.onLost(() => void finish("error"));
   log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
 
+  const end = makeFinish({ rec, hub, registered: Boolean(live), link, notices, stops, log });
   let finishing = null;
   function finish(reason) {
-    finishing ??= (async () => {
-      log(`stopping (${reason}); reading what is left...`);
-      rec.closing(); // who arrives from now on was not on the call
-      const flushed = link.flush(); // nothing new is heard from here on; what is being said now still goes into the notes
-      // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
-      const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), async () => {
-        await flushed;
-        return rec.stop(reason);
-      });
-      for (const s of stops) s(); // only now: a 🚫 while Whisper was still reading counted
-      link.leave();
-      await notices.stop(reason, outcome);
-      discord.close();
-      if (outcome.url) log(`call notes: ${outcome.url}`);
-      else if (outcome.empty) log("nothing was transcribed, so nothing was sent");
-      else if (outcome.saved) log(`the hub did not take it (${outcome.error}); saved at ${outcome.saved} and sent the next time you start the recorder`);
-      else log(`the hub refused the call: ${outcome.error}`);
-      process.exit(outcome.error && !outcome.saved ? 1 : 0);
-    })().catch((e) => die(`stopping failed: ${e instanceof Error ? e.message : e}`));
+    finishing ??= end(reason)
+      .then((outcome) => {
+        discord.close();
+        if (outcome.url) log(`call notes: ${outcome.url}`);
+        else if (outcome.empty) log("nothing was transcribed, so nothing was sent");
+        else if (outcome.saved) log(`the hub did not take it (${outcome.error}); saved at ${outcome.saved} and sent the next time you start the recorder`);
+        else log(`the call notes were not filed: ${outcome.error}`);
+        process.exit(outcome.error && !outcome.saved ? 1 : 0);
+      })
+      .catch((e) => die(`stopping failed: ${e instanceof Error ? e.message : e}`));
     return finishing;
   }
   onError = () => void finish("error");

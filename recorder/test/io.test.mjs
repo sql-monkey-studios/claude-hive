@@ -7,7 +7,7 @@ import { HubError, makeHub, closeThenStop, retryable } from "../src/hub.mjs";
 import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
-import { emptyText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
+import { emptyText, failedText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
 import { beginRecording, startInterrupt } from "../src/begin.mjs";
 import { startProblem } from "../src/session.mjs";
 
@@ -129,11 +129,16 @@ test("notices: the start notice explains the recording, carries the opt-out reac
   assert.deepEqual(d.log.nick, [RECORDING_NICK]);
 });
 
-test("notices: stopping posts the stop notice and exactly one link, then puts the nickname back", async () => {
+test("notices: stopping posts the stop notice and puts the nickname back; the notes then add exactly one link", async () => {
   const d = fakeDiscord();
   const n = makeNotices(d);
   await n.start("Ann");
-  await n.stop("command", { url: "https://github.com/o/r/issues/9" });
+  await n.stop("command");
+  assert.deepEqual(d.log.sent.slice(1).map((m) => m.content), [stopText("command")]);
+  assert.match(stopText("command"), /notes are on their way/);
+  assert.doesNotMatch(stopText("failed"), /notes/); // nothing was recorded, so nothing is promised
+  assert.deepEqual(d.log.nick, [RECORDING_NICK, "ClaudeChat"]); // without waiting for the notes
+  await n.notes({ url: "https://github.com/o/r/issues/9" });
   assert.deepEqual(d.log.sent.slice(1).map((m) => m.content), [stopText("command"), linkText("https://github.com/o/r/issues/9")]);
   assert.deepEqual(d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
   assert.equal(d.log.sent.length, 3); // start, stop, link: nothing else is ever posted
@@ -142,17 +147,20 @@ test("notices: stopping posts the stop notice and exactly one link, then puts th
 test("notices: when there is no link it says why, and a failing write (a missing permission) never throws", async () => {
   const a = fakeDiscord();
   const na = makeNotices(a);
-  await na.stop("empty", { empty: true });
+  await na.stop("empty");
+  await na.notes({ empty: true });
   assert.deepEqual(a.log.sent.map((m) => m.content), [stopText("empty"), emptyText()]);
   const b = fakeDiscord();
   const nb = makeNotices(b);
-  await nb.stop("command", { saved: "/tmp/x.json" });
-  assert.equal(b.log.sent[1].content, savedText());
+  await nb.notes({ error: "down", saved: "/tmp/x.json" });
+  await nb.notes({ error: "the hub said 400" });
+  assert.deepEqual(b.log.sent.map((m) => m.content), [savedText(), failedText()]);
   const logged = [];
   const c = fakeDiscord(["send", "react", "nick"]);
   const nc = makeNotices({ ...c, log: (m) => logged.push(m) });
   assert.equal(await nc.start("Ann"), null);
-  await nc.stop("command", { url: "https://x" });
+  await nc.stop("command");
+  await nc.notes({ url: "https://x" });
   assert.ok(logged.length >= 3);
 });
 
@@ -281,7 +289,8 @@ test("notices: the call code is in the start notice only when there is one, and 
   const d = fakeDiscord();
   const n = makeNotices(d);
   await n.start("Ann", "K7M2XQ");
-  await n.stop("command", { url: "https://x/1" });
+  await n.stop("command");
+  await n.notes({ url: "https://x/1" });
   assert.equal(d.log.sent[0].content, t);
   assert.equal(d.log.sent.length, 3);
   assert.equal(d.log.reacted.length, 1);

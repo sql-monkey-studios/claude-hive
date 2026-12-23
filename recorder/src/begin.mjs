@@ -41,7 +41,7 @@ export async function beginRecording({ notices, discord, channel, rec, humans, s
     return { link, stops };
   } catch (e) {
     for (const s of stops) s();
-    await notices.stop("failed", {}); // says the recording did not start, and puts the nickname back
+    await notices.stop("failed"); // says the recording did not start, and puts the nickname back
     throw new Error(`could not join the voice channel: ${e instanceof Error ? e.message : e}`);
   }
 }

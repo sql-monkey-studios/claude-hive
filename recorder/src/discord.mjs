@@ -60,7 +60,7 @@ export async function connectDiscord({ token, guildId, log }) {
      * join the channel and call onUtterance({userId, name, startAt, samples}) for each stretch of speech (800 ms of silence ends
      * one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
      * Throws before joining when the voice decoder cannot be loaded. `signal` aborting while this runs means the start failed:
-     * the bot never joins, or leaves at once. Returns { flush(), leave(), onLost(cb) }.
+     * the bot never joins, or leaves at once. Returns { flush(), leave(), free(), onLost(cb) }.
      */
     async join(channel, { allowed, onUtterance, signal }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
@@ -141,14 +141,16 @@ export async function connectDiscord({ token, guildId, log }) {
           connection.receiver.speaking.off("start", onSpeak);
           return speaking.end();
         },
+        /** out of the voice channel; the login, the reactions and the decoders stay */
         leave: () => {
           try {
             connection.destroy();
           } catch {
             /* already gone */
           }
-          decoders.free();
         },
+        /** apart from leave(): flush() gives up waiting after 5 s, so an utterance may still be decoding when the bot leaves */
+        free: () => decoders.free(),
       };
     },
 
