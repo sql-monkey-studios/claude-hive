@@ -86,7 +86,9 @@ export function parseReport(raw: unknown, project: string): Report | string {
 /** the Discord message: the player's words only (type, build and game state go to the issue), "@" split, the quote always closed */
 export function discordText(r: Report): string {
   const split = (s: string) => s.replace(/@/g, "@\u200b");
-  const head = split(`${r.name || "A player"} reported from the game: "`);
+  // the name opens the line: a leading "#", ">" or "-" would be Discord markdown under the bot's name
+  const who = (r.name || "A player").replace(/^(?=[#>-])/, "\\");
+  const head = split(`${who} reported from the game: "`);
   let text = split(r.text);
   const room = DISCORD_MAX - head.length - 1;
   // the cut must not leave half of a surrogate pair
@@ -133,13 +135,16 @@ export class Feedback {
 
     const mine = this.within(this.clients, `${project}|${client}`, CLIENT_WINDOW_MS);
     if (mine.length >= PER_CLIENT) return fail(429, "too many reports; try again in a few minutes", Math.ceil((CLIENT_WINDOW_MS - (now - mine[0]!)) / 1000));
-    const all = this.within(this.project, project, PROJECT_WINDOW_MS);
+    const test = report.text.toLowerCase().startsWith(TEST_MARKER);
+    // tests have their own project budget: they leave no trace, so they must not be able to use up the players'
+    const budget = test ? `${project}|test` : project;
+    const all = this.within(this.project, budget, PROJECT_WINDOW_MS);
     if (all.length >= PER_PROJECT) return fail(429, "feedback is busy; try again later", Math.ceil((PROJECT_WINDOW_MS - (now - all[0]!)) / 1000));
     // counted before the calls below: a failing Discord or GitHub must not turn the endpoint into an amplifier
     this.clients.set(`${project}|${client}`, [...mine, now]);
-    this.project.set(project, [...all, now]);
+    this.project.set(budget, [...all, now]);
 
-    if (report.text.toLowerCase().startsWith(TEST_MARKER)) return this.testReport(api, guildId, p.id, report);
+    if (test) return this.testReport(api, guildId, p.id, report);
 
     let ch: DiscordChannel;
     try {

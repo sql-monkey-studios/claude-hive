@@ -56,7 +56,7 @@ player's words, `<name> reported from the game: "<text>"` ("A player" when no na
 `needs-triage` issue with the type, build and game state that links the Discord message, so it reaches the site's Decisions
 panel like any Discord report. When GitHub fails, the issue is kept in the hub database and retried, across hub restarts,
 until it is filed (after 1, 5, 15 and 60 minutes, then every 60). A person's reply to the post in Discord is added to the
-issue once it is filed; nothing is sent back to the player. Answers: 200 `{ok, issue}` (`issue` is null while filing is
+issue; a reply read while the issue is still unfiled becomes an issue of its own. Nothing is sent back to the player. Answers: 200 `{ok, issue}` (`issue` is null while filing is
 still being retried), 400 a bad report, 404 an unknown project (or no feedback), 413 too large, 429 rate limited (5 reports
 per client in 10 minutes, 60 per project per hour; `Retry-After` is set; the client is Fly's `fly-client-ip`), 502/503
 Discord or GitHub could not take it. The route answers CORS (`Access-Control-Allow-Origin: *`, on the preflight and the
@@ -76,7 +76,7 @@ The answer is 200 `{ok: true, issue: null, test: true, post: "<what would have b
 `test: true`, the report was real.
 
 - **Checked:** the request reaches the hub, feedback is set up, the project is known, the report is valid, the rate limits
-  (a test counts toward both) and that the bot can read the Discord server's channels.
+  (a test counts toward the client's limit and a project limit of its own, never the players') and that the bot can read the Discord server's channels.
 - **Not checked:** permission to post in Discord or create the channel, and filing on GitHub. Nothing is posted, filed or
   stored.
 

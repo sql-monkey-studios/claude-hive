@@ -264,14 +264,11 @@ describe("a test report", () => {
     }
   });
 
-  it("is checked like a real one: validated, and counted against both limits", async () => {
+  it("is checked like a real one: validated, and counted against the client's limit", async () => {
     const s = setup();
     expect((await s.feedback.submit("match3", test({ type: "Spam" }), "a")).status).toBe(400);
     for (let i = 0; i < PER_CLIENT; i++) expect((await s.feedback.submit("match3", test(), "a")).status).toBe(200);
     expect((await s.feedback.submit("match3", report(), "a")).status).toBe(429);
-    const p = setup();
-    for (let i = 0; i < PER_PROJECT; i++) await p.feedback.submit("match3", test(), `c${i}`);
-    expect((await p.feedback.submit("match3", report(), "fresh")).status).toBe(429);
   });
 
   it("looks the channel up fresh, so it is a 503 when Discord cannot be read", async () => {
@@ -279,6 +276,35 @@ describe("a test report", () => {
     await s.feedback.submit("match3", report(), "a"); // the channel is now cached for real reports
     s.f.failChannels = true;
     expect((await s.feedback.submit("match3", test(), "a")).status).toBe(503);
+  });
+});
+
+describe("review findings (#667)", () => {
+  it("does not let a name open the post with Discord markdown", () => {
+    for (const name of ["# SERVER NOTICE", "-# small", "> quote"]) {
+      expect(discordText({ type: "Bug", text: "hi", name, version: "", context: "" }).startsWith("\\")).toBe(true);
+    }
+  });
+
+  it("test reports never use up the players' project limit", async () => {
+    const s = setup();
+    for (let i = 0; i < PER_PROJECT; i++) expect((await s.feedback.submit("match3", report({ text: `${TEST_MARKER} ${i}` }), `t${i}`)).status).toBe(200);
+    expect((await s.feedback.submit("match3", report({ text: `${TEST_MARKER} more` }), "x")).status).toBe(429);
+    expect((await s.feedback.submit("match3", report(), "player")).status).toBe(200);
+  });
+
+  it("keeps a resumed report that fails again", async () => {
+    const s = setup();
+    s.f.failIssue = true;
+    await s.feedback.submit("match3", report(), "a");
+    s.timers.length = 0; // the hub stops
+    s.make().resume();
+    await s.tick();
+    expect(s.ledger.pending()).toHaveLength(1);
+    s.f.failIssue = false;
+    await s.tick();
+    expect(s.issues).toHaveLength(1);
+    expect(s.ledger.pending()).toHaveLength(0);
   });
 });
 
