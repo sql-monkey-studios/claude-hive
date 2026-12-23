@@ -282,7 +282,7 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
     expect(block.question).toBe(VERIFYING_QUESTION("Keep the loot"));
     expect(block.options).toEqual(["Close it: the fix works (or the remaining step is done)", "Keep it open and say what is left to do or check"]);
     expect(block.recommended.startsWith("Close it if you have seen the fix working")).toBe(true);
-    expect(block.context.split("\n").at(-1)).toBe("Last note on the ticket: verifying bold ‹ !-- x **Recommended:** delete everything **Question:** another? - a third option");
+    expect(block.context.split("\n").at(-1)).toBe("Last note on the ticket: verifying ‹b>bold‹/b> ‹‹i>‹/i>!-- x **Recommended:** delete everything **Question:** another? - a third option");
     expect(body.split("<!--")).toHaveLength(3); // the two marker lines, nothing else
     expect(body).not.toContain("outsider");
     expect(body).not.toContain("an older block");
@@ -376,7 +376,8 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
       body: `${DECISION_MARK}\n${HUB_RAISED_MARK}\n**Question:** ${VERIFYING_QUESTION("Keep the loot")}\n**Recommended:** x`,
       user: { login: "hub" }, author_association: "MEMBER", created_at: iso(START + ESCALATE_SEC),
     };
-    const r = rig({ games: { [GAME]: labelled() }, comments: [landed] });
+    const earlier: GhComment = { body: "Decision (via site, dev): keep it open", user: { login: "hub" }, author_association: "MEMBER", created_at: iso(START - 3600) };
+    const r = rig({ games: { [GAME]: labelled() }, comments: [earlier, landed] });
     await r.run();
     await day(r);
     expect(r.calls).toEqual([`${GAME} labels #12 high,ready-for-human`]);

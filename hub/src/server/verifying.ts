@@ -81,7 +81,6 @@ function askedBefore(c: GhComment): boolean {
 function quotable(text: string): string {
   const line = text
     .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
-    .replace(/<\/?[a-z][^>]*>/gi, " ")
     .replace(/^\s*(?:```|~~~).*$/gm, " ")
     .replace(/</g, "‹")
     .replace(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+(?:#[\w-]+)?/gi, "another ticket")
@@ -279,8 +278,9 @@ export class ClosureWatcher {
     if (waited < ESCALATE_SEC) return void this.waiting.set(key, "waits on a check a person makes");
     const said = (await this.deps.github.issueComments(repo, issue.number)).filter((c) => INSIDERS.has(c.author_association ?? ""));
     // a block posted since this clock started landed although its call failed, or the hub stopped before noting it
-    const answered = said.some((c) => /^Decision \(via site,/.test(c.body ?? ""));
-    if (!answered && said.some((c) => askedBefore(c) && Date.parse(c.created_at ?? "") >= w.first_seen * 1000)) {
+    // one already answered on the site is not that: the ticket was labelled `verifying` again after the answer
+    const landed = said.map((c) => askedBefore(c) && Date.parse(c.created_at ?? "") >= w.first_seen * 1000).lastIndexOf(true);
+    if (landed >= 0 && !said.slice(landed + 1).some((c) => /^Decision \(via site,/.test(c.body ?? ""))) {
       this.noteEscalated(repo, issue.number);
       return await this.finishEscalation(repo, issue);
     }
