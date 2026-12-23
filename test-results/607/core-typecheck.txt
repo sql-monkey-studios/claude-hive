@@ -1,6 +1,0 @@
-$ npm --prefix core run typecheck
-
-> claude-hive-core@2.0.0-alpha.0 typecheck
-> tsc -p tsconfig.json --noEmit
-
-exit code: 0

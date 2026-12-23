@@ -302,6 +302,9 @@ describe("the plugin as shipped", () => {
     expect(rules).toContain("`[HIVE-REVIEW]` comment naming the PR's current head");
     expect(rules).toContain("the merger takes off a `review-passed` its author added");
     expect(rules).not.toContain("conflict-risk work in order");
+    // #624: a new base branch voids the mark too
+    expect(rules).toContain("posted after the PR's base branch last changed");
+    expect(md).toContain("A change of the PR's base branch voids it too");
   });
 
   it("every skill the rules name exists", () => {

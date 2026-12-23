@@ -49,8 +49,8 @@ const pr = (o: Partial<Pr> = {}): Pr => ({ ...base, ...o });
 
 function reads(o: Partial<{ [K in keyof GateReads]: Awaited<ReturnType<GateReads[K]>> }> = {}): GateReads {
   return {
-    reviewPassed: async () => o.reviewPassed ?? ok({ at: PASSED, by: "carol" }),
-    newestReview: async () => o.newestReview ?? ok({ head: HEAD, at: REVIEWED }),
+    reviewPassed: async () => o.reviewPassed ?? ok({ at: PASSED, by: "carol", retargetedAt: null }),
+    newestReview: async () => o.newestReview ?? ok({ head: HEAD, postedAt: REVIEWED, at: REVIEWED }),
   };
 }
 const PASSED_AT = Date.parse(PASSED);
@@ -66,6 +66,7 @@ function gh() {
     .on("gh api graphql", out(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
     .on(`gh api repos/${PROJ}/issues/12`, out("false\n"))
     .on("gh pr merge", out(""))
+    .on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`))
     .on(`gh api repos/${PROJ}/issues/9/comments`, commentPage(review()))
     .on("gh pr comment", out(""));
   return io;
@@ -116,7 +117,7 @@ describe("merge gate", () => {
   });
 
   it("a push after the review needs a new review (rule 12)", async () => {
-    const v = await judge(pr(), reads({ newestReview: ok({ head: OTHER, at: REVIEWED }) }), ctx);
+    const v = await judge(pr(), reads({ newestReview: ok({ head: OTHER, postedAt: REVIEWED, at: REVIEWED }) }), ctx);
     expect(v).toMatchObject({ kind: "stale", sha: HEAD, why: expect.stringContaining("bbbbbbbb") });
     expect(v).toMatchObject({ why: expect.stringContaining("aaaa1111") });
   });
@@ -212,6 +213,116 @@ describe("merge gate: only the reviewed head, never the author's own pass (#620)
     const io = gh();
     io.on(`gh api repos/${PROJ}/issues/9/${what}`, answer);
     expect((await judged(io)).kind).toBe("skip");
+  });
+});
+
+describe("merge gate: a retarget drops review-passed (#624)", () => {
+  const BASE_CHANGES = ["base_ref_changed", "automatic_base_change_succeeded"];
+  /** #9 labelled by carol at PASSED, with these other events on it, listed oldest first as GitHub does */
+  const withEvents = (...events: { event: string; created_at?: string }[]) => {
+    const io = gh();
+    const labelled = { event: "labeled", label: { name: "review-passed" }, actor: { login: "carol" }, created_at: PASSED };
+    const all = [...events, labelled].sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? ""));
+    io.on(`gh api repos/${PROJ}/issues/9/events`, out(JSON.stringify([all])));
+    return io;
+  };
+
+  it.each(BASE_CHANGES)("#624: %s after a review made against another base: not merged, review-passed removed, the PR told why", async (event) => {
+    // carol reviewed and passed #9 while it was stacked on another branch; it then moved to main with the same head
+    const io = withEvents({ event, created_at: LATER });
+    io.on("gh pr edit", out(""));
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr({ baseRef: "main" })]) });
+    expect(r.merged).toEqual([]);
+    expect(r.errors).toEqual([]);
+    expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+    expect(io.calls).toContain(`gh pr edit 9 -R ${PROJ} --remove-label review-passed`);
+    const said = io.calls.filter((x) => x.startsWith(`gh pr comment 9 -R ${PROJ}`));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(`[MERGER] review-passed does not count, so the merger takes it off: the PR's base branch changed (${LATER}) after the review comment by carol was posted`);
+    expect(said[0]).toContain("review it again against main and post a new comment");
+    expect(said[0]).not.toContain("[INTEGRATOR]");
+  });
+
+  it("#624: editing a comment posted before the retarget is not a new review", async () => {
+    const io = withEvents({ event: "base_ref_changed", created_at: "2026-12-04T09:59:00Z" });
+    io.on(`gh api repos/${PROJ}/issues/9/comments`, commentPage(review({ at: "2026-12-04T09:58:00Z", edited: REVIEWED })));
+    expect(await judged(io)).toMatchObject({ kind: "stale", why: expect.stringContaining("base branch changed") });
+  });
+
+  it.each(BASE_CHANGES)("#624: %s before the review comment still merges", async (event) => {
+    expect(await judged(withEvents({ event, created_at: "2026-12-04T09:00:00Z" }))).toEqual({ kind: "merge", sha: HEAD });
+  });
+
+  it.each([
+    ["between the review comment and the label", [{ event: "base_ref_changed", created_at: PASSED }]],
+    ["in the same second as the review comment", [{ event: "base_ref_changed", created_at: REVIEWED }]],
+    ["at a date that cannot be read", [{ event: "base_ref_changed" }]],
+    ["once before the review and again after it", [{ event: "base_ref_changed", created_at: "2026-12-04T09:00:00Z" }, { event: "automatic_base_change_succeeded", created_at: LATER }]],
+  ])("#624: a retarget %s is stale", async (_n, events) => {
+    expect(await judged(withEvents(...events))).toMatchObject({ kind: "stale", sha: HEAD, why: expect.stringContaining("base branch changed") });
+  });
+
+  /** #8, whose head branch is feat/parent, and #9 stacked on it */
+  const stacked = async (merge: ReturnType<typeof out>, parentIs: Partial<Pr> = {}, parentState = out("MERGED\n")) => {
+    const io = gh();
+    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
+    io.on(`gh pr merge 8 -R ${PROJ}`, merge).on(`gh pr view 8 -R ${PROJ} --json state`, parentState);
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`)).on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out("feat/parent\n"));
+    const parent = pr({ number: 8, headRef: "feat/parent", ...parentIs });
+    const child = pr({ baseRef: "feat/parent" });
+    return mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([parent, child]) });
+  };
+  const WAITS = [{ pr: 9, why: "the merger tried to merge its base branch feat/parent in this pass, which can retarget it" }];
+
+  it("#624: a PR stacked on a branch merged in this same pass is not merged in that pass", async () => {
+    const r = await stacked(out(""));
+    expect(r.merged).toEqual([8]);
+    expect(r.skipped).toEqual(WAITS);
+  });
+
+  it("#624: it waits also when gh reported a failure, which can come after the merge", async () => {
+    const r = await stacked({ ...out(""), code: 1, stderr: "HTTP 502" });
+    expect(r.merged).toEqual([]);
+    expect(r.skipped).toEqual(WAITS);
+  });
+
+  it("#624: it waits when the refused parent's state cannot be read", async () => {
+    const r = await stacked(out("", 1, "HTTP 502"), {}, out("", 1, "HTTP 502"));
+    expect(r.skipped).toEqual(WAITS);
+  });
+
+  it("#624: a parent refused and still open keeps its branch, so the stacked PR is not held back", async () => {
+    const r = await stacked(out("", 1, "GraphQL: At least 1 approving review is required"), {}, out("OPEN\n"));
+    expect(r.merged).toEqual([9]);
+    expect(r.skipped).toEqual([]);
+  });
+
+  it("#624: a fork's head branch name holds nothing back", async () => {
+    const r = await stacked(out(""), { fork: true });
+    expect(r.merged).toEqual([8, 9]);
+  });
+
+  /** a pass over #9, which passes the gate, when the read of its base just before the merge answers `now` */
+  const passed = async (now: ReturnType<typeof out>) => {
+    const io = gh();
+    io.on(`gh pr view 9 -R ${PROJ} --json baseRefName`, now);
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr()]) });
+    expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+    return r;
+  };
+
+  it("#624: a retarget after the gate read the events, seen just before the merge, is not merged", async () => {
+    const r = await passed(out("release\n"));
+    expect(r.skipped).toEqual([{ pr: 9, why: `its base branch is no longer ${base.baseRef}: the next pass judges it again` }]);
+  });
+
+  it("#624: a base branch that cannot be read just before the merge is not merged", async () => {
+    const r = await passed(out("", 1, "HTTP 502"));
+    expect(r.errors[0]).toContain("cannot read its base branch");
+  });
+
+  it("#624: automatic_base_change_failed leaves the base where it was, so it still merges", async () => {
+    expect(await judged(withEvents({ event: "automatic_base_change_failed", created_at: LATER }))).toEqual({ kind: "merge", sha: HEAD });
   });
 });
 

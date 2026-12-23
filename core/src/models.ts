@@ -45,7 +45,7 @@ export function isRiskyName(name: string): boolean {
   return false;
 }
 
-/** the paths each PR changes, by repo#number@headSha: a PR's files do not change under one head commit */
+/** the paths each PR changes, by repo#number@headSha and base branch: a PR's files change with its head or a retarget (#624) */
 const pathsCache = new Map<string, string[]>();
 /** forget the cached paths (tests) */
 export const clearPathsCache = (): void => pathsCache.clear();
@@ -74,7 +74,7 @@ export async function reviewIsRisky(
     for (const pr of s.value.prs) {
       if (pr.isDraft || pr.labels.includes("review-passed") || (pr.labels.includes("review-blocked") && !pushedSinceBlock(pr))) continue;
       if (pr.labels.some(isRiskyName)) return true;
-      const key = `${p.repo}#${pr.number}@${pr.headSha}`;
+      const key = `${p.repo}#${pr.number}@${pr.headSha}..${pr.baseRef}`;
       let paths = pathsCache.get(key);
       if (!paths) {
         const r = await gh.run(login, ["pr", "view", String(pr.number), "-R", p.repo, "--json", "files"]);

@@ -1,6 +1,0 @@
-Headless Chrome walkthrough of the built site against a fake config repo (throwaway harness, not committed).
-refused, stored: https://example.com/cost-tracker
-saved, stored: https://example.com/costs
-link: https://example.com/costs _blank noopener noreferrer
-emptied, stored: undefined link shown: false
-      Tests  1 passed (1)
