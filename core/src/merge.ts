@@ -9,7 +9,7 @@ import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
 import type { Launcher } from "./resolve.js";
-import { checksDoneAndGreen, isReviewComment, REVIEW_MARKER, type Pr } from "./tracker.js";
+import { checksDoneAndGreen, isReviewComment, REVIEW_MARKER, reviewedHead, type Pr } from "./tracker.js";
 
 export const MERGE_PASS_MS = 3 * 60_000;
 /** a skip that holds with the same reason is logged again only this often (#561) */
@@ -28,7 +28,7 @@ export type Verdict =
   | { kind: "merge"; sha: string }
   /** tell: the head sha to report on the PR as having no check, so the stall does not go unseen (#613) */
   | { kind: "skip"; why: string; tell?: string }
-  /** review-passed predates the head: the merger drops the label so the PR reads as unreviewed and wakes the TM */
+  /** review-passed does not stand for a review of this head by someone who may pass it: the merger drops the label so the PR reads as unreviewed and wakes the TM (#620) */
   | { kind: "stale"; sha: string; why: string }
   /** conflicts with the default branch: the author is asked once to rebase */
   | { kind: "conflict"; sha: string };
@@ -37,12 +37,8 @@ export type Verdict =
 export interface GateReads {
   /** ISO time of the latest "labeled review-passed" event and who added it; null when never added */
   reviewPassed(): Promise<Result<{ at: string; by: string } | null>>;
-  /** ISO committer date of the head commit */
-  headCommittedAt(sha: string): Promise<Result<string>>;
-  /** the PR, the issues it closes, or the ticket its branch names carry conflict-risk (rule 6; pickfight #1287) */
-  conflictRisk(): Promise<Result<boolean>>;
-  /** a PR comment whose first line is REVIEW_MARKER exists */
-  findingsPosted(): Promise<Result<boolean>>;
+  /** the newest REVIEW_MARKER comment by this login: the head it names and when it was last edited; null when there is none */
+  newestReview(by: string): Promise<Result<{ head: string | null; at: string } | null>>;
 }
 
 export interface GateContext {
@@ -51,12 +47,16 @@ export interface GateContext {
   now: number;
 }
 
+/** GitHub logins are the same account whatever their case */
+const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
 /**
- * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; the review is not older than the
- * head (a push after the review needs a new one); conflict-risk PRs need a review-passed added by someone other than
- * the author, or the TM's own findings comment on the TM's own PR (grill R2 Q6, #118); every check finished and green,
- * and at least one check exists. A head with no check is never merged; NO_CHECKS_GRACE_MS after review-passed was added
- * its skip also carries `tell`, and the pass says so on the PR (#613).
+ * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; then, on every PR, the label stands
+ * for a review of this head (#620): the account that added it is not the PR's author (the TM's own PRs excepted, grill R2
+ * Q6, #118), that account's newest REVIEW_MARKER comment names this head, and the comment was last edited no later than
+ * the label went on; then every check finished and green, and at least one check exists. A head with no check is never
+ * merged; NO_CHECKS_GRACE_MS after review-passed was added its skip also carries `tell`, and the pass says so on the PR
+ * (#613).
  */
 export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise<Verdict> {
   if (pr.isDraft) return { kind: "skip", why: "draft" };
@@ -69,22 +69,21 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
   const rp = await reads.reviewPassed();
   if (!rp.ok) return { kind: "skip", why: `cannot read when review-passed was added: ${rp.error}` };
   if (!rp.value) return { kind: "skip", why: "review-passed label has no event (unreadable)" };
-  const head = await reads.headCommittedAt(pr.headSha);
-  if (!head.ok) return { kind: "skip", why: `cannot read the head commit date: ${head.error}` };
-  if (Date.parse(rp.value.at) < Date.parse(head.value))
-    return { kind: "stale", sha: pr.headSha, why: `review-passed does not cover head ${pr.headSha.slice(0, 8)} (pushed after the review)` };
-
-  const risk = await reads.conflictRisk();
-  if (!risk.ok) return { kind: "skip", why: `cannot tell whether it is conflict-risk: ${risk.error}` };
-  if (risk.value && rp.value.by === pr.author) {
-    if (pr.author !== ctx.account) return { kind: "skip", why: "conflict-risk: review-passed was added by the PR's own author" };
-    const f = await reads.findingsPosted();
-    if (!f.ok) return { kind: "skip", why: `cannot read the review findings comment: ${f.error}` };
-    if (!f.value) return { kind: "skip", why: `conflict-risk: the TM's own PR needs a ${REVIEW_MARKER} findings comment` };
-  }
+  const passed = rp.value;
+  const stale = (why: string): Verdict => ({ kind: "stale", sha: pr.headSha!, why });
+  if (!passed.by) return stale("cannot tell who added review-passed");
+  if (sameLogin(passed.by, pr.author) && !sameLogin(pr.author, ctx.account)) return stale("review-passed was added by the PR's own author");
+  const review = await reads.newestReview(passed.by);
+  if (!review.ok) return { kind: "skip", why: `cannot read the review findings comment: ${review.error}` };
+  if (!review.value) return stale(`no ${REVIEW_MARKER} comment by ${passed.by}, who added review-passed`);
+  const { head, at } = review.value;
+  if (!head) return stale(`the ${REVIEW_MARKER} comment by ${passed.by} names no Head: commit`);
+  if (head !== pr.headSha) return stale(`the review by ${passed.by} is of ${head.slice(0, 8)}, not of head ${pr.headSha.slice(0, 8)}`);
+  // negated, so a date that cannot be read fails it
+  if (!(Date.parse(at) <= Date.parse(passed.at))) return stale(`the ${REVIEW_MARKER} comment by ${passed.by} (edited ${at}) is not from before review-passed was added (${passed.at})`);
 
   if (pr.checks.length === 0) {
-    const overdue = ctx.now - Date.parse(rp.value.at) >= NO_CHECKS_GRACE_MS;
+    const overdue = ctx.now - Date.parse(passed.at) >= NO_CHECKS_GRACE_MS;
     return { kind: "skip", why: "no CI checks", ...(overdue ? { tell: pr.headSha } : {}) };
   }
   const c = checksDoneAndGreen(pr);
@@ -93,71 +92,32 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
   return { kind: "merge", sha: pr.headSha };
 }
 
-/** the ticket a branch names at its start: issue-<n>-…, <type>/issue-<n>-…, <type>/<n>-… */
-export function branchIssue(branch: string): number | null {
-  const m = /^(?:[a-z]+\/)?issue-(\d+)-/.exec(branch) ?? /^[a-z]+\/(\d+)-/.exec(branch);
-  return m ? Number(m[1]) : null;
-}
-
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function githubReads(gh: GhAs, login: string, repo: string, pr: Pr): GateReads {
-  const [owner, name] = repo.split("/") as [string, string];
-  let events: Result<any[]> | null = null;
-  const labelEvents = async (): Promise<Result<any[]>> => {
-    if (events) return events;
-    const r = await gh.api(login, `repos/${repo}/issues/${pr.number}/events`, "--paginate", "--slurp");
-    if (!r.ok) return (events = r);
+  const list = async (what: "events" | "comments"): Promise<Result<any[]>> => {
+    const r = await gh.api(login, `repos/${repo}/issues/${pr.number}/${what}`, "--paginate", "--slurp");
+    if (!r.ok) return r;
     try {
-      events = ok((JSON.parse(r.value) as any[][]).flat());
+      return ok((JSON.parse(r.value) as any[][]).flat());
     } catch {
-      events = err("events are not JSON");
+      return err(`${what} are not JSON`);
     }
-    return events;
   };
   return {
     async reviewPassed() {
-      const ev = await labelEvents();
+      const ev = await list("events");
       if (!ev.ok) return ev;
       const last = ev.value.filter((e) => e.event === "labeled" && e.label?.name === "review-passed").pop();
       return ok(last ? { at: String(last.created_at), by: String(last.actor?.login ?? "") } : null);
     },
-    async headCommittedAt(sha) {
-      const r = await gh.api(login, `repos/${repo}/commits/${sha}`, "--jq", ".commit.committer.date");
-      if (!r.ok) return r;
-      const d = r.value.trim();
-      return d ? ok(d) : err("empty commit date");
-    },
-    async conflictRisk() {
-      if (pr.labels.includes("conflict-risk")) return ok(true);
-      const q = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${pr.number}) {
-        closingIssuesReferences(first: 20) { nodes { labels(first: 50) { nodes { name } } } } } } }`;
-      const r = await gh.api(login, "graphql", "-f", `query=${q}`);
-      if (!r.ok) return r;
-      let closing: any[];
-      try {
-        const d = JSON.parse(r.value);
-        if (d.errors?.length) return err(d.errors.map((e: any) => e.message).join("; "));
-        closing = d.data?.repository?.pullRequest?.closingIssuesReferences?.nodes;
-        if (!Array.isArray(closing)) return err("no closing-issue list in the answer");
-      } catch {
-        return err("answer is not JSON");
-      }
-      if (closing.some((i) => (i.labels?.nodes ?? []).some((l: any) => l.name === "conflict-risk"))) return ok(true);
-      const n = branchIssue(pr.headRef);
-      if (n === null) return ok(false);
-      const lab = await gh.api(login, `repos/${repo}/issues/${n}`, "--jq", "[.labels[].name] | index(\"conflict-risk\") != null");
-      if (!lab.ok) return lab;
-      return ok(lab.value.trim() === "true");
-    },
-    async findingsPosted() {
-      const r = await gh.api(login, `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "--slurp");
-      if (!r.ok) return r;
-      try {
-        const all = (JSON.parse(r.value) as any[][]).flat();
-        return ok(all.some((c) => isReviewComment(String(c.body ?? ""))));
-      } catch {
-        return err("comments are not JSON");
-      }
+    async newestReview(by) {
+      const all = await list("comments");
+      if (!all.ok) return all;
+      const newest = all.value
+        .filter((c) => c.user?.login && sameLogin(String(c.user.login), by) && isReviewComment(String(c.body ?? "")))
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+        .pop();
+      return ok(newest ? { head: reviewedHead(String(newest.body)), at: String(newest.updated_at ?? "") } : null);
     },
   };
 }
@@ -227,6 +187,13 @@ export async function mergePass(
       if (v.kind === "stale") {
         // the TM wakes only for a PR with no review label (wake.ts): left on, a stale review-passed parks the PR for good
         res.skipped.push({ pr: pr.number, why: v.why });
+        // the reason is otherwise only in this machine's log, and a reviewer who never sees it writes the same review again
+        // (#620). Said before the label comes off: once it is off, nothing brings the merger back here to say it
+        const said = await tellStale(gh, o.account, o.repo, pr.number, v.sha, v.why);
+        if (!said.ok) {
+          res.errors.push(`#${pr.number}: could not say on the PR why review-passed does not count: ${said.error}`);
+          continue;
+        }
         const d = await gh.run(o.account, ["pr", "edit", String(pr.number), "-R", o.repo, "--remove-label", "review-passed"]);
         if (!d.ok) res.errors.push(`#${pr.number}: could not drop the stale review-passed: ${d.error}`);
         continue;
@@ -288,6 +255,34 @@ async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Pr
   return r.ok ? ok(undefined) : r;
 }
 
+/** how the merger's comment about a label that does not count starts; tellNoChecks must not count one as its own */
+const STALE_NOTICE = `${MERGER_MARKER} review-passed does not count`;
+
+/** one comment per head and reason, also across TM machines */
+async function tellStale(gh: GhAs, login: string, repo: string, n: number, sha: string, why: string): Promise<Result<void>> {
+  const body = [
+    `${STALE_NOTICE}, so the merger takes it off: ${why}.`,
+    "",
+    `The head is ${sha}. review-passed counts only when the account that adds it first posts a comment whose first two lines are exactly these, naming the commit it reviewed:`,
+    "",
+    "```",
+    REVIEW_MARKER,
+    "Head: <full 40-character sha>",
+    "```",
+    "",
+    "That account must not be the PR's author (the triagemaster's own PR excepted). Review the head again before marking it.",
+  ].join("\n");
+  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
+  if (!c.ok) return c;
+  try {
+    if ((JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => x.body === body)) return ok(undefined);
+  } catch {
+    return err("comments are not JSON");
+  }
+  const r = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", body]);
+  return r.ok ? ok(undefined) : r;
+}
+
 /** one comment per head, also across TM machines: a MERGER_MARKER comment naming the full sha counts as said */
 async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sha: string): Promise<Result<void>> {
   const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
@@ -296,7 +291,7 @@ async function tellNoChecks(gh: GhAs, login: string, repo: string, n: number, sh
   try {
     already = (JSON.parse(c.value) as { body?: string }[][]).flat().some((x) => {
       const body = String(x.body ?? "");
-      return body.startsWith(MERGER_MARKER) && body.includes(sha);
+      return body.startsWith(MERGER_MARKER) && !body.startsWith(STALE_NOTICE) && body.includes(sha);
     });
   } catch {
     return err("comments are not JSON");

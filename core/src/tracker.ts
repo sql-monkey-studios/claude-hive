@@ -169,6 +169,14 @@ export const REVIEW_MARKER = "[HIVE-REVIEW]";
 /** is this a findings comment: its first line is exactly the marker, so a reply that only quotes it is not one */
 export const isReviewComment = (body: string): boolean => body.split("\n")[0]!.replace(/\r$/, "") === REVIEW_MARKER;
 
+/** the commit a findings comment says it reviewed: `Head: <40-character sha>` on the first non-blank line after the marker; null when it names none (#620) */
+export function reviewedHead(body: string): string | null {
+  if (!isReviewComment(body)) return null;
+  const line = body.split("\n").slice(1).find((l) => l.trim() !== "") ?? "";
+  const m = /^Head:\s*`?([0-9a-fA-F]{40})`?$/.exec(line.trim());
+  return m ? m[1]!.toLowerCase() : null;
+}
+
 /** a review-blocked PR, not a draft, whose head is newer than the verdict: the triagemaster has to re-check it (#610) */
 export const pushedSinceBlock = (pr: Pick<Pr, "isDraft" | "labels" | "headPushedAt" | "reviewedAt">): boolean =>
   !pr.isDraft && pr.labels.includes("review-blocked") && !!pr.headPushedAt && !!pr.reviewedAt && Date.parse(pr.headPushedAt) > Date.parse(pr.reviewedAt);
