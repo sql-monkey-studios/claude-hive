@@ -529,7 +529,8 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
       say(`could not retarget ${stuck.join("; ")}`);
       continue;
     }
-    if (!whole) continue;
+    // nor while a PR based on it is left closed (#628): GitHub would not reopen that one
+    if (!whole || holds.targets.has(branch)) continue;
     const d = await gh.api(login, `repos/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "-X", "DELETE");
     // GitHub may have deleted it already. A delete that failed holds no target: every PR is off the branch
     if (d.ok || d.error.includes("Reference does not exist")) continue;

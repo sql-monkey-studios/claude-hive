@@ -1319,6 +1319,22 @@ describe("merge pass: closing and reopening a PR after a base change (#628)", ()
     await pass(io);
     expect(writes(io)).toEqual([REOPEN]);
   });
+
+  it.each([
+    ["cannot be reopened", out("", 1, "HTTP 502"), 0],
+    ["is reopened", out(""), 1],
+  ])("#628: a merged branch that stacked PRs are moved off is not deleted while a closed PR based on it %s", async (_n, answer, deletes) => {
+    const io = retargeted();
+    closed(io, closedPr(NOTE, { base: "feat/grand" }));
+    const merged = { number: 8, baseRefName: "main", headRefOid: HEAD, isCrossRepository: false, comments: { nodes: [{ body: "[MERGER] Open PRs are stacked on this branch: #10.", authorAssociation: "COLLABORATOR" }] } };
+    const at = { target: { oid: HEAD }, associatedPullRequests: { nodes: [merged] }, open: { nodes: [] } };
+    io.on("gh api graphql -f query=query($owner:String!,$name:String!,$b0", out(JSON.stringify({ data: { repository: { defaultBranchRef: { name: "main" }, b0: at } } })));
+    io.on(`gh api repos/${PROJ}/pulls?`, out(JSON.stringify([[{ number: 10, base: { ref: "feat/grand" } }]])));
+    io.on("gh pr reopen", answer).on("gh pr edit", out("")).on(`gh api repos/${PROJ}/git/refs/heads/`, out(""));
+    await pass(io, pr({ number: 10, baseRef: "feat/grand" }));
+    expect(io.calls).toContain(`gh pr edit 10 -R ${PROJ} --base main`);
+    expect(io.calls.filter((x) => x.includes("-X DELETE"))).toHaveLength(deletes);
+  });
 });
 
 describe("merger launcher and P02", () => {
