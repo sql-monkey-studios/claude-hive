@@ -1,0 +1,5 @@
+hub: calls: opened a game code for call local-call (local)
+hub: calls: stored a screen segment of call local-call (session b91e, 44902 bytes)
+events: [{"player":"Tester·b91e","start":9601,"kind":"recording"},{"player":"Tester·b91e","start":24401,"kind":"stopped"}]
+call began 2026-12-23T12:53:39.462Z (1798030419462)
+segment {"id":"3cc2c06bc02c9b7d213835bb0e65381a","seq":0,"call_at":9601,"dur":14800,"bytes":44902,"type":"video/mp4"}
