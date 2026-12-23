@@ -109,7 +109,7 @@ export function discordRest(token: string, fetchImpl: typeof fetch = fetch): Dis
   };
 }
 
-/** the intake's memory in the hub db: how far each channel is read, and which message ids are already filed */
+/** the intake's memory in the hub db: how far each channel is read, which message ids are already filed, and the in-game reports still to file */
 export class IntakeLedger {
   constructor(private db: Database.Database) {}
 

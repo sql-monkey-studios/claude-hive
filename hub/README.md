@@ -48,19 +48,20 @@ is the only UI: it shows the hive named by `hive` in `hub.config.json` (default:
 ## Tester feedback (match3#204)
 
 `POST /feedback/<project id>` takes one report from a game's in-game Feedback button, with no login. The body is JSON:
-`{"game": "<project id>", "type": "Bug|Balance|Confusing UI|Idea|Other", "text": "...", "name": "", "version": "...", "context": "..."}`
-(`text` at most 1000 characters, `name` and `version` at most 40, `context` is trimmed to 8000; the body at most 16 KB).
-It uses the same bot token and server as the Discord intake above, so it adds no setting. The hub scrubs the report and posts
-to the project's `<id>-bugs` channel (creating the channel the first time when the bot has Manage Channels) only the
-player's words, `<name> reported from the game: "<text>"` ("A player" when no name is given), with pings off. It files a
-`needs-triage` issue with the type, build and game state that links the Discord message, so it reaches the site's Decisions
-panel like any Discord report. When GitHub fails, the issue is kept in the hub database and retried, across hub restarts,
-until it is filed (after 1, 5, 15 and 60 minutes, then every 60). A person's reply to the post in Discord is added to the
-issue; a reply read while the issue is still unfiled becomes an issue of its own. Nothing is sent back to the player. Answers: 200 `{ok, issue}` (`issue` is null while filing is
-still being retried), 400 a bad report, 404 an unknown project (or no feedback), 413 too large, 429 rate limited (5 reports
-per client in 10 minutes, 60 per project per hour; `Retry-After` is set; the client is Fly's `fly-client-ip`), 502/503
-Discord or GitHub could not take it. The route answers CORS (`Access-Control-Allow-Origin: *`, on the preflight and the
-POST) so a web build can call it.
+`{"game": "<project id>", "type": "Bug|Balance|Confusing UI|Idea|Other", "text": "...", "name": "", "version": "...",
+"context": "..."}` (`text` at most 1000 characters, `name` and `version` at most 40, `context` is trimmed to 8000; the
+body at most 16 KB). It uses the same bot token and server as the Discord intake above, so it adds no setting. The hub
+scrubs the report and posts to the project's `<id>-bugs` channel (creating the channel the first time when the bot has
+Manage Channels) only the player's words, `<name> reported from the game: "<text>"` ("A player" when no name is given),
+with pings off. It files a `needs-triage` issue with the type, build and game state that links the Discord message, so
+it reaches the site's Decisions panel like any Discord report. When GitHub fails, the issue is kept in the hub database
+and retried, across hub restarts, until it is filed (after 1, 5, 15 and 60 minutes, then every 60). A person's reply to
+the post in Discord is added to the issue; a reply read while the issue is still unfiled becomes an issue of its own.
+Nothing is sent back to the player. Answers: 200 `{ok, issue}` (`issue` is null while filing is still being retried),
+400 a bad report, 404 an unknown project (or no feedback), 413 too large, 429 rate limited (5 reports per client in 10
+minutes, 60 per project per hour; `Retry-After` is set; the client is Fly's `fly-client-ip`), 502/503 Discord or GitHub
+could not take it. The route answers CORS (`Access-Control-Allow-Origin: *`, on the preflight and the POST) so a web
+build can call it.
 
 ### Sending a test report (agents working on a game, read this)
 
@@ -72,8 +73,8 @@ curl -sS -X POST https://<hub>/feedback/<project id> -H 'Content-Type: applicati
   -d '{"game": "<project id>", "type": "Bug", "text": "[hive-test] checking the button", "version": "dev"}'
 ```
 
-The answer is 200 `{ok: true, issue: null, test: true, post: "<what would have been posted>"}`. If the answer has no
-`test: true`, the report was real.
+The answer is 200 `{ok: true, issue: null, test: true, post: "<what would have been posted>"}`. A 200 answer with no
+`test: true` means the report was real.
 
 - **Checked:** the request reaches the hub, feedback is set up, the project is known, the report is valid, the rate limits
   (a test counts toward the client's limit and a project limit of its own, never the players') and that the bot can read the Discord server's channels.

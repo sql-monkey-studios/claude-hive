@@ -164,7 +164,7 @@ export class Feedback {
     const as: DiscordMessage = {
       id: messageId,
       content: [`Type: ${report.type}`, report.version ? `Build: ${report.version}` : "", "", report.text, report.context ? `\nContext:\n${report.context}` : ""].filter((l, i) => l || i === 2).join("\n"),
-      author: { username: report.name || "anonymous tester" },
+      author: { username: (report.name || "anonymous tester").replace(/@/g, "@\u200b") },
     };
     const title = `[${p.id} ${report.type}] ${report.text.replace(/\s+/g, " ").slice(0, 70)}`;
     const issueBody = intakeBody(as, ch.name, ch.id, guildId);

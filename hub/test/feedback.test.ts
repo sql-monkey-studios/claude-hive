@@ -279,7 +279,13 @@ describe("a test report", () => {
   });
 });
 
-describe("review findings (#667)", () => {
+describe("abuse of the public route (#667)", () => {
+  it("cannot mention a GitHub user through the name", async () => {
+    const s = setup();
+    await s.feedback.submit("match3", report({ name: "@octocat" }), "a");
+    expect(s.issues[0]!.body).not.toContain("@octocat");
+  });
+
   it("does not let a name open the post with Discord markdown", () => {
     for (const name of ["# SERVER NOTICE", "-# small", "> quote"]) {
       expect(discordText({ type: "Bug", text: "hi", name, version: "", context: "" }).startsWith("\\")).toBe(true);
