@@ -251,15 +251,16 @@ const P02: ProjectCheck = (f, h, p) => {
   const id = `merger:${h.id}:${p.repo}`;
   const running = f.aliveChildren.filter((c) => c === id).length;
   if (!h.live) return [r("P02", scope, "UNKNOWN", "no live state from the hub, so no TM is known and nothing merges")];
-  if (liveStale(h.live, f.now)) {
-    const age = `the hub's live state is ${Math.round((f.now - h.live.receivedAt) / 60_000)} min old`;
-    return [running ? r("P02", scope, "FAIL", `a merger runs here but ${age}`) : r("P02", scope, "UNKNOWN", `${age}, so no merger runs on it`)];
-  }
   const tm = h.live.tm;
   if (!tm) return [r("P02", scope, "FAIL", "the hub has no TM for this hive, so nothing merges")];
   // a paused project still merges what passed review (#367), so it gets a merger like any other
   if (tm.machineId !== f.machineId)
     return [running ? r("P02", scope, "FAIL", "a merger runs here but this machine is not the TM's") : r("P02", scope, "PASS", `merged on ${tm.login}'s machine`)];
+  // only the machine the old state names says so: elsewhere nothing changed, and a hub outage is already H02's to report
+  if (liveStale(h.live, f.now)) {
+    const age = `the hub's live state is ${Math.round((f.now - h.live.receivedAt) / 60_000)} min old`;
+    return [running ? r("P02", scope, "FAIL", `a merger runs here but ${age}`) : r("P02", scope, "UNKNOWN", `${age}, so no merger runs on it`)];
+  }
   return [running === 1 ? r("P02", scope, "PASS", `merger running as ${tm.login}`) : r("P02", scope, "FAIL", `this is the TM's machine but ${running} mergers run for it`)];
 };
 

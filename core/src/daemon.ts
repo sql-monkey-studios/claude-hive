@@ -152,6 +152,8 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
         const projects = Object.values(snap.projects).flatMap((x) => (x.ok ? [x.value] : []));
         actions.push(...(await rerunMainSetupFailures(io, p, gh, tm.login, projects)));
       }
+      // read again: the steps above can take minutes, and what the hub said meanwhile is what names the triagemaster's machine
+      for (const id of servedHives(machine.value).keys()) live.set(id, o.live ? await o.live(id) : null);
       const desired = resolve(machine.value, configs, live, o.launchers, p, io.now());
       const rec = await reconcileCheckouts(io, desired);
       actions.push(...rec.actions);

@@ -244,7 +244,15 @@ export class HubLink {
       if (m.about === "channel") for (const id of [...this.inFlight.keys()]) this.finishOutbox(id, false, m.error);
     } else if (m.type === "live") {
       const at = this.io.now();
-      for (const h of m.hives) if (c.hives.some((x) => x.toLowerCase() === h.hive.toLowerCase())) this.lives.set(h.hive.toLowerCase(), toLive(h, at));
+      for (const h of m.hives) {
+        const hive = c.hives.find((x) => x.toLowerCase() === h.hive.toLowerCase());
+        if (!hive) continue;
+        const live = toLive(h, at);
+        this.lives.set(h.hive.toLowerCase(), live);
+        // cached as it arrives, not only once a tick: a merger and the checks judge its age while a slow tick is still running.
+        // A failed write is the daemon's to report when it writes the same state
+        writeJson(this.io, this.p.live(hive), live);
+      }
     }
   }
 

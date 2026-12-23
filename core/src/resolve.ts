@@ -19,13 +19,17 @@ export interface Live {
 }
 
 /**
- * how old the hub's last live state may be and still make this machine the triagemaster's: the hub answers every report, one a
- * tick, so this is several missed ones, and a hub restart fits well inside it
+ * how old the hub's last live state may be and still make this machine the triagemaster's. The hub sends one a tick, so a
+ * missed one or a hub restart fits inside it; and it is as long as the hub waits before it gives a silent machine's role to
+ * another (hub STALE_TICKS), so two machines overlap by about a tick at most
  */
-export const TM_FRESH_MS = 5 * 60_000;
+export const TM_FRESH_MS = 3 * 60_000;
 
-/** whether the hub's live state is too old to act on as the triagemaster's machine: the hub unreachable, or a cache from before a restart */
-export const liveStale = (live: Live, now: number): boolean => now - live.receivedAt > TM_FRESH_MS;
+/**
+ * whether the hub's live state is too old to act on as the triagemaster's machine: the hub unreachable, or a cache from before
+ * a restart. One dated well ahead of this clock (the clock was set back) is no newer for it
+ */
+export const liveStale = (live: Live, now: number): boolean => Math.abs(now - live.receivedAt) > TM_FRESH_MS;
 
 /**
  * the triagemaster the hub names while this machine is still hearing from it. An old live state names nobody: the hub may have

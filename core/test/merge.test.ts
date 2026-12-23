@@ -6,7 +6,7 @@ import { loadMachine } from "../src/config/load.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
-import { githubReads, judge, mergePass, passLogLine, SKIP_LOG_REPEAT_MS, mergerLauncher, readMergerState, NO_CHECKS_GRACE_MS, REVIEW_MARKER, type GateReads } from "../src/merge.js";
+import { githubReads, judge, mergePass, passLogLine, SKIP_LOG_REPEAT_MS, mergerLauncher, readMergerState, stillTriagemaster, NO_CHECKS_GRACE_MS, REVIEW_MARKER, type GateReads } from "../src/merge.js";
 import { TM_FRESH_MS } from "../src/resolve.js";
 import { TICK_MS } from "../src/daemon.js";
 import { err, ok } from "../src/result.js";
@@ -239,7 +239,7 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
     // carol reviewed and passed #9 while it was stacked on another branch; it then moved to main with the same head
     const io = withEvents({ event, created_at: LATER });
     io.on("gh pr edit", out(""));
-    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr({ baseRef: "main" })]) });
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr({ baseRef: "main" })]), still: () => true });
     expect(r.merged).toEqual([]);
     expect(r.errors).toEqual([]);
     expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
@@ -278,7 +278,7 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
     io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`)).on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out("feat/parent\n"));
     const parent = pr({ number: 8, headRef: "feat/parent", ...parentIs });
     const child = pr({ baseRef: "feat/parent" });
-    return mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([parent, child]) });
+    return mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([parent, child]), still: () => true });
   };
   const WAITS = [{ pr: 9, why: "the merger tried to merge its base branch feat/parent in this pass, which can retarget it" }];
 
@@ -314,7 +314,7 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
   const passed = async (now: ReturnType<typeof out>) => {
     const io = gh();
     io.on(`gh pr view 9 -R ${PROJ} --json baseRefName`, now);
-    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr()]) });
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([pr()]), still: () => true });
     expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
     return r;
   };
@@ -335,7 +335,21 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
 });
 
 describe("merge pass", () => {
-  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const };
+  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const, still: () => true };
+
+  it("changes nothing once this machine is not the triagemaster's, before the pass or during it (#679)", async () => {
+    const writes = (io: ReturnType<typeof gh>) => io.calls.filter((c) => /^gh pr (merge|edit|comment|close|reopen)/.test(c));
+    const before = gh();
+    const r = await mergePass(before, P, new GhAs(before), { ...o, still: () => false, prs: ok([pr()]) });
+    expect([r.merged, writes(before)]).toEqual([[], []]);
+    expect(r.skipNotes?.join()).toContain("not the triagemaster's");
+    // still its own at the start of the pass and of the PR, gone by the time of the merge
+    const during = gh();
+    let asked = 0;
+    const late = await mergePass(during, P, new GhAs(during), { ...o, still: () => ++asked < 3, prs: ok([pr()]) });
+    expect([late.merged, writes(during)]).toEqual([[], []]);
+    expect(asked).toBe(3);
+  });
 
   it("merges with the judged head bound, as the TM's account", async () => {
     const io = gh();
@@ -543,7 +557,7 @@ describe("merge pass", () => {
 });
 
 describe("merge pass: PRs stacked on a merged branch are moved, never closed (#626)", () => {
-  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const };
+  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const, still: () => true };
   const NOTICE = "[MERGER] Open PRs are stacked on this branch";
   /** #8, from feat/parent into main, and #9 stacked on it */
   const parent = pr({ number: 8, headRef: "feat/parent" });
@@ -1082,7 +1096,7 @@ describe("merge gate: after a base change only checks of the new base count (#62
 });
 
 describe("merge pass: closing and reopening a PR after a base change (#628)", () => {
-  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const };
+  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const, still: () => true };
   const MOVED = "2026-12-04T09:00:00Z";
   const REOPENED = "2026-12-04T10:05:00Z";
   const NOW = Date.parse("2026-12-04T11:00:00Z");
@@ -1392,7 +1406,8 @@ describe("merger launcher and P02", () => {
   // #679: a machine that stopped hearing from the hub went on merging as the triagemaster's after the hub had named another
   it("starts nothing on a live state too old to be the hub's word, and keeps its mergers over a few missed ticks", () => {
     expect(launch(ctx(mine, TM_FRESH_MS + 1))).toEqual([]);
-    expect(launch(ctx(mine, 3 * TICK_MS))).toHaveLength(2);
+    expect(launch(ctx(mine, 2 * TICK_MS))).toHaveLength(2);
+    expect(launch(ctx(mine, -TM_FRESH_MS - 1))).toEqual([]);
   });
 
   // #367: pausing stops new work, not finished work; claude-hive #352 passed review and sat unmerged while paused
@@ -1400,6 +1415,21 @@ describe("merger launcher and P02", () => {
     const c = launch(ctx({ tm: { login: "alice", machineId: "m-1", since: 0 } }));
     expect(c.map((x) => x.id)).toEqual([`merger:${HIVE}:${PROJ}`, `merger:${HIVE}:acme/paused`]);
     expect(c[0]!.args).toEqual(["/cli.js", "merger", HIVE, PROJ, "alice"]);
+  });
+
+  // the merger outlives a dead or hung daemon, so it asks for itself (#679)
+  it("the merger is the triagemaster's only on a fresh word naming this machine and its own account", () => {
+    const io = world(hiveFiles());
+    const say = (machineId: string, login: string, age: number) => writeJson(io, P.live(HIVE), { tm: { login, machineId, since: 0 }, receivedAt: io.now() - age });
+    expect(stillTriagemaster(io, P, HIVE, "alice")).toBe(false);
+    say("m-1", "alice", 0);
+    expect(stillTriagemaster(io, P, HIVE, "alice")).toBe(true);
+    say("m-1", "alice", TM_FRESH_MS + 1);
+    expect(stillTriagemaster(io, P, HIVE, "alice")).toBe(false);
+    say("m-2", "alice", 0);
+    expect(stillTriagemaster(io, P, HIVE, "alice")).toBe(false);
+    say("m-1", "bob", 0);
+    expect(stillTriagemaster(io, P, HIVE, "alice")).toBe(false);
   });
 
   async function p02(liveTm: { login: string; machineId: string } | null | undefined, running: boolean, age = 0) {
@@ -1426,6 +1456,6 @@ describe("merger launcher and P02", () => {
     const stale = TM_FRESH_MS + 1;
     expect((await p02({ login: "alice", machineId: "m-1" }, false, stale)).status).toBe("UNKNOWN");
     expect((await p02({ login: "alice", machineId: "m-1" }, true, stale)).status).toBe("FAIL");
-    expect((await p02({ login: "bob", machineId: "m-2" }, false, stale)).status).toBe("UNKNOWN");
+    expect((await p02({ login: "bob", machineId: "m-2" }, false, stale)).status).toBe("PASS");
   });
 });

@@ -3,12 +3,13 @@
 // is a skip with the reason, never a merge. Ported from hive_pr_gate / hive_merge_pr (old hive-env.sh) with their
 // lessons kept as tests. There is no gh-only variant (spec section 1.2): every project gets this one merger.
 import { join } from "node:path";
+import { loadMachine } from "./config/load.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
 import { err, ok, type Result } from "./result.js";
-import { currentTm, type Launcher } from "./resolve.js";
+import { currentTm, type Launcher, type Live } from "./resolve.js";
 import { checksDoneAndGreen, isReviewComment, REVIEW_MARKER, reviewedHead, type Pr, type PrCheck } from "./tracker.js";
 
 export const MERGE_PASS_MS = 3 * 60_000;
@@ -271,6 +272,19 @@ export function readMergerState(io: Io, p: Paths, hive: string, repo: string): M
   return r.ok ? r.value : { asked: {}, last: null };
 }
 
+/**
+ * whether the hub, lately, names this machine and `login` as the triagemaster's. The merger asks for itself, from the live
+ * state the daemon keeps: it outlives a daemon that died or hangs, and after a sleep its timer can beat the daemon's tick (#679)
+ */
+export function stillTriagemaster(io: Io, p: Paths, hive: string, login: string): boolean {
+  const machine = loadMachine(io, p);
+  const live = readJson<Live>(io, p.live(hive));
+  const tm = currentTm(live.ok ? live.value : null, io.now());
+  return machine.ok && !!tm && tm.machineId === machine.value.machineId && tm.login.toLowerCase() === login.toLowerCase();
+}
+
+const NOT_TM = "this machine is not the triagemaster's by the hub's latest word, so nothing more is merged or changed";
+
 /** the merger's log line for a pass, or null when nothing in it is new (#561: an idle pass says nothing) */
 export function passLogLine(repo: string, r: PassResult): string | null {
   const notes = r.skipNotes ?? [];
@@ -283,7 +297,7 @@ export async function mergePass(
   io: Io,
   p: Paths,
   gh: GhAs,
-  o: { hive: string; repo: string; account: string; method: MergeMethod; prs: Result<Pr[]> },
+  o: { hive: string; repo: string; account: string; method: MergeMethod; prs: Result<Pr[]>; still: () => boolean },
 ): Promise<PassResult> {
   const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
   const notes: string[] = [];
@@ -292,6 +306,7 @@ export async function mergePass(
   const mayBeGone = new Set<string>();
   const holds: Holds = { kept: new Set(), owed: new Set(), waiting: new Set(), unread: new Set(), targets: new Set() };
   const state = readMergerState(io, p, o.hive, o.repo);
+  if (!o.still()) return { ...res, skipNotes: [NOT_TM] };
   // before anything is merged, and also when the open PRs cannot be listed (#628)
   await reopenOwed(io, gh, o.account, o.repo, holds, res.errors, notes);
   if (!o.prs.ok) {
@@ -304,6 +319,11 @@ export async function mergePass(
     // from it is asked about too: it may have been pushed to, or used again, since the merge (#626)
     await moveStacked(gh, o.account, o.repo, [...new Set(o.prs.value.map((x) => x.baseRef))], holds, res.errors);
     for (const pr of o.prs.value) {
+      // asked again for each PR: a pass over many takes long enough for the role to move
+      if (!o.still()) {
+        notes.push(NOT_TM);
+        break;
+      }
       const held = mayBeGone.has(pr.baseRef) ? `the merger tried to merge its base branch ${pr.baseRef} in this pass, which can retarget it` : heldBy(holds, pr);
       if (held) {
         res.skipped.push({ pr: pr.number, why: held });
@@ -366,6 +386,10 @@ export async function mergePass(
       if (base.value.trim() !== pr.baseRef) {
         res.skipped.push({ pr: pr.number, why: `its base branch is no longer ${pr.baseRef}: the next pass judges it again` });
         continue;
+      }
+      if (!o.still()) {
+        notes.push(NOT_TM);
+        break;
       }
       const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, ...(branch.value === "delete" ? ["--delete-branch"] : [])]);
       // gh merges first and deletes the branch after, so a failure can follow a merge: only a PR read as still OPEN keeps
