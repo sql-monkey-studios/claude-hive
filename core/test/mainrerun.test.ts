@@ -29,7 +29,9 @@ interface RunSpec {
   steps?: { name: string; conclusion: string | null }[];
   updatedAt?: string;
   /** the run's jobs as GitHub lists them; default: one failed job with `steps` */
-  jobs?: { conclusion: string; runner_name?: string; steps: { name: string; conclusion: string | null }[] }[];
+  jobs?: { conclusion: string; runner_name?: string; labels?: string[]; steps: { name: string; conclusion: string | null }[] }[];
+  /** GitHub's `total_count`, when the run has more jobs than the page lists */
+  total?: number;
 }
 
 /** a repository whose main is red at abc1234def with these runs; the re-run calls are recorded in io.calls */
@@ -52,7 +54,7 @@ function redMain(runs: RunSpec[]) {
       }),
     ),
   );
-  for (const r of runs) io.on(`gh api repos/${PROJ}/actions/runs/${r.id}/jobs`, out(JSON.stringify({ jobs: r.jobs ?? [{ conclusion: "failure", steps: r.steps ?? SETUP_STEPS }] })));
+  for (const r of runs) io.on(`gh api repos/${PROJ}/actions/runs/${r.id}/jobs`, out(JSON.stringify({ total_count: r.total, jobs: r.jobs ?? [{ conclusion: "failure", steps: r.steps ?? SETUP_STEPS }] })));
   io.on("gh run rerun", out(""));
   return io;
 }
@@ -138,8 +140,15 @@ describe("a job no runner ever picked up (#651)", () => {
     ["a job cancelled after a runner took it", [{ conclusion: "cancelled", runner_name: "GitHub Actions 3", steps: [] }]],
     ["a job that failed in a real step", [UNACQUIRED, { conclusion: "failure", runner_name: "GitHub Actions 3", steps: REAL_STEPS }]],
     ["no failed or unacquired job", [PASSED, skipped]],
+    ["a self-hosted job no runner took", [{ ...UNACQUIRED, labels: ["self-hosted", "mac"] }]],
   ])("fails at once for %s", async (_name, jobs) => {
     const io = redMain([{ id: 5, jobs }]);
+    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    expect(reruns(io)).toEqual([]);
+    expect((await p06(io)).status).toBe("FAIL");
+  });
+  it("does not re-run a run with jobs it has not read", async () => {
+    const io = redMain([{ ...unacquired, total: 101 }]);
     await tick(io, P, { ...opts, live: async () => live("m-1") });
     expect(reruns(io)).toEqual([]);
     expect((await p06(io)).status).toBe("FAIL");

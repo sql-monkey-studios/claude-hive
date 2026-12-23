@@ -121,9 +121,10 @@ export function jobDiedInSetup(steps: { name: string; conclusion: string | null 
   return steps.every((s) => SETUP_STEPS.includes(s.name) || s.conclusion === null || s.conclusion === "skipped");
 }
 
-/** was this job cancelled before any runner took it (#651): an empty runner name and no steps. Pure. */
-export function jobNeverAcquired(job: { conclusion: string | null; runner_name?: string | null; steps?: unknown[] }): boolean {
-  return job.conclusion === "cancelled" && job.runner_name === "" && (job.steps ?? []).length === 0;
+/** was this job cancelled before any hosted runner took it (#651): an empty runner name and no steps. A self-hosted job is
+ *  not: a re-run would only queue for the same absent machine and keep main from reading red. Pure. */
+export function jobNeverAcquired(job: { conclusion: string | null; runner_name?: string | null; labels?: string[]; steps?: unknown[] }): boolean {
+  return job.conclusion === "cancelled" && job.runner_name === "" && (job.steps ?? []).length === 0 && !job.labels?.includes("self-hosted");
 }
 
 /** the failed runs to re-run once: there are some, every one died in setup, and none has been re-run yet (#461). Else null. */
@@ -388,8 +389,9 @@ async function readMainFailures(gh: GhAs, login: string | null, repo: string, sh
       const jobsRaw = await gh.api(login, `repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`);
       if (!jobsRaw.ok) return null;
       let jobs: any[];
+      let total: number;
       try {
-        jobs = JSON.parse(jobsRaw.value).jobs;
+        ({ jobs, total_count: total } = JSON.parse(jobsRaw.value));
       } catch {
         return null;
       }
@@ -402,6 +404,8 @@ async function readMainFailures(gh: GhAs, login: string | null, repo: string, sh
         const unpassed = jobs.filter((j) => j.conclusion !== "success" && j.conclusion !== "skipped");
         setupOnly = unpassed.length > 0 && unpassed.every(jobNeverAcquired);
       }
+      // jobs past the first page are unread, and one of them could be a real failure
+      if (total > jobs.length) setupOnly = false;
     }
     out.push({ runId: r.id, workflow: r.name ?? String(r.workflow_id), attempt: r.run_attempt ?? 1, updatedAt: r.updated_at ?? "", setupOnly });
   }
