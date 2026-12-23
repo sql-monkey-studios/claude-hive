@@ -59,7 +59,10 @@ private:
 	gl::Api api{};
 	void *context = nullptr;
 	gl::Uint source_fbo = 0, target_fbo = 0, target = 0;
-	Slot slots[3];
+	// A frame the worker has not read yet keeps its slot on the shared route, so that route has one more slot for each frame the
+	// worker may queue: a slow encoder then costs no more frames than through the buffers, which only use the first three.
+	static constexpr size_t BUFFER_SLOTS = 3;
+	Slot slots[BUFFER_SLOTS + SegmentWorker::MAX_QUEUE];
 	std::deque<int> in_flight;
 	int box_w = 0, box_h = 0, out_w = 0, out_h = 0;
 	int wanted_w = 0, wanted_h = 0;

@@ -226,9 +226,10 @@ void CallRecorderNative::capture(int64_t texture_handle, int src_w, int src_h) {
 	const int64_t begin = steady_us();
 	captured++;
 	// A slot whose shared picture the worker still has to read is as busy as one the graphics card is still filling.
-	const auto slot = std::find_if(std::begin(slots), std::end(slots),
+	const auto last = shared ? std::end(slots) : std::begin(slots) + BUFFER_SLOTS;
+	const auto slot = std::find_if(std::begin(slots), last,
 			[](const Slot &s) { return !s.fence && !(s.picture && s.picture->busy()); });
-	if (slot == std::end(slots) || !context_is_ours()) {
+	if (slot == last || !context_is_ours()) {
 		dropped++;
 		return;
 	}

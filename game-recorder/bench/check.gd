@@ -89,6 +89,7 @@ func _windowed() -> void:
 	RenderingServer.frame_post_draw.disconnect(_after_draw)
 	var stats: Dictionary = rec.stats()
 	print("stats ", stats)
+	# The readback line below is the one that catches #659: the buffer route costs only about 1 ms a frame at this light load.
 	var mean_ms: float = stats.main_us / 1000.0 / maxi(stats.captured, 1)
 	_expect("a captured frame costs the main thread under 1 ms on average (%.2f ms)" % mean_ms, mean_ms < 1.0)
 	if RenderingServer.get_current_rendering_driver_name() == "opengl3_angle" and RenderingServer.get_video_adapter_vendor().contains("AMD"):

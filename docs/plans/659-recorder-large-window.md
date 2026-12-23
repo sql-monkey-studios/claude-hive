@@ -75,8 +75,9 @@ Steps 1 and 2 are independent of 3; 4 needs 1; 5 and 6 come last.
      `EGL_TEXTURE_2D`, `EGL_TEXTURE_INTERNAL_FORMAT_ANGLE` `GL_BGRA_EXT`, `EGL_TEXTURE_FORMAT` `EGL_TEXTURE_RGBA`,
      `EGL_TEXTURE_TYPE_ANGLE` `GL_UNSIGNED_BYTE`. It stays bound to its texture until freed.
 2. **`native/src/call_recorder_native.*` and `segment_worker.*`.**
-   - Each of the three slots owns a shared picture on this route, made again when the recorded size changes (`settle_size` as
-     now). `capture()` scales straight into it; the pixel buffer part is skipped.
+   - Each slot owns a shared picture on this route, made again when the recorded size changes (`settle_size` as
+     now). This route has seven slots, three plus one for each frame the worker may queue, because a queued frame keeps its
+     slot until it is read; the buffer route still uses three. `capture()` scales straight into it; the pixel buffer part is skipped.
    - `Frame` can carry a read handle instead of pixels. The worker locks read-only, copies row by row (`IOSurfaceGetBytesPerRow`)
      to the `rgba` buffer, and unlocks, **before** `write`. `Encoder` does not change.
    - **A slot is busy until the worker has let go of its handle**, as well as while its fence is pending. The handle gives it back in
