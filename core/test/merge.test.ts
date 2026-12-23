@@ -255,6 +255,16 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
     expect(await judged(withEvents(...events))).toMatchObject({ kind: "stale", sha: HEAD, why: expect.stringContaining("base branch changed") });
   });
 
+  it("#624: a PR stacked on a branch merged in this same pass waits for the next one, when GitHub has recorded its retarget", async () => {
+    const io = gh();
+    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
+    const parent = pr({ number: 8, headRef: "feat/parent" });
+    const child = pr({ baseRef: "feat/parent" });
+    const r = await mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([parent, child]) });
+    expect(r.merged).toEqual([8]);
+    expect(r.skipped).toEqual([{ pr: 9, why: "its base branch feat/parent was merged in this pass, which can retarget it" }]);
+  });
+
   it("#624: automatic_base_change_failed leaves the base where it was, so it still merges", async () => {
     expect(await judged(withEvents({ event: "automatic_base_change_failed", created_at: LATER }))).toEqual({ kind: "merge", sha: HEAD });
   });

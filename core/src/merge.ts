@@ -176,6 +176,8 @@ export async function mergePass(
 ): Promise<PassResult> {
   const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
   const notes: string[] = [];
+  // merging deletes the head branch, which retargets the PRs stacked on it; their events may not say so yet (#624)
+  const gone = new Set<string>();
   const state = readMergerState(io, p, o.hive, o.repo);
   if (!o.prs.ok) {
     res.errors.push(`cannot list PRs: ${o.prs.error}`);
@@ -184,6 +186,10 @@ export async function mergePass(
     for (const k of Object.keys(state.asked)) if (!open.has(k)) delete state.asked[k];
     for (const k of Object.keys(state.told ?? {})) if (!open.has(k)) delete state.told![k];
     for (const pr of o.prs.value) {
+      if (gone.has(pr.baseRef)) {
+        res.skipped.push({ pr: pr.number, why: `its base branch ${pr.baseRef} was merged in this pass, which can retarget it` });
+        continue;
+      }
       const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account, now: res.at });
       if (v.kind === "skip") {
         res.skipped.push({ pr: pr.number, why: v.why });
@@ -218,7 +224,10 @@ export async function mergePass(
         continue;
       }
       const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, "--delete-branch"]);
-      if (m.ok) res.merged.push(pr.number);
+      if (m.ok) {
+        res.merged.push(pr.number);
+        gone.add(pr.headRef);
+      }
       // GitHub refuses when a push landed after the gate judged the head: the next pass judges the new head
       else res.errors.push(`#${pr.number}: merge refused: ${m.error}`);
     }
