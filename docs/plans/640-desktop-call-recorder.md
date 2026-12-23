@@ -36,7 +36,8 @@ the recorder's main-thread time for each captured frame, the worst of the light 
   first-start cost TD4 expects: it is paid once, when the tester ticks the box.
 - **Windows files put `moov` after `mdat`** (macOS puts it first). The hub serves every segment with `Range`, which is
   what a browser needs to read the index at the end. Playing one in a browser is part of V2.
-- Not measured: a PC with only integrated graphics.
+- Integrated graphics (Intel UHD on the same laptop, chosen by Windows' per-program setting), later that day: all four
+  limit rows pass (`test-results/640/windows/results-integrated.txt`).
 
 ### Measurements on macOS with the spike (candidate evidence)
 
@@ -61,13 +62,17 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - These numbers are the spike's; the committed bench's are above.
 - Invalidated by: a Godot upgrade, a change of renderer or driver, or a change to size, frame rate or readback code.
 
-### Checks on macOS with the built addon (2026-12-23)
+### Checks with the built addon (2026-12-23)
 
 - **V8: PASS on a simulated 3 Mbit/s uplink.** An upload did not raise the median ping and raised the p99 by 10.7 ms;
   segments held past the cap were sent and stored (`test-results/640/v8/`).
 - **V3: BLOCKED on this Mac.** With recording off and the sample capped at 60 fps, the p99 was 58 to 93 ms, so no run had
-  the steady baseline V3 asks for (`test-results/640/v3-macos/`). The plan's rule applies: another machine is used, which
-  is the Windows run in the ticket.
+  the steady baseline V3 asks for (`test-results/640/v3-macos/`). The plan's rule applies: another machine is used.
+- **V3: BLOCKED on Windows too, by the same rule.** The p99 with recording off was 24.5 to 25.1 ms against the 20 ms
+  allowed. Off and on did not differ: mean 16.67 ms both, p99 24.93 and 25.01 ms, no frame over 33 ms in 18005 frames
+  each (`test-results/640/windows/v3.txt`). The rule stands as written; these numbers are what is known.
+- **Windows record and upload** worked, and a frame's clock matched the hub's time for it to within 0.1 s
+  (`test-results/640/windows/`).
 
 ## 2. Facts this rests on
 
