@@ -186,6 +186,20 @@ describe("Discord intake (#377)", () => {
     expect(github.comments[0]!.body).toContain("dana_p replied on Discord:\n\n> level 2, the @\u200bshop button");
   });
 
+  it("asks a follow-up on an in-game report without a mention: its message is the bot's own post", async () => {
+    const msgs: DiscordMessage[] = [];
+    const { intake, github, api, clock } = setup(msgs);
+    await intake.tick();
+    msgs.push(player("100000002", "its broken", "dana_p", { author: { id: "555", username: "dana_p" } }));
+    await intake.tick();
+    // the same message as Discord returns it for a game's report: posted by the bot (feedback.ts)
+    msgs[0] = player("100000002", 'Dana reported from the game: "its broken"', "hive", { author: { id: "777", username: "hive", bot: true } });
+    github.onIssue[100] = [{ id: 2, body: `${ASK_MARKER}\nWhich level?` }];
+    clock.now += ASK_EVERY_MS;
+    await intake.tick();
+    expect(api.replies).toStrictEqual([{ channelId: BUGS.id, messageId: "100000002", text: "Which level?" }]);
+  });
+
   it("reports a project whose server has no #<id>-bugs channel, without reading anything", async () => {
     const { intake, github } = setup([], [{ id: "3", name: "derelict-bugs", type: 0 }]);
     await intake.tick();
