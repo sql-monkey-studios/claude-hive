@@ -35,7 +35,8 @@ export function makeNotices({ channel, me, log = () => {} }) {
       if (!msg) return null; // nothing was announced: the caller must not record
       await tryTo("add the opt-out reaction", () => msg.react(OPTOUT_EMOJI));
       if (me) {
-        nickBefore = me.nickname ?? null;
+        // a recorder that died left the recording nickname on: that is not the name to go back to
+        nickBefore = me.nickname === RECORDING_NICK ? null : (me.nickname ?? null);
         await tryTo("set the nickname", () => me.setNickname(RECORDING_NICK, "call recording"));
       }
       return msg.id ?? null;

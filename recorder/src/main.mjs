@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
 import { closeThenStop, ghToken, makeHub, retryable } from "./hub.mjs";
-import { beginRecording } from "./begin.mjs";
+import { beginRecording, startInterrupt } from "./begin.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
 import { callId, Recording, startProblem } from "./session.mjs";
@@ -58,13 +58,25 @@ async function main() {
     onAutoStop: (reason) => void finish(reason),
   });
 
+  // an error nobody caught, or Ctrl+C, must not leave the call "recording": while starting it fails the start (stop notice, code
+  // closed); once recording it stops, and sends what was transcribed so far
+  const startup = new AbortController();
+  let onError = (e) => startup.abort(e);
+  let onSignal = startInterrupt(startup, () => process.exit(1));
+  process.on("SIGINT", () => onSignal());
+  process.on("SIGTERM", () => onSignal());
+  process.on("uncaughtException", (e) => {
+    log(`unexpected error: ${e instanceof Error ? (e.stack ?? e.message) : e}`);
+    onError(e);
+  });
+
   // game state (#536): register the call only now, so a refused start opens no code. It never throws and answers within 5 s;
   // without a code the recording goes ahead and the notice just has no code line.
   const live = await hub.live(rec.o.id, Date.now());
   if (live) log(`call code ${live.code}`);
 
   const notices = makeNotices({ channel, me: discord.me, log });
-  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, log }).catch(async (e) => {
+  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, signal: startup.signal, log }).catch(async (e) => {
     if (live) await hub.closeLive(rec.o.id); // the call never started: free the code at once
     closeAndDie(e.message);
   });
@@ -76,9 +88,14 @@ async function main() {
   function finish(reason) {
     finishing ??= (async () => {
       log(`stopping (${reason}); reading what is left...`);
-      for (const s of stops) s();
+      rec.closing(); // who arrives from now on was not on the call
+      const flushed = link.flush(); // nothing new is heard from here on; what is being said now still goes into the notes
       // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
-      const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), () => rec.stop(reason));
+      const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), async () => {
+        await flushed;
+        return rec.stop(reason);
+      });
+      for (const s of stops) s(); // only now: a 🚫 while Whisper was still reading counted
       link.leave();
       await notices.stop(reason, outcome);
       discord.close();
@@ -87,11 +104,11 @@ async function main() {
       else if (outcome.saved) log(`the hub did not take it (${outcome.error}); saved at ${outcome.saved} and sent the next time you start the recorder`);
       else log(`the hub refused the call: ${outcome.error}`);
       process.exit(outcome.error && !outcome.saved ? 1 : 0);
-    })();
+    })().catch((e) => die(`stopping failed: ${e instanceof Error ? e.message : e}`));
     return finishing;
   }
-  process.on("SIGINT", () => void finish("command"));
-  process.on("SIGTERM", () => void finish("command"));
+  onError = () => void finish("error");
+  onSignal = () => void finish("command");
 }
 
 main().catch((e) => die(e instanceof Error ? e.message : String(e)));

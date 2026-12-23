@@ -8,7 +8,7 @@ import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
 import { emptyText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
-import { beginRecording } from "../src/begin.mjs";
+import { beginRecording, startInterrupt } from "../src/begin.mjs";
 import { startProblem } from "../src/session.mjs";
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -197,6 +197,36 @@ test("starting: the notice is posted before the join, and a failed join says so 
   assert.deepEqual(bad.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
 });
 
+test("starting: an error nobody caught during the join fails the start: stop notice, nickname back, watchers off", { timeout: 5_000 }, async () => {
+  const s = fakeStart();
+  const crash = new AbortController();
+  s.args.discord.join = () => {
+    setImmediate(() => crash.abort(new Error("the voice library threw")));
+    return new Promise(() => {}); // the join never settles
+  };
+  await assert.rejects(beginRecording({ ...s.args, signal: crash.signal }), /could not join the voice channel: the voice library threw/);
+  assert.deepEqual(s.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
+  assert.deepEqual(s.d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
+  assert.deepEqual(s.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
+});
+
+test("starting: an error before the start notice posts nothing and never joins", async () => {
+  const s = fakeStart();
+  await assert.rejects(beginRecording({ ...s.args, signal: AbortSignal.abort(new Error("boom")) }), /not recorded: boom/);
+  assert.deepEqual(s.events, []);
+  assert.deepEqual(s.d.log.sent, []);
+});
+
+test("starting: an error while the start notice is being posted is followed by the stop notice, without joining", async () => {
+  const s = fakeStart();
+  const crash = new AbortController();
+  const { start } = s.args.notices;
+  s.args.notices = { ...s.args.notices, start: async (...a) => (crash.abort(new Error("boom")), start(...a)) };
+  await assert.rejects(beginRecording({ ...s.args, signal: crash.signal }), /boom/);
+  assert.deepEqual(s.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
+  assert.ok(!s.events.includes("join"));
+});
+
 test("hub client: live() registers the call with its id and clock, and closeLive() closes it, both signed in", async () => {
   const seen = [];
   const fetchFn = async (url, init) => {
@@ -266,4 +296,50 @@ test("starting: the call code reaches the start notice, and a start without one 
   const without = fakeStart();
   await beginRecording({ ...without.args, code: null });
   assert.equal(without.d.log.sent[0].content, startText("Ann"));
+});
+
+test("starting: once the start is aborted, the join is told and nothing it hears is kept", { timeout: 5_000 }, async () => {
+  const s = fakeStart();
+  const crash = new AbortController();
+  const heard = [];
+  s.args.rec.utterance = (u) => heard.push(u);
+  let joined;
+  s.args.discord.join = (channel, opts) => {
+    joined = opts;
+    setImmediate(() => crash.abort(new Error("stopped")));
+    return new Promise(() => {});
+  };
+  await assert.rejects(beginRecording({ ...s.args, signal: crash.signal }), /stopped/);
+  assert.equal(joined.signal, crash.signal);
+  assert.equal(joined.allowed("1"), false);
+  joined.onUtterance({ userId: "1" });
+  assert.deepEqual(heard, []);
+});
+
+test("whisper: a run killed by the stop's Ctrl+C is run again, once", async () => {
+  for (const killed of [{ signal: "SIGINT" }, { code: 0xc000013a }]) {
+    let runs = 0;
+    const exec = (b, a, o, cb) => (runs++ ? cb(null, "still here") : cb(Object.assign(new Error("interrupted"), killed)));
+    assert.equal(await makeTranscriber({ model: "m", exec, dir: tmpdir() })(new Int16Array(16000)), "still here");
+    assert.equal(runs, 2);
+  }
+  let runs = 0;
+  const always = (b, a, o, cb) => (runs++, cb(Object.assign(new Error("interrupted"), { signal: "SIGINT" })));
+  await assert.rejects(makeTranscriber({ model: "m", exec: always, dir: tmpdir() })(new Int16Array(16000)), /interrupted/);
+  assert.equal(runs, 2);
+});
+
+test("starting: a Ctrl+C delivered twice fails the start once; only a later one quits", () => {
+  const crash = new AbortController();
+  let now = 0;
+  let quits = 0;
+  const press = startInterrupt(crash, () => quits++, () => now);
+  press();
+  now = 5;
+  press(); // npm forwarding the same press
+  assert.equal(crash.signal.aborted, true);
+  assert.equal(quits, 0);
+  now = 2_000;
+  press();
+  assert.equal(quits, 1);
 });

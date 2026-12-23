@@ -4,6 +4,8 @@
 import { createRequire } from "node:module";
 import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
 import { OPTOUT_EMOJI } from "./notices.mjs";
+import { makeDecoders } from "./opus.mjs";
+import { openUtterances } from "./utterances.mjs";
 
 const require = createRequire(import.meta.url);
 /** an utterance ends after this much silence */
@@ -57,15 +59,21 @@ export async function connectDiscord({ token, guildId, log }) {
     /**
      * join the channel and call onUtterance({userId, name, startAt, samples}) for each stretch of speech (800 ms of silence ends
      * one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
-     * Returns { leave(), onLost(cb) }.
+     * Throws before joining when the voice decoder cannot be loaded. `signal` aborting while this runs means the start failed:
+     * the bot never joins, or leaves at once. Returns { flush(), leave(), onLost(cb) }.
      */
-    async join(channel, { allowed, onUtterance }) {
+    async join(channel, { allowed, onUtterance, signal }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
-      const OpusScript = require("opusscript");
+      const decoders = makeDecoders({ log });
+      await decoders.check();
+      await decoders.warm([...channel.members.values()].filter((m) => !m.user.bot && allowed(m.id)).map((m) => m.id));
+      signal?.throwIfAborted();
       const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: true });
+      signal?.addEventListener("abort", () => connection.destroy(), { once: true });
       await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
+      signal?.throwIfAborted();
       const active = new Set();
-      let decodeFails = 0;
+      const speaking = openUtterances();
 
       const onSpeak = (userId) => {
         if (active.has(userId) || userId === client.user.id || !allowed(userId)) return;
@@ -73,7 +81,6 @@ export async function connectDiscord({ token, guildId, log }) {
         if (member?.user?.bot) return;
         active.add(userId);
         const name = nameOf(member, userId);
-        const decoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
         const stream = connection.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS } });
         let chunks = [];
         let bytes = 0;
@@ -87,26 +94,29 @@ export async function connectDiscord({ token, guildId, log }) {
           startAt = Date.now();
           onUtterance({ userId, name, startAt: at, samples: toMono16k(pcm) });
         };
+        const speech = decoders.open(userId, (pcm) => {
+          chunks.push(pcm);
+          bytes += pcm.length;
+          if (bytes / BYTES_PER_MS >= MAX_UTTERANCE_MS) flush();
+        });
         stream.on("data", (packet) => {
           if (!allowed(userId)) return; // they reacted 🚫 mid-speech: nothing more is kept
-          try {
-            const pcm = decoder.decode(packet);
-            chunks.push(pcm);
-            bytes += pcm.length;
-            if (bytes / BYTES_PER_MS >= MAX_UTTERANCE_MS) flush();
-          } catch (e) {
-            if (decodeFails++ === 0) log(`could not decode a voice packet (${e instanceof Error ? e.message : e}); more of these are not logged`);
-          }
+          speech.push(packet);
         });
+        let over = false;
         const done = () => {
-          flush();
+          if (over) return;
+          over = true;
           active.delete(userId);
-          try {
-            decoder.delete();
-          } catch {
-            /* already freed */
-          }
+          speech.close(() => {
+            flush();
+            finished();
+          });
         };
+        const finished = speaking.add(() => {
+          stream.destroy();
+          done();
+        });
         stream.once("end", done);
         stream.once("error", (e) => {
           log(`voice stream for ${name} failed: ${e instanceof Error ? e.message : e}`);
@@ -126,12 +136,18 @@ export async function connectDiscord({ token, guildId, log }) {
       });
       return {
         onLost: (cb) => (lost = cb),
+        /** the stop: hear nothing new, end what is being said and wait for its audio to reach onUtterance */
+        flush: () => {
+          connection.receiver.speaking.off("start", onSpeak);
+          return speaking.end();
+        },
         leave: () => {
           try {
             connection.destroy();
           } catch {
             /* already gone */
           }
+          decoders.free();
         },
       };
     },
