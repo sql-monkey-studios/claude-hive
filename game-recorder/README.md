@@ -116,8 +116,9 @@ and any hold. Do not call it between rounds or at a change of scene. To pause or
 The `● REC` badge, its Stop button, a ring at the pointer (the system's pointer is not in the picture) and "uploading, N
 left" after a call come with the addon. There is no ring while the mouse is captured (`Input.MOUSE_MODE_CAPTURED`), when it
 has no position to show. When a recording ends by itself (too slow, the video could not be written, the call ended, the call's
-limit was reached), the badge's corner says which for 10 seconds, with the text `status_changed` carries; the recording is over
-by then, so the line is never in the video. It is not shown for the player's own Stop or untick.
+limit was reached, or it could not start again after the warm-up), the badge's corner says which for 10 seconds, with the text
+`status_changed` carries; the recording is over by then, so the line is never in the video. It is not shown for the tester's own
+Stop or untick.
 
 Set `show_badge = false` only if the game shows its own recording mark **and** Stop button. It also hides "uploading, N
 left" and the line that says why a recording ended, so such a game must show `pending_uploads()` itself after a call, or a

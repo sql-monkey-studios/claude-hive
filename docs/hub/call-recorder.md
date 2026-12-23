@@ -170,7 +170,8 @@ this method, is `docs/plans/640-desktop-call-recorder.md`. **The hub is the same
 route, limits, answers, notes and links.
 
 - **What is recorded.** The game's own picture, read from its own texture: no other windows, no desktop, no system pointer
-  (a ring marks where it is, except while the game has the mouse captured), no sound and no audio track. The computer asks for no screen-recording permission.
+  (a ring marks where it is, except while the game has the mouse captured), no sound and no audio track.
+  The computer asks for no screen-recording permission.
 - **Consent.** As above: the call code, confirmed by the hub, and the separate unticked box. Neither is saved. Before both,
   the game's picture is never read; ticking the box only warms the encoder up on a blank picture.
 - **Format.** H.264 in MP4 from the system's own encoder, fitted within 854x480 at 15 frames a second and 500 kbit/s, in

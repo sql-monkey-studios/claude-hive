@@ -47,7 +47,7 @@ through shared memory; the cause, the choice and these measurements are in
 [`659-recorder-large-window.md`](659-recorder-large-window.md) (AMD Radeon Pro 5300M, ms on the main thread per capture,
 from its scratch build; the built code's own runs are in `test-results/659/`):
 
-| Window, load | Per capture, today | Per capture, D1 | Worst, D1 | Worker's lock |
+| Window, load | Per capture, pixel buffer (1.0.0) | Per capture, shared memory (1.1.0) | Worst, shared memory | Worker's lock |
 | --- | --- | --- | --- | --- |
 | 640x360, none | 3.77 | 0.26 | 68.0 (first start) | 1.97 |
 | 1280x720, none | 9.30 | 0.22 | 0.5 | 6.97 |
@@ -124,8 +124,8 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
   `{path, at, dur, bytes, error}`.
   - **GL loading.** `start` asks the running game, not the project setting, which driver is active (the adapter's API version string names
     ANGLE), loads functions the matching way, and answers false if any is missing or in doubt. The wrong choice crashes.
-  - Capture runs on `RenderingServer.frame_post_draw`: scale on the GPU with a blit, read into one of three pixel buffers,
-    add a fence. `poll()` never waits: it takes a buffer only once its fence has passed. No free buffer means a dropped frame.
+  - Capture runs on `RenderingServer.frame_post_draw`: scale on the GPU with a blit, read into one of three pixel buffers (on an AMD
+    card under ANGLE, shared memory instead, #659), add a fence. `poll()` never waits: it takes a buffer only once its fence has passed. No free buffer means a dropped frame.
   - All changed GL state is put back. The copy keeps the picture's shape: fit within 854x480, even width and height.
   - Encoding and file writing are on one worker thread with a queue of 4 frames; a full queue drops the frame.
   - Frame times are real elapsed times, so dropped frames never shift the clock.
@@ -186,7 +186,7 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - **TD10. Consent and marks.** The addon supplies the exact label "Also record the game screen (only the game, no sound)", an
   unticked state that is never saved, and a `● REC` badge with Stop (the dot is drawn, not a glyph).
   The badge is on by default; a game may hide it only if it shows its own mark and Stop button. A ring marks the pointer while
-  recording, because the system pointer is not in the picture. Recording needs both
+  recording (not while the mouse is captured, #659), because the system pointer is not in the picture. Recording needs both
   a confirmed call and the ticked box. The box is cleared when the call ends. Each start makes a new random 32-hex session id.
 - **TD11. The game's API:** `CallRecorder` node with `available()`, `set_consent(bool)`, `call_confirmed(code, player)`,
   `call_ended()`, `stop()`, `hold_uploads(bool)`, and signals `recording_changed`, `status_changed`. It logs `seq`, `at`, status and

@@ -358,7 +358,7 @@ func until_stopped() -> void:
 		frames(1, 16)
 
 
-func test_the_player_is_told_that_the_computer_is_too_slow() -> void:
+func test_the_tester_is_told_that_the_computer_is_too_slow() -> void:
 	native.us_per_capture = 2500
 	setup()
 	join()
@@ -367,7 +367,7 @@ func test_the_player_is_told_that_the_computer_is_too_slow() -> void:
 	expect_a_notice(SLOW)
 
 
-func test_the_player_is_told_that_the_video_could_not_be_written() -> void:
+func test_the_tester_is_told_that_the_video_could_not_be_written() -> void:
 	setup()
 	join()
 	for i in 3:
@@ -377,7 +377,7 @@ func test_the_player_is_told_that_the_video_could_not_be_written() -> void:
 	expect_a_notice("screen recording stopped: the video could not be written")
 
 
-func test_the_player_is_told_that_the_call_ended_or_is_full() -> void:
+func test_the_tester_is_told_that_the_call_ended_or_is_full() -> void:
 	for answered: Array in [[404, "screen recording stopped: the call ended"], [410, "screen recording stopped: the call ended"],
 			[507, "screen recording stopped: the call's limit was reached"]]:
 		setup()
@@ -388,7 +388,7 @@ func test_the_player_is_told_that_the_call_ended_or_is_full() -> void:
 		cleanup()
 
 
-func test_the_player_is_told_of_a_refusal_after_the_warm_up() -> void:
+func test_the_tester_is_told_of_a_refusal_after_the_warm_up() -> void:
 	setup()
 	join()
 	rec.stop()
@@ -408,7 +408,7 @@ func test_the_line_goes_when_recording_starts_again() -> void:
 	check("gone at the new recording, got '%s'" % notice(), rec.is_recording() and notice() == "")
 
 
-func test_no_line_for_the_player_s_own_stop_or_untick_or_a_left_call() -> void:
+func test_no_line_for_the_tester_s_own_stop_or_untick_or_a_left_call() -> void:
 	setup()
 	join()
 	(marks("RecStop") as Button).pressed.emit()

@@ -1,7 +1,7 @@
 # The call recorder must not give up on a large window: technical plan (issue #659)
 
-Status: **built.** Planned at `456dd29`, 2026-12-23, on the Mac from the issue; the runs of §5 on the built code are in `test-results/659/`. The contract is issue #659; the recorder's own
-plan is [`640-desktop-call-recorder.md`](640-desktop-call-recorder.md) (TD and F numbers below are its). No decision is left
+Status: **built.** Planned at `456dd29`, 2026-12-23, on the Mac from the issue; the runs of §5 on the built code are in
+`test-results/659/`. The contract is issue #659; the recorder's own plan is [`640-desktop-call-recorder.md`](640-desktop-call-recorder.md) (TD and F numbers below are its). No decision is left
 for a member.
 
 ## 1. The cause
@@ -45,9 +45,9 @@ second. PickFight and Derelict both use ANGLE on macOS (F2).
   here it is `Google Inc. (AMD)`) together with the ANGLE driver, the same condition ANGLE itself uses.
 - **D3. If any step of the new route is refused at `start`, the recorder uses today's route**, never "not available".
 - **D4. The limits of TD6 stay as they are** (2 ms, 20%, one window to 7 fps, two to stop).
-- **D5. The addon shows the player why a recording ended by itself.** A line in the badge's corner for 10 s: too slow, could
-  not be written, the call ended, the limit was reached. It uses the same texts as `status_changed`, which is still sent. Not
-  shown for the player's own Stop or untick, nor for a warm-up that is refused (the box's own screen is open then). With
+- **D5. The addon shows the tester why a recording ended by itself.** A line in the badge's corner for 10 s: too slow, could
+  not be written, the call ended, the limit was reached, or it could not start again after the warm-up. It uses the same texts as `status_changed`, which is still sent. Not
+  shown for the tester's own Stop or untick, nor for a warm-up that is refused (the box's own screen is open then). With
   `show_badge = false` it is hidden too, as "uploading, N left" is; the README says such a game must show `status_changed`
   during play. The recording has stopped by then, so the line is never in the video.
 - **D6. No pointer ring while the mouse is captured** (`Input.MOUSE_MODE_CAPTURED`). The other modes keep it: there the position is

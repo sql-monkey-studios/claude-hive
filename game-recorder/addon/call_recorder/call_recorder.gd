@@ -289,7 +289,7 @@ func _show_marks() -> void:
 	_marks.show_state(show_badge and is_recording(), is_recording(), left if show_badge else 0, notice if show_badge else "")
 
 
-# A recording ended by itself: the game is told, and so is the player, on the screen.
+# A recording ended by itself: the game is told, and so is the tester, on the screen.
 func _tell(text: String) -> void:
 	_notice = text
 	_notice_until_us = clock.mono_us() + NOTICE_US

@@ -137,10 +137,7 @@ bool CallRecorderNative::start(const String &folder, int w, int h, int fps, int 
 			return refuse("the graphics card refused the small picture");
 		}
 		for (Slot &s : slots) { // a refusal here leaves every slot on the pixel buffer
-			if (shared) {
-				s.picture = make_shared_picture(api, out_w, out_h);
-				shared = s.picture != nullptr;
-			}
+			ready_picture(s);
 		}
 		if (!shared) {
 			for (Slot &s : slots) {
