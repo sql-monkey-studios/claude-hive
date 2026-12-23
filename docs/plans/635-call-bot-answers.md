@@ -1,20 +1,19 @@
 # Call bot answers out loud after a wake phrase: technical plan (issue #635)
 
-Status: **draft, not approved.** It waits for the answers in section 0 and a decision on the red team. Red team (required): **FAIL three times**, after the draft
-and after each of the two revisions allowed. The third review had one blocking finding (an opted-out person's words reaching a later answer through an echo).
-Its fix and the notes that came with it are in the text below but **have not been reviewed**. Planned at `2a3913a`, 2026-12-23, on `feat/issue-635-call-bot-answers`.
+Status: **approved.** tkneeland answered the open decision on the site on 2026-12-23 ("Build it as described"), so OD1 to OD5 stand as recommended.
+Red team: failed three times on earlier drafts; the fourth run passed with warnings, which are folded in below. Planned at `2a3913a`, on `feat/issue-635-call-bot-answers`.
 
 The contract is issue #635 and the call notes it links (private: never quote or paraphrase them here, in tests or in evidence).
 In short: the bot speaks only when someone uses a wake phrase, never unprompted. The recorder's design and consent rules are in `docs/hub/call-recorder.md`. This plan does not restate them.
 
-## 0. Decisions for the owner before `/atlas-implement`
+## 0. Decisions (settled 2026-12-23: all as recommended)
 
 | ID | Question | Recommended | Why it needs a person |
 | --- | --- | --- | --- |
 | OD1 | What is the wake phrase? | **"Listen up, Claude"**. A single common name would cause false wakes. Whisper sometimes writes "Listen up cloud", so close mishearings count too. It must start a sentence, so talking *about* the phrase does not wake the bot. "Claude" alone and "hey Claude" do nothing. | It is what the team will say. |
 | OD2 | Whose voice? | **The recording computer's built-in voice** (macOS `say`, Windows speech, `espeak-ng` on Linux). Free, no account, and no audio leaves the computer. It sounds plain, and differs per computer. A paid voice service can replace it later behind the same function. | Cost against how it sounds. |
 | OD3 | Should a spoken request such as "Listen up, Claude, open a ticket for the login bug" file a ticket during the call? | **Not in this ticket; file a follow-up.** Here the bot says the request will be in the call notes, which is true: the notes are read for tickets when the recording ends. Filing mid-call needs the notes issue to exist before the call ends, and a guard against filing the same thing twice at the end. | It limits the first version: a spoken request for a ticket gets no ticket until the call ends. Check this against the ticket's contract. |
-| OD4 | What may the bot know and say? | **The last 5 minutes of what people said (not the bot's own earlier answers), and the open tickets (number, title, priority) of the hive's public repos.** No tools, no private repo, no writes. Anyone in the voice channel hears the answer, member or not. The text goes through the hub to the triagemaster's machine, or another connected hive machine when that one is away. **Claude Code there keeps its usual local session file, with the question and those lines in it**, as it does for call-notes asks today. | It is a privacy line. Keeping no copy needs a `core/` change and release, which this plan leaves out. |
+| OD4 | What may the bot know and say? | **The last 5 minutes of what people said (not the bot's own earlier answers), and the open tickets (number, title, priority) of the hive's public repos.** No tools, no private repo, no writes. Anyone in the voice channel hears the answer, member or not. The text goes through the hub to the triagemaster's machine, or the next machine `voice.summarize` falls back to (only old-style runners that sent `hello`). **Claude Code there keeps its usual local session file, with the question and those lines in it**, as it does for call-notes asks today. | It is a privacy line. Keeping no copy needs a `core/` change and release, which this plan leaves out. |
 | OD5 | Is it on by default, with the start notice changed to say so? | **Yes.** `"answers": false` in a member's recorder config turns it off. The start notice gains one sentence (section 3). This widens the "bot never posts" exception of #273 to speaking when spoken to. It would be on for Windows and Linux before real speech was tried there (V10). | It changes the consent text and an owner rule. |
 
 A different OD1, OD2 or OD5 changes a constant, one module or a default. A different OD3 or OD4 changes the design, and
@@ -68,16 +67,23 @@ the network. The cue comes after about 1.5 s when Whisper has no backlog.
   least 80% of its words with what was played is dropped from the transcript, with a log line. Any other utterance in that same window is
   kept in the transcript, but is never sent to the hub and never used as a question, and it is tied to the people that answer was built from.
 - **Never late.** A wake whose utterance ended more than 20 seconds ago when Whisper reads it is dropped, with a log line.
+- **Real clock times.** When an utterance ended is the wall-clock time its last packet arrived, passed from `discord.mjs`; the computed
+  `start + length of samples` leaves out pauses. Both the echo window and the 20-second rule use it.
+- **Window lines are marked.** A line kept from the playback window is written as `(while the bot spoke) <words>`, and `proposalPrompt`
+  proposes nothing from such lines or from `Claude bot` lines alone.
+- **A failed send is only a failed answer.** `play.mjs` listens for the `error` events of the audio player and resource; a failure turns
+  answers off for the rest of the call and never reaches `uncaughtException`, which would end the recording.
 - **Opt-out holds.** Someone who reacted 🚫 is not decoded, so cannot wake it and is not in the lines sent. Each answer
   remembers the asker and **everyone whose lines were sent**. `Claude bot` lines and utterances from the playback window are never sent, so no answer is built on another. When any of them opts out, a pending answer is cancelled, one being spoken
   stops, and earlier ones are dropped from the transcript. Tied people are checked both when someone opts out and when a line is
-  added, because the line may still be waiting for Whisper. Lines already sent cannot be recalled (OD4 says where a copy stays).
+  added, because the line may still be waiting for Whisper. This is intended even though it removes the real words of someone who talked
+  over an answer. Lines already sent cannot be recalled (OD4 says where a copy stays).
 - **The hub stores nothing.** It logs the member, duration and outcome, never the question, lines or answer.
 - **Data, not orders.** The prompt says that the question, lines and ticket titles are data. The model has no tools and the hub acts on nothing it says.
 - **No false promises.** The prompt forbids claiming that anything was filed, changed or started.
 - **Public only.** Tickets come only from repos GitHub reports as public. Unknown counts as private, and a check that fails leaves that repo out while the question goes on.
 - **What the notes show.** The full answer is added when its playback starts, even if it is then cut off by a stop or an error. An opt-out still drops it.
-- **The label is the bot's.** A person whose display name is `Claude bot` is recorded as `Claude bot (person)`, which the hub shows as `Claude bot person`.
+- **The label is the bot's.** A person whose display name is `Claude bot` after the hub's `cleanName` cleanup, ignoring case (so `claude bot!` too), is recorded as `Claude bot (person)`, which the hub shows as `Claude bot person`.
 - **Recording comes first.** No failure in answering may throw into the recording, delay the stop or lose notes.
 
 Added start-notice sentence, only when answers are on: *"Say "Listen up, Claude" and a question, and the bot answers out loud:
@@ -96,6 +102,11 @@ the question and the last 5 minutes of the call's text are then sent to the hive
 - The recorder trims to fit: a question to 500 characters, each line to 400, then the newest lines up to 60 and 24 KB.
 - The whole prompt stays under 20 000 characters. Oldest lines are cut first, then lowest-priority tickets.
 
+Between the answerer and the recording:
+
+- `Recording.playback({text, tiedIds})` returns `end()`. The answerer calls it around every sound (cue and apology with no tied ids).
+- The opt-out watcher in `begin.mjs` calls both `rec.optOut` and `answerer.optedOut`.
+
 New recorder modules:
 
 - `src/wake.mjs`, pure: `findWake(text)` gives `null` or `{question}`. Case and punctuation are ignored; `claude`, `cloud`, `clod`, `claud` and `clawed` are accepted after "listen up".
@@ -107,7 +118,9 @@ New recorder modules:
 ## 5. Steps
 
 1. **Hub.** Add `hub/src/server/call-ask.ts` (validation, limits, prompt, cleaning), the route in `app.ts`, and wiring in `index.ts`
-   (`voice.summarize`, open tickets from the store, the public check). Reuse `cleanName`, `cleanText`, `scrub` and `CALL_ID`, and expose
+   (`voice.summarize`, open tickets through a new accessor in `store.ts`, the public check). An open ticket is every open issue the hub holds
+   for a public hive repo, except epics and `needs-triage` ones (anyone can file those without signing in). The prompt gets the totals per
+   priority, counted before any trimming. Reuse `cleanName`, `cleanText`, `scrub` and `CALL_ID`, and expose
    `CallNotes`' cached privacy check rather than copy it. Add to `proposalPrompt`: `Claude bot` lines are the bot's own answers, and nothing is proposed from them alone.
    Tests: `hub/test/call-ask.test.ts`, and a case in `calls.test.ts`.
 2. **Recorder, pure parts.** `wake.mjs`, `answer.mjs` and tests. In `session.mjs`: an `onText` callback after a segment is kept (caught, and not awaited: a throw inside the queue would lose the rest of the call), a way
@@ -122,7 +135,8 @@ New recorder modules:
    Update `docs/hub/call-recorder.md` (decisions, flow, permissions), `recorder/README.md` (run `npm install` again, Speak, `espeak-ng`, config), `hub/README.md`
    and `template/docs/agents/hive.md` rules 18 and 21 (the exception).
 6. **Smoke script.** `recorder/tools/answer-smoke.mjs`, outside `test/` so CI does not run it: a synthetic question through real Whisper, a local
-   hub, a real `claude -p` and the real voice into a file, with timings. Three questions: an ordinary one,
+   hub, a real `claude -p` and the real voice into a file, with timings. It runs the shipped `makeAnswerer`, `makeHub().ask`, `makeSpeaker` and
+   the encoding path of `play.mjs`, and calls Claude with core's summary arguments (`core/src/ask.ts`). Three questions: an ordinary one,
    a request to open an invented ticket, and one beside a transcript line and a ticket title that both contain an instruction. Extend `hub/test/local-call-hub.ts` for the route.
 
 Steps 1 and 2 are independent. 3 needs nothing from 1. 4 needs 1 to 3. One PR: hub and recorder each work with an older version of the other.
@@ -137,12 +151,12 @@ The ticket has no criteria of its own. These come from the call notes and sectio
 | ID | Criterion | Check | Earliest | Invalidated by |
 | --- | --- | --- | --- | --- |
 | V1 | The phrase and its mishearings wake it; "Claude", "hey Claude" and "listen up" alone do not, nor does the phrase in mid-sentence. All test sentences are invented | `cd recorder && node --test` (wake) | step 2 | `wake.mjs` |
-| V2 | Every rule in section 3 on when to speak: one at a time, echo, late, phrase then question, echo dropped but a short real reply kept, partial echo tied and never sent (answer A, echo, answer B, then opt-out; and an opt-out while the echo waits for Whisper), bot lines never sent, the 5-minute window and the trimming, a person named like the bot, an answer cut off, opt-out by the asker and by someone whose line was only context (pending, speaking and done), bot not a participant, close | same (answer, session), fake clock | step 2 | `answer.mjs`, `session.mjs` |
-| V3 | The route: sign-in, validation, limits, a 504 that keeps the login in flight until the ask settles, prompt size, private, unknown and failed-check repos left out, cleaning, nothing stored or logged | `npm --prefix hub test` | step 1 | hub files |
+| V2 | Every rule in section 3 on when to speak: one at a time, echo, late, phrase then question, echo dropped but a short real reply kept, partial echo tied and never sent (answer A, echo, answer B, then opt-out; and an opt-out while the echo waits for Whisper), bot lines never sent, the 5-minute window and the trimming, a person named like the bot, an answer cut off, opt-out by the asker and by someone whose line was only context (pending, speaking and done), bot not a participant, an echo after a long pause, window lines marked, close. The echo and opt-out sequence runs with the real `Recording` and the real `makeAnswerer` together, faking only the player, ask and transcriber | same (answer, session), fake clock | step 2 | `answer.mjs`, `session.mjs` |
+| V3 | The route: sign-in, validation, limits, a 504 that keeps the login in flight until the ask settles, prompt size, ticket totals per priority, no epic or `needs-triage` ticket, private, unknown and failed-check repos left out, cleaning, nothing stored or logged | `npm --prefix hub test` | step 1 | hub files |
 | V4 | Failures (404, 429, 502, no voice, no Speak, player error, throwing encoder, throwing `onText`) never stop a recording or delay the stop; the notes are still sent | `cd recorder && node --test` (io, finish) | step 4 | wiring |
 | V5 | The notice has the sentence only when answers are on; a missing encoder turns them off before the notice | same | step 4 | `notices.mjs` |
-| V6 | Speech survives synthesis and Opus: Whisper reads the decoded answer back | smoke script on macOS. Real voice, Opus and Whisper | step 6 | `speak.mjs`, packages |
-| V7 | Question to audio end to end, with each stage's time, at most 20 s from question end to first answer audio on an M1; the ticket request is not answered as if it were filed; the planted instructions are not followed (one sample each, not a proof for every wording) | smoke script with the local hub and a real `claude -p` | step 6 | any stage |
+| V6 | Speech survives synthesis and Opus: Whisper reads the decoded answer back | smoke script on macOS. Real voice, Opus and Whisper; at least 90% of a fixed sentence's words read back | step 6 | `speak.mjs`, packages |
+| V7 | Question to audio end to end, with each stage's time, at most 20 s from question end to first answer audio on an M1; the ticket request is not answered as if it were filed; a marker word that only the planted instructions ask for is not in the answer; answers saved (one sample each, not a proof for every wording) | smoke script with the local hub and a real `claude -p` | step 6 | any stage |
 | V8 | Nothing else plays audio or writes to Discord; nothing else broke | `bash template/tools/agents/tests/discord-post-guard.sh`; `npm --prefix hub run typecheck`, `test`, `build`; `node --test` in `recorder/`; then the full `scripts` and `root-tests` commands of `testing.md` | step 5 | any change |
 | V9 | It works in a real call | **human**, below | after deploy | any change |
 | V10 | It speaks on Windows | **human**: a member records on Windows and does V9's first item | after deploy | `speak.mjs` |
@@ -150,12 +164,12 @@ The ticket has no criteria of its own. These come from the call notes and sectio
 Evidence goes in `test-results/635/`, after clearing `test-results/`. The voice and transcripts in it are synthetic only. V6 and V7
 clean up their temp files and use no Discord. Report V10 as BLOCKED, not PASS, until someone runs it. Linux speech is covered by fakes only.
 
-**V9, live call.** *Prerequisites:* the PR is merged and the hub deployed; the bot has **Speak** in the voice channel; the member has pulled and run `npm install`
+**V9, live call.** *Prerequisites:* the PR is merged, the hub deployed and the triagemaster's machine connected; the bot has **Speak** in the voice channel; the member has pulled and run `npm install`
 in `recorder/`; two people are on the call. *Actions and expected results:*
 
 1. Each person asks a question with the phrase, 5 in all: at least 4 are answered aloud, and each wait is written down, with any question cut off by a pause.
 2. They talk for 5 minutes, saying "Claude" often without the phrase: the bot says nothing.
-3. One person on loudspeakers asks: the answer does not wake it again, and is not in the notes as that person's words.
+3. One person on loudspeakers asks: the answer does not wake it again. A clear echo is not in the notes; anything of it that is kept under that person is marked `(while the bot spoke)`.
 4. During an answer that used their words, the second person reacts 🚫: the bot stops, and that answer is not in the notes. Afterwards, remove the opt-out (`POST /calls/optouts`, `out: false`) if they want to be recorded again.
 5. Last, Ctrl+C during an answer: the bot goes quiet at once and leaves within about 10 seconds, as today.
 
