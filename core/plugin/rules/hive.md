@@ -178,9 +178,12 @@ owner merges"): in a hive, the merger merges.
 5. **A hive fix is done when it works live, not when it merges.** The hub verifies each claude-hive PR that merges with
    `Fixes #N` (or Closes / Resolves): it is verified once every machine with a fresh report runs a release containing
    the merge (a PR that touches only the hub or docs counts once the hub redeploys), then it is commented with the
-   releases seen and labelled `verified`. If the live check named below fires again after that, the issue is reopened
-   as `fix-failed`, and a root-cause ticket is filed. Releases need nobody (#593): the hub tags green main, one machine tries
-   the release, then every machine moves. Never file a ticket or a decision asking someone to cut, pin or approve a release;
+   releases seen and labelled `verified`. If the live check named below fails again while the hub watches it, that is first
+   a question, because one check covers many causes: the hub opens a `needs-triage` ticket with the failure text, and the
+   triagemaster answers it (`claude-hive:hive-triage`). Same cause: the issue is reopened as `fix-failed`, unassigned and
+   without `claimed-by-human`, and a root-cause ticket is filed. Another cause: it stays closed with the reason on it, and
+   the 24 quiet hours start again once the check passes. Until the answer, the fix is neither failed nor verified.
+   Releases need nobody (#593): the hub tags green main, one machine tries the release, then every machine moves. Never file a ticket or a decision asking someone to cut, pin or approve a release;
    a release that stops is a FIRE naming the check that broke, and the fix for that is an ordinary bug ticket. A bug ticket names its live check as a line
    `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 6. **Waiting on live verification:** a ticket whose code has all merged but that stays open until the fix works live

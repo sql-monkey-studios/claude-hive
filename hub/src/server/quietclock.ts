@@ -26,7 +26,7 @@ export const QUIET_RELEASE_SEC = 48 * 3600;
 export const QUIET_EVERY_SEC = 300;
 
 export const HUMAN_LABEL = "claimed-by-human";
-const READY_FOR_HUMAN = "ready-for-human";
+export const READY_FOR_HUMAN = "ready-for-human";
 /** how the Decisions panel words an answer (store.ts decide): the comment the hub posts for a member's answer */
 const ANSWER = /^\s*Decision \(via site, ([^)]+)\):\s*([\s\S]*)$/i;
 
