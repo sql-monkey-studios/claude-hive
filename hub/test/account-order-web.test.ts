@@ -7,7 +7,7 @@ import { Settings } from "../src/web/App";
 import { DEFAULT_MODELS, DEFAULT_ROLLOUT } from "../src/shared/core/config";
 import { STUDIO_SETTINGS_DEFAULTS, type StudioState } from "../src/shared/types";
 
-/** the hub's state as the page gets it: accounts in this order, `holder` being triagemaster of the one game */
+/** the hub's state as the page gets it: accounts in this order, `holder` being triagemaster of the one project */
 const studio = (handles: string[], holder = "ann"): StudioState => ({
   accounts: handles.map((handle) => ({
     handle,
@@ -19,7 +19,7 @@ const studio = (handles: string[], holder = "ann"): StudioState => ({
   settings: STUDIO_SETTINGS_DEFAULTS,
   hive: { id: "h", release: "v1", autoUpgrade: false, atlas: false, absentHours: 24, overloadHours: 2, rollout: DEFAULT_ROLLOUT, models: DEFAULT_MODELS, projects: [] },
   ticketMaker: [],
-  triagemasters: [{ projectId: "g", name: "Game", handle: holder }],
+  triagemasters: [{ projectId: "g", name: "Proj", handle: holder }],
   stack: [],
   activity: [],
   progress: [],
