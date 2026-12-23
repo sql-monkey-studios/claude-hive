@@ -16,6 +16,8 @@ export const ASK_WAIT_MS = 30_000;
 /** the whole prompt stays under this (it is a command-line argument on the answering machine) */
 export const MAX_PROMPT = 20_000;
 export const MAX_SAY = 350;
+/** the newest call lines, about this many characters, outlast a long ticket list */
+const LINE_ROOM = 6_000;
 const MAX_TICKET_TITLE = 120;
 const HOUR_MS = 60 * 60_000;
 const BUSY_RETRY_S = 10;
@@ -83,7 +85,7 @@ const rank = (t: OpenTicket) => PRIORITIES.indexOf(t.priority ?? "medium");
 
 /**
  * the prompt for one question. `tickets` null: no public repo could be read. Over MAX_PROMPT, the oldest call lines are
- * cut first, then the lowest-priority tickets; the totals are counted before either.
+ * cut first, down to LINE_ROOM, then the lowest-priority tickets; the totals are counted before either.
  */
 function askPrompt(q: Question, tickets: OpenTicket[] | null): string {
   const list = [...(tickets ?? [])].sort((a, b) => rank(a) - rank(b));
@@ -118,7 +120,7 @@ function askPrompt(q: Question, tickets: OpenTicket[] | null): string {
     ].join("\n");
   let prompt = build();
   while (prompt.length >= MAX_PROMPT && (lines.length || rows.length)) {
-    if (lines.length) lines.shift();
+    if (lines.length && (!rows.length || lines.join("\n").length > LINE_ROOM)) lines.shift();
     else {
       rows.pop();
       cut++;

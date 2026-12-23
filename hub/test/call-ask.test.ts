@@ -332,11 +332,21 @@ describe("POST /calls/ask the prompt", () => {
     const many = Array.from({ length: 300 }, (_, i) => issue(i + 1, `title ${i + 1} ${"x".repeat(200)}`, [i < 10 ? "critical" : "low"]));
     const p = await prompted({ issues: { [GAME]: many } }, ask({ question: "q".repeat(500) }));
     expect(p.length).toBeLessThan(20_000);
-    expect(p).not.toContain("sam: I think");
+    expect(p).toContain("sam: I think"); // a short conversation stays whole
     expect(p).toContain("300 open tickets in the public repos: 10 critical, 0 high, 0 medium, 290 low, 0 with no priority.");
     for (let n = 1; n <= 10; n++) expect(p).toContain(`match3#${n} [critical]`);
     expect(p).not.toContain("match3#300 ");
     expect(p).toMatch(/\d+ of the lowest-priority tickets are left off this list/);
+  });
+
+  it("keeps the newest lines of the call however long the ticket list is", async () => {
+    const many = Array.from({ length: 300 }, (_, i) => issue(i + 1, `title ${i + 1} ${"x".repeat(200)}`, ["low"]));
+    const lines = Array.from({ length: 60 }, (_, i) => ({ speaker: "sam", text: `line-${i}. ${"word ".repeat(70)}` }));
+    const p = await prompted({ issues: { [GAME]: many } }, ask({ lines }));
+    expect(p.length).toBeLessThan(20_000);
+    expect(p).toContain("line-59.");
+    expect(p).toContain("line-46.");
+    expect(p).toContain("match3#1 ");
   });
 });
 
