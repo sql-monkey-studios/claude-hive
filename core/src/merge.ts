@@ -21,6 +21,16 @@ export { REVIEW_MARKER };
 export const INTEGRATOR_MARKER = "[INTEGRATOR]";
 /** starts the first line of what the merger says on a PR it cannot merge; not INTEGRATOR_MARKER, which reads as a rebase request */
 export const MERGER_MARKER = "[MERGER]";
+/**
+ * starts the comment the merger puts on a PR before it merges it with other PRs based on its branch. A later pass knows by
+ * it that the branch is owed a move (#626)
+ */
+export const STACKED_NOTICE = `${MERGER_MARKER} Open PRs are stacked on this branch`;
+/** how many of a merged PR's newest comments are searched for that notice (#626) */
+const NOTICE_WINDOW = 100;
+/** anyone can comment on a public repo, so only these can have written a notice that counts (#626) */
+const NOTICE_AUTHORS = ["OWNER", "MEMBER", "COLLABORATOR"];
+const isStackedNotice = (body: unknown, association: unknown) => String(body ?? "").startsWith(STACKED_NOTICE) && NOTICE_AUTHORS.includes(String(association));
 
 export type MergeMethod = "merge" | "squash" | "rebase";
 
@@ -177,8 +187,10 @@ export async function mergePass(
 ): Promise<PassResult> {
   const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
   const notes: string[] = [];
-  // merging deletes the head branch, which can retarget the PRs stacked on it; their events may not say so yet (#624)
+  // merging usually deletes the head branch, at once or once the PRs on it are moved (#626), and they can then be
+  // retargeted with their events not saying so yet (#624)
   const mayBeGone = new Set<string>();
+  const holds: Holds = { owed: new Set(), unread: new Set(), targets: new Set() };
   const state = readMergerState(io, p, o.hive, o.repo);
   if (!o.prs.ok) {
     res.errors.push(`cannot list PRs: ${o.prs.error}`);
@@ -186,9 +198,14 @@ export async function mergePass(
     const open = new Set(o.prs.value.map((x) => String(x.number)));
     for (const k of Object.keys(state.asked)) if (!open.has(k)) delete state.asked[k];
     for (const k of Object.keys(state.told ?? {})) if (!open.has(k)) delete state.told![k];
+    // moves an earlier pass could not finish, or did not see, are owed by GitHub's record alone (#626)
+    const heads = new Set(o.prs.value.filter((x) => !x.fork).map((x) => x.headRef));
+    const bases = [...new Set(o.prs.value.map((x) => x.baseRef))].filter((b) => !heads.has(b));
+    await moveStacked(gh, o.account, o.repo, bases, holds, res.errors);
     for (const pr of o.prs.value) {
-      if (mayBeGone.has(pr.baseRef)) {
-        res.skipped.push({ pr: pr.number, why: `the merger tried to merge its base branch ${pr.baseRef} in this pass, which can retarget it` });
+      const held = mayBeGone.has(pr.baseRef) ? `the merger tried to merge its base branch ${pr.baseRef} in this pass, which can retarget it` : heldBy(holds, pr);
+      if (held) {
+        res.skipped.push({ pr: pr.number, why: held });
         continue;
       }
       const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account, now: res.at });
@@ -224,6 +241,11 @@ export async function mergePass(
         } else res.errors.push(`#${pr.number}: could not ask for a rebase: ${posted.error}`);
         continue;
       }
+      const branch = await branchPlan(gh, o.account, o.repo, pr);
+      if (!branch.ok) {
+        res.errors.push(`#${pr.number}: not merged, ${branch.error}`);
+        continue;
+      }
       // --match-head-commit does not catch a retarget made since the gate read the events: read the base once more (#624)
       const base = await gh.run(o.account, ["pr", "view", String(pr.number), "-R", o.repo, "--json", "baseRefName", "--jq", ".baseRefName"]);
       if (!base.ok) {
@@ -234,26 +256,15 @@ export async function mergePass(
         res.skipped.push({ pr: pr.number, why: `its base branch is no longer ${pr.baseRef}: the next pass judges it again` });
         continue;
       }
-      // open PRs stacked on this PR's head branch: deleting that branch makes GitHub close them, not retarget them (#626)
-      const stacked = pr.fork ? [] : o.prs.value.filter((x) => x.number !== pr.number && x.baseRef === pr.headRef);
-      const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, ...(stacked.length ? [] : ["--delete-branch"])]);
-      if (stacked.length) {
-        // the branch is kept until the stacked PRs point at the default branch, then deleted: nothing is closed (#626)
-        // a refusal can still follow a merge, so the stacked PRs wait this pass unless the PR is read as still OPEN (#624)
-        if (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number))) mayBeGone.add(pr.headRef);
-        if (m.ok) {
-          const moved = await retargetStacked(gh, o.account, o.repo, stacked, pr.baseRef);
-          if (!moved.ok) res.errors.push(`#${pr.number}: merged, but could not retarget ${moved.error}`);
-          else {
-            const d = await gh.api(o.account, `repos/${o.repo}/git/refs/heads/${pr.headRef}`, "-X", "DELETE");
-            if (!d.ok) res.errors.push(`#${pr.number}: merged, but could not delete ${pr.headRef}: ${d.error}`);
-          }
-        }
-      } else if (!pr.fork && (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number)))) {
-        // gh merges first and deletes the branch after, so a failure can follow a merge: only a PR read as still OPEN keeps
-        // its branch for sure. A refusal that repeats every pass must not hold the stacked PRs back for good. A fork's
-        // branch name is not one of ours, and its branch is not deleted
+      const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, ...(branch.value === "delete" ? ["--delete-branch"] : [])]);
+      // gh merges first and deletes the branch after, so a failure can follow a merge: only a PR read as still OPEN keeps
+      // its branch for sure. A refusal that repeats every pass must not hold the stacked PRs back for good. A fork's
+      // branch name is not one of ours, and its branch is not deleted
+      if (!pr.fork && branch.value !== "keep" && (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number)))) {
         mayBeGone.add(pr.headRef);
+        // another open PR from the same branch still needs it (#626)
+        const shared = o.prs.value.some((x) => x.number !== pr.number && !x.fork && x.headRef === pr.headRef);
+        if (branch.value === "move" && !shared) await moveStacked(gh, o.account, o.repo, [pr.headRef], holds, res.errors);
       }
       if (m.ok) res.merged.push(pr.number);
       // GitHub refuses when a push landed after the gate judged the head: the next pass judges the new head
@@ -280,14 +291,137 @@ export async function mergePass(
   return res;
 }
 
-/** points each PR stacked on a merged branch at the default branch; the first failure stops the rest (#626) */
-async function retargetStacked(gh: GhAs, login: string, repo: string, stacked: Pr[], base: string): Promise<Result<void>> {
-  for (const s of stacked) {
-    const r = await gh.run(login, ["pr", "edit", String(s.number), "-R", repo, "--base", base]);
-    if (!r.ok) return err(`#${s.number} to ${base}: ${r.error}`);
-  }
-  return ok(undefined);
+/**
+ * what merging a PR does with its head branch. Deleting a branch closes the open PRs based on it, so "delete" (at once,
+ * with the merge) is only for one with none. "keep": a protected branch is long-lived, and stays with its PRs. "move":
+ * the PR now carries the notice, and the branch is deleted once its PRs are moved off it (#626)
+ */
+async function branchPlan(gh: GhAs, login: string, repo: string, pr: Pr): Promise<Result<"delete" | "keep" | "move">> {
+  if (pr.fork) return ok("delete");
+  const stacked = await stackedOn(gh, login, repo, pr.headRef);
+  if (!stacked.ok) return err(`cannot list the PRs stacked on ${pr.headRef}: ${stacked.error}`);
+  if (!stacked.value.length) return ok("delete");
+  const kept = await isProtected(gh, login, repo, pr.headRef);
+  if (!kept.ok) return err(`cannot tell whether ${pr.headRef} is protected: ${kept.error}`);
+  if (kept.value) return ok("keep");
+  const said = await tellStacked(gh, login, repo, pr.number, pr.baseRef);
+  return said.ok ? ok("move") : err(`could not say on the PR that other PRs are stacked on it: ${said.error}`);
 }
+
+/** the numbers of the open PRs based on a branch, as GitHub lists them now: the pass's snapshot can be too old (#626) */
+async function stackedOn(gh: GhAs, login: string, repo: string, branch: string): Promise<Result<number[]>> {
+  const r = await gh.api(login, `repos/${repo}/pulls?state=open&base=${encodeURIComponent(branch)}&per_page=100`, "--paginate", "--slurp");
+  if (!r.ok) return r;
+  try {
+    const all = (JSON.parse(r.value) as { number: number; base: { ref: string } }[][]).flat();
+    return ok(all.filter((x) => x.base.ref === branch).map((x) => x.number));
+  } catch {
+    return err("the PR list is not JSON");
+  }
+}
+
+async function isProtected(gh: GhAs, login: string, repo: string, branch: string): Promise<Result<boolean>> {
+  const r = await gh.api(login, `repos/${repo}/branches/${encodeURIComponent(branch)}`);
+  if (!r.ok) return r;
+  try {
+    const is = (JSON.parse(r.value) as { protected?: unknown }).protected;
+    if (typeof is === "boolean") return ok(is);
+  } catch {
+    // not JSON
+  }
+  return err("GitHub's answer cannot be read");
+}
+
+/** one comment per PR, also across TM machines. Only one that moveStacked would count stands in for it (#626) */
+async function tellStacked(gh: GhAs, login: string, repo: string, n: number, base: string): Promise<Result<void>> {
+  const c = await gh.api(login, `repos/${repo}/issues/${n}/comments`, "--paginate", "--slurp");
+  if (!c.ok) return c;
+  try {
+    const all = (JSON.parse(c.value) as { body?: string; author_association?: string }[][]).flat();
+    if (all.slice(-NOTICE_WINDOW).some((x) => isStackedNotice(x.body, x.author_association))) return ok(undefined);
+  } catch {
+    return err("comments are not JSON");
+  }
+  const r = await gh.run(login, ["pr", "comment", String(n), "-R", repo, "--body", `${STACKED_NOTICE}. When this PR merges, the merger moves them to ${base} and then deletes this branch.`]);
+  return r.ok ? ok(undefined) : r;
+}
+
+/** what moveStacked found, so that the pass does not merge a PR it would be wrong to merge now (#626) */
+interface Holds {
+  /** merged branches that PRs had to be moved off, done or not */
+  owed: Set<string>;
+  /** branches that could not be read, so they may be merged ones */
+  unread: Set<string>;
+  /** where a move that did not finish leads: merging a PR from such a branch would delete it */
+  targets: Set<string>;
+}
+
+function heldBy(h: Holds, pr: Pr): string | null {
+  if (h.owed.has(pr.baseRef)) return `its base branch ${pr.baseRef} is already merged, and the PRs on it are being moved off it`;
+  if (h.unread.has(pr.baseRef)) return `cannot tell whether its base branch ${pr.baseRef} is already merged`;
+  if (!pr.fork && h.targets.has(pr.headRef)) return `PRs still have to be moved to its head branch ${pr.headRef}, which merging it would delete`;
+  return null;
+}
+
+/**
+ * Moves the open PRs off each of these branches that is owed it: not the default branch, still at the commit a PR of ours
+ * was merged from, with the merger's notice on that PR; they go to that PR's base. All of it is read from GitHub, so a
+ * later pass does what an earlier one could not. The branch is deleted only once every PR is off it (#626)
+ */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+async function moveStacked(gh: GhAs, login: string, repo: string, branches: string[], holds: Holds, errors: string[]): Promise<void> {
+  if (!branches.length) return;
+  const [owner, name] = repo.split("/");
+  const each = (f: (i: number) => string) => branches.map((_, i) => f(i)).join(" ");
+  const ref = (i: number) => `b${i}:ref(qualifiedName:$b${i}){target{oid} associatedPullRequests(states:MERGED,last:10){nodes{number baseRefName headRefOid isCrossRepository comments(last:${NOTICE_WINDOW}){nodes{body authorAssociation}}}}}`;
+  const query = `query($owner:String!,$name:String!,${each((i) => `$b${i}:String!`)}){repository(owner:$owner,name:$name){defaultBranchRef{name} ${each(ref)}}}`;
+  const r = await gh.api(login, "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...branches.flatMap((b, i) => ["-f", `b${i}=refs/heads/${b}`]));
+  let found: any;
+  if (r.ok) {
+    try {
+      found = JSON.parse(r.value)?.data?.repository;
+    } catch {
+      // not JSON
+    }
+  }
+  if (!found?.defaultBranchRef) {
+    for (const b of branches) holds.unread.add(b);
+    errors.push(`cannot tell whether these branches are merged ones with PRs still on them (${branches.join(", ")}): ${r.ok ? "GitHub's answer cannot be read" : r.error}`);
+    return;
+  }
+  for (const [i, branch] of branches.entries()) {
+    const at = found[`b${i}`];
+    if (!at || branch === found.defaultBranchRef.name) continue;
+    const merged = at.associatedPullRequests.nodes
+      .filter((n: any) => !n.isCrossRepository && n.headRefOid === at.target.oid && n.comments.nodes.some((c: any) => isStackedNotice(c.body, c.authorAssociation)))
+      .pop();
+    if (!merged) continue;
+    holds.owed.add(branch);
+    const target: string = merged.baseRefName;
+    const unfinished = (what: string) => {
+      holds.targets.add(target);
+      errors.push(`#${merged.number}: merged, but ${what}`);
+    };
+    const stacked = await stackedOn(gh, login, repo, branch);
+    if (!stacked.ok) {
+      unfinished(`could not retarget the PRs stacked on ${branch} to ${target}, they cannot be listed: ${stacked.error}`);
+      continue;
+    }
+    const stuck: string[] = [];
+    for (const n of stacked.value) {
+      const e = await gh.run(login, ["pr", "edit", String(n), "-R", repo, "--base", target]);
+      if (!e.ok) stuck.push(`#${n} to ${target}: ${e.error}`);
+    }
+    if (stuck.length) {
+      unfinished(`could not retarget ${stuck.join("; ")}`);
+      continue;
+    }
+    const d = await gh.api(login, `repos/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, "-X", "DELETE");
+    // GitHub may have deleted it already
+    if (!d.ok && !d.error.includes("Reference does not exist")) unfinished(`could not delete ${branch}: ${d.error}`);
+  }
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 /** true only when GitHub says so: an answer that cannot be read is false */
 async function stillOpen(gh: GhAs, login: string, repo: string, n: number): Promise<boolean> {

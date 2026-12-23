@@ -63,7 +63,9 @@ function gh() {
     // an early commit date, older than the label: the gate before #620 judged a head by it, and would not have merged here without it.
     // The same goes for the two conflict-risk answers below it: they keep the #620 tests a reproduction against that gate
     .on(`gh api repos/${PROJ}/commits/`, out("2026-12-04T09:30:00Z\n"))
-    .on("gh api graphql", out(JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
+    // #626: no branch is a merged one with PRs left on it, and no PR is stacked on a head
+    .on("gh api graphql", out(JSON.stringify({ data: { repository: { defaultBranchRef: { name: "main" }, pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
+    .on(`gh api repos/${PROJ}/pulls?`, out("[[]]"))
     .on(`gh api repos/${PROJ}/issues/12`, out("false\n"))
     .on("gh pr merge", out(""))
     .on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`))
@@ -336,34 +338,6 @@ describe("merge pass", () => {
     expect(io.calls).toContain(`gh pr merge 9 -R ${PROJ} --squash --match-head-commit ${HEAD} --delete-branch`);
   });
 
-  it("#626: a PR stacked on the merged head is kept open: its branch is kept, and it is retargeted to the default branch", async () => {
-    const io = gh();
-    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
-    io.on("gh pr edit 9", out("")).on(`gh api repos/${PROJ}/git/refs/heads/feat/parent -X DELETE`, out(""));
-    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`));
-    const parent = pr({ number: 8, headRef: "feat/parent" });
-    const child = pr({ baseRef: "feat/parent" });
-    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([parent, child]) });
-    expect(r.merged).toEqual([8]);
-    expect(io.calls.some((x) => x.startsWith("gh pr merge 8") && x.includes("--delete-branch"))).toBe(false);
-    expect(io.calls).toContain(`gh pr edit 9 -R ${PROJ} --base main`);
-    expect(io.calls).toContain(`gh api repos/${PROJ}/git/refs/heads/feat/parent -X DELETE`);
-    expect(r.errors).toEqual([]);
-  });
-
-  it("#626: a failed retarget leaves the stacked branch in place", async () => {
-    const io = gh();
-    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
-    io.on("gh pr edit 9", out("", 1, "HTTP 502"));
-    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out(`${base.baseRef}\n`));
-    const parent = pr({ number: 8, headRef: "feat/parent" });
-    const child = pr({ baseRef: "feat/parent" });
-    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: ok([parent, child]) });
-    expect(r.merged).toEqual([8]);
-    expect(io.calls.some((x) => x.includes("-X DELETE"))).toBe(false);
-    expect(r.errors[0]).toContain("could not retarget");
-  });
-
   it("records a refused merge (a push landed) as an error, not a merge", async () => {
     const io = gh();
     io.on("gh pr merge", out("", 1, "GraphQL: Head branch was modified. Review and try the merge again."));
@@ -559,6 +533,260 @@ describe("merge pass", () => {
     const r = await mergePass(io, P, new GhAs(io), { ...o, prs: err("HTTP 401") });
     expect(r.errors[0]).toContain("HTTP 401");
     expect(io.calls.some((x) => x.startsWith("gh pr merge"))).toBe(false);
+  });
+});
+
+describe("merge pass: PRs stacked on a merged branch are moved, never closed (#626)", () => {
+  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const };
+  const NOTICE = "[MERGER] Open PRs are stacked on this branch";
+  /** #8, from feat/parent into main, and #9 stacked on it */
+  const parent = pr({ number: 8, headRef: "feat/parent" });
+  const child = pr({ baseRef: "feat/parent" });
+  const MERGE = `gh pr merge 8 -R ${PROJ} --squash --match-head-commit ${HEAD}`;
+  const MOVE = (n: number, to = "main") => `gh pr edit ${n} -R ${PROJ} --base ${to}`;
+  const DELETE = `gh api repos/${PROJ}/git/refs/heads/feat/parent -X DELETE`;
+
+  type Fake = ReturnType<typeof gh>;
+  /** the fresh list of the open PRs based on a branch, as GitHub's REST API answers it */
+  const stackedOn = (io: Fake, branch: string, ...numbers: number[]) =>
+    io.on(`gh api repos/${PROJ}/pulls?state=open&base=${encodeURIComponent(branch)}&`, out(JSON.stringify([numbers.map((number) => ({ number, base: { ref: branch } }))])));
+  /** what GraphQL says of a branch whose PR was merged: by default #8, into main, noticed, tip unmoved since */
+  const mergedRef = (m: { tip?: string; base?: string; fork?: boolean; comments?: object[] } = {}) => ({
+    target: { oid: m.tip ?? HEAD },
+    associatedPullRequests: {
+      nodes: [{ number: 8, baseRefName: m.base ?? "main", headRefOid: HEAD, isCrossRepository: m.fork ?? false, comments: { nodes: m.comments ?? [{ body: `${NOTICE}.`, authorAssociation: "COLLABORATOR" }] } }],
+    },
+  });
+  /** answers the query about branches: each one asked about by name, null when it is not listed here */
+  const refs = (io: Fake, byBranch: Record<string, object>) =>
+    io.on("gh api graphql -f query=", (args) => {
+      const repository: Record<string, unknown> = { defaultBranchRef: { name: "main" } };
+      for (const a of args) {
+        const m = /^(b\d+)=refs\/heads\/(.*)$/.exec(a);
+        if (m) repository[m[1]!] = byBranch[m[2]!] ?? null;
+      }
+      return out(JSON.stringify({ data: { repository } }));
+    });
+  /** GitHub with #8 and #9 both passing the gate, #9 stacked on #8, an unprotected branch, and moves and deletes that work */
+  function stack() {
+    const io = gh();
+    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out("main\n")).on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out("feat/parent\n"));
+    io.on("gh pr edit", out("")).on(`gh api repos/${PROJ}/git/refs/heads/`, out(""));
+    io.on(`gh api repos/${PROJ}/branches/`, out(JSON.stringify({ protected: false })));
+    stackedOn(io, "feat/parent", 9);
+    refs(io, { "feat/parent": mergedRef() });
+    return io;
+  }
+  const pass = (io: Fake, ...prs: Pr[]) => mergePass(io, P, new GhAs(io), { ...o, prs: ok(prs) });
+  const merges = (io: Fake) => io.calls.filter((x) => x.startsWith("gh pr merge"));
+  const deletes = (io: Fake) => io.calls.filter((x) => x.includes("-X DELETE"));
+  const edits = (io: Fake) => io.calls.filter((x) => x.startsWith("gh pr edit"));
+  const comments = (io: Fake) => io.calls.filter((x) => x.startsWith("gh pr comment"));
+
+  it("#626: says so on the parent, merges without deleting, moves the stacked PR, then deletes the branch", async () => {
+    const io = stack();
+    const r = await pass(io, parent, child);
+    expect(r.merged).toEqual([8]);
+    expect(r.errors).toEqual([]);
+    expect(merges(io)).toEqual([MERGE]);
+    const at = [`gh pr comment 8 -R ${PROJ} --body ${NOTICE}`, MERGE, MOVE(9), DELETE].map((c) => io.calls.findIndex((x) => x.startsWith(c)));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    const body = io.calls[at[0]!]!.split("--body ")[1]!;
+    expect(body).toContain("moves them to main");
+    for (const marker of ["[INTEGRATOR]", "[HIVE-REVIEW]", "[CLAIM]", HEAD]) expect(body).not.toContain(marker);
+  });
+
+  it("#626: a retarget that failed is tried again on the next pass, and the stacked PR never merges into the dead branch", async () => {
+    const io = stack();
+    io.on("gh pr edit 9", out("", 1, "HTTP 502"));
+    const first = await pass(io, parent, child);
+    expect(first.merged).toEqual([8]);
+    expect(first.errors).toEqual([expect.stringMatching(/^#8: .*could not retarget #9 to main: HTTP 502/)]);
+    expect(deletes(io)).toEqual([]);
+    io.calls.length = 0;
+    io.on("gh pr edit 9", out(""));
+    // #8 is merged, so GitHub no longer lists it
+    const second = await pass(io, child);
+    expect(second.errors).toEqual([]);
+    expect(edits(io)).toEqual([MOVE(9)]);
+    expect(deletes(io)).toEqual([DELETE]);
+    expect(second.skipped.map((x) => x.pr)).toEqual([9]);
+    expect(merges(io)).toEqual([]);
+  });
+
+  it("#626: a merge that landed while the command reported failure gets its move at once", async () => {
+    const io = stack();
+    io.on("gh pr merge 8", out("", 1, "HTTP 502")).on(`gh pr view 8 -R ${PROJ} --json state`, out("MERGED\n"));
+    await pass(io, parent, child);
+    expect(edits(io)).toEqual([MOVE(9)]);
+    expect(deletes(io)).toEqual([DELETE]);
+  });
+
+  it("#626: when GitHub does not show that merge yet, a later pass still moves the stacked PR", async () => {
+    const io = stack();
+    io.on("gh pr merge 8", out("", 1, "HTTP 502")).on(`gh pr view 8 -R ${PROJ} --json state`, out("", 1, "HTTP 502"));
+    refs(io, { "feat/parent": { target: { oid: HEAD }, associatedPullRequests: { nodes: [] } } });
+    const first = await pass(io, parent, child);
+    expect(first.skipped.map((x) => x.pr)).toEqual([9]);
+    expect(edits(io)).toEqual([]);
+    refs(io, { "feat/parent": mergedRef() });
+    io.calls.length = 0;
+    await pass(io, child);
+    expect(edits(io)).toEqual([MOVE(9)]);
+    expect(deletes(io)).toEqual([DELETE]);
+    expect(merges(io)).toEqual([]);
+  });
+
+  it("#626: one stacked PR that cannot be moved does not stop the others, and the branch stays", async () => {
+    const io = stack();
+    stackedOn(io, "feat/parent", 9, 10);
+    io.on("gh pr edit 9", out("", 1, "HTTP 502"));
+    const r = await pass(io, parent);
+    expect(edits(io)).toEqual([MOVE(9), MOVE(10)]);
+    expect(deletes(io)).toEqual([]);
+    expect(r.errors).toEqual([expect.stringMatching(/could not retarget #9 to main: HTTP 502/)]);
+    expect(r.errors[0]).not.toContain("#10");
+  });
+
+  const LIST = `gh api repos/${PROJ}/pulls?state=open&base=feat%2Fparent&`;
+  const BRANCH = `gh api repos/${PROJ}/branches/feat%2Fparent`;
+  it.each([
+    ["the stacked PRs cannot be listed", (io: Fake) => io.on(LIST, out("", 1, "HTTP 502"))],
+    ["the list of stacked PRs is not JSON", (io: Fake) => io.on(LIST, out("<html>"))],
+    ["the branch cannot be read", (io: Fake) => io.on(BRANCH, out("", 1, "HTTP 502"))],
+    ["the branch answer is not JSON", (io: Fake) => io.on(BRANCH, out("<html>"))],
+    ["the branch answer does not say whether it is protected", (io: Fake) => io.on(BRANCH, out("{}"))],
+    ["the notice cannot be posted", (io: Fake) => io.on("gh pr comment 8", out("", 1, "HTTP 502"))],
+    [
+      "the comments cannot be read for the notice",
+      (io: Fake) => {
+        let read = 0;
+        // the first read is the gate's own
+        return io.on(`gh api repos/${PROJ}/issues/8/comments`, () => (++read === 2 ? out("", 1, "HTTP 502") : commentPage(review())));
+      },
+    ],
+  ])("#626: not merged when %s", async (_n, broken) => {
+    const io = stack();
+    broken(io);
+    const r = await pass(io, parent);
+    expect(merges(io)).toEqual([]);
+    expect(r.merged).toEqual([]);
+    expect(r.errors).toEqual([expect.stringMatching(/^#8: not merged, /)]);
+  });
+
+  const noticed = (association: string) => ({ body: `${NOTICE}.`, author_association: association });
+  it.each([
+    ["an owner's notice is not posted again", [noticed("OWNER")], 0],
+    ["a member's notice is not posted again", [noticed("MEMBER")], 0],
+    ["a collaborator's notice is not posted again", [noticed("COLLABORATOR")], 0],
+    ["an outsider's copy of the notice does not stand in for the merger's", [noticed("NONE")], 1],
+    // the query about the branch reads only the last 100, so an older one would leave the branch unmoved
+    ["a notice older than the last 100 comments is posted again", [noticed("MEMBER"), ...Array.from({ length: 100 }, () => ({ body: "chatter" }))], 1],
+  ])("#626: %s", async (_n, said, posts) => {
+    const io = stack();
+    io.on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review(), ...said));
+    const r = await pass(io, parent);
+    expect(r.merged).toEqual([8]);
+    expect(comments(io)).toHaveLength(posts);
+  });
+
+  it("#626: a protected head branch is long-lived: it stays, its PRs stay on it, and nothing waits for it", async () => {
+    const io = stack();
+    io.on(BRANCH, out(JSON.stringify({ protected: true })));
+    const r = await pass(io, parent, child);
+    expect(r.errors).toEqual([]);
+    expect(r.merged).toEqual([8, 9]);
+    expect(merges(io)).toEqual([MERGE, `gh pr merge 9 -R ${PROJ} --squash --match-head-commit ${HEAD} --delete-branch`]);
+    expect(comments(io)).toEqual([]);
+    expect(edits(io)).toEqual([]);
+    expect(deletes(io)).toEqual([]);
+    expect(io.calls.some((x) => x.includes("=refs/heads/feat/parent"))).toBe(false);
+  });
+
+  it("#626: a PR stacked after the pass listed the PRs still keeps the branch", async () => {
+    const io = stack();
+    const r = await pass(io, parent);
+    expect(r.merged).toEqual([8]);
+    expect(merges(io)).toEqual([MERGE]);
+    expect(edits(io)).toEqual([MOVE(9)]);
+    expect(deletes(io)).toEqual([DELETE]);
+  });
+
+  it("#626: a branch GitHub already deleted is no error", async () => {
+    const io = stack();
+    io.on(DELETE, out("", 1, "gh: Reference does not exist (HTTP 422)"));
+    const r = await pass(io, child);
+    expect(deletes(io)).toEqual([DELETE]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it("#626: any other failure to delete the branch is an error", async () => {
+    const io = stack();
+    io.on(DELETE, out("", 1, "gh: Cannot delete this branch (HTTP 422)"));
+    const r = await pass(io, child);
+    expect(r.errors).toEqual([expect.stringMatching(/^#8: .*could not delete feat\/parent: .*Cannot delete/)]);
+  });
+
+  it("#626: a branch name with a # is encoded where it is put in a path", async () => {
+    const io = stack();
+    stackedOn(io, "feat/#12-parent", 9);
+    refs(io, { "feat/#12-parent": mergedRef() });
+    const r = await pass(io, pr({ number: 8, headRef: "feat/#12-parent" }));
+    expect(r.errors).toEqual([]);
+    expect(io.calls).toContain(`gh api repos/${PROJ}/pulls?state=open&base=feat%2F%2312-parent&per_page=100 --paginate --slurp`);
+    expect(io.calls).toContain(`gh api repos/${PROJ}/branches/feat%2F%2312-parent`);
+    expect(edits(io)).toEqual([MOVE(9)]);
+    expect(deletes(io)).toEqual([`gh api repos/${PROJ}/git/refs/heads/feat/%2312-parent -X DELETE`]);
+  });
+
+  it.each([
+    ["moved on since that merge", mergedRef({ tip: OTHER })],
+    ["merged with no notice", mergedRef({ comments: [{ body: "[MERGER] No check has reported.", authorAssociation: "OWNER" }] })],
+    ["noticed only by an outsider", mergedRef({ comments: [{ body: `${NOTICE}.`, authorAssociation: "NONE" }] })],
+    ["merged from a fork", mergedRef({ fork: true })],
+  ])("#626: a branch %s is left alone, and the PR on it is judged as usual", async (_n, ref) => {
+    const io = stack();
+    refs(io, { "feat/parent": ref });
+    const r = await pass(io, child);
+    expect(edits(io)).toEqual([]);
+    expect(deletes(io)).toEqual([]);
+    expect(r.merged).toEqual([9]);
+  });
+
+  it("#626: the default branch is never moved or deleted", async () => {
+    const io = stack();
+    refs(io, { main: mergedRef({ base: "release" }) });
+    stackedOn(io, "main", 9);
+    io.on(`gh pr view 9 -R ${PROJ} --json baseRefName`, out("main\n"));
+    const r = await pass(io, pr());
+    expect(edits(io)).toEqual([]);
+    expect(deletes(io)).toEqual([]);
+    expect(r.merged).toEqual([9]);
+  });
+
+  it.each([
+    ["the query fails", out("", 1, "HTTP 502")],
+    ["the answer is not JSON", out("<html>")],
+    ["the answer holds no repository", out(JSON.stringify({ data: { repository: null } }))],
+  ])("#626: when %s, nothing is merged into the branches asked about", async (_n, answer) => {
+    const io = stack();
+    io.on("gh api graphql -f query=", answer);
+    const r = await pass(io, child, pr({ number: 8, headRef: "feat/other" }));
+    expect(merges(io)).toEqual([]);
+    expect(r.skipped.map((x) => x.pr)).toEqual([9, 8]);
+    expect(r.errors).toHaveLength(1);
+  });
+
+  it("#626: a PR whose branch is where a failed move leads is not merged, so that branch is not deleted", async () => {
+    const io = stack();
+    refs(io, { "feat/parent": mergedRef({ base: "feat/grand" }) });
+    io.on("gh pr edit 9", out("", 1, "HTTP 502"));
+    const r = await pass(io, pr({ number: 8, headRef: "feat/grand" }), child);
+    expect(merges(io)).toEqual([]);
+    expect(r.skipped.map((x) => x.pr)).toEqual([8, 9]);
+    expect(r.errors).toEqual([expect.stringMatching(/could not retarget #9 to feat\/grand/)]);
   });
 });
 
