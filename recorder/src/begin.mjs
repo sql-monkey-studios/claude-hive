@@ -1,13 +1,13 @@
 // The start of a recording, in the order the consent rule needs: the start notice must be posted BEFORE the bot joins the voice
 // channel (a call is never recorded without telling the channel), and a join that fails must not leave a "recording" notice and
-// nickname behind. An error nobody caught while starting (`signal` aborted with it) is such a failure: the voice library can
-// throw outside any promise, and the join would then never settle. A failure throws; the caller closes Discord and exits.
+// nickname behind. So is `signal` aborting while starting (an error nobody caught, or Ctrl+C):
+// the voice library can throw outside any promise, and the join would then never settle. A failure throws; the caller closes Discord and exits.
 
 /**
  * @returns {Promise<{link, stops: Function[]}>} the voice link, and the watchers to stop when the recording ends
  */
 export async function beginRecording({ notices, discord, channel, rec, humans, starter, code = null, signal, log = () => {} }) {
-  if (signal?.aborted) throw new Error(`the recorder hit an unexpected error while starting, so the call was not recorded: ${signal.reason?.message ?? signal.reason}`);
+  if (signal?.aborted) throw new Error(`the call was not recorded: ${signal.reason?.message ?? signal.reason}`);
   const noticeId = await notices.start(starter, code);
   if (!noticeId) throw new Error(`the start notice could not be posted in #${channel.name} (does the bot have Send Messages there?), so the call was not recorded`);
   rec.start(humans);

@@ -58,10 +58,13 @@ async function main() {
     onAutoStop: (reason) => void finish(reason),
   });
 
-  // an error nobody caught must not leave the call "recording": while starting it fails the start (stop notice, code closed);
-  // once recording it stops, and sends what was transcribed so far
+  // an error nobody caught, or Ctrl+C, must not leave the call "recording": while starting it fails the start (stop notice, code
+  // closed); once recording it stops, and sends what was transcribed so far
   const startup = new AbortController();
   let onError = (e) => startup.abort(e);
+  let onSignal = () => startup.abort(new Error("stopped before the recording started"));
+  process.on("SIGINT", () => onSignal());
+  process.on("SIGTERM", () => onSignal());
   process.on("uncaughtException", (e) => {
     log(`unexpected error: ${e instanceof Error ? (e.stack ?? e.message) : e}`);
     onError(e);
@@ -103,8 +106,7 @@ async function main() {
     return finishing;
   }
   onError = () => void finish("error");
-  process.on("SIGINT", () => void finish("command"));
-  process.on("SIGTERM", () => void finish("command"));
+  onSignal = () => void finish("command");
 }
 
 main().catch((e) => die(e instanceof Error ? e.message : String(e)));
