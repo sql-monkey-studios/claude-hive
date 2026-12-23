@@ -98,6 +98,7 @@ never ships.
    its current head.
    The merger reads the label together with the comment: both come from the same account, comment first, and you do not
    edit the comment after marking (post nothing more under the `[HIVE-REVIEW]` marker either: that also voids the mark).
+   A change of the PR's base branch voids it too: review again and post a new comment, never edit the old one.
    If the PR already carries `review-passed`, take it off first, then add it: adding a label that is already on makes no
    new event, so the comment would be newer than the label and the PR would be reviewed twice.
 6. **Hand it on.** Remove the review worktree

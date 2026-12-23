@@ -262,10 +262,10 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
   });
 
   /** #8, whose head branch is feat/parent, and #9 stacked on it */
-  const stacked = async (merge: ReturnType<typeof out>, parentIs: Partial<Pr> = {}) => {
+  const stacked = async (merge: ReturnType<typeof out>, parentIs: Partial<Pr> = {}, parentState = out("MERGED\n")) => {
     const io = gh();
     io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
-    io.on(`gh pr merge 8 -R ${PROJ}`, merge);
+    io.on(`gh pr merge 8 -R ${PROJ}`, merge).on(`gh pr view 8 -R ${PROJ} --json state`, parentState);
     const parent = pr({ number: 8, headRef: "feat/parent", ...parentIs });
     const child = pr({ baseRef: "feat/parent" });
     return mergePass(io, P, new GhAs(io), { hive: HIVE, repo: PROJ, account: "alice", method: "squash", prs: ok([parent, child]) });
@@ -282,6 +282,17 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
     const r = await stacked({ ...out(""), code: 1, stderr: "HTTP 502" });
     expect(r.merged).toEqual([]);
     expect(r.skipped).toEqual(WAITS);
+  });
+
+  it("#624: it waits when the refused parent's state cannot be read", async () => {
+    const r = await stacked(out("", 1, "HTTP 502"), {}, out("", 1, "HTTP 502"));
+    expect(r.skipped).toEqual(WAITS);
+  });
+
+  it("#624: a parent refused and still open keeps its branch, so the stacked PR is not held back", async () => {
+    const r = await stacked(out("", 1, "GraphQL: At least 1 approving review is required"), {}, out("OPEN\n"));
+    expect(r.merged).toEqual([9]);
+    expect(r.skipped).toEqual([]);
   });
 
   it("#624: a fork's head branch name holds nothing back", async () => {

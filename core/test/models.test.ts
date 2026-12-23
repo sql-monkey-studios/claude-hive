@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { changedPaths, clearPathsCache, isRiskyName, passJob, passSetting, reviewIsRisky } from "../src/models.js";
 
-// the risky-PR paths are cached per head commit (models.ts): each test starts with an empty cache
+// the risky-PR paths are cached per head commit and base branch (models.ts): each test starts with an empty cache
 beforeEach(clearPathsCache);
 import type { GhAs } from "../src/io/ghas.js";
 import { err, ok } from "../src/result.js";
@@ -132,6 +132,14 @@ describe("a triagemaster pass that will review", () => {
     await reviewIsRisky(gh, "tm", hive, s, "tmPass");
     await reviewIsRisky(gh, "tm", hive, s, "tmPass");
     expect(gh.calls).toHaveLength(1);
+  });
+
+  it("#624: reads the files again after a retarget, which keeps the head and changes them", async () => {
+    const gh = fakeGh({ 15: ["src/ui/a.ts"] });
+    const on = (baseRef: string) => snap([pr({ number: 15, headSha: "kept", baseRef })]);
+    await reviewIsRisky(gh, "tm", hive, on("feat/parent"), "tmPass");
+    await reviewIsRisky(gh, "tm", hive, on("main"), "tmPass");
+    expect(gh.calls).toHaveLength(2);
   });
 
   it("is not risky with nothing to review or an unreadable tracker", async () => {

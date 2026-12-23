@@ -57,8 +57,9 @@ const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; then, on every PR, the label stands
  * for a review of this head (#620): the account that added it is not the PR's author (the TM's own PRs excepted, grill R2
  * Q6, #118), that account's newest REVIEW_MARKER comment names this head, the comment was last edited no later than
- * the label went on, and the PR's base branch has not changed since the comment was posted (#624: the head stays the same,
- * but the change reviewed was the one against the old base; an edit of an old comment is not a new review); then every check finished and green, and at least one check exists.
+ * the label went on, and the PR's base branch has not changed since the comment was posted (#624: the head stays the
+ * same, but the change reviewed was the one against the old base; an edit of an old comment is not a new review);
+ * then every check finished and green, and at least one check exists.
  * A head with no check is never merged; NO_CHECKS_GRACE_MS after review-passed was added its skip also carries `tell`,
  * and the pass says so on the PR (#613).
  */
@@ -177,7 +178,7 @@ export async function mergePass(
   const res: PassResult = { at: io.now(), merged: [], asked: [], skipped: [], errors: [] };
   const notes: string[] = [];
   // merging deletes the head branch, which retargets the PRs stacked on it; their events may not say so yet (#624)
-  const gone = new Set<string>();
+  const mayBeGone = new Set<string>();
   const state = readMergerState(io, p, o.hive, o.repo);
   if (!o.prs.ok) {
     res.errors.push(`cannot list PRs: ${o.prs.error}`);
@@ -186,7 +187,7 @@ export async function mergePass(
     for (const k of Object.keys(state.asked)) if (!open.has(k)) delete state.asked[k];
     for (const k of Object.keys(state.told ?? {})) if (!open.has(k)) delete state.told![k];
     for (const pr of o.prs.value) {
-      if (gone.has(pr.baseRef)) {
+      if (mayBeGone.has(pr.baseRef)) {
         res.skipped.push({ pr: pr.number, why: `the merger tried to merge its base branch ${pr.baseRef} in this pass, which can retarget it` });
         continue;
       }
@@ -224,9 +225,10 @@ export async function mergePass(
         continue;
       }
       const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, "--delete-branch"]);
-      // whatever gh answered: it merges first and deletes the branch after, so a failure can follow a merge. A fork's
+      // gh merges first and deletes the branch after, so a failure can follow a merge: only a PR read as still OPEN keeps
+      // its branch for sure. A refusal that repeats every pass must not hold the stacked PRs back for good. A fork's
       // branch name is not one of ours, and its branch is not deleted
-      if (!pr.fork) gone.add(pr.headRef);
+      if (!pr.fork && (m.ok || !(await stillOpen(gh, o.account, o.repo, pr.number)))) mayBeGone.add(pr.headRef);
       if (m.ok) res.merged.push(pr.number);
       // GitHub refuses when a push landed after the gate judged the head: the next pass judges the new head
       else res.errors.push(`#${pr.number}: merge refused: ${m.error}`);
@@ -250,6 +252,12 @@ export async function mergePass(
   const w = writeJson(io, mergerStateFile(p, o.hive, o.repo), state);
   if (!w.ok) res.errors.push(w.error);
   return res;
+}
+
+/** true only when GitHub says so: an answer that cannot be read is false */
+async function stillOpen(gh: GhAs, login: string, repo: string, n: number): Promise<boolean> {
+  const r = await gh.run(login, ["pr", "view", String(n), "-R", repo, "--json", "state", "--jq", ".state"]);
+  return r.ok && r.value.trim() === "OPEN";
 }
 
 async function askToRebase(gh: GhAs, login: string, repo: string, n: number): Promise<Result<void>> {
