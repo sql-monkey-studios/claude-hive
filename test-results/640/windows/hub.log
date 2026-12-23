@@ -1,7 +1,0 @@
-hub: calls: opened a game code for call local-call (local)
-hub: calls: stored a screen segment of call local-call (session 455b, 3663997 bytes)
-hub: calls: stored a screen segment of call local-call (session 455b, 1829506 bytes)
-events: [{"player":"sample·455b","start":1510,"kind":"recording"},{"player":"sample·455b","start":91521,"kind":"stopped"}]
-call began 2026-12-23T12:29:23.425Z (1798028963425)
-segment {"id":"4f1219145394f6c1f98c61adbd34afd1","seq":0,"call_at":1510,"dur":60001,"bytes":3663997,"type":"video/mp4"}
-segment {"id":"3dc73da2ae27c5da0736f2f0dd062c10","seq":1,"call_at":61511,"dur":30010,"bytes":1829506,"type":"video/mp4"}
