@@ -308,6 +308,14 @@ describe("checks P06, P07 and P09", () => {
     expect(one(rs, "P07")).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/#1$/) });
   });
 
+  it("#663: P07 counts a former draft's wait from when it was marked ready, not from when it was opened", async () => {
+    const opened = "2026-12-03T08:00:00Z";
+    const justReady = await results(graphqlRepo({ prs: [{ number: 1, createdAt: opened, readiedAt: "2026-12-04T11:58:00Z" }] }));
+    expect(one(justReady, "P07").status).toBe("PASS");
+    const waited = await results(graphqlRepo({ prs: [{ number: 1, createdAt: opened, readiedAt: "2026-12-04T09:00:00Z" }, { number: 2, createdAt: opened }] }));
+    expect(one(waited, "P07")).toMatchObject({ status: "FAIL", detail: expect.stringMatching(/over 2 h: #1, #2$/) });
+  });
+
   it("#560: P07 fails on a PR reviewed over 2 h ago and still open, names the merger's last skip reason, and passes once it merges", async () => {
     const stuck = { number: 1, labels: ["review-passed"], createdAt: "2026-12-04T08:00:00Z", reviewPassedAt: "2026-12-04T09:00:00Z" };
     const fresh = { number: 2, labels: ["review-passed"], createdAt: "2026-12-04T08:00:00Z", reviewPassedAt: "2026-12-04T11:30:00Z" };
