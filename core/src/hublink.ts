@@ -15,7 +15,7 @@ import { CHANNEL_RESEND_MS, OUTBOX_EXPIRE_MS, ackFile, appendInbox, outboxFile, 
 import type { GhAs } from "./io/ghas.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import { servedHives, type Live } from "./resolve.js";
+import { currentTm, servedHives, type Live } from "./resolve.js";
 import { err, errorText, ok, type Result } from "./result.js";
 import type { FireRecord } from "./notify.js";
 import type { TickStatus } from "./daemon.js";
@@ -202,9 +202,9 @@ export class HubLink {
     this.asker = a;
   }
 
-  /** this machine is the hive's elected TM for `login`, by the hub's live state received this run */
+  /** this machine is the hive's elected TM for `login`, by the hub's live state received this run and lately */
   isTm(hive: string, login: string): boolean {
-    const tm = this.lives.get(hive.toLowerCase())?.tm;
+    const tm = currentTm(this.lives.get(hive.toLowerCase()), this.io.now());
     return !!tm && tm.login.toLowerCase() === login.toLowerCase() && tm.machineId === this.machineId;
   }
 
@@ -244,7 +244,15 @@ export class HubLink {
       if (m.about === "channel") for (const id of [...this.inFlight.keys()]) this.finishOutbox(id, false, m.error);
     } else if (m.type === "live") {
       const at = this.io.now();
-      for (const h of m.hives) if (c.hives.some((x) => x.toLowerCase() === h.hive.toLowerCase())) this.lives.set(h.hive.toLowerCase(), toLive(h, at));
+      for (const h of m.hives) {
+        const hive = c.hives.find((x) => x.toLowerCase() === h.hive.toLowerCase());
+        if (!hive) continue;
+        const live = toLive(h, at);
+        this.lives.set(h.hive.toLowerCase(), live);
+        // cached as it arrives, not only once a tick: a merger and the checks judge its age while a slow tick is still running.
+        // A failed write is the daemon's to report when it writes the same state
+        writeJson(this.io, this.p.live(hive), live);
+      }
     }
   }
 

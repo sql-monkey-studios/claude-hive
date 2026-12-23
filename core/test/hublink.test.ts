@@ -171,6 +171,8 @@ describe("hub link", () => {
     await link.sync(m, configs);
     hub.socks[0]!.on.message(JSON.stringify({ type: "live", at: 9, hives: [liveHive("Acme/Acme-Hive"), liveHive(OTHER)] }));
     expect(link.live(HIVE)).toMatchObject({ tm: { login: "alice", machineId: "m-1" }, assignments: [{ login: "alice", machineId: "m-1" }], upgradeTarget: "v2.0.0" });
+    // cached as it arrives: a merger reads its age from the file while the daemon's tick may still be running (#679)
+    expect(JSON.parse(io.files.get(P.live(HIVE)) ?? "{}")).toEqual(link.live(HIVE));
     // OTHER is not served by this connection, so its state is not taken from it
     expect(link.live(OTHER)).toBeNull();
   });
