@@ -1173,7 +1173,7 @@ function AddProject({ disabled, busy, onAdd }: { disabled: boolean; busy: boolea
 
 const TICKET_MAKER_OPTIONS: { mode: TicketMakerMode; label: string; hint: string }[] = [
   { mode: "full", label: "Full", hint: "Also files its own ideas and bug hunts." },
-  { mode: "suggestions", label: "Suggestions only", hint: "Files what people report, once approved." },
+  { mode: "suggestions", label: "Suggestions only", hint: "Files what people report, once approved, and fixes clear bugs it comes across." },
   { mode: "off", label: "Off", hint: "Files nothing." },
 ];
 
