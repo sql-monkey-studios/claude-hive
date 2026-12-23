@@ -14,7 +14,8 @@ Audio never leaves your computer and never stays on it: each utterance is writte
    <https://github.com/ggml-org/whisper.cpp/releases> (Windows, Linux) and put it on the PATH. Download a model, for example
    `ggml-base.en.bin` (fast) or `ggml-small.en.bin` (more accurate; fine on a laptop), from
    <https://huggingface.co/ggerganov/whisper.cpp>.
-3. `cd recorder && npm install`.
+3. `cd recorder && npm install`. An existing checkout needs `npm install` in `recorder/` **again** after pulling the change to the
+   `opus-decoder` package (#483); without it the recorder says it could not join the call and exits.
 4. Create `~/.claude-hive/recorder/config.json` (on Windows `C:\Users\<you>\.claude-hive\recorder\config.json`):
 
    ```json
@@ -44,7 +45,7 @@ itself "🔴 Recording". When the hub supports game state, the notice also carri
 game's Feedback panel to add the game's state to the notes; no voice or screen); an older hub, or no answer within 5 seconds,
 means no code and no extra line. If the call ends without notes being filed (nothing transcribed, the hub refused it, or it is
 saved to send later), the recorder closes the code. Press **Ctrl+C** to stop. It also stops by itself when nobody but bots has been in the channel for 2
-minutes, or after 3 hours. On stop it reads what is left, sends the call to the hub, posts one link to the call-notes issue
+minutes, or after 3 hours. On stop it ends what is being said, reads what is left, sends the call to the hub, posts one link to the call-notes issue
 in the channel, and leaves.
 
 - **Opt out:** anyone reacting 🚫 to the notice is dropped at once (what was already recorded from them is thrown away), and

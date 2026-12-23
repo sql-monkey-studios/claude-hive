@@ -197,6 +197,36 @@ test("starting: the notice is posted before the join, and a failed join says so 
   assert.deepEqual(bad.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
 });
 
+test("starting: an error nobody caught during the join fails the start: stop notice, nickname back, watchers off", { timeout: 5_000 }, async () => {
+  const s = fakeStart();
+  const crash = new AbortController();
+  s.args.discord.join = () => {
+    setImmediate(() => crash.abort(new Error("the voice library threw")));
+    return new Promise(() => {}); // the join never settles
+  };
+  await assert.rejects(beginRecording({ ...s.args, signal: crash.signal }), /could not join the voice channel: the voice library threw/);
+  assert.deepEqual(s.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
+  assert.deepEqual(s.d.log.nick, [RECORDING_NICK, "ClaudeChat"]);
+  assert.deepEqual(s.events.filter((e) => e.startsWith("unwatch")).sort(), ["unwatch-optout", "unwatch-presence"]);
+});
+
+test("starting: an error before the start notice posts nothing and never joins", async () => {
+  const s = fakeStart();
+  await assert.rejects(beginRecording({ ...s.args, signal: AbortSignal.abort(new Error("boom")) }), /not recorded: boom/);
+  assert.deepEqual(s.events, []);
+  assert.deepEqual(s.d.log.sent, []);
+});
+
+test("starting: an error while the start notice is being posted is followed by the stop notice, without joining", async () => {
+  const s = fakeStart();
+  const crash = new AbortController();
+  const { start } = s.args.notices;
+  s.args.notices = { ...s.args.notices, start: async (...a) => (crash.abort(new Error("boom")), start(...a)) };
+  await assert.rejects(beginRecording({ ...s.args, signal: crash.signal }), /boom/);
+  assert.deepEqual(s.d.log.sent.map((m) => m.content), [startText("Ann"), stopText("failed")]);
+  assert.ok(!s.events.includes("join"));
+});
+
 test("hub client: live() registers the call with its id and clock, and closeLive() closes it, both signed in", async () => {
   const seen = [];
   const fetchFn = async (url, init) => {

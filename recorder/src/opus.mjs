@@ -1,7 +1,8 @@
 // Opus decoding for the recorder, one isolated decoder per speaker. opusscript kept every decoder in one shared WASM heap and
 // wrote its PCM outside the buffer it had reserved, so three people talking at once corrupted each other's decoders and the
 // whole recorder died. opus-decoder gives each decoder its own heap; here a decoder that still breaks is replaced, and a
-// packet that cannot be decoded is skipped, so no packet can end a recording.
+// packet that cannot be decoded is skipped, so no packet can end a recording. No decoder at all is different: check() fails
+// the start, because that recording would hear nothing.
 
 /** packets held for a speaker whose decoder is still loading (10 s of 20 ms packets) */
 const MAX_WAITING = 500;
@@ -37,8 +38,9 @@ export async function createOpusDecoder() {
 export function makeDecoders({ create = createOpusDecoder, log = () => {} } = {}) {
   const slots = new Map(); // userId -> { decoder, ready }
   let failures = 0;
+  // our own log says it once (opus-decoder prints every libopus error to the console by itself)
   const failed = (what, e) => {
-    if (failures++ === 0) log(`${what} (${e instanceof Error ? e.message : e}); more of these are not logged`);
+    if (failures++ === 0) log(`${what} (${e instanceof Error ? e.message : e}); the recorder says this only once`);
   };
   const load = (userId) => {
     const slot = { decoder: null };
@@ -61,6 +63,16 @@ export function makeDecoders({ create = createOpusDecoder, log = () => {} } = {}
   };
 
   return {
+    /** before joining: rejects when no decoder can be made (opus-decoder not installed, say) */
+    async check() {
+      try {
+        (await create()).free();
+      } catch (e) {
+        const why = e instanceof Error ? e.message : e;
+        throw new Error(`the voice decoder could not be loaded, so nothing would be heard (run \`npm install\` in recorder/): ${why}`);
+      }
+    },
+
     /** load decoders for the people already in the channel, so their first words need no wait */
     warm: (userIds) => Promise.all(userIds.map((id) => (slots.get(id) ?? load(id)).ready)),
 
@@ -77,6 +89,7 @@ export function makeDecoders({ create = createOpusDecoder, log = () => {} } = {}
           failed("could not decode a voice packet", e);
           if (e instanceof WebAssembly.RuntimeError) {
             // the decoder itself broke: a fresh one takes over from the next packet
+            slot.broken = true;
             free(slot);
             slot = load(userId);
           }
@@ -85,24 +98,26 @@ export function makeDecoders({ create = createOpusDecoder, log = () => {} } = {}
         if (pcm.length) onPcm(pcm);
       };
       const drain = () => {
-        while (waiting.length && slot.decoder) decode(waiting.shift());
+        // another utterance of theirs may have found the decoder broken: use its replacement
+        if (slot.broken) slot = slots.get(userId) ?? load(userId);
+        while (waiting.length && slot.decoder && !slot.broken) decode(waiting.shift());
       };
       return {
         push(packet) {
           if (waiting.length < MAX_WAITING) waiting.push(packet);
-          if (slot.decoder) return drain();
-          if (hooked === slot) return;
+          drain();
+          if (!waiting.length || hooked === slot) return;
           hooked = slot;
           void slot.ready.then(drain);
         },
         close(done) {
-          if (!waiting.length || slot.decoder) {
-            drain();
-            return done();
-          }
-          void slot.ready.then(() => {
-            drain();
-            waiting = [];
+          drain();
+          if (!waiting.length) return done();
+          // a decoder is still loading (a late joiner's, or the replacement for one that broke): the rest waits for it
+          const loading = slot;
+          void loading.ready.then(() => {
+            if (loading.decoder) return this.close(done);
+            waiting = []; // it would not load: what is left cannot be heard
             done();
           });
         },

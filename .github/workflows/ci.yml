@@ -44,7 +44,8 @@ jobs:
       - run: npx vitest run
       - run: npm run build
   recorder:
-    # The call recorder (#483): its offline tests (Discord, Whisper and the hub faked) need no install.
+    # The call recorder (#483): its offline tests (Discord, Whisper and the hub faked). The packages are installed so that the test
+    # on the real Opus decoder runs too (several people talking at once is what killed the old one).
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -54,6 +55,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: recorder/package-lock.json
+      - run: npm ci
       - run: node --test
   scripts:
     runs-on: ubuntu-latest

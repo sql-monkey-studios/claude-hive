@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
 import { OPTOUT_EMOJI } from "./notices.mjs";
 import { makeDecoders } from "./opus.mjs";
+import { openUtterances } from "./utterances.mjs";
 
 const require = createRequire(import.meta.url);
 /** an utterance ends after this much silence */
@@ -58,15 +59,17 @@ export async function connectDiscord({ token, guildId, log }) {
     /**
      * join the channel and call onUtterance({userId, name, startAt, samples}) for each stretch of speech (800 ms of silence ends
      * one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
-     * Returns { leave(), onLost(cb) }.
+     * Throws before joining when the voice decoder cannot be loaded. Returns { flush(), leave(), onLost(cb) }.
      */
     async join(channel, { allowed, onUtterance }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
       const decoders = makeDecoders({ log });
+      await decoders.check();
       await decoders.warm([...channel.members.values()].filter((m) => !m.user.bot && allowed(m.id)).map((m) => m.id));
       const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: true });
       await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
       const active = new Set();
+      const speaking = openUtterances();
 
       const onSpeak = (userId) => {
         if (active.has(userId) || userId === client.user.id || !allowed(userId)) return;
@@ -96,10 +99,20 @@ export async function connectDiscord({ token, guildId, log }) {
           if (!allowed(userId)) return; // they reacted 🚫 mid-speech: nothing more is kept
           speech.push(packet);
         });
+        let over = false;
         const done = () => {
+          if (over) return;
+          over = true;
           active.delete(userId);
-          speech.close(flush);
+          speech.close(() => {
+            flush();
+            finished();
+          });
         };
+        const finished = speaking.add(() => {
+          stream.destroy();
+          done();
+        });
         stream.once("end", done);
         stream.once("error", (e) => {
           log(`voice stream for ${name} failed: ${e instanceof Error ? e.message : e}`);
@@ -119,6 +132,11 @@ export async function connectDiscord({ token, guildId, log }) {
       });
       return {
         onLost: (cb) => (lost = cb),
+        /** the stop: hear nothing new, end what is being said and wait for its audio to reach onUtterance */
+        flush: () => {
+          connection.receiver.speaking.off("start", onSpeak);
+          return speaking.end();
+        },
         leave: () => {
           try {
             connection.destroy();

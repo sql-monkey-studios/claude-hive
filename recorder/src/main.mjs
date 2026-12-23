@@ -58,13 +58,22 @@ async function main() {
     onAutoStop: (reason) => void finish(reason),
   });
 
+  // an error nobody caught must not leave the call "recording": while starting it fails the start (stop notice, code closed);
+  // once recording it stops, and sends what was transcribed so far
+  const startup = new AbortController();
+  let onError = (e) => startup.abort(e);
+  process.on("uncaughtException", (e) => {
+    log(`unexpected error: ${e instanceof Error ? (e.stack ?? e.message) : e}`);
+    onError(e);
+  });
+
   // game state (#536): register the call only now, so a refused start opens no code. It never throws and answers within 5 s;
   // without a code the recording goes ahead and the notice just has no code line.
   const live = await hub.live(rec.o.id, Date.now());
   if (live) log(`call code ${live.code}`);
 
   const notices = makeNotices({ channel, me: discord.me, log });
-  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, log }).catch(async (e) => {
+  const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, signal: startup.signal, log }).catch(async (e) => {
     if (live) await hub.closeLive(rec.o.id); // the call never started: free the code at once
     closeAndDie(e.message);
   });
@@ -78,7 +87,10 @@ async function main() {
       log(`stopping (${reason}); reading what is left...`);
       for (const s of stops) s();
       // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
-      const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), () => rec.stop(reason));
+      const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), async () => {
+        await link.flush(); // what is being said right now goes into the notes too
+        return rec.stop(reason);
+      });
       link.leave();
       await notices.stop(reason, outcome);
       discord.close();
@@ -90,11 +102,7 @@ async function main() {
     })().catch((e) => die(`stopping failed: ${e instanceof Error ? e.message : e}`));
     return finishing;
   }
-  // an error nobody caught must not lose the call: stop, and send what was transcribed so far
-  process.on("uncaughtException", (e) => {
-    log(`unexpected error: ${e instanceof Error ? (e.stack ?? e.message) : e}`);
-    void finish("error");
-  });
+  onError = () => void finish("error");
   process.on("SIGINT", () => void finish("command"));
   process.on("SIGTERM", () => void finish("command"));
 }

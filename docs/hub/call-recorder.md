@@ -225,7 +225,8 @@ machines later removed the shared recorder secret altogether. Left for PR 2: ext
 
 `recorder/` (see its `README.md` for setup): `src/session.mjs` (a recording: presence, opt-outs, the 2-minute and 3-hour timers, the
 payload, saving a call the hub could not take), `src/audio.mjs` (48 kHz stereo to 16 kHz mono, WAV, cutting at 30 s, dropping
-sounds under 400 ms), `src/whisper.mjs` (`whisper-cli` with an argument list, temp WAV deleted at once), `src/hub.mjs` (sign-in
+sounds under 400 ms), `src/opus.mjs` (one Opus decoder per speaker, on `opus-decoder`; the start fails when none can be loaded),
+`src/utterances.mjs` (the utterances still being spoken, ended and waited for at a stop), `src/whisper.mjs` (`whisper-cli` with an argument list, temp WAV deleted at once), `src/hub.mjs` (sign-in
 with `gh auth token`, the bot, opt-outs, `POST /calls`), `src/pending.mjs`, `src/config.mjs`, `src/discord.mjs` (the only part
 that needs a live Discord: login, the member's channel, voice receive with `AfterSilence` 800 ms, no privileged intents) and
 `src/notices.mjs` (every Discord write: the start notice with its 🚫 reaction and nickname, the stop notice, one link).

@@ -33,7 +33,7 @@ const say = (decoders, user, packets) =>
     u.close(() => resolve(heard));
   });
 
-test("a packet that cannot be read is skipped and logged once", async () => {
+test("a packet that cannot be read is skipped, and the recorder's own log says so once", async () => {
   const f = fakes();
   const logs = [];
   const d = makeDecoders({ create: f.create, log: (l) => logs.push(l) });
@@ -65,6 +65,46 @@ test("a decoder that will not load ends the utterance quietly and is tried again
   const d = makeDecoders({ create: () => (calls++ ? f.create() : Promise.reject(new Error("no wasm"))) });
   assert.deepEqual(await say(d, "1", ["a"]), []);
   assert.deepEqual(await say(d, "1", ["b"]), ["b"]);
+});
+
+test("without a decoder the start check fails, even when nobody would be warmed", async () => {
+  const d = makeDecoders({ create: () => Promise.reject(new Error("Cannot find package 'opus-decoder'")) });
+  await d.warm([]); // an empty or all-opted-out channel: warming finds nothing wrong
+  await assert.rejects(d.check(), /npm install.*Cannot find package 'opus-decoder'/);
+});
+
+test("the start check makes one decoder and frees it", async () => {
+  const f = fakes();
+  await makeDecoders({ create: f.create }).check();
+  assert.deepEqual(f.made.map((m) => m.freed), [true]);
+});
+
+test("a decoder that breaks while a closed utterance drains: the rest waits for the replacement", async () => {
+  const d = makeDecoders({ create: fakes({ delay: 10 }).create });
+  assert.deepEqual(await say(d, "9", ["a", "abort", "b", "abort", "c"]), ["a", "b", "c"]);
+});
+
+test("when the replacement will not load either, the utterance still ends", async () => {
+  const f = fakes();
+  let calls = 0;
+  const d = makeDecoders({ create: () => (calls++ ? Promise.reject(new Error("no wasm")) : f.create()) });
+  await d.warm(["1"]);
+  assert.deepEqual(await say(d, "1", ["a", "abort", "b"]), ["a"]);
+  assert.equal(calls, 2);
+});
+
+test("two utterances open on a decoder that breaks both carry on with the one replacement", async () => {
+  const f = fakes();
+  const d = makeDecoders({ create: f.create });
+  await d.warm(["1"]);
+  const heard = [];
+  const first = d.open("1", (pcm) => heard.push(`first ${pcm}`));
+  const second = d.open("1", (pcm) => heard.push(`second ${pcm}`));
+  first.push(Buffer.from("abort"));
+  second.push(Buffer.from("x"));
+  await new Promise((r) => first.close(() => second.close(r)));
+  assert.deepEqual(heard, ["second x"]);
+  assert.equal(f.made.length, 2);
 });
 
 test("float audio becomes 16-bit stereo, clipped, with mono copied to both sides", () => {
