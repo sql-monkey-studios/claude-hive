@@ -262,7 +262,7 @@ export class HiveProtocol {
     s.putAccounts(key, msg.machineId, accounts);
     const gone = s.putChecks(key, msg.machineId, checks, at);
     for (const c of gone) if (s.clearFire(key, checkKey(c), at)) this.log(`${hive}: ${c.id} ${c.scope} on ${c.machineId} is no longer reported; its FIRE is cleared`);
-    this.clearMachineFires(hive, msg, [signedIn, ...accounts.map((a) => a.login)].map(lc), at);
+    this.clearMachineFires(hive, signedIn, msg, at);
     if (s.clearFire(key, NO_MACHINES_KEY, at)) this.log(`${hive}: machine ${msg.machineId} is reporting again`);
     await this.checkFires(hive, s.checks(key, msg.machineId));
     return this.elect(hive);
@@ -274,7 +274,7 @@ export class HiveProtocol {
    * a FIRE a machine raised itself ends when a report shows its check no longer failing: the `clear` message is sent once
    * and can be lost (#674)
    */
-  private clearMachineFires(hive: string, msg: ReportMsg, logins: string[], at: number): void {
+  private clearMachineFires(hive: string, signedIn: string, msg: ReportMsg, at: number): void {
     const key = lc(hive);
     for (const f of this.d.store.openMachineFires(key)) {
       // the row's key is `machine:<checkId>|<scope>`, with `@<machineId>` when it names its machine
@@ -285,7 +285,7 @@ export class HiveProtocol {
       const scope = problem.slice(bar + 1);
       const failing = (c: { id: string; scope: string; status: string }) => c.id === id && c.scope === scope && c.status !== "PASS";
       if (msg.checks.some(failing)) continue;
-      if (f.machineId !== null ? f.machineId !== msg.machineId : !this.mayEndUnnamed(key, f, msg.machineId, logins, failing, at)) continue;
+      if (f.machineId !== null ? f.machineId !== msg.machineId : !this.mayBeFrom(key, f, msg.machineId, signedIn, failing, at)) continue;
       if (this.d.store.clearFire(key, f.key, at)) this.log(`${hive}: ${id} ${scope} on ${msg.machineId} is no longer failing; its FIRE is cleared`);
     }
   }
@@ -303,26 +303,43 @@ export class HiveProtocol {
       // the unnamed row too: FIREs raised before rows named their machine
       const cleared = [...new Set([key, unnamed])].filter((k) => this.d.store.clearFire(lc(hive), k, at));
       if (cleared.length) this.log(`${hive}: ${signedIn} cleared FIRE ${msg.key}`);
-    } else await this.raise(hive, key, `machine:${signedIn}`, msg.text, machineId);
+      return [];
+    }
+    if (machineId) this.nameUnnamed(lc(hive), unnamed, key, machineId, signedIn);
+    // two machines with the same problem are two FIREs: the text says which is which
+    await this.raise(hive, key, `machine:${signedIn}`, machineId ? `${msg.text} (machine ${machineId})` : msg.text, machineId);
     return [];
   }
 
   /**
-   * may this report end a FIRE that names no machine: the report is from a machine of the account that raised it, and no
-   * other machine of that account may have been the one: reporting since the FIRE, it still fails the check or went quiet
+   * a FIRE raised before rows named their machine, raised again by the only machine it can be from, becomes that
+   * machine's: no second FIRE or notification
    */
-  private mayEndUnnamed(key: string, f: { source: string; raisedAt: number }, reporting: string, logins: string[], failing: (c: CheckRow) => boolean, at: number): boolean {
+  private nameUnnamed(key: string, unnamed: string, named: string, machineId: string, signedIn: string): void {
+    const f = this.d.store.openMachineFires(key).find((x) => x.key === unnamed && x.machineId === null);
+    if (!f) return;
+    const problem = unnamed.slice("machine:".length);
+    const failing = (c: CheckRow) => `${c.id}|${c.scope}` === problem && c.status !== "PASS";
+    if (this.mayBeFrom(key, f, machineId, signedIn, failing, this.now())) this.d.store.nameFire(key, unnamed, named, machineId);
+  }
+
+  /**
+   * can a FIRE that names no machine be taken as this machine's: it signed in as the account that raised it, and no other
+   * machine heard from since the FIRE still fails the check, nor did one of that account go quiet
+   */
+  private mayBeFrom(key: string, f: { source: string; raisedAt: number }, machineId: string, signedIn: string, failing: (c: CheckRow) => boolean, at: number): boolean {
     const login = lc(f.source.slice("machine:".length));
-    if (!logins.includes(login)) return false;
+    if (lc(signedIn) !== login) return false;
+    // a machine running several accounts reports once per account, so its rows name only the last one
     const theirs = new Set(this.d.store.accounts(key).filter((a) => lc(a.login) === login).map((a) => a.machineId));
     const checks = this.d.store.checks(key);
     return !this.d.store.machines(key).some(
       (m) =>
-        m.machineId !== reporting &&
-        (lc(m.signedIn) === login || theirs.has(m.machineId)) &&
+        m.machineId !== machineId &&
         m.reportedAt >= f.raisedAt - STALE_MS &&
-        // the report's own age, not fresh(): just after a hub restart fresh() passes a dead machine
-        (at - m.reportedAt > STALE_MS || checks.some((c) => c.machineId === m.machineId && failing(c))),
+        (checks.some((c) => c.machineId === m.machineId && failing(c)) ||
+          // the report's own age, not fresh(): just after a hub restart fresh() passes a dead machine
+          ((lc(m.signedIn) === login || theirs.has(m.machineId)) && at - m.reportedAt > STALE_MS)),
     );
   }
 

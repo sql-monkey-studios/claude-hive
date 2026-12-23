@@ -110,7 +110,7 @@ export async function processFires(io: Io, p: Paths, results: CheckResult[], hub
   for (const [key, rec] of Object.entries(st.open)) {
     if (active.has(key)) continue;
     if (rec.raisedAt !== null) appendLog(io, p, `CLEARED ${key}`);
-    // the hub keeps a FIRE it was given open until told otherwise (a machine-raised FIRE has no report to end it)
+    // tell the hub at once; should this be lost, the hub ends the FIRE from this machine's next reports (#674)
     if (rec.deliveredVia === "hub") clearing[key] = rec;
     delete st.open[key];
   }

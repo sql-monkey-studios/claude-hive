@@ -425,6 +425,11 @@ describe("a FIRE a machine raised itself ends from its reports (#674)", () => {
     expect(openKeys()).toEqual([]);
   });
 
+  it("says which machine it is in its text", async () => {
+    await raise("tk", "m1");
+    expect(store.openFires(HIVE)[0]!.text).toBe("the old system is on this machine (machine m1)");
+  });
+
   it("stays open when its machine stops reporting", async () => {
     await tell("tk", "m1", [fail("D01")]);
     await raise("tk", "m1");
@@ -449,9 +454,37 @@ describe("a FIRE a machine raised itself ends from its reports (#674)", () => {
       await raise("tk");
       await tell("sam", "m2");
       expect(openKeys()).toEqual(open);
-      // the account is listed on a connection signed in as someone else
-      await protocol.handle("sam", report("m1", [{ login: "TK" }]));
+      // another member listing the account does not speak for it
+      await protocol.handle("sam", report("m1", [{ login: "tk" }]));
+      expect(openKeys()).toEqual(open);
+      await tell("TK", "m1");
       expect(openKeys()).toEqual([]);
+    });
+
+    it("stays open while a machine now reporting under another account still fails the check", async () => {
+      await raise("tk");
+      // m1 runs tk and sam: sam's report is the last one in
+      await tell("tk", "m1", [fail("D01")]);
+      await tell("sam", "m1", [fail("D01")]);
+      await tell("tk", "m2");
+      expect(openKeys()).toEqual(open);
+    });
+
+    it("becomes its machine's when that machine raises it again: one FIRE, not two", async () => {
+      await raise("tk");
+      await tell("tk", "m1", [fail("D01")]);
+      await raise("tk", "m1");
+      expect(openKeys()).toEqual(["machine:D01|machine@m1"]);
+      await tell("tk", "m1");
+      expect(openKeys()).toEqual([]);
+    });
+
+    it("is not taken over by a raise while another machine of the account may have raised it", async () => {
+      await tell("tk", "m1", [fail("D01")]);
+      await raise("tk");
+      await tell("tk", "m2", [fail("D01")]);
+      await raise("tk", "m2");
+      expect(openKeys()).toEqual(["machine:D01|machine", "machine:D01|machine@m2"]);
     });
 
     it("stays open while the reporting machine still fails the check", async () => {

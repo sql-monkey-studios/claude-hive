@@ -238,6 +238,11 @@ export class LiveStore {
       .all(hive) as (Pick<FireRow, "key" | "source" | "raisedAt"> & { machineId: string | null })[];
   }
 
+  /** give an open FIRE that names no machine its machine (and the key that goes with it) */
+  nameFire(hive: string, from: string, to: string, machineId: string): void {
+    this.db.prepare("UPDATE OR IGNORE hive_fire SET key = ?, machine_id = ? WHERE hive = ? AND key = ? AND cleared_at IS NULL").run(to, machineId, hive, from);
+  }
+
   setDelivery(id: number, delivery: string): void {
     this.db.prepare("UPDATE hive_fire SET delivery = ? WHERE id = ?").run(delivery, id);
   }

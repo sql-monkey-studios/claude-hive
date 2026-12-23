@@ -175,7 +175,8 @@ config), keepalive plists, systemd keepalive service, `hive-drift.sh` and `MANIF
 
 A FIRE is raised when a person must act and the hive cannot fix it. Sources: the hub (no machine reporting, check FAIL
 for 5 minutes, machine overloaded for `overloadHours`, write failure) and machines (daemon cannot reach the hub for 5 minutes, crash loop, cutover blocked). One
-FIRE per problem per episode; it clears when the check passes. Delivery: hub chat FIRE + the hive's ntfy topic if
+FIRE per problem per episode; it clears when the check passes. A FIRE a machine raised is one per machine, and ends on the
+machine's `clear` or, if that is lost, on its next report without the failing check (#674). Delivery: hub chat FIRE + the hive's ntfy topic if
 set. A machine that cannot reach the hub sends to ntfy directly if the hive has a topic, and always writes
 `~/.claude-hive/logs/fires.log`; `hive status` shows undelivered FIREs first.
 
