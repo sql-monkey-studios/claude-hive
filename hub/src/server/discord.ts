@@ -338,7 +338,9 @@ export class DiscordIntake {
           this.o.ledger.recordAsk(c.id, r.messageId, "");
           continue;
         }
-        const sent = await api.reply(ch.id, r.messageId, `<@${report.author.id}> ${question.slice(0, 1800)}`, report.author.id);
+        // an in-game report's message is the bot's own post (feedback.ts): there is no player to mention
+        const player = report.author.bot ? undefined : report.author.id;
+        const sent = await api.reply(ch.id, r.messageId, `${player ? `<@${player}> ` : ""}${question.slice(0, 1800)}`, player);
         this.o.ledger.recordAsk(c.id, r.messageId, sent);
         this.o.log(`asked the reporter of #${r.issue} in ${p.repo} a follow-up in #${ch.name}`);
       }

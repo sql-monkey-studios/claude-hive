@@ -7,6 +7,7 @@ import type { AccountLimits, AccountState, ChannelMessage, Epic, EpicTicket, Gat
 import type { Account, GhIssue } from "./github.js";
 import { hasPriorLine, parseRef, priorRefs, sameScope, similar, type SettledItem } from "../shared/core/settled.js";
 import { parseDecisionBlock, type DecisionRead } from "./decision-block.js";
+import { FEEDBACK_TYPES } from "./feedback.js";
 import { isoToEpoch, linkedIssues, parseTm, parseUsage } from "./parse.js";
 import { tmHolder, type TmFacts } from "../shared/tmliveness.js";
 import { foreignKey, parseDepRefs, parseDeps, parseForeignDeps, sameRepo, type Dep, type ForeignDep } from "../shared/core/deps.js";
@@ -223,6 +224,13 @@ const DISCORD_ID = /Discord message:\s*(\d{5,})/i;
 const SOURCE = /Source:\s*([^,\n]+?)\s+in\s+#([\w-]+)/i;
 const QUOTED = /[“"]([^”"\n]{8,600})[”"]/;
 /**
+ * an in-game report's body (feedback.ts): the player's words, between its Type/Build lines and the game state. Anchored to
+ * the start of the body, so nothing inside the game state can be picked up
+ */
+const IN_GAME = new RegExp(
+  `^Discord message:[^\\n]*\\n\\nSource:[^\\n]*\\n\\nType: (?:${FEEDBACK_TYPES.join("|")})\\n(?:Build: [^\\n]*\\n)?\\n([\\s\\S]*?)\\n\\n(?:Context:\\n|A message is a player's report)`,
+);
+/**
  * the FIRST line of an issue the hub filed from a recorded call's notes (#483, calls.ts). Anchored to the start of the
  * body, so a quote or a pasted line further down never makes an issue look like one
  */
@@ -311,7 +319,8 @@ export function decisionItems(
         .split(/\n\s*\n/)
         .map((p) => p.trim())
         .find((p) => p && !DISCORD_ID.test(p) && !CALL_NOTES.test(p) && !/^source:/i.test(p) && !NO_DETAIL.test(p));
-      const quote = (QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+      const inGame = IN_GAME.exec(body.replace(/\r\n/g, "\n"))?.[1];
+      const quote = (inGame ?? QUOTED.exec(body)?.[1] ?? firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
       if (call) {
         // a decision the call settled carries a decision block (#537): it shows like any other decision, with its options and
         // recommendation. A ticket stays an approve / decline suggestion. Both show the transcript lines they came from.
