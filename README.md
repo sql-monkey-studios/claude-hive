@@ -33,10 +33,11 @@ Joining someone's hive? First ask them to add your GitHub username to the hive. 
 | `core/` | The program each computer runs (`hive install`, `hive join`, the background daemon) |
 | `hub/` | The hub web app |
 | `recorder/` | Records and transcribes team voice calls for the hive |
+| `game-recorder/` | The screen recorder a desktop game copies in for those calls ([add it to a game](game-recorder/README.md)) |
 | `docs/` | Setup guide, design specs and decisions |
 | `template/` | The retired first version of the hive ([docs/legacy-template.md](docs/legacy-template.md)) |
 
-Run the tests with `npm test` in `core/` and `hub/`.
+Run the tests with `npm test` in `core/` and `hub/`, and `bash game-recorder/tests/run.sh` (Godot 4.6).
 
 <!-- atlas-v3:readme:start -->
 ## Atlas

@@ -1,0 +1,39 @@
+#!/usr/bin/env python
+# Builds the library into ../addon/call_recorder/bin. Run fetch-godot-cpp.sh first, then `scons` in this folder.
+import os
+import sys
+
+ARGUMENTS.setdefault("target", "template_release")
+ARGUMENTS.setdefault("build_profile", os.path.abspath("build_profile.json"))
+ARGUMENTS.setdefault("debug_symbols", "no")
+if sys.platform == "darwin":
+    ARGUMENTS.setdefault("arch", "universal")
+    ARGUMENTS.setdefault("macos_deployment_target", "11.0")
+elif ARGUMENTS.get("arch") is None:
+    ARGUMENTS["arch"] = "x86_64"
+
+env = SConscript(".godot-cpp/SConstruct").Clone()
+platform = env["platform"]
+
+sources = [env.SharedObject("src/" + f) for f in ("call_recorder_native.cpp", "gl_api.cpp", "segment_worker.cpp")]
+if platform == "macos":
+    objc = env.Clone()
+    objc.Append(CCFLAGS=["-fobjc-arc"])
+    sources.append(objc.SharedObject("src/encoder_macos.mm"))
+    for framework in ("Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"):
+        env.Append(LINKFLAGS=["-framework", framework])
+    env.Append(LIBS=["objc"])
+    name = "libcall_recorder.macos.universal.dylib"
+    env.Append(LINKFLAGS=["-Wl,-install_name,@rpath/" + name])
+elif platform == "windows":
+    sources.append(env.SharedObject("src/encoder_windows.cpp"))
+    env.Append(LIBS=["mfuuid", "ole32", "user32"])
+    name = "call_recorder.windows.x86_64.dll"
+else:
+    sources.append(env.SharedObject("src/encoder_stub.cpp"))
+    name = "libcall_recorder.linux.x86_64.so"
+
+if platform == "windows":
+    # The import library and .exp stay out of the addon folder.
+    env.Append(LINKFLAGS=["/IMPLIB:" + os.path.abspath("src/call_recorder.lib")])
+Default(env.SharedLibrary("../addon/call_recorder/bin/" + name, sources, SHLIBPREFIX="", no_import_lib=True))

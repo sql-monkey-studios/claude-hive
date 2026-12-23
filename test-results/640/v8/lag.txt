@@ -1,0 +1,4 @@
+no upload: 1176 pings, median 2.9 ms, p99 4.6 ms, worst 7.3 ms, 78792 bytes up in 120 s
+with upload: 1181 pings, median 1.6 ms, p99 15.3 ms, worst 15.8 ms, 5757232 bytes up in 120 s
+held, past the cap: 2652 pings, median 1.5 ms, p99 14.9 ms, worst 16.2 ms, 6817091 bytes up in 270 s
+held, past the cap (rerun, link kept up until the sample finished): 3936 pings, median 2.0 ms, p99 15.3 ms, worst 26.9 ms, 16028455 bytes up in 400 s

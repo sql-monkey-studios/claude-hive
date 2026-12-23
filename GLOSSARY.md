@@ -76,3 +76,13 @@ _Avoid_: assigned to a human, ready for human (that is a decision), manual ticke
 **In development**:
 A ticket an account or a person holds that is queued, being worked, or blocked in review. A ticket waiting on the triagemaster's review or on the merger is not in development.
 _Avoid_: in flight, active, WIP
+
+### Call recording
+
+**Recording session**:
+One tester's unbroken stretch of screen recording in one call, from the moment their game starts recording until it stops. The game gives it a random 32-hex id and numbers its segments from 0. Ticking the box again, or joining another call, starts a new one.
+_Avoid_: session (alone, when you could mean a Claude Code session), recording (when you mean one video file)
+
+**Segment**:
+One video file of about a minute of a recording session, uploaded on its own with its sequence number, start time and length. Time with no segment (a minimized window, a dropped upload) is a gap.
+_Avoid_: chunk, clip, part

@@ -1,0 +1,18 @@
+# built, fetched or exported here; never committed
+native/.godot-cpp/
+native/.sconsign.dblite
+native/**/*.o
+native/**/*.os
+native/**/*.obj
+addon/call_recorder/bin/*
+!addon/call_recorder/bin/.gitkeep
+bench/addons/
+bench/build/
+bench/.godot/
+*.uid
+.sconf_temp/
+config.log
+__pycache__/
+sample/addons/
+sample/build/
+sample/.godot/

@@ -1,0 +1,44 @@
+macOS 26.6.2, Godot 4.6.2-stable (official)
+Apple M1, 8 threads
+Apple M1, Apple
+Driver opengl3: 4.1 Metal - 90.5
+Window (1600, 900), recording fits 854x480 at 15 fps and 500 kbit/s, 3 runs of 8 s for each line
+
+| Load | Mode | Frame ms, mean (range of runs) | Frame ms, p99 | Per capture ms: mean | p99 | worst | worst in warm-up | Encoder thread, % of a core | Whole program, % of a core | Dropped | Encoder |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| light | no recording | 10.31 (10.05 to 10.48) | 14.04 | - | - | - | - | - | 50 | 0 | - |
+| light | get_image | 10.53 (10.25 to 10.78) | 13.98 | 0.95 | 1.24 | 2.02 | 3.97 | - | 63 | 0 | - |
+| light | extension, software | 10.91 (10.63 to 11.20) | 16.02 | 0.30 | 0.57 | 0.90 | 3.34 | 1.1 | 55 | 0 | software |
+| light | extension, hardware | 11.09 (11.06 to 11.15) | 13.99 | 0.27 | 0.58 | 0.71 | 2.64 | 1.1 | 56 | 0 | hardware allowed |
+| heavy | no recording | 15.93 (15.85 to 15.98) | 20.27 | - | - | - | - | - | 49 | 0 | - |
+| heavy | get_image | 16.05 (15.99 to 16.09) | 19.15 | 1.26 | 1.65 | 1.79 | 1.73 | - | 62 | 0 | - |
+| heavy | extension, software | 16.83 (16.46 to 17.38) | 25.84 | 0.35 | 0.63 | 0.65 | 4.21 | 1.4 | 47 | 0 | software |
+| heavy | extension, hardware | 16.21 (16.08 to 16.46) | 22.35 | 0.33 | 0.59 | 0.66 | 3.91 | 1.3 | 46 | 0 | hardware allowed |
+
+light load, extension, software: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+light load, extension, hardware: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+heavy load, extension, software: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+heavy load, extension, hardware: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+
+macOS 26.6.2, Godot 4.6.2-stable (official)
+Apple M1, 8 threads
+ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Version 26.6.2 (Build 25G83)), Google Inc. (Apple)
+Driver opengl3_angle: OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40)
+Window (1600, 900), recording fits 854x480 at 15 fps and 500 kbit/s, 3 runs of 8 s for each line
+
+| Load | Mode | Frame ms, mean (range of runs) | Frame ms, p99 | Per capture ms: mean | p99 | worst | worst in warm-up | Encoder thread, % of a core | Whole program, % of a core | Dropped | Encoder |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| light | no recording | 16.99 (16.26 to 17.44) | 22.32 | - | - | - | - | - | 73 | 0 | - |
+| light | get_image | 15.07 (14.76 to 15.37) | 23.71 | 7.50 | 10.71 | 10.78 | 11.89 | - | 72 | 0 | - |
+| light | extension, software | 14.25 (13.51 to 14.67) | 19.32 | 0.38 | 0.81 | 0.91 | 2.30 | 1.4 | 55 | 0 | software |
+| light | extension, hardware | 16.87 (16.59 to 17.04) | 21.55 | 0.62 | 1.00 | 2.75 | 0.89 | 1.8 | 78 | 0 | hardware allowed |
+| heavy | no recording | 20.28 (19.23 to 20.87) | 27.65 | - | - | - | - | - | 59 | 0 | - |
+| heavy | get_image | 18.94 (18.45 to 19.82) | 30.52 | 11.53 | 18.08 | 23.49 | 15.57 | - | 63 | 0 | - |
+| heavy | extension, software | 17.59 (17.17 to 17.88) | 28.37 | 0.29 | 0.53 | 0.67 | 1.15 | 1.4 | 41 | 0 | software |
+| heavy | extension, hardware | 20.51 (19.94 to 21.18) | 27.25 | 0.54 | 0.96 | 1.07 | 0.89 | 1.9 | 68 | 0 | hardware allowed |
+
+light load, extension, software: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+light load, extension, hardware: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+heavy load, extension, software: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+heavy load, extension, hardware: PASS (limits: mean 1 ms, p99 3 ms for each captured frame)
+

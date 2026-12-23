@@ -1,0 +1,36 @@
+== opengl3-hardware.mp4
+codec_name=h264
+codec_type=video
+width=854
+height=480
+avg_frame_rate=30000/1997
+duration=9.983333
+bit_rate=528096
+4:ftyp 32:moov 2630:mdat 
+== opengl3-software.mp4
+codec_name=h264
+codec_type=video
+width=854
+height=480
+avg_frame_rate=15/1
+duration=10.000000
+bit_rate=504979
+4:ftyp 32:moov 2708:mdat 
+== opengl3_angle-hardware.mp4
+codec_name=h264
+codec_type=video
+width=854
+height=480
+avg_frame_rate=2000/133
+duration=9.975000
+bit_rate=528964
+4:ftyp 32:moov 2766:mdat 
+== opengl3_angle-software.mp4
+codec_name=h264
+codec_type=video
+width=854
+height=480
+avg_frame_rate=15/1
+duration=9.998333
+bit_rate=505845
+4:ftyp 32:moov 2696:mdat 

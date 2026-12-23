@@ -1,0 +1,13 @@
+[configuration]
+
+entry_symbol = "call_recorder_init"
+compatibility_minimum = "4.5"
+
+[libraries]
+
+macos.debug = "bin/libcall_recorder.macos.universal.dylib"
+macos.release = "bin/libcall_recorder.macos.universal.dylib"
+windows.debug.x86_64 = "bin/call_recorder.windows.x86_64.dll"
+windows.release.x86_64 = "bin/call_recorder.windows.x86_64.dll"
+linux.debug.x86_64 = "bin/libcall_recorder.linux.x86_64.so"
+linux.release.x86_64 = "bin/libcall_recorder.linux.x86_64.so"

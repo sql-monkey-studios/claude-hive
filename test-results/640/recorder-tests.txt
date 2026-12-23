@@ -1,0 +1,100 @@
+Godot Engine v4.6.2.stable.official.71f334935 - https://godotengine.org
+
+-- test_consent: the box is unticked at start and nothing is recorded
+-- test_consent: a confirmed call alone records nothing
+-- test_consent: the ticked box alone warms up on the blank picture only
+-- test_consent: both consents in either order start recording
+-- test_consent: the game is captured at 15 frames a second
+-- test_consent: a call ending clears the box and stops capture
+-- test_consent: unticking and stop end capture at once
+-- test_consent: a restarted game has an unticked box
+-- test_consent: the supplied box has the exact label and follows the recorder
+-- test_consent: in any order of events the game is only captured with both consents
+-- test_consent: a code that is no call code is not a confirmed call
+-- test_consent: another code is another call and needs the box again
+-- test_consent: without drawn frames nothing is captured and segments still leave
+-- test_hold: a session s first segment is sent during a hold
+-- test_hold: the first segment stays urgent until one is stored
+-- test_hold: at most 2 wait during a hold and a third sends the oldest
+-- test_hold: at most 4 wait and the oldest is dropped
+-- test_hold: a segment older than 9 minutes is dropped
+-- test_hold: stop during a hold keeps the segments until the round ends
+-- test_hold: a call ending releases the hold
+-- test_hold: a new call s hold does not hold an ended call s segments
+-- test_hold: a call ending with a full hold an upload in flight and one retry finishes within 3 minutes
+-- test_install: it loads as the autoload a game adds
+-- test_machine: a capture that averages over 2 ms slows then stops
+-- test_machine: over 20 percent dropped frames slows then stops
+-- test_machine: an encoder over its limit slows then stops
+-- test_machine: a scaling copy over 2 ms on the gpu slows then stops
+-- test_machine: a game under 15 frames a second drops nothing and is not too slow
+-- test_machine: within the limits nothing changes
+-- test_machine: a slow game alone does not trigger it
+-- test_machine: one window over stays at 7 frames and never goes back up
+-- test_machine: stopping for slowness uploads what there is and keeps the hold
+-- test_machine: which computers can record
+-- test_machine: the game s picture is handed over at the size its texture has
+-- test_machine: without the library the box is off
+-- test_machine: a platform that cannot record
+-- test_machine: a refusing library as with a missing gl function
+-- test_machine: an encoder that fails in the warm up
+-- test_machine: a warm up that never finishes is given up
+-- test_machine: a failed warm up logs the encoder s error
+-- test_machine: the badge shows whenever it records and only then
+-- test_machine: a game may hide the badge but not the pointer ring
+-- test_machine: after a call the badge area counts what is still to upload
+-- test_machine: each running game has its own folder and old ones are deleted
+-- test_machine: the folder stamp is refreshed every minute
+-- test_machine: driven by the engine it hangs on the drawn frames
+-- test_transport: the limits of the plan are the defaults
+-- test_transport: one post carries the file and sent at
+-- test_transport: at never passes sent at
+-- test_transport: the speed is limited
+-- test_transport: a 410 or 507 before the body is read stops the sending
+-- test_transport: retry after is read and is 10 when missing
+-- test_transport: an untrusted certificate gets nothing sent
+ERROR: TLS handshake error: -9984
+   at: _do_handshake (modules/mbedtls/stream_peer_mbedtls.cpp:88)
+   GDScript backtrace (most recent call first):
+       [0] _run (res://addons/call_recorder/uploader.gd:94)
+mbedtls error: returned -0x2700
+
+mbedtls error: returned -0x7180
+
+ERROR: TLS handshake error: -9984
+   at: _do_handshake (modules/mbedtls/stream_peer_mbedtls.cpp:88)
+   GDScript backtrace (most recent call first):
+       [0] _run (res://addons/call_recorder/uploader.gd:94)
+mbedtls error: returned -0x2700
+
+mbedtls error: returned -0x7180
+
+-- test_transport: plain http is only for this computer
+-- test_transport: the timeouts and a dead hub
+-- test_transport: cancel stops an upload at once
+-- test_transport: every address of a name is tried within the connect limit
+-- test_transport: a name that does not resolve ends at the connect limit or at cancel
+-- test_transport: a thread that does not start leaves the uploader free
+-- test_transport: the recorder uploads to the hub and obeys its 410
+-- test_uploads: a segment is posted with the protocol s fields
+-- test_uploads: segments count up one session and each start is a new one
+-- test_uploads: one upload at a time
+-- test_uploads: a server error backs off 5 10 20 40 60 60 and an ok resets it
+-- test_uploads: the back off stops growing at 60 seconds
+-- test_uploads: no connection is retried and dropped after 2 minutes of failing
+-- test_uploads: 429 waits for retry after and sends the same segment
+-- test_uploads: 413 and other refusals drop the segment and go on
+-- test_uploads: 404 and 410 delete everything and block until the call ends
+-- test_uploads: 507 deletes everything but the box can be ticked again
+-- test_uploads: an ended call answering 410 leaves the new call s hold
+-- test_uploads: stop uploads the current and the waiting segments
+-- test_uploads: a call ending uploads what is left under its own code
+-- test_uploads: an ended call answering 410 does not block the next one
+-- test_uploads: quitting deletes the current and the waiting segments
+-- test_uploads: uploading n left is known while segments remain
+-- test_uploads: a segment over 6 mb is deleted unsent
+-- test_uploads: a failed segment starts the recorder again and three stop the video
+-- test_uploads: a segment over 6 mb is no encoder failure
+-- test_uploads: the log says why a segment failed
+-- test_uploads: the log has the answer and neither the code nor the session
+CHECKS PASSED (270 checks, 0 failed)
