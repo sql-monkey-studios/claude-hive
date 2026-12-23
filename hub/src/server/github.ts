@@ -13,6 +13,8 @@ export interface GhIssue {
   labels: GhLabel[];
   assignees: { login: string }[];
   user: { login: string } | null;
+  /** the writer's relation to the repo, as on a comment */
+  author_association?: string;
   /** set on a pull request; merged_at is null until it merges */
   pull_request?: { merged_at?: string | null };
   state?: "open" | "closed";

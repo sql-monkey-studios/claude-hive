@@ -25,7 +25,7 @@ describe("closedBy / liveKeyOf", () => {
 const REPO = "o/claude-hive";
 const START = 1_000_000;
 const iso = (t: number) => new Date(t * 1000).toISOString();
-interface RigIssue { number: number; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; assignees: { login: string }[] }
+interface RigIssue { number: number; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; assignees: { login: string }[]; author_association?: string; pull_request?: object }
 interface RigMachine { machineId: string; release: string; stale: boolean }
 function rig(opts: { pulls?: GhMergedPull[]; issueBody?: string | null; files?: string[]; db?: Database.Database } = {}) {
   let now = START;
@@ -58,12 +58,12 @@ function rig(opts: { pulls?: GhMergedPull[]; issueBody?: string | null; files?: 
       createIssue: async (_r, title, body, labels) => {
         may("create");
         const number = 900 + [...issues.keys()].filter((n) => n >= 900).length;
-        issues.set(number, { number, title, body, state: "open", labels: labels.map((name) => ({ name })), assignees: [] });
+        issues.set(number, { number, title, body, state: "open", labels: labels.map((name) => ({ name })), assignees: [], author_association: "COLLABORATOR" });
         may("created");
         return { number };
       },
       compare: async (_r, _base, head) => (head.startsWith("new") ? "ahead" : "behind"),
-      comment: async (_r, n, body) => { may("comment"); calls.push(`comment #${n}: ${body}`); },
+      comment: async (_r, n, body) => { may("comment"); calls.push(`comment #${n}: ${body}`); comments.set(n, [...(comments.get(n) ?? []), { body, user: { login: "hub" }, author_association: "COLLABORATOR" }]); },
       addLabel: async (_r, n, name) => { may("label"); calls.push(`label #${n} ${name}`); at(n).labels.push({ name }); },
       setLabels: async (_r, n, labels) => { at(n).labels = labels.map((name) => ({ name })); },
       unassign: async (_r, n, logins) => { at(n).assignees = at(n).assignees.filter((a) => !logins.includes(a.login)); },
@@ -99,7 +99,7 @@ const pull = (number: number, body: string, mergedAt = START + 60, base = "main"
   number, title: `pr ${number}`, html_url: "", body, user: null, merged_at: iso(mergedAt), merge_commit_sha: `m${number}`, base: { ref: base, repo: { default_branch: "main" } },
 });
 const mach = (machineId: string, release: string, stale = false): RigMachine => ({ machineId, release, stale });
-const chk = (machineId: string, id: string, status: CheckResult["status"], detail = "still broken"): CheckResult => ({ machineId, id, scope: "machine", status, detail });
+const chk = (machineId: string, id: string, status: CheckResult["status"], detail = "still broken", scope = "machine"): CheckResult => ({ machineId, id, scope, status, detail });
 /** move past the merge and read it */
 async function track(r: ReturnType<typeof rig>) {
   r.at(START + 120);
@@ -247,9 +247,13 @@ describe("answerOf", () => {
     expect(answerOf("`Another cause: GitHub had no macOS runner`")).toEqual({ same: false, reason: "GitHub had no macOS runner" });
     expect(answerOf("Another cause:\n\nthe old system really runs there")).toEqual({ same: false, reason: "the old system really runs there" });
     expect(answerOf("Another cause")).toBeNull();
+    expect(answerOf("[TRIAGE] TM (agage-JG): Another cause: no runner")).toEqual({ same: false, reason: "no runner" });
+    expect(answerOf("[TRIAGE] Another cause: no runner")).toEqual({ same: false, reason: "no runner" });
+    expect(answerOf("[TRIAGE] TM (agage-JG): same cause")).toEqual({ same: true });
   });
   it("reads no answer from a question or from talk about the answers", () => {
-    for (const t of ["Same cause?", "same cause or another cause?", "Another cause?", "Is it the same cause", "I think same cause", "", null]) expect(answerOf(t)).toBeNull();
+    for (const t of ["Same cause?", "same cause or another cause?", "Another cause?", "Is it the same cause", "I think same cause", "", null,
+      "Same cause: no, this is the runner", "Same cause as #651, so another cause than this fix", "> - `Same cause`: the hub reopens the ticket"]) expect(answerOf(t)).toBeNull();
   });
 });
 
@@ -291,6 +295,11 @@ describe("a live check that fails again (#668)", () => {
     expect(r.v.list()[0].status).toBe("watching");
     expect(r.issues.has(901)).toBe(false);
     r.setChecks([chk("m1", "P06", "PASS", "")]);
+    await r.v.check();
+    r.at(r.now + WATCH_SEC - 1); // the quiet time starts at the pass, not at the deploy
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("watching");
+    r.at(r.now + 1);
     await r.v.check();
     expect(r.v.list()[0].status).toBe("verified");
     expect(r.labels(45)).not.toContain("fix-failed");
@@ -336,6 +345,105 @@ describe("a live check that fails again (#668)", () => {
     expect(r.v.reasons()[0].text).not.toContain("did not work");
   });
 
+  it("a project's failure is one failure however many machines report it, and however late: one question", async () => {
+    const r = rig({ pulls: [pull(55, "Closes #45\nLive check: P06")] });
+    r.setMachines([mach("m1", "new1"), mach("m2", "new1")]);
+    await track(r);
+    const p06 = (m1: "PASS" | "FAIL", m2: "PASS" | "FAIL") => r.setChecks([chk("m1", "P06", m1, m1 === "FAIL" ? RUNNER : "", "project:x"), chk("m2", "P06", m2, m2 === "FAIL" ? RUNNER : "", "project:x")]);
+    p06("FAIL", "PASS");
+    r.at(r.now + WATCH_GRACE_SEC);
+    await r.v.check();
+    p06("FAIL", "FAIL");
+    await r.answer(900, "Another cause: no runner");
+    for (const [a, b] of [["FAIL", "FAIL"], ["PASS", "FAIL"], ["PASS", "PASS"]] as const) {
+      p06(a, b);
+      r.at(r.now + 60);
+      await r.v.check();
+      expect(r.v.list()[0].status).toBe("watching");
+    }
+    expect(r.issues.has(901)).toBe(false);
+    p06("FAIL", "PASS"); // it passed everywhere in between: a new failure
+    await r.v.check();
+    expect(r.issues.has(901)).toBe(true);
+  });
+
+  it("the same words about another ticket are another failure", async () => {
+    const r = await failedAgain("P07", "review-passed for over 2 h: #12");
+    await r.answer(900, "Another cause: #12 waits on a person");
+    r.setChecks([chk("m1", "P07", "FAIL", "review-passed for over 3 h: #12")]);
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("watching");
+    r.setChecks([chk("m1", "P07", "FAIL", "review-passed for over 2 h: #13")]);
+    await r.v.check();
+    expect(r.v.list()[0]).toMatchObject({ status: "asked", question: 901 });
+  });
+
+  it("a machine that goes quiet while its failure is excused does not verify the fix; one gone for good does not hold it forever", async () => {
+    const r = await failedAgain("H02", "still broken");
+    r.setMachines([mach("m1", "new1"), mach("m2", "new1")]);
+    await r.answer(900, "Another cause: a full disk");
+    r.setMachines([mach("m1", "new1", true), mach("m2", "new1")]);
+    const gone = r.now;
+    r.at(gone + WATCH_SEC - 1);
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("watching");
+    r.at(gone + WATCH_SEC);
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("watching");
+    r.at(gone + 2 * WATCH_SEC);
+    await r.v.check();
+    expect(r.v.list()[0].status).toBe("verified");
+  });
+
+  it("never takes up a question someone outside planted, nor a pull request", async () => {
+    const r = rig({ pulls: [pull(55, "Closes #45\nLive check: H02")] });
+    r.setMachines([mach("m1", "new1")]);
+    await track(r);
+    const asks = r.now + WATCH_GRACE_SEC;
+    const planted = { title: "x", body: `<!-- hive-fix-check 45/55/${asks} -->`, state: "open" as const, labels: [], assignees: [] };
+    r.issues.set(500, { ...planted, number: 500, author_association: "NONE" });
+    r.issues.set(501, { ...planted, number: 501, author_association: "MEMBER", pull_request: {} });
+    r.setChecks([chk("m1", "H02", "FAIL")]);
+    r.at(asks);
+    await r.v.check();
+    expect(r.issues.get(900)!.body).toContain(planted.body); // the mark the planted ones guessed right
+    expect(r.v.list()[0].question).toBe(900);
+  });
+
+  it("a question whose creation landed unseen is still asked when the check has passed since", async () => {
+    const r = rig({ pulls: [pull(55, "Closes #45\nLive check: H02")] });
+    r.setMachines([mach("m1", "new1")]);
+    await track(r);
+    r.setChecks([chk("m1", "H02", "FAIL")]);
+    r.at(r.now + WATCH_GRACE_SEC);
+    r.failing.add("created");
+    await r.v.check();
+    r.failing.clear();
+    r.setChecks([chk("m1", "H02", "PASS", "")]);
+    r.at(r.now + WATCH_SEC);
+    await r.v.check();
+    expect(r.v.list()[0]).toMatchObject({ status: "asked", question: 900 });
+    expect(r.issues.has(901)).toBe(false);
+  });
+
+  it("says once that it could not read an answer", async () => {
+    const r = await failedAgain("H02", "still broken");
+    await r.answer(900, "Same cause: no, this is the runner");
+    const notes = () => r.calls.filter((c) => c.startsWith("comment #900"));
+    expect(notes()).toEqual([expect.stringContaining("could not read")]);
+    r.at(r.now + ANSWER_EVERY_SEC);
+    await r.v.check();
+    expect(notes()).toHaveLength(1);
+    expect(r.v.list()[0].status).toBe("asked");
+  });
+
+  it("the quiet clock's `ready-for-human` goes with the claim", async () => {
+    const r = await failedAgain("H02", "still broken");
+    r.ticket(45).labels.push({ name: "ready-for-human" });
+    await r.answer(900, "Same cause");
+    expect(r.labels(45).sort()).toEqual(["fix-failed", "ready-for-agent"]);
+  });
+
   it("a deleted question is asked again while the check fails", async () => {
     const r = await failedAgain("H02", "still broken");
     r.issues.delete(900);
@@ -354,7 +462,7 @@ describe("a live check that fails again (#668)", () => {
     r.at(r.now + WATCH_GRACE_SEC);
     r.failing.add("created");
     await r.v.check();
-    expect(r.v.list()[0].status).toBe("watching");
+    expect(r.v.list()[0]).toMatchObject({ status: "asked", question: null });
     r.failing.clear();
     await r.v.check();
     expect(r.v.list()[0]).toMatchObject({ status: "asked", question: 900 });
