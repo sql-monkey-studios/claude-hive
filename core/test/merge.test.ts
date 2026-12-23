@@ -776,6 +776,36 @@ describe("merge pass: PRs stacked on a merged branch are moved, never closed (#6
     expect(r.errors).toEqual([]);
   });
 
+  it("#626: the next release from a branch whose delete was refused moves and deletes nothing", async () => {
+    const io = stack();
+    const kept = { body: "[MERGER] This branch is kept: GitHub refused to delete it.", authorAssociation: "COLLABORATOR" };
+    // #7 was the last release from feat/parent; the branch has moved on, and #8 is the next one
+    refs(io, { "feat/parent": branchRef({ merged: [mergedPr({ number: 7, head: OTHER, comments: [notice([6]), kept] })] }) });
+    const r = await pass(io, parent, child);
+    expect(merges(io)[0]).toBe(MERGE);
+    expect(r.merged).toContain(8);
+    expect(io.calls.filter((c) => c.startsWith("gh pr comment 8"))).toEqual([]);
+    expect(edits(io)).toEqual([]);
+    expect(deletes(io)).toEqual([]);
+  });
+
+  it("#626: on a branch that stays, a named PR that cannot be moved waits alone", async () => {
+    const io = stack();
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out("feat/parent\n")).on(MOVE(9), out("", 1, "HTTP 422"));
+    stackedOn(io, "feat/parent", 9, 8);
+    refs(io, { "feat/parent": branchRef({ tip: OTHER, merged: [mergedPr({ number: 7 })] }) });
+    const r = await pass(io, child, pr({ number: 8, baseRef: "feat/parent" }));
+    expect(r.merged).toEqual([8]);
+    expect(r.skipped.map((s) => s.pr)).toEqual([9]);
+  });
+
+  it("#626: a failed move into the default branch does not hold a PR from the default branch", async () => {
+    const io = stack();
+    io.on(MOVE(9), out("", 1, "HTTP 502")).on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out("release\n"));
+    const r = await pass(io, child, pr({ number: 8, headRef: "main", baseRef: "release" }));
+    expect(r.merged).toEqual([8]);
+  });
+
   it("#626: a delete that failed for another reason is not taken as a refusal", async () => {
     const io = stack();
     io.on(DELETE, out("", 1, "gh: Server Error (HTTP 502)"));
@@ -873,21 +903,17 @@ describe("merge pass: PRs stacked on a merged branch are moved, never closed (#6
     io.on("gh pr edit 9", out("", 1, "HTTP 502"));
     const first = await pass(io, child, unnamed);
     expect(edits(io)).toEqual([MOVE(9)]);
-    expect(merges(io)).toEqual([]);
-    expect(first.skipped.map((x) => x.pr)).toEqual([9, 10]);
+    // the branch stays, so only #9, which still has to leave it, waits
+    expect(first.merged).toEqual([10]);
+    expect(first.skipped.map((x) => x.pr)).toEqual([9]);
+    expect(deletes(io)).toEqual([]);
     io.on("gh pr edit 9", out(""));
     io.calls.length = 0;
-    await pass(io, child, unnamed);
+    const second = await pass(io, child);
     expect(edits(io)).toEqual([MOVE(9)]);
     expect(deletes(io)).toEqual([]);
     expect(merges(io)).toEqual([]);
-    // #9 is off the branch now: nothing named is left on it, so nothing waits
-    stackedOn(io, "feat/parent", 10);
-    io.calls.length = 0;
-    const third = await pass(io, unnamed);
-    expect(edits(io)).toEqual([]);
-    expect(deletes(io)).toEqual([]);
-    expect(third.merged).toEqual([10]);
+    expect(second.skipped.map((x) => x.pr)).toEqual([9]);
   });
 
   it("#626: a branch with a PR open from it in the pass's own list is asked about too", async () => {

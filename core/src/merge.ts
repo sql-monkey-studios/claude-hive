@@ -198,7 +198,7 @@ export async function mergePass(
   // merging usually deletes the head branch, at once or once the PRs on it are moved (#626), and they can then be
   // retargeted with their events not saying so yet (#624)
   const mayBeGone = new Set<string>();
-  const holds: Holds = { owed: new Set(), unread: new Set(), targets: new Set() };
+  const holds: Holds = { kept: new Set(), owed: new Set(), waiting: new Set(), unread: new Set(), targets: new Set() };
   const state = readMergerState(io, p, o.hive, o.repo);
   if (!o.prs.ok) {
     res.errors.push(`cannot list PRs: ${o.prs.error}`);
@@ -248,7 +248,7 @@ export async function mergePass(
         } else res.errors.push(`#${pr.number}: could not ask for a rebase: ${posted.error}`);
         continue;
       }
-      const branch = await branchPlan(gh, o.account, o.repo, pr, holds.defaultBranch);
+      const branch = await branchPlan(gh, o.account, o.repo, pr, holds);
       if (!branch.ok) {
         res.errors.push(`#${pr.number}: not merged, ${branch.error}`);
         continue;
@@ -298,13 +298,13 @@ export async function mergePass(
 
 /**
  * what merging a PR does with its head branch. Deleting a branch closes the open PRs based on it, so "delete" (at once,
- * with the merge) is only for one with none. "keep": the default branch (a PR from it into a release branch, say) is
- * never deleted, and the PRs into it stay. "move": the PR now carries the notice, and its PRs are moved off the branch,
+ * with the merge) is only for one with none. "keep": the default branch (a PR from it into a release branch, say) and one
+ * whose delete GitHub refused before are never deleted, and the PRs into them stay. "move": the PR now carries the notice, and its PRs are moved off the branch,
  * which is then deleted (#626)
  */
-async function branchPlan(gh: GhAs, login: string, repo: string, pr: Pr, defaultBranch: string | undefined): Promise<Result<"delete" | "keep" | "move">> {
+async function branchPlan(gh: GhAs, login: string, repo: string, pr: Pr, holds: Holds): Promise<Result<"delete" | "keep" | "move">> {
   if (pr.fork) return ok("delete");
-  if (pr.headRef === defaultBranch) return ok("keep");
+  if (pr.headRef === holds.defaultBranch || holds.kept.has(pr.headRef)) return ok("keep");
   const stacked = await stackedOn(gh, login, repo, pr.headRef);
   if (!stacked.ok) return err(`cannot list the PRs stacked on ${pr.headRef}: ${stacked.error}`);
   if (!stacked.value.length) return ok("delete");
@@ -347,8 +347,12 @@ async function tellStacked(gh: GhAs, login: string, repo: string, n: number, bas
 interface Holds {
   /** as the query about branches answered it */
   defaultBranch?: string;
-  /** branches that PRs had to be moved off, done or not */
+  /** branches GitHub refused to delete before */
+  kept: Set<string>;
+  /** merged branches that every PR had to be moved off, done or not */
   owed: Set<string>;
+  /** PRs that had to be moved off a branch that stays: the others into it need not wait */
+  waiting: Set<number>;
   /** branches that could not be read, so they may be merged ones */
   unread: Set<string>;
   /** where a move that did not finish leads: merging a PR from such a branch would delete it */
@@ -357,8 +361,10 @@ interface Holds {
 
 function heldBy(h: Holds, pr: Pr): string | null {
   if (h.owed.has(pr.baseRef)) return `a PR from its base branch ${pr.baseRef} was merged, and PRs are being moved off that branch`;
+  if (h.waiting.has(pr.number)) return `it has to be moved off ${pr.baseRef}, whose PR it was stacked on was merged`;
   if (h.unread.has(pr.baseRef)) return `cannot tell whether its base branch ${pr.baseRef} is already merged`;
-  if (!pr.fork && h.targets.has(pr.headRef)) return `PRs still have to be moved to its head branch ${pr.headRef}, which merging it would delete`;
+  // the default branch is never deleted, so a PR from it has nothing to wait for
+  if (!pr.fork && pr.headRef !== h.defaultBranch && h.targets.has(pr.headRef)) return `PRs still have to be moved to its head branch ${pr.headRef}, which merging it would delete`;
   return null;
 }
 
@@ -375,7 +381,7 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
   const [owner, name] = repo.split("/");
   const each = (f: (i: number) => string) => branches.map((_, i) => f(i)).join(" ");
   const ref = (i: number) =>
-    `b${i}:ref(qualifiedName:$b${i}){target{oid} associatedPullRequests(states:MERGED,last:10){nodes{number baseRefName headRefOid isCrossRepository comments(last:${NOTICE_WINDOW}){nodes{body authorAssociation}}}} open:associatedPullRequests(states:OPEN,last:10){nodes{number isCrossRepository}}}`;
+    `b${i}:ref(qualifiedName:$b${i}){target{oid} associatedPullRequests(states:MERGED,last:50){nodes{number baseRefName headRefOid isCrossRepository comments(last:${NOTICE_WINDOW}){nodes{body authorAssociation}}}} open:associatedPullRequests(states:OPEN,last:10){nodes{number isCrossRepository}}}`;
   const query = `query($owner:String!,$name:String!,${each((i) => `$b${i}:String!`)}){repository(owner:$owner,name:$name){defaultBranchRef{name} ${each(ref)}}}`;
   const r = await gh.api(login, "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...branches.flatMap((b, i) => ["-f", `b${i}=refs/heads/${b}`]));
   let found: any;
@@ -396,12 +402,14 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
   for (const [i, branch] of branches.entries()) {
     const at = found[`b${i}`];
     if (!at || branch === holds.defaultBranch) continue;
-    const noticed = at.associatedPullRequests.nodes.filter((n: any) => !n.isCrossRepository && notices(n).length);
+    const ours = at.associatedPullRequests.nodes.filter((n: any) => !n.isCrossRepository);
+    // on any of its merged PRs: a later release from the same branch carries no note of its own
+    if (ours.some((n: any) => n.comments.nodes.some((c: any) => isNotice(KEPT_NOTICE, c.body, c.authorAssociation)))) holds.kept.add(branch);
+    const noticed = ours.filter((n: any) => notices(n).length);
     const merged = noticed.filter((n: any) => n.headRefOid === at.target.oid).pop() ?? noticed.pop();
     if (!merged) continue;
     const inUse = at.open.nodes.some((n: any) => !n.isCrossRepository && n.number !== merged.number);
-    const kept = merged.comments.nodes.some((c: any) => isNotice(KEPT_NOTICE, c.body, c.authorAssociation));
-    const whole = merged.headRefOid === at.target.oid && !inUse && !kept;
+    const whole = merged.headRefOid === at.target.oid && !inUse && !holds.kept.has(branch);
     const target: string = merged.baseRefName;
     const say = (what: string) => errors.push(`#${merged.number}: merged, but ${what}`);
     const stacked = await stackedOn(gh, login, repo, branch);
@@ -415,7 +423,8 @@ async function moveStacked(gh: GhAs, login: string, repo: string, branches: stri
     const named = namedIn(notices(merged));
     const move = whole ? stacked.value : stacked.value.filter((n) => named.has(n));
     if (!whole && !move.length) continue;
-    holds.owed.add(branch);
+    if (whole) holds.owed.add(branch);
+    else for (const n of move) holds.waiting.add(n);
     const stuck: string[] = [];
     for (const n of move) {
       const e = await gh.run(login, ["pr", "edit", String(n), "-R", repo, "--base", target]);
