@@ -192,8 +192,8 @@ owner merges"): in a hive, the merger merges.
    with no live check, once the PR runs everywhere. The closing comment names the evidence. A failing check keeps it open.
    If the hub cannot judge it (no merged PR names the ticket, nothing reports its check, or the check has failed for
    24 hours), the hub turns it into a `ready-for-human` decision block after 24 hours: answer it on the site. In any other
-   project the hub cannot check the fix live, so after 24 hours it hands the ticket to a person as a `ready-for-human`
-   decision. The hub also closes an open epic of the hive's own repo once every sub-issue is closed. Remove the label if
+   project the hub cannot check the fix live, so after 24 hours (7 days when it has asked about the ticket before) it hands
+   the ticket to a person as a `ready-for-human` decision. The hub also closes an open epic of the hive's own repo once every sub-issue is closed. Remove the label if
    more code work turns up; a `fix-failed` reopen makes it work again.
 7. **Hand-over.** When your account is turned off on the site, your session runs one last pass before it stops, and this
    prompt says it is your hand-over. Start nothing. For every ticket you hold and every PR you opened: push each

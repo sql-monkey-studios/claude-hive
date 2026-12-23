@@ -11,9 +11,9 @@
 //              A ticket the hub cannot judge (no merged PR names it; nothing reports its check) or whose check has failed for
 //              ESCALATE_SEC is handed to a person after ESCALATE_SEC: a decision block, `ready-for-human`, no longer `verifying`.
 //   epic       an open `epic` closes once every one of its sub-issues is closed.
-// In every other project (#661) only `verifying` tickets are watched, and none is ever closed: the hub cannot check a game's fix
+// In every other project (#661) only `verifying` tickets are watched, and none is ever closed: the hub cannot check another project's fix
 // live, so it reads no `Live check:` line. After ESCALATE_SEC the ticket is handed to a person the same way, quoting the last
-// note a member wrote about it; one the hub has asked about before is asked about again only after REASK_SEC.
+// note an insider of its repo wrote about it; one the hub has asked about before is asked about again only after REASK_SEC.
 // In every repo the clock of a ticket ends when it is no longer open and `verifying`, so labelling it again starts a new one.
 // Comments name the evidence. Everything is retried by the next check; a GitHub error never stops the rest.
 import type Database from "better-sqlite3";
@@ -87,6 +87,7 @@ function quotable(text: string): string {
     .replace(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+(?:#[\w-]+)?/gi, "another ticket")
     .replace(/(?:[\w.-]+\/[\w.-]+)?#\d+|\bGH-\d+/gi, "another ticket")
     .replace(/\s+/g, " ")
+    .replace(/@/g, "@\u200b") // quoting a name must not notify it again
     .trim();
   const chars = [...line];
   return chars.length > NOTE_MAX ? `${chars.slice(0, NOTE_MAX - 1).join("").trimEnd()}…` : line;
@@ -137,6 +138,10 @@ export class ClosureWatcher {
 
   private setRow(repo: string, n: number, quiet: number | null, bad: number | null): void {
     this.deps.db.prepare("UPDATE verifying_watch SET quiet_since = ?, bad_since = ? WHERE repo = ? AND issue = ?").run(quiet, bad, repo, n);
+  }
+
+  private noteEscalated(repo: string, n: number): void {
+    this.deps.db.prepare("UPDATE verifying_watch SET escalated = 1 WHERE repo = ? AND issue = ?").run(repo, n);
   }
 
   private forget(repo: string, n: number): void {
@@ -273,12 +278,18 @@ export class ClosureWatcher {
     const waited = this.now() - w.first_seen;
     if (waited < ESCALATE_SEC) return void this.waiting.set(key, "waits on a check a person makes");
     const said = (await this.deps.github.issueComments(repo, issue.number)).filter((c) => INSIDERS.has(c.author_association ?? ""));
+    // a block posted since this clock started landed although its call failed, or the hub stopped before noting it
+    const answered = said.some((c) => /^Decision \(via site,/.test(c.body ?? ""));
+    if (!answered && said.some((c) => askedBefore(c) && Date.parse(c.created_at ?? "") >= w.first_seen * 1000)) {
+      this.noteEscalated(repo, issue.number);
+      return await this.finishEscalation(repo, issue);
+    }
     if (waited < REASK_SEC && said.some(askedBefore)) return void this.waiting.set(key, "a person was asked before: asked again later");
     const last = said.filter((c) => /\bverifying\b/i.test(c.body ?? "") && !c.body!.includes(DECISION_MARK)).at(-1);
     const note = quotable(last?.body ?? "");
     await this.escalate(repo, issue, [
-      "The code merged and the ticket waits on a check in the real game.",
-      "The hub cannot check a game project's fix, so a person has to.",
+      "The code merged and the ticket waits on a check a person makes.",
+      "The hub cannot check this project's fix live, so a person has to.",
       `It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours.`,
       ...(note ? [`Last note on the ticket: ${note}`] : []),
     ]);
@@ -290,7 +301,7 @@ export class ClosureWatcher {
     const body = [
       DECISION_MARK,
       HUB_RAISED_MARK,
-      `**Question:** ${VERIFYING_QUESTION(issue.title)}`,
+      `**Question:** ${VERIFYING_QUESTION(quotable(issue.title))}`,
       "**Context:**",
       ...context,
       "**Options:**",
@@ -299,7 +310,7 @@ export class ClosureWatcher {
       "**Recommended:** Close it if you have seen the fix working; otherwise answer with what is left, and the hive will turn it back into work.",
     ].join("\n");
     await this.deps.github.comment(repo, n, body);
-    this.deps.db.prepare("UPDATE verifying_watch SET escalated = 1 WHERE repo = ? AND issue = ?").run(repo, n);
+    this.noteEscalated(repo, n);
     await this.finishEscalation(repo, issue);
   }
 

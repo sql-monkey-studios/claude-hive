@@ -251,8 +251,8 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
     expect(body.split("\n").slice(0, 2)).toEqual([DECISION_MARK, HUB_RAISED_MARK]);
     const block = parseDecisionBlock(body)!;
     expect(block.question).toBe(VERIFYING_QUESTION("Keep the loot"));
-    expect(block.context).toContain("The code merged and the ticket waits on a check in the real game.");
-    expect(block.context).toContain("cannot check a game project's fix, so a person has to");
+    expect(block.context).toContain("The code merged and the ticket waits on a check a person makes.");
+    expect(block.context).toContain("cannot check this project's fix live, so a person has to");
     expect(block.context).toContain("more than 24 hours");
     expect(block.context.split("\n").at(-1)).toBe("Last note on the ticket: verifying: waits for a check in Tuesday's call, see another ticket and another ticket (another ticket).");
     expect(block.options).toHaveLength(2);
@@ -362,6 +362,24 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
     await day(r);
     expect(r.calls).toEqual([`${GAME} comment #12`, `${GAME} labels #12 high,ready-for-human`]);
     expect([...r.w.waiting.keys()].sort()).toEqual([`${REPO}#12`, `${OTHER_GAME}#12`].sort());
+  });
+
+  it("quoting a note or a title notifies nobody again and carries no ticket number", async () => {
+    const r = rig({ games: { [GAME]: [gh(12, ["verifying"], { title: "Loot #7 for @sam" })] }, comments: [said("verifying: ask @tommy and @o/devs")] });
+    await r.run();
+    await day(r);
+    expect(r.bodies[0]).not.toMatch(/@[\w-]|#\d/);
+  });
+
+  it("a block that landed although its call failed gets the labels, not a second comment or a week's silence", async () => {
+    const landed: GhComment = {
+      body: `${DECISION_MARK}\n${HUB_RAISED_MARK}\n**Question:** ${VERIFYING_QUESTION("Keep the loot")}\n**Recommended:** x`,
+      user: { login: "hub" }, author_association: "MEMBER", created_at: iso(START + ESCALATE_SEC),
+    };
+    const r = rig({ games: { [GAME]: labelled() }, comments: [landed] });
+    await r.run();
+    await day(r);
+    expect(r.calls).toEqual([`${GAME} labels #12 high,ready-for-human`]);
   });
 
   it("a hub with no hive project still watches the other projects", async () => {
