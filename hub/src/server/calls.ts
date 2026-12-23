@@ -389,11 +389,14 @@ function objectsIn(text: string): string[] | null {
 /** the most curly brackets outside strings an answer may hold and still be tried with one left out (ten items use under 50) */
 const MAX_BRACES = 200;
 const ITEM_KEYS = ["kind", "repo", "title", "body", "speaker", "quotes", "decision"];
-type ReadItem = { kind?: unknown; title?: unknown; decision?: unknown } | null;
+type ReadItem = { title?: unknown; decision?: unknown } | null;
 const itemsOf = (answer: unknown): ReadItem[] | null => {
   const items = (answer as { items?: unknown } | null)?.items;
   return Array.isArray(items) ? (items as ReadItem[]) : null;
 };
+/** the "kind" keys anywhere in a reading */
+const kindsIn = (v: unknown): number =>
+  typeof v === "object" && v !== null ? Object.entries(v).reduce((n, [k, x]) => n + (k === "kind" ? 1 : 0) + kindsIn(x), 0) : 0;
 /** an item as it was written: it has its title, and its decision did not swallow the item's own fields */
 const isWhole = (item: ReadItem) =>
   typeof item?.title === "string" && !(typeof item.decision === "object" && item.decision !== null && ITEM_KEYS.some((k) => k in (item.decision as object)));
@@ -405,9 +408,9 @@ const isWhole = (item: ReadItem) =>
  * read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for the full one.
  */
 function readAnswer(json: string): unknown {
-  // every item names its kind: a reading with fewer items than that has lost one, or folded two into one
+  // every item names its kind: a reading with fewer of them than the text has lost an item, or folded two into one
   const kinds = json.match(/"kind"[\s{}]*:/g)?.length ?? 0;
-  const allThere = (answer: unknown) => (itemsOf(answer)?.filter((x) => x?.kind).length ?? 0) >= kinds;
+  const allThere = (answer: unknown) => kindsIn(answer) >= kinds;
   const braces = [...json.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gs)].filter((m) => m[0] === "{" || m[0] === "}");
   const cuts = braces.length > MAX_BRACES ? [] : braces.map((m) => json.slice(0, m.index) + json.slice(m.index + 1));
   for (const read of [readWhole, readPieces]) {

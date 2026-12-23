@@ -277,6 +277,11 @@ describe("the proposal", () => {
       }
     });
 
+    it("still reads a sound answer with an empty kind or a kind inside a decision", () => {
+      const odd = [ticket("first"), { ...ticket("x"), kind: null }, { ...decision, decision: { ...decision.decision, kind: "choice" } }];
+      expect(read(JSON.stringify({ items: odd }))!.items.map((i) => i.title)).toEqual(["first", "second"]);
+    });
+
     it("refuses two items folded into one by two lost brackets, and a runaway answer", () => {
       expect(read(good.replace("},{", ","))).toBeNull();
       expect(read(`{"summary":[],"items":[${"{}".repeat(5_000)}`.concat("x}"))).toBeNull();
