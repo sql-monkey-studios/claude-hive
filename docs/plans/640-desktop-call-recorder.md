@@ -61,6 +61,14 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
 - These numbers are the spike's; the committed bench's are above.
 - Invalidated by: a Godot upgrade, a change of renderer or driver, or a change to size, frame rate or readback code.
 
+### Checks on macOS with the built addon (2026-12-23)
+
+- **V8: PASS on a simulated 3 Mbit/s uplink.** An upload did not raise the median ping and raised the p99 by 10.7 ms;
+  segments held past the cap were sent and stored (`test-results/640/v8/`).
+- **V3: BLOCKED on this Mac.** With recording off and the sample capped at 60 fps, the p99 was 58 to 93 ms, so no run had
+  the steady baseline V3 asks for (`test-results/640/v3-macos/`). The plan's rule applies: another machine is used, which
+  is the Windows run in the ticket.
+
 ## 2. Facts this rests on
 
 - **F1.** All three games use Godot 4.6 and the Compatibility renderer, so `RenderingDevice`'s async readback does not

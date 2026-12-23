@@ -1,7 +1,7 @@
 # Sample to hub on macOS, end to end (issue #640: V2 without the call, V6)
 
 Apple M1, macOS 26.6.2, Godot 4.6.2, exported release sample at `ec5ac1d`, `record=<code> secs=90`, against
-`hub/test/local-call-hub.ts` (the real call routes on 127.0.0.1). Code in `hub.log` belongs to that throwaway hub.
+`hub/test/local-call-hub.ts` (the real call routes on 127.0.0.1). The code line is left out of `hub.log`.
 
 **Upload:** two segments stored (60.0 s and 30.0 s), both answered 200 (`sample.log`, `hub.log`).
 
