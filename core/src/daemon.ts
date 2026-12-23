@@ -11,7 +11,7 @@ import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { reconcileCheckouts } from "./reconcile.js";
 import { scanRemnants } from "./remnants.js";
-import { resolve, servedHives, type Launcher, type Live } from "./resolve.js";
+import { currentTm, resolve, servedHives, type ChildSpec, type Launcher, type Live } from "./resolve.js";
 import { errorText, type Result } from "./result.js";
 import { readChildren, stopAll, supervise } from "./supervise.js";
 import { processFires, type FireRecord } from "./notify.js";
@@ -137,7 +137,7 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       const gh = new GhAs(io);
       for (const [id, accounts] of servedHives(machine.value)) {
         const cfg = configs.get(id);
-        const tm = live.get(id)?.tm;
+        const tm = currentTm(live.get(id), io.now());
         if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accessDue(io, p, id)) continue;
         const order = [...accounts.filter((a) => a === tm.login), ...accounts.filter((a) => a !== tm.login)];
         const s = await syncAccess(io, p, gh, id, cfg.value, order);
@@ -146,13 +146,13 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       // #461: a red main that never got going (a runner or registry blip) is re-run once, by the TM's machine only
       for (const [id, accounts] of servedHives(machine.value)) {
         const cfg = configs.get(id);
-        const tm = live.get(id)?.tm;
+        const tm = currentTm(live.get(id), io.now());
         if (!cfg?.ok || !tm || tm.machineId !== machine.value.machineId || !accounts.includes(tm.login)) continue;
         const snap = await trackerFor(io, p, id, cfg.value.projects.map((x) => x.repo), tm.login, undefined, o.log);
         const projects = Object.values(snap.projects).flatMap((x) => (x.ok ? [x.value] : []));
         actions.push(...(await rerunMainSetupFailures(io, p, gh, tm.login, projects)));
       }
-      const desired = resolve(machine.value, configs, live, o.launchers, p);
+      const desired = resolve(machine.value, configs, live, o.launchers, p, io.now());
       const rec = await reconcileCheckouts(io, desired);
       actions.push(...rec.actions);
       for (const x of rec.problems) extra.push({ id: "D02", scope: `project:${x.scope}`, status: "FAIL", detail: x.error });
@@ -161,7 +161,9 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
       const frozen = new Set(desired.hives.filter((h) => !h.configOk).map((h) => h.id));
       // a machine-wide child (keep-awake) a served hive still wants is not kept twice (#375 review)
       const want = new Set(desired.children.map((c) => c.id));
-      const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive) && !want.has(c.id)).map((c) => c.spec!);
+      // but never a merger on a machine the hub no longer, or not lately, names as the triagemaster's (#679)
+      const mayKeep = (c: ChildSpec) => c.kind !== "merger" || currentTm(live.get(c.hive), io.now())?.machineId === machine.value.machineId;
+      const kept = readChildren(io, p).filter((c) => c.spec && frozen.has(c.spec.hive) && !want.has(c.id) && mayKeep(c.spec)).map((c) => c.spec!);
       const sup = supervise(io, p, [...desired.children, ...kept]);
       actions.push(...sup.started.map((s) => `started ${s}`), ...sup.stopped.map((s) => `stopped ${s}`));
       for (const x of sup.problems) extra.push({ id: "D03", scope: `child:${x.id}`, status: "FAIL", detail: x.error });

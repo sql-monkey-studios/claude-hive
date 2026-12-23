@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { ACCESS_REFRESH_MS, ACCESS_STALE_MS, accessCheck, accessDue, planAccess, readAccess, syncAccess, type AccessFile } from "../src/access.js";
 import { syncConfig, loadHive } from "../src/config/load.js";
 import { tick } from "../src/daemon.js";
+import { TM_FRESH_MS } from "../src/resolve.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { ok, err } from "../src/result.js";
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
-const live = (machineId: string) => ({ tm: { login: "alice", machineId, since: 0 }, receivedAt: 0 });
+const live = (machineId: string, receivedAt = 0) => ({ tm: { login: "alice", machineId, since: 0 }, receivedAt });
 
 /** a GitHub where alice is an admin of the project; the lists are the test's */
 function github(o: { members?: string; pending?: string; direct?: string; invites?: string; admin?: string } = {}) {
@@ -120,11 +121,13 @@ describe("syncAccess", () => {
 describe("P08", () => {
   const file = (at: number, okay = true): AccessFile => ({ version: 1, at, projects: [{ repo: PROJ, ok: okay, detail: okay ? "fine" : "no admin", actor: null, invited: [], removed: [], withdrawn: [] }] });
   const check = (o: Partial<Parameters<typeof accessCheck>[0]>) =>
-    accessCheck({ hive: HIVE, repo: PROJ, machineId: "m-1", live: live("m-1"), access: ok(file(1000)), now: 1000, ...o });
+    accessCheck({ hive: HIVE, repo: PROJ, machineId: "m-1", live: live("m-1", o.now ?? 1000), access: ok(file(1000)), now: 1000, ...o });
 
   it("passes on the TM's machine when the last sync matched", () => expect(check({}).status).toBe("PASS"));
   it("fails with the sync's reason", () => expect(check({ access: ok(file(1000, false)) })).toMatchObject({ status: "FAIL", detail: "no admin" }));
   it("fails when the sync went stale", () => expect(check({ now: 1000 + ACCESS_STALE_MS }).status).toBe("FAIL"));
+  it("is UNKNOWN on a live state too old to say who the TM is (#679)", () =>
+    expect(check({ live: live("m-1", 1000), now: 1000 + TM_FRESH_MS + 1 }).status).toBe("UNKNOWN"));
   it("is UNKNOWN with no sync yet, or no live state", () => {
     expect(check({ access: err("no access sync yet") }).status).toBe("UNKNOWN");
     expect(check({ live: null }).status).toBe("UNKNOWN");
@@ -138,20 +141,27 @@ describe("daemon tick", () => {
 
   it("syncs on the TM's machine at most every ACCESS_REFRESH_MS, and reports a change as an action", async () => {
     const io = github({ members: "alice\nbob\ncarol\n" });
-    const s = await tick(io, P, { ...opts, live: async () => live("m-1") });
+    const s = await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(s.actions).toContain(`access ${PROJ}: collaborators match 3 members (as alice); invited carol`);
     expect(s.results.find((r) => r.id === "P08")?.status).toBe("PASS");
     expect(accessDue(io, P, HIVE)).toBe(false);
     const before = writes(io).length;
-    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(writes(io).length).toBe(before);
     io.setNow(io.now() + ACCESS_REFRESH_MS);
     expect(accessDue(io, P, HIVE)).toBe(true);
   });
 
+  it("does not sync on the TM's machine once the hub's word is old (#679)", async () => {
+    const io = github({ members: "alice\nbob\ncarol\n" });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now() - TM_FRESH_MS - 1) });
+    expect(writes(io)).toEqual([]);
+    expect(accessDue(io, P, HIVE)).toBe(true);
+  });
+
   it("does not sync on a machine that is not the TM's", async () => {
     const io = github({ members: "alice\nbob\ncarol\n" });
-    const s = await tick(io, P, { ...opts, live: async () => live("m-2") });
+    const s = await tick(io, P, { ...opts, live: async () => live("m-2", io.now()) });
     expect(writes(io)).toEqual([]);
     expect(io.calls.some((c) => c.includes("affiliation=direct"))).toBe(false);
     expect(s.results.find((r) => r.id === "P08")).toMatchObject({ status: "PASS", detail: "synced on alice's machine" });

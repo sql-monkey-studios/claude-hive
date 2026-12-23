@@ -11,6 +11,7 @@ import { upgradeWaiting, upgradeWhy } from "../release.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
 export { UNREVIEWED_MERGE_MS } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
+import { liveStale } from "../resolve.js";
 
 export const CONFIG_STALE_MS = 5 * 60_000;
 export const GATE_LABELS = ["review-passed", "review-blocked", "conflict-risk", "verifying", "claimed-by-human"];
@@ -250,6 +251,10 @@ const P02: ProjectCheck = (f, h, p) => {
   const id = `merger:${h.id}:${p.repo}`;
   const running = f.aliveChildren.filter((c) => c === id).length;
   if (!h.live) return [r("P02", scope, "UNKNOWN", "no live state from the hub, so no TM is known and nothing merges")];
+  if (liveStale(h.live, f.now)) {
+    const age = `the hub's live state is ${Math.round((f.now - h.live.receivedAt) / 60_000)} min old`;
+    return [running ? r("P02", scope, "FAIL", `a merger runs here but ${age}`) : r("P02", scope, "UNKNOWN", `${age}, so no merger runs on it`)];
+  }
   const tm = h.live.tm;
   if (!tm) return [r("P02", scope, "FAIL", "the hub has no TM for this hive, so nothing merges")];
   // a paused project still merges what passed review (#367), so it gets a merger like any other

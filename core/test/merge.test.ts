@@ -7,6 +7,8 @@ import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import { githubReads, judge, mergePass, passLogLine, SKIP_LOG_REPEAT_MS, mergerLauncher, readMergerState, NO_CHECKS_GRACE_MS, REVIEW_MARKER, type GateReads } from "../src/merge.js";
+import { TM_FRESH_MS } from "../src/resolve.js";
+import { TICK_MS } from "../src/daemon.js";
 import { err, ok } from "../src/result.js";
 import { supervise } from "../src/supervise.js";
 import type { Pr } from "../src/tracker.js";
@@ -1378,11 +1380,19 @@ describe("merger launcher and P02", () => {
     accounts: {},
   };
   const launch = mergerLauncher("/node", "/cli.js");
-  const ctx = (live: { tm: { login: string; machineId: string; since: number } | null } | null) => ({ machine, hive, live: live && { ...live, receivedAt: 0 }, paths: P, accounts: ["alice"] });
+  const NOW = 100 * TM_FRESH_MS;
+  const ctx = (live: { tm: { login: string; machineId: string; since: number } | null } | null, age = 0) => ({ machine, hive, live: live && { ...live, receivedAt: NOW - age }, paths: P, accounts: ["alice"], now: NOW });
+  const mine = { tm: { login: "alice", machineId: "m-1", since: 0 } };
 
   it("starts nothing without the hub's word, or on another machine", () => {
     expect(launch(ctx(null))).toEqual([]);
     expect(launch(ctx({ tm: { login: "alice", machineId: "m-2", since: 0 } }))).toEqual([]);
+  });
+
+  // #679: a machine that stopped hearing from the hub went on merging as the triagemaster's after the hub had named another
+  it("starts nothing on a live state too old to be the hub's word, and keeps its mergers over a few missed ticks", () => {
+    expect(launch(ctx(mine, TM_FRESH_MS + 1))).toEqual([]);
+    expect(launch(ctx(mine, 3 * TICK_MS))).toHaveLength(2);
   });
 
   // #367: pausing stops new work, not finished work; claude-hive #352 passed review and sat unmerged while paused
@@ -1392,9 +1402,9 @@ describe("merger launcher and P02", () => {
     expect(c[0]!.args).toEqual(["/cli.js", "merger", HIVE, PROJ, "alice"]);
   });
 
-  async function p02(liveTm: { login: string; machineId: string } | null | undefined, running: boolean) {
+  async function p02(liveTm: { login: string; machineId: string } | null | undefined, running: boolean, age = 0) {
     const io = world(hiveFiles());
-    if (liveTm !== undefined) writeJson(io, P.live(HIVE), { tm: liveTm && { ...liveTm, since: 0 }, receivedAt: 0 });
+    if (liveTm !== undefined) writeJson(io, P.live(HIVE), { tm: liveTm && { ...liveTm, since: 0 }, receivedAt: io.now() - age });
     if (running) supervise(io, P, [{ id: `merger:${HIVE}:${PROJ}`, kind: "merger", hive: HIVE, cmd: "node", args: [] }]);
     const rs = runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", { node: "/n", cli: "/c", logFile: "/l" }));
     return rs.find((x) => x.id === "P02")!;
@@ -1410,5 +1420,12 @@ describe("merger launcher and P02", () => {
   it("P02: the TM's machine needs exactly its one merger", async () => {
     expect((await p02({ login: "alice", machineId: "m-1" }, false)).status).toBe("FAIL");
     expect((await p02({ login: "alice", machineId: "m-1" }, true)).status).toBe("PASS");
+  });
+
+  it("P02: an old live state is UNKNOWN with no merger, and FAIL with one still running (#679)", async () => {
+    const stale = TM_FRESH_MS + 1;
+    expect((await p02({ login: "alice", machineId: "m-1" }, false, stale)).status).toBe("UNKNOWN");
+    expect((await p02({ login: "alice", machineId: "m-1" }, true, stale)).status).toBe("FAIL");
+    expect((await p02({ login: "bob", machineId: "m-2" }, false, stale)).status).toBe("UNKNOWN");
   });
 });

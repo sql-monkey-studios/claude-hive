@@ -11,7 +11,7 @@ import { P, PROJ, graphqlRepo, hiveFiles, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/c.js", logFile: "/l" };
 const opts = { release: "v2.0.0", bootTarget: target, launchers: [], coexist: false };
-const live = (machineId: string) => ({ tm: { login: "alice", machineId, since: 0 }, receivedAt: 0 });
+const live = (machineId: string, receivedAt = 0) => ({ tm: { login: "alice", machineId, since: 0 }, receivedAt });
 
 const step = (name: string, conclusion: string | null) => ({ name, conclusion });
 /** Docker Hub answered 504 while the job pulled its container */
@@ -128,7 +128,7 @@ describe("a job no runner ever picked up (#651)", () => {
 
   it("is re-run once, and P06 passes while the re-run is due", async () => {
     const io = redMain([unacquired]);
-    const s = await tick(io, P, { ...opts, live: async () => live("m-1") });
+    const s = await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toEqual([`gh run rerun 5 --failed -R ${PROJ}`]);
     expect(s.results.find((r) => r.id === "P06")?.status).toBe("PASS");
   });
@@ -144,19 +144,19 @@ describe("a job no runner ever picked up (#651)", () => {
     ["a custom-labelled runner that took no job", [{ ...UNACQUIRED, labels: ["my-mac"] }]],
   ])("fails at once for %s", async (_name, jobs) => {
     const io = redMain([{ id: 5, jobs }]);
-    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toEqual([]);
     expect((await p06(io)).status).toBe("FAIL");
   });
   it("does not re-run a run with jobs it has not read", async () => {
     const io = redMain([{ ...unacquired, total: 101 }]);
-    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toEqual([]);
     expect((await p06(io)).status).toBe("FAIL");
   });
   it("leaves a run that was cancelled as a whole alone", async () => {
     const io = redMain([{ id: 5, conclusion: "cancelled", jobs: [UNACQUIRED] }]);
-    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toEqual([]);
   });
 });
@@ -164,33 +164,33 @@ describe("a job no runner ever picked up (#651)", () => {
 describe("the TM's tick re-runs a setup-only failure once", () => {
   it("asks for exactly one --failed re-run, and not again on the next tick", async () => {
     const io = redMain([{ id: 5 }]);
-    const s = await tick(io, P, { ...opts, live: async () => live("m-1") });
+    const s = await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toEqual([`gh run rerun 5 --failed -R ${PROJ}`]);
     expect(s.actions.some((a) => a.includes("re-ran wf5 (run 5) once"))).toBe(true);
     expect(s.results.find((r) => r.id === "P06")?.status).toBe("PASS");
     // GitHub's answer is cached for 3 minutes and still shows attempt 1: the record keeps the second tick from asking again
-    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toHaveLength(1);
   });
   it("does not re-run after the re-run failed (attempt 2) or for a real failure", async () => {
     const a = redMain([{ id: 5, attempt: 2 }]);
-    await tick(a, P, { ...opts, live: async () => live("m-1") });
+    await tick(a, P, { ...opts, live: async () => live("m-1", a.now()) });
     expect(reruns(a)).toEqual([]);
     const b = redMain([{ id: 6, steps: REAL_STEPS }]);
-    await tick(b, P, { ...opts, live: async () => live("m-1") });
+    await tick(b, P, { ...opts, live: async () => live("m-1", b.now()) });
     expect(reruns(b)).toEqual([]);
   });
   it("does not re-run on a machine that is not the TM's", async () => {
     const io = redMain([{ id: 5 }]);
-    await tick(io, P, { ...opts, live: async () => live("m-2") });
+    await tick(io, P, { ...opts, live: async () => live("m-2", io.now()) });
     expect(reruns(io)).toEqual([]);
   });
   it("reports a re-run GitHub refused, and does not retry it", async () => {
     const io = redMain([{ id: 5 }]);
     io.on("gh run rerun", out("", 1, "HTTP 403: Must have admin rights"));
-    const s = await tick(io, P, { ...opts, live: async () => live("m-1") });
+    const s = await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(s.actions.some((a) => a.includes("could not re-run wf5 (run 5)"))).toBe(true);
-    await tick(io, P, { ...opts, live: async () => live("m-1") });
+    await tick(io, P, { ...opts, live: async () => live("m-1", io.now()) });
     expect(reruns(io)).toHaveLength(1);
   });
 });

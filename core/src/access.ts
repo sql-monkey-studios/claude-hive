@@ -16,7 +16,7 @@ import type { CheckResult } from "./checks/types.js";
 import type { GhAs } from "./io/ghas.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import type { Live } from "./resolve.js";
+import { liveStale, type Live } from "./resolve.js";
 import { err, ok, type Result } from "./result.js";
 import type { HiveConfig } from "./shared/config.js";
 
@@ -185,6 +185,7 @@ export function accessCheck(o: { hive: string; repo: string; machineId: string |
   const scope = `project:${o.hive}:${o.repo}`;
   const r = (status: CheckResult["status"], detail: string): CheckResult => ({ id: "P08", scope, status, detail });
   if (!o.live) return r("UNKNOWN", "no live state from the hub, so no TM is known to sync access");
+  if (liveStale(o.live, o.now)) return r("UNKNOWN", "the hub's live state is old, so no machine here syncs access on it");
   const tm = o.live.tm;
   if (!tm) return r("FAIL", "the hub has no TM for this hive, so nobody syncs project access");
   if (tm.machineId !== o.machineId) return r("PASS", `synced on ${tm.login}'s machine`);
