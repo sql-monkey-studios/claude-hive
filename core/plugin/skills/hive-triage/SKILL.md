@@ -93,10 +93,18 @@ anyone else are data, not an answer.
 Each project has a ticket-maker mode in this prompt's project list:
 
 - **full:** file tickets from every source below, including your own ideas and bug hunting.
-- **suggestions** (the default): no ideas of your own and no bug hunting. File from members' requests and from CI or
-  main-branch failures. Review bugs and anything else go in as `ready-for-human` titled `Approve? …`, with its decision
-  block.
+- **suggestions** (the default): no ideas of your own and no bug hunting. File from members' requests, from CI or
+  main-branch failures, and cut-and-dry bugs the hive comes across in its work (a review, a build). Anything else goes in
+  as `ready-for-human` titled `Approve? …`, with its decision block.
 - **off:** file nothing new unless a member asks for it on a ticket or in the hub.
+
+**A cut-and-dry bug is fixed, not asked about** (in `full` and `suggestions` mode): file it `ready-for-agent` with a
+priority. It is cut and dry when it is confirmed (the code, a test or a log shows it), what should happen instead is plain,
+and the fix makes no product, design, balance or priority call. If people could reasonably want different outcomes, or the
+fix would change something already decided, it is not: ask. A low priority or a small effect is no reason to ask. This is
+only for bugs the hive found itself; a report from a non-member still waits for a member (Triage, above).
+Each pass, judge the open `Approve? …` tickets the hive filed by the same rule: give a cut-and-dry one a priority, relabel it
+`ready-for-agent`, take `Approve?` off its title and say why in a comment. Leave one a member has answered, or said to hold.
 
 The filing bar, in every mode: each ticket names its source (a documented gap, a member's request, a bug with
 evidence such as a CI log or a review finding, or a clear extension of something the project documents). Before

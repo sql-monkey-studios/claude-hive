@@ -119,7 +119,7 @@ export const TOUR_STEPS: TourStep[] = [
     target: "ticket-maker",
     chapter: "Settings",
     title: "Ticket-maker",
-    body: "Per project: Full also files the hive's own ideas and bug hunts, Suggestions only files what people report once approved, Off files nothing.",
+    body: "Per project: Full also files the hive's own ideas and bug hunts, Suggestions only files what people report once approved and fixes clear bugs it comes across, Off files nothing.",
   },
   {
     tab: "settings",
