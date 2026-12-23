@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
 import { OPTOUT_EMOJI } from "./notices.mjs";
 import { makeDecoders } from "./opus.mjs";
+import { makePlayer } from "./play.mjs";
 import { gatherSpeech, openUtterances } from "./utterances.mjs";
 
 const require = createRequire(import.meta.url);
@@ -31,6 +32,8 @@ export async function connectDiscord({ token, guildId, log }) {
     /** the channel the bot is already in on this server (another recorder), or null: a bot is in only one per server */
     botChannel: () => guild.voiceStates.cache.get(client.user.id)?.channel ?? null,
     humans: (channel) => [...channel.members.values()].filter((m) => !m.user.bot).map((m) => ({ id: m.id, name: nameOf(m, m.id) })),
+    /** whether the bot may be heard in `channel` (the Speak permission) */
+    canSpeak: (channel) => Boolean(channel.permissionsFor(me)?.has("Speak")),
 
     /** people arriving at and leaving the channel: cb({joined|left, id, name}); returns a function that stops watching */
     watchPresence(channel, cb) {
@@ -60,15 +63,16 @@ export async function connectDiscord({ token, guildId, log }) {
      * join the channel and call onUtterance({userId, name, startAt, endAt, samples}) for each stretch of speech (800 ms of
      * silence ends one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
      * Throws before joining when the voice decoder cannot be loaded. `signal` aborting while this runs means the start failed:
-     * the bot never joins, or leaves at once. Returns { flush(), leave(), free(), onLost(cb) }.
+     * the bot never joins, or leaves at once. `speak` joins unmuted, to answer out loud (#635). Returns { flush(), leave(),
+     * free(), onLost(cb), player }: player is play.mjs's {play, stop}, or null (not speaking, or it could not be made).
      */
-    async join(channel, { allowed, onUtterance, signal }) {
+    async join(channel, { allowed, onUtterance, signal, speak = false }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
       const decoders = makeDecoders({ log });
       await decoders.check();
       await decoders.warm([...channel.members.values()].filter((m) => !m.user.bot && allowed(m.id)).map((m) => m.id));
       signal?.throwIfAborted();
-      const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: true });
+      const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: !speak });
       signal?.addEventListener("abort", () => connection.destroy(), { once: true });
       await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
       signal?.throwIfAborted();
@@ -114,6 +118,17 @@ export async function connectDiscord({ token, guildId, log }) {
       };
       connection.receiver.speaking.on("start", onSpeak);
 
+      let player = null;
+      if (speak) {
+        // a failed send is an event here: unheard, it would end the recording
+        connection.on("error", (e) => log(`voice connection error: ${e instanceof Error ? e.message : e}`));
+        try {
+          player = makePlayer({ connection });
+        } catch (e) {
+          log(`the bot cannot play in the call: ${e instanceof Error ? e.message : e}`);
+        }
+      }
+
       let lost = () => {};
       connection.on(VoiceConnectionStatus.Disconnected, async () => {
         try {
@@ -124,6 +139,7 @@ export async function connectDiscord({ token, guildId, log }) {
         }
       });
       return {
+        player,
         onLost: (cb) => (lost = cb),
         /** the stop: hear nothing new, end what is being said and wait for its audio to reach onUtterance */
         flush: () => {
