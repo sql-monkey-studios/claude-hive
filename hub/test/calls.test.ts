@@ -221,6 +221,92 @@ describe("the proposal", () => {
     expect(read('{"summary": [oops]}')).toBeNull();
   });
 
+  describe("a stray curly bracket", () => {
+    const lines = ["[00:12] austin: the shop {froze}", "[01:05] tommy: stone rolls at random"];
+    const ticket = (title: string) => ({ kind: "ticket", repo: GAME, title, body: 'a "}{" in a string', speaker: "austin", quotes: [lines[0]] });
+    const decision = {
+      kind: "decision",
+      repo: GAME,
+      title: "second",
+      body: "b",
+      speaker: "tommy",
+      quotes: [lines[1]],
+      decision: { question: "Should it?", context: "c", options: ["yes", "no"], recommended: "yes. said so" },
+    };
+    const good = JSON.stringify({ summary: ["one", "two"], items: [ticket("first"), decision, ticket("third")] });
+    const read = (s: string) => parseProposal(s, [GAME], lines.join("\n"));
+    const want = read(good)!;
+    // the text with `add` put in right after the first `after`
+    const insert = (after: string, add: string) => {
+      expect(good).toContain(after);
+      return good.replace(after, () => after + add);
+    };
+
+    it.each([
+      ["before an item's first key", () => good.replace("},{", "},{{")],
+      ["between the last item and the list's end", () => good.replace(/\]\}$/, "{]}")],
+      ["before the answer's first key", () => `{${good}`],
+      ["right after an item's title", () => insert('"title":"first"', "}")],
+      ["before a key inside an item", () => insert('"title":"first",', "{")],
+      ["before a key inside a decision", () => insert('"question":"Should it?",', "{")],
+      ["before a decision object", () => insert('"decision":', "{")],
+      ["in the quotes list", () => insert('"quotes":[', "{")],
+    ])("%s reads the same as the good answer", (_, broken) => {
+      expect(want.items).toHaveLength(3);
+      expect(read(broken())).toEqual(want);
+    });
+
+    it.each(["{", "}"])("a %s after any string or punctuation still reads every item", (bracket) => {
+      const titles = want.items.map((i) => i.title);
+      const spots = [...good.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]/g)].map((m) => m.index + m[0].length);
+      for (const at of spots) {
+        const got = read(good.slice(0, at) + bracket + good.slice(at));
+        expect(got?.items.map((i) => i.title), `${good.slice(0, at)}${bracket}`).toEqual(titles);
+      }
+    });
+
+    // the model may write an item's keys in any order: with "decision" early, a sound "}" left out lets it swallow the rest
+    const early = { kind: "decision", decision: decision.decision, repo: GAME, title: "second", body: "b", speaker: "tommy", quotes: [lines[1]] };
+    const swapped = JSON.stringify({ summary: ["one"], items: [early, ticket("third")] });
+
+    it.each(["{", "}"])("a %s anywhere never costs an item, its repo or its decision, whatever the key order", (bracket) => {
+      for (const text of [good, swapped]) {
+        const whole = read(text)!;
+        const spots = [...text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]/g)].map((m) => m.index + m[0].length);
+        for (const at of spots) expect(read(text.slice(0, at) + bracket + text.slice(at)), `${text.slice(0, at)}${bracket}`).toEqual(whole);
+      }
+    });
+
+    it("still reads a sound answer with an empty kind or a kind inside a decision", () => {
+      const odd = [ticket("first"), { ...ticket("x"), kind: null }, { ...decision, decision: { ...decision.decision, kind: "choice" } }];
+      expect(read(JSON.stringify({ items: odd }))!.items.map((i) => i.title)).toEqual(["first", "second"]);
+    });
+
+    it("refuses two items folded into one by two lost brackets, and a runaway answer", () => {
+      expect(read(good.replace("},{", ","))).toBeNull();
+      expect(read(`{"summary":[],"items":[${"{}".repeat(5_000)}`.concat("x}"))).toBeNull();
+    });
+
+    it("never turns a lost bracket into a shorter list", () => {
+      const lostOpen = good.replace("},{", "},");
+      expect(read(lostOpen)).toBeNull();
+      expect(read(insert('"title":"third",', "{").replace("},{", "},"))).toBeNull();
+      expect(read(lostOpen.replace('"quotes":[', '"quotes":[{'))).toBeNull();
+      // an item that lost its closing brace: the next one must not be folded into it
+      expect(read(good.replace("},{", ",{"))).toBeNull();
+      expect(read(good.replace('"}},{', '",{'))).toBeNull();
+      // a trailing comma makes a sound bracket look stray
+      expect(read(good.replace('"}},{', '",}},{'))).toBeNull();
+      // a stray one between "kind" and its colon must not hide that item from the count
+      expect(read(good.replace('},{"kind":', ',{"kind"{:'))).toBeNull();
+      // the decision's "}" lost: the item's closes the wrong object, and no key repeats in the item that swallows the next
+      const first = { decision: decision.decision, kind: "decision", repo: GAME, title: "first" };
+      const nested = JSON.stringify({ items: [first, ticket("second")] });
+      expect(read(nested)!.items).toHaveLength(2);
+      expect(read(nested.replace('},"kind":"decision"', ',"kind":"decision"'))).toBeNull();
+    });
+  });
+
   it("writes the Decisions marker on line one and quotes only when asked", () => {
     const item = { kind: "ticket" as const, repo: GAME, title: "t", body: "b", speaker: "austin", quotes: ["[00:12] austin: hi"] };
     const pub = itemBody(item, `${NOTES}#100`, "https://x/100", "dev-call", { quotes: false, related: [] });

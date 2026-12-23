@@ -13,7 +13,8 @@
 // (only the hive's projects, at most MAX_FILED), quotes go only into private repos and only when they really are in the
 // transcript, and the transcript sits in code blocks (no @mentions, #links or HTML on GitHub). scrub() removes written
 // secrets ("token: ...") but cannot catch a secret said aloud, which is why the notes repo must be private.
-// An answer with a typo between its parts is still read, and one that cannot be is asked for again at once (ASK_TRIES in all).
+// An answer with a typo between its parts or a stray curly bracket is still read, and one that cannot be is asked for again
+// at once (ASK_TRIES in all).
 // A call whose proposal fails (no triagemaster connected, a timeout, GitHub down) is retried every RETRY_MS for a day;
 // what was already filed is never filed twice.
 import type Database from "better-sqlite3";
@@ -385,17 +386,53 @@ function objectsIn(text: string): string[] | null {
   return depth === 0 && tail.includes("]") && !/["\p{L}\p{N}]/u.test(between + tail) ? found : null;
 }
 
+/** the most curly brackets outside strings an answer may hold and still be tried with one left out (ten items use under 50) */
+const MAX_BRACES = 200;
+const ITEM_KEYS = ["kind", "repo", "title", "body", "speaker", "quotes", "decision"];
+type ReadItem = { title?: unknown; decision?: unknown } | null;
+const itemsOf = (answer: unknown): ReadItem[] | null => {
+  const items = (answer as { items?: unknown } | null)?.items;
+  return Array.isArray(items) ? (items as ReadItem[]) : null;
+};
+/** the "kind" keys anywhere in a reading */
+const kindsIn = (v: unknown): number =>
+  typeof v === "object" && v !== null ? Object.entries(v).reduce((n, [k, x]) => n + (k === "kind" ? 1 : 0) + kindsIn(x), 0) : 0;
+/** an item as it was written: it has its title, and its decision did not swallow the item's own fields */
+const isWhole = (item: ReadItem) =>
+  typeof item?.title === "string" && !(typeof item.decision === "object" && item.decision !== null && ITEM_KEYS.some((k) => k in (item.decision as object)));
+
 /**
  * the answer as an object. Models slip on the punctuation BETWEEN the parts (a list closed twice, a full-width comma), so an
- * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. An item that does not
+ * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. They also slip in a
+ * stray curly bracket, so each way of reading is tried with one curly bracket left out, each in turn. An item that does not
  * read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for the full one.
  */
 function readAnswer(json: string): unknown {
+  // every item names its kind: a reading with fewer of them than the text has lost an item, or folded two into one
+  const kinds = json.match(/"kind"[\s{}]*:/g)?.length ?? 0;
+  const allThere = (answer: unknown) => kindsIn(answer) >= kinds;
+  const braces = [...json.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gs)].filter((m) => m[0] === "{" || m[0] === "}");
+  const cuts = braces.length > MAX_BRACES ? [] : braces.map((m) => json.slice(0, m.index) + json.slice(m.index + 1));
+  for (const read of [readWhole, readPieces]) {
+    const asSent = read(json);
+    if (asSent !== null && allThere(asSent)) return asSent;
+    for (const cut of cuts) {
+      const again = read(cut);
+      if (allThere(again) && itemsOf(again)?.every(isWhole)) return again;
+    }
+  }
+  return null;
+}
+
+function readWhole(json: string): unknown {
   try {
     return JSON.parse(json);
   } catch {
-    /* piece by piece */
+    return null;
   }
+}
+
+function readPieces(json: string): unknown {
   const key = /"items"\s*:\s*\[/.exec(json);
   if (!key) return null;
   const items = objectsIn(json.slice(key.index + key[0].length));
