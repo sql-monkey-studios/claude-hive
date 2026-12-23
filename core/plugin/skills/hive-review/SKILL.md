@@ -16,6 +16,7 @@ never ships.
    ```sh
    git -C projects/<owner>__<repo> fetch origin
    git -C projects/<owner>__<repo> fetch origin pull/<pr>/head
+   git -C projects/<owner>__<repo> worktree remove --force "$PWD/work/<your login>/<owner>__<repo>/rv-<pr>" 2>/dev/null || true
    git -C projects/<owner>__<repo> worktree add --detach "$PWD/work/<your login>/<owner>__<repo>/rv-<pr>" <head sha>
    ```
 
@@ -26,9 +27,9 @@ never ships.
    git -C "$wt" rev-parse HEAD
    base=$(git -C "$wt" merge-base <base tip> <head sha>)
    echo "base $base"
-   diff <(git -C "$wt" -c core.quotePath=false diff --name-only "$base" <head sha> | sort) \
-        <(gh api repos/<owner>/<repo>/pulls/<pr>/files --paginate --jq '.[].filename' | sort) && echo SAME
-   git -C "$wt" diff --stat "$base" <head sha>
+   git -C "$wt" -c core.quotePath=false diff --no-renames --name-only "$base" <head sha>
+   diff <(git -C "$wt" -c core.quotePath=false diff --no-renames --name-only "$base" <head sha> | sort) \
+        <(gh api repos/<owner>/<repo>/pulls/<pr>/files --paginate --jq '.[] | .filename, (select(.status == "renamed") | .previous_filename)' | sort) && echo SAME
    ```
 
    The `git rev-parse HEAD` in it must print `<head sha>`: that is the commit under review.
@@ -37,29 +38,32 @@ never ships.
    holds the PR, so against `origin/<baseRefName>` its diff is empty.
    **The list must end in `SAME`, with at least one file.** Anything else (another file, a missing one, nothing at all)
    means you are not looking at this PR: find out why (the head moved, the wrong repo or folder) before you read on.
+   Only a PR past 3000 files, where GitHub's list stops short, may differ, and then only by `<` lines.
 
-   **Read that diff yourself:** `git -C "$wt" diff <base sha> <head sha>`, all of it. When it is too long to show at
-   once, read it file by file (add `-- <path>`): a cut-off diff has not been read. Spell out `<base sha>` as printed,
-   since `$base` does not last past its shell call. Every file you open for context is under that worktree's absolute
-   path. Never run `/code-review`: it runs in a forked context that can read another folder or a neighbouring PR's
+   **Read that diff yourself:** `git -C <worktree path> diff <base sha> <head sha>`, all of it. When it is too long to
+   show at once, read it file by file (add `-- <path>`): a cut-off diff has not been read. `$wt` and `$base` do not last
+   past their shell call, so spell out the worktree's absolute path and the printed `<base sha>`. Every file you open for
+   context, listed or not, is under that path. Never run `/code-review`: it runs in a forked context that can read another folder or a neighbouring PR's
    worktree, and it is one more worker.
    - Always review correctness: for each hunk, read the code around it, the callers of what changed and its tests, and
      look for wrong logic, missed cases, error paths, lost behaviour and security holes. Confirm a finding before it
      blocks.
    - If this session wrote the PR, give the reading to one fresh worker when one is free: the worktree's path, both
-     shas, the ticket and the rules in this step. Its report names the files it read; they must be the list above.
+     shas, the ticket and the rules in this step. Its report names the changed files it read: every file in the list
+     above must be there.
    - Also run `mattpocock-skills:code-review` (standards, and spec against the ticket) when the ticket or PR is
      `critical`, `high`, `conflict-risk` or `needs-plan`. Give it `<base sha>` as the fixed point, and tell it and its
      sub-agents that the only diff is `git -C <worktree path> diff <base sha> <head sha>`: they start in another folder.
      Its sub-agents are workers: with fewer than two free, check both axes yourself instead of starting them. Discard a
-     report that names files outside the list.
+     report on another diff: one that says it found nothing to compare, or describes changes this diff does not hold.
    - A re-check after a `review-blocked` is a whole review of the PR again, run as above on the current head: the push that fixes the findings can carry other code, and `review-passed` covers all of it. Also check that each finding that blocked is fixed; a new finding is sorted by step 3 like any other.
 3. **Sort what you found.**
    - Before a finding that needs a person's call (a product, design or priority question), search the settled log:
      `hive settled search <the question's key words> --project <owner/repo>` (hive.md section 2, item 10). A confirmed
      current entry that answers it settles the finding: cite it (`Settled: <ref>`) and check the PR against it instead of
      asking.
-   - A confirmed correctness bug, or a miss against the ticket's spec, **blocks**.
+   - A confirmed correctness bug, or a miss against the ticket's spec, **blocks**. A breakage this PR causes counts
+     wherever it shows, also in a file the PR does not touch.
    - Style and cleanup notes are advisory: say them, never block on them.
    - A confirmed bug outside the PR's scope is not fixed in this PR. Post it as `[REVIEW-BUG] <file:line> <one line>`
      on the PR. In `full` ticket-maker mode file it as a `ready-for-agent` ticket (search for a duplicate first;
@@ -77,9 +81,9 @@ never ships.
 
    The merger merges only the commit named there, and otherwise takes `review-passed` off the PR. Every PR needs this
    comment.
-5. **Mark it**, after the comment. First check that you read the right diff: the number on your `Read:` line is the PR's
-   `changedFiles`, and every file a finding points at is in step 2's list (a bug elsewhere is a `[REVIEW-BUG]`). If
-   not, do not mark it: go back to step 2. Then read `headRefOid` again: if it is not the sha in your comment, the head moved
+5. **Mark it**, after the comment. First check that you read the right diff: step 2's list ended in `SAME` for this
+   head, it holds at least the PR's `changedFiles` files (a rename is two), and you read the diff of each. If not, do not
+   mark it: go back to step 2. Then read `headRefOid` again: if it is not the sha in your comment, the head moved
    while you reviewed, so start again at the new head and never just change the sha.
    - Blocking findings: `gh pr edit <pr> -R <owner>/<repo> --add-label review-blocked`.
    - None: `gh pr edit <pr> -R <owner>/<repo> --add-label review-passed`.

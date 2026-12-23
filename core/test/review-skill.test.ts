@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,8 +44,6 @@ describe("hive-review pins what it reviews (#623)", () => {
     const run = (baseTip: string, filesGitHubLists: string[]) => {
       writeFileSync(join(hive, "bin/gh"), `#!/bin/sh\nprintf '%s\\n' ${filesGitHubLists.map((f) => `'${f}'`).join(" ")}\n`);
       chmodSync(join(hive, "bin/gh"), 0o755);
-      rmSync(join(hive, "work"), { recursive: true, force: true });
-      git(join(hive, "projects/o__r"), "worktree", "prune");
       const script = blocks
         .join("\n")
         .replaceAll("<owner>__<repo>", "o__r")
@@ -87,6 +85,28 @@ describe("hive-review pins what it reviews (#623)", () => {
       expect(out).toContain("SAME");
       expect(out).toContain("mine.txt");
       expect(out).not.toMatch(/neighbour\.txt|later\.txt/);
+    });
+
+    it("reviews again with the earlier review worktree still there", () => {
+      run("origin/main", ["mine.txt"]);
+      writeFileSync(join(hive, "work/tm/o__r/rv-5/stale.txt"), "left over\n");
+      expect(run("origin/main", ["mine.txt"])).toContain("SAME");
+      expect(existsSync(join(hive, "work/tm/o__r/rv-5/stale.txt"))).toBe(false);
+    });
+
+    it("lists a renamed file under both names, as GitHub's two fields do", () => {
+      const origin = join(hive, "origin");
+      const before = head;
+      git(origin, "checkout", "-qb", "renamed", "main");
+      git(origin, "mv", "base.txt", "moved.txt");
+      git(origin, "commit", "-qm", "rename");
+      head = git(origin, "rev-parse", "HEAD");
+      git(origin, "update-ref", "refs/pull/5/head", head);
+      git(origin, "checkout", "-q", "main");
+      const out = run("origin/main", ["moved.txt", "base.txt"]);
+      git(origin, "update-ref", "refs/pull/5/head", before);
+      head = before;
+      expect(out).toContain("SAME");
     });
 
     it("does not say SAME when GitHub lists another file", () => {
