@@ -36,10 +36,7 @@ export class HubDb {
       origin TEXT PRIMARY KEY, projectId TEXT NOT NULL, repo TEXT NOT NULL, n INTEGER NOT NULL, login TEXT NOT NULL,
       verdict TEXT NOT NULL, reason TEXT, isCall INTEGER NOT NULL DEFAULT 0, notesUrl TEXT, answeredAt TEXT NOT NULL,
       phase TEXT NOT NULL DEFAULT 'record', newRef TEXT, tries INTEGER NOT NULL DEFAULT 0, firstAt INTEGER NOT NULL,
-      lastError TEXT, dead INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', block TEXT, links TEXT NOT NULL DEFAULT '[]');
-    -- what a member set for themselves on the site (#642, ADR 0008), login lowercased. Only here: the config repo can be
-    -- pushed to from a terminal, and these must not be set from one. Losing the table turns everything off
-    CREATE TABLE IF NOT EXISTS member_settings (login TEXT PRIMARY KEY, decide_bypass INTEGER NOT NULL, at INTEGER NOT NULL);`);
+      lastError TEXT, dead INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', block TEXT, links TEXT NOT NULL DEFAULT '[]');`);
     // whether the answer was given without a prompt (#642) came later: a new or older outbox gets the column here
     if (!(this.db.prepare("PRAGMA table_info(settled_outbox)").all() as { name: string }[]).some((c) => c.name === "unprompted"))
       this.db.exec("ALTER TABLE settled_outbox ADD COLUMN unprompted INTEGER NOT NULL DEFAULT 0");
@@ -60,18 +57,6 @@ export class HubDb {
   /** the connection, for modules that keep their own tables (relay.ts) */
   get raw(): Database.Database {
     return this.db;
-  }
-
-  /** whether this member's session may answer decisions in bypass permissions mode without the prompt (#642); off unless they set it */
-  decideBypass(login: string): boolean {
-    const row = this.db.prepare("SELECT decide_bypass AS v FROM member_settings WHERE login = ?").get(login.toLowerCase()) as { v: number } | undefined;
-    return row?.v === 1;
-  }
-
-  setDecideBypass(login: string, on: boolean): void {
-    this.db
-      .prepare("INSERT INTO member_settings (login, decide_bypass, at) VALUES (?, ?, ?) ON CONFLICT (login) DO UPDATE SET decide_bypass = excluded.decide_bypass, at = excluded.at")
-      .run(login.toLowerCase(), on ? 1 : 0, Math.floor(Date.now() / 1000));
   }
 
   /** true when the message was new */

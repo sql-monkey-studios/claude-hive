@@ -1,5 +1,11 @@
 # A setting that must not be set from a terminal lives in the hub's database
 
+**Superseded 2026-12-23.** The owner had the setting removed: a member who works in bypass permissions mode has already
+chosen not to be asked, and what they say in their session is their answer. The hook now always allows the one plain command
+in that mode, for every member, and nothing is stored. The accepted cost: ticket and Discord text reaches a session that can
+record answers, and the member skills' rule (record only what the member typed in this session) is the only check left there.
+Answers are still marked as given without a prompt. The text below is the decision as it was.
+
 ADR 0002 puts what people decide in the config repo, committed through the hub. One choice cannot go there: whether a
 member's own session may answer decisions in bypass permissions mode without a prompt (#642). It removes a check on sessions,
 and every session on a member's machine holds their git push access to the config repo, so a value kept there could be

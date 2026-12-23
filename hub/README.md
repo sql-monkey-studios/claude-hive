@@ -198,15 +198,11 @@ tab (cookie) and answer there, but has no config-repo access and so cannot use t
 
 ### Answering without the prompt in bypass permissions mode (#642)
 
-A member may let their own session record answers without the confirmation, in `bypassPermissions` mode only. It is off by
-default and kept in the hub's database (ADR 0008), per login.
+In `bypassPermissions` mode a member's own session records answers without the confirmation. There is no setting (ADR 0008).
 
-- `GET` and `PUT /api/me/decide-bypass` (site cookie) read and set the signed-in member's own: the body is exactly
-  `{on: boolean}`, and a body naming anything else is 400. No GitHub or machine token is accepted, so a terminal cannot set it.
-- `GET /hives/<owner>/<repo>/decide-bypass` (the member's GitHub token) answers `{on}` for that token's login, for the member
-  plugin's hook. There is no write on the token routes. The hook treats any other answer, or none, as off.
-- An answer the hook ran that way carries `unprompted: true` in the POST above. The hub takes it only while that login's
-  setting is on: off, or settings unavailable, is 403 and nothing is recorded. The ticket comment ends with
+- `GET /hives/<owner>/<repo>/decide-bypass` (the member's GitHub token) always answers `{on: true}`: the hook of v2.0.0-alpha.32
+  and older asks it first. A newer hook does not.
+- An answer the hook ran that way carries `unprompted: true` in the POST above. The ticket comment ends with
   `_Given in a member's own session without a permission prompt._`, and an approving answer to a question is then always
   quoted (`> `), even when it is one line. The settled log entry is tagged `unprompted`; `answerOf` leaves the closing line
   out of the answer and gives the same tag when the log is backfilled from the comment.
