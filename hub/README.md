@@ -116,6 +116,18 @@ recorder logs the bot in with for the call. Same sign-in, so exactly the hive's 
 each hand-out is logged with the member's login (never the token); 503 when the hub has no bot secrets. The token is never
 committed or stored on a member's machine, and changing the Fly secret rotates it for every recorder at its next start.
 
+### A question asked out loud (#635)
+
+The recorder's bot answers when someone says its wake phrase (`docs/hub/call-recorder.md`, "Answering out loud (#635)").
+`POST /calls/ask` (signed in like `/calls`; on whenever `/calls` is) with `{"id": "<the recorder's call id>", "speaker",
+"question", "lines": [{"speaker", "text"}]}`: the body at most 32 KB, `question` 1 to 500 characters, at most 60 `lines`.
+The hub adds the open tickets of the project repos GitHub reports as public (no epic and no `needs-triage` issue; a repo
+whose privacy is unknown is left out) and asks the triagemaster's machine through the same no-tools `voice.summarize`, on the
+hive's `summary` model. It answers 200 `{say}`: plain words to speak, at most 350 characters, scrubbed, with no links or
+markdown. 400 a bad body; 401/403/503 sign-in; 404 calls not configured; 413 too large; 429 with `Retry-After` (one question
+in flight and 30 an hour per login); 502 no machine or no usable answer; 504 none in 30 seconds. Nothing is stored; the log
+has only the login, the time taken and the outcome.
+
 ### Game state beside the call (#536)
 
 A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-telemetry.md`; design:

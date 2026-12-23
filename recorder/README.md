@@ -6,6 +6,8 @@ approve them on the site. Design and decisions: `docs/hub/call-recorder.md`; the
 
 Audio never leaves your computer and never stays on it: each utterance is written to a temp file, transcribed, and deleted at once.
 
+The bot can also **answer out loud** when someone on the call says "Listen up, Claude" and a question ("Ask the bot" below).
+
 ## Set up (once)
 
 1. **Node 22.12+** (the voice library, `@discordjs/voice`, needs it; on Node 20 it does not run) and the **GitHub CLI** signed in as yourself (`gh auth login`). You must be a member of the hive: the recorder
@@ -15,7 +17,9 @@ Audio never leaves your computer and never stays on it: each utterance is writte
    `ggml-base.en.bin` (fast) or `ggml-small.en.bin` (more accurate; fine on a laptop), from
    <https://huggingface.co/ggerganov/whisper.cpp>.
 3. `cd recorder && npm install`. An existing checkout needs `npm install` in `recorder/` **again** after pulling the change to the
-   `opus-decoder` package (#483); without it the recorder says it could not join the call and exits.
+   `opus-decoder` package (#483); without it the recorder says it could not join the call and exits. The same after pulling
+   the change that adds `opusscript` (#635, the bot's voice): without it the call is recorded and the bot does not answer.
+   The bot's voice is your computer's own: built in on macOS and Windows; on Linux install `espeak-ng`.
 4. Create `~/.claude-hive/recorder/config.json` (on Windows `C:\Users\<you>\.claude-hive\recorder\config.json`):
 
    ```json
@@ -28,7 +32,8 @@ Audio never leaves your computer and never stays on it: each utterance is writte
 
    Your Discord user id: Discord > Settings > Advanced > turn on Developer Mode, then right-click yourself > Copy User ID.
    Optional: `"whisperBin"` if `whisper-cli` is not on the PATH. The environment can override `hubUrl` and `whisperModel`
-   (`HIVE_HUB_URL`, `HIVE_WHISPER_MODEL`); `HIVE_RECORDER_DIR` moves the folder.
+   (`HIVE_HUB_URL`, `HIVE_WHISPER_MODEL`); `HIVE_RECORDER_DIR` moves the folder. `"answers": false` keeps the bot from
+   answering out loud (it is on by default).
 
 There is **no secret to put in the file**: the studio bot's token comes from the hub at each start and stays in memory.
 
@@ -59,12 +64,29 @@ is none). A 🚫 still counts while it reads.
   first is in a call. Once the first has left the channel and only reads what is left, another can start.
 - **Hub down at the end:** the transcript is saved in `~/.claude-hive/recorder/pending/` and sent the next time you start the recorder.
 - **Bot permissions** (Discord Developer Portal, once, by the owner): View Channel, Connect, Send Messages, Add Reactions,
-  Read Message History, Change Nickname. No privileged intents.
+  Read Message History, Change Nickname, and **Speak** (to answer out loud). No privileged intents.
+
+## Ask the bot (#635)
+
+Say **"Listen up, Claude"** and your question in one go, at the start of a sentence: "Listen up, Claude, how many open tickets
+are high priority?" The bot says "One sec." and answers about 10 seconds later. It speaks only when asked this way.
+
+- It knows the last 5 minutes of the call's text and the open tickets (titles only) of the hive's public repos. Your question
+  and those lines go to the hive **at once**, and everyone in the voice channel hears the answer. The start notice says so.
+- A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
+- It cannot file or change anything. A request for a ticket is in the call notes, read for tickets when the recording ends.
+- The answer is in the notes as `Claude bot`. A 🚫 from anyone whose words went into it stops it and removes it.
+- It is off, and the notice does not mention it, when `"answers": false`, the bot lacks Speak, or your computer cannot make
+  its voice (the recorder's log says which). The recording goes ahead either way.
 
 ## Develop
 
 `npm test` runs the offline tests (`node --test`, no Discord, no Whisper, no hub; the fakes are in `test/`). The Discord
 connection (`src/discord.mjs`) is the only part that needs a real server to run.
 
-Every write the recorder makes on Discord is in `src/notices.mjs`; `template/tools/agents/tests/discord-post-guard.sh` fails
-if any other recorder file writes to Discord.
+Every write the recorder makes on Discord is in `src/notices.mjs`, and all audio it plays is in `src/play.mjs`;
+`template/tools/agents/tests/discord-post-guard.sh` fails if any other recorder file writes to Discord or plays audio.
+
+`node tools/answer-smoke.mjs` checks the answering end to end on a real computer, without Discord: a synthetic question through
+Whisper, a hub on 127.0.0.1, a real `claude -p` and the computer's voice, with timings. It needs `whisper-cli`, a model
+(`HIVE_WHISPER_MODEL`), a signed-in `claude` and `npm ci` in `hub/`. CI does not run it.

@@ -4,7 +4,8 @@ The studio's Discord bot (ClaudeChat, the hub's `DISCORD_BOT_TOKEN`) records a d
 runs the recorder on their own machine. Each speaker is transcribed locally with Whisper, and the text goes to the hive.
 The triagemaster's machine proposes the tickets and decisions the call produced, the hub files them as `needs-triage`
 issues, and members approve or decline them in the site's Decisions panel. Nothing is auto-approved and nothing is hosted:
-the recorder costs nothing to run.
+the recorder costs nothing to run. The bot also answers out loud when someone asks it with its wake phrase ("Answering
+out loud (#635)" below).
 
 ## Decisions (grill with agage-JG, 2026-12-11)
 
@@ -18,7 +19,7 @@ the recorder costs nothing to run.
 | Transcript storage | One "Call notes" issue in a **private** repo (`sql-monkey-studios/sqlmonkey-hive` for this instance; revised after the red-team found `studio` and every game repo public). The hub refuses to file when the repo is public. Raw audio is deleted as soon as each utterance is transcribed. |
 | Hub sign-in | The recorder signs in to the hub with the member's own GitHub token (`gh auth token`), checked as a member of the site's hive, the way hive machines sign in. No shared secret to hand around. |
 | Bot token | Fetched from the hub (`GET /calls/bot`, members only) and kept in memory by the recorder; it stays a Fly secret, never committed (not even to the private config repo) and never on a member's disk. |
-| Posting on Discord (#273) | A narrow, documented exception for ClaudeChat while a member's recorder runs: the start notice, the stop notice, and one link to the call-notes issue. Hive agents and hive scripts still never post. |
+| Posting on Discord (#273) | A narrow, documented exception for ClaudeChat while a member's recorder runs: the start notice, the stop notice, and one link to the call-notes issue. Hive agents and hive scripts still never post. #635 widens it to speaking in the voice channel when spoken to. |
 | Delivery | Two PRs under #483: PR 1 the hub side (testable offline), PR 2 the recorder. |
 
 ## Flow
@@ -53,6 +54,48 @@ the recorder costs nothing to run.
    answer is a `Decision (via site, <login>)` comment and the issue becomes `ready-for-agent`. A `ticket` item stays an
    Approve / Decline card. Both cards show who raised the item, the transcript lines it came from and a call-notes link.
    A public repo gets no block and no quotes (spoken words can hold a secret): its card shows the title only.
+
+## Answering out loud (#635)
+
+The bot speaks **only** when someone uses the wake phrase, never unprompted. Plan:
+`docs/plans/635-call-bot-answers.md` (its section 3 is the full list of rules).
+
+**Decisions (owner, 2026-12-23).**
+
+| Question | Decision |
+| --- | --- |
+| Wake phrase | **"Listen up, Claude"**, at the start of a sentence (close mishearings such as "cloud" count). "Claude" or "hey Claude" alone do nothing. |
+| Whose voice | The recording computer's own: macOS `say`, Windows speech, `espeak-ng` on Linux. No account, and no audio leaves the computer. |
+| Filing tickets mid-call | **Not yet.** The bot says the request will be in the call notes, which are read for tickets when the recording ends. |
+| What it may know | The last 5 minutes of what people said (never its own earlier answers) and the open tickets (number, title, priority) of the hive's **public** repos. No tools, no private repo, no writes. Anyone in the voice channel hears the answer. |
+| Default | **On**, and said in the start notice. `"answers": false` in a member's recorder config turns it off. |
+
+**Flow.**
+
+1. Someone says "Listen up, Claude, how many open tickets are high priority?" and stops. The phrase is found in Whisper's
+   text; there is no separate listener. With the phrase alone, the same person's next words are the question when they start
+   within 10 seconds.
+2. The bot plays "One sec.", and the recorder sends the question and the recent lines to the hub (`POST /calls/ask`,
+   `hub/README.md`).
+3. The hub adds the ticket list and asks the triagemaster's machine (or its usual fallback) through the no-tools
+   `voice.summarize`. It stores nothing and logs only who asked, how long it took and how it ended. Claude Code on the
+   answering machine keeps its usual local session file, with the question and those lines in it, as for call-notes asks.
+4. The recorder turns the answer into speech, plays it, and adds it to the transcript as `Claude bot`. Nothing is proposed from
+   the bot's lines alone.
+5. On any failure it says "Sorry, I could not get an answer." and the recording is unaffected.
+
+**What keeps it quiet and honest.** One question at a time; a wake heard while the bot speaks, or within 2 seconds after,
+is ignored; a question read more than 20 seconds late is dropped. What a microphone hears back of the bot is dropped from
+the transcript; anything else said meanwhile is kept, marked `(while the bot spoke)`, and never sent. A 🚫 from anyone whose
+words went into a question cancels the answer, stops it, or removes it from the notes.
+
+**When it is off.** Before the notice is posted, the recorder turns answers off (with a log line, and without the sentence)
+when the config says so, the bot lacks Speak, or this computer cannot make the cue and encode it. A hub without the route
+(404) or a player that fails turns them off for the rest of the call.
+
+**Discord.** The bot joins unmuted and needs **Speak** in the voice channel. All playing is in `recorder/src/play.mjs`; the
+guard test `template/tools/agents/tests/discord-post-guard.sh` fails if another recorder file plays audio. No new message is
+written.
 
 ## Game state (#536)
 

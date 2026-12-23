@@ -6,7 +6,8 @@
 #  3 an entry point (hive-discord.sh post, hive-discord-bugs.sh reply/ack, hive-dev-idle-alert.sh --post, hive-failover.sh
 #    takeover, hive-succession.sh's notices) still reaches Discord with a write;
 #  4 the generated AT session prompt tells the session to post anything to Discord;
-#  5 the hive-notify.sh DIGEST dedupe regresses (the 2026-12-01 digest was written twice).
+#  5 the hive-notify.sh DIGEST dedupe regresses (the 2026-12-01 digest was written twice);
+#  6 (claude-hive only) a call recorder file other than notices.mjs writes on Discord, or other than play.mjs plays audio there.
 # Offline: a stub curl records every call. macOS, Linux and Git Bash.   bash tools/agents/tests/discord-post-guard.sh
 . "$(dirname "$0")/lib.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/hive-dpg-test.XXXXXX") || exit 1; hive_test_guard
@@ -35,6 +36,13 @@ if [ -d "$REPO/recorder/src" ]; then
   check "no recorder file but notices.mjs writes to Discord or calls its API (found:$rw)" "$rw" ""
   N=$REPO/recorder/src/notices.mjs
   check "notices.mjs makes exactly the allowed writes (send x3, react x1, setNickname x2)" "$(grep -cE '\.send\(' "$N") $(grep -cE '\.react\(' "$N") $(grep -cE '\.setNickname\(' "$N")" "3 1 2"
+  # the bot's voice (#635: it answers in a recorded call when asked): only play.mjs may make an audio player or send audio
+  # (`.subscribe(` is not in the list: receiving uses it)
+  pa=""
+  for f in $(cd "$REPO" && find recorder/src recorder/tools -type f -name '*.mjs' ! -path recorder/src/play.mjs 2>/dev/null); do
+    if grep -vE '^\s*(//|\*)' "$REPO/$f" | grep -nE 'createAudioPlayer|createAudioResource|playOpusPacket' >/dev/null; then pa="$pa $f"; fi
+  done
+  check "no recorder file but play.mjs plays audio (found:$pa)" "$pa" ""
   check "notices.mjs has no other Discord write or API call" "$(grep -vE '^\s*(//|\*)' "$N" | grep -cE '\.(reply|edit|delete|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|discord(app)?\.com|/api/webhooks|fetch\(')" 0
 fi
 # the only curl in the Discord scripts is dcurl: no bare curl in the other Discord scripts
