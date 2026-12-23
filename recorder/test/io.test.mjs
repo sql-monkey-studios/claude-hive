@@ -297,3 +297,34 @@ test("starting: the call code reaches the start notice, and a start without one 
   await beginRecording({ ...without.args, code: null });
   assert.equal(without.d.log.sent[0].content, startText("Ann"));
 });
+
+test("starting: once the start is aborted, the join is told and nothing it hears is kept", { timeout: 5_000 }, async () => {
+  const s = fakeStart();
+  const crash = new AbortController();
+  const heard = [];
+  s.args.rec.utterance = (u) => heard.push(u);
+  let joined;
+  s.args.discord.join = (channel, opts) => {
+    joined = opts;
+    setImmediate(() => crash.abort(new Error("stopped")));
+    return new Promise(() => {});
+  };
+  await assert.rejects(beginRecording({ ...s.args, signal: crash.signal }), /stopped/);
+  assert.equal(joined.signal, crash.signal);
+  assert.equal(joined.allowed("1"), false);
+  joined.onUtterance({ userId: "1" });
+  assert.deepEqual(heard, []);
+});
+
+test("whisper: a run killed by the stop's Ctrl+C is run again, once", async () => {
+  for (const killed of [{ signal: "SIGINT" }, { code: 0xc000013a }]) {
+    let runs = 0;
+    const exec = (b, a, o, cb) => (runs++ ? cb(null, "still here") : cb(Object.assign(new Error("interrupted"), killed)));
+    assert.equal(await makeTranscriber({ model: "m", exec, dir: tmpdir() })(new Int16Array(16000)), "still here");
+    assert.equal(runs, 2);
+  }
+  let runs = 0;
+  const always = (b, a, o, cb) => (runs++, cb(Object.assign(new Error("interrupted"), { signal: "SIGINT" })));
+  await assert.rejects(makeTranscriber({ model: "m", exec: always, dir: tmpdir() })(new Int16Array(16000)), /interrupted/);
+  assert.equal(runs, 2);
+});

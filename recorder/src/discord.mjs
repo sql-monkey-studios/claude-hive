@@ -59,15 +59,19 @@ export async function connectDiscord({ token, guildId, log }) {
     /**
      * join the channel and call onUtterance({userId, name, startAt, samples}) for each stretch of speech (800 ms of silence ends
      * one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
-     * Throws before joining when the voice decoder cannot be loaded. Returns { flush(), leave(), onLost(cb) }.
+     * Throws before joining when the voice decoder cannot be loaded. `signal` aborting while this runs means the start failed:
+     * the bot never joins, or leaves at once. Returns { flush(), leave(), onLost(cb) }.
      */
-    async join(channel, { allowed, onUtterance }) {
+    async join(channel, { allowed, onUtterance, signal }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
       const decoders = makeDecoders({ log });
       await decoders.check();
       await decoders.warm([...channel.members.values()].filter((m) => !m.user.bot && allowed(m.id)).map((m) => m.id));
+      signal?.throwIfAborted();
       const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: true });
+      signal?.addEventListener("abort", () => connection.destroy(), { once: true });
       await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
+      signal?.throwIfAborted();
       const active = new Set();
       const speaking = openUtterances();
 

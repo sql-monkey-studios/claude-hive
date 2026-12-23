@@ -265,3 +265,19 @@ test("the registered call is closed before transcription starts, whatever the st
   await closeThenStop(s.rec.o.hub, s.rec.o.id, true, () => s.rec.stop("command"));
   assert.deepEqual(seen, [["call-1"]]);
 });
+
+test("after the stop, a late arrival is not listed, and an opt-out made while Whisper is still reading counts", async () => {
+  let release;
+  const held = new Promise((r) => (release = r));
+  const { t, rec, calls } = setup({ transcribe: async () => (await held, "words") });
+  rec.start([{ id: "1", name: "Ann" }, { id: "2", name: "Bob" }]);
+  rec.utterance({ userId: "1", name: "Ann", startAt: t.now(), samples: speech(1000) });
+  rec.utterance({ userId: "2", name: "Bob", startAt: t.now(), samples: speech(1000) });
+  const stopped = rec.stop("command");
+  rec.present("3", "Cy");
+  await rec.optOut("2");
+  release();
+  await stopped;
+  assert.deepEqual(calls.hub[0].participants, ["Ann"]);
+  assert.deepEqual(calls.hub[0].segments.map((s) => s.speaker), ["Ann"]);
+});

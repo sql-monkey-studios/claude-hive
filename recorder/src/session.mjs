@@ -48,6 +48,7 @@ export class Recording {
 
   /** a person (not a bot) is in the channel */
   present(userId, name) {
+    if (this.stopping) return; // arriving after the stop is not part of the call
     this.humans.add(userId);
     this.#clearEmpty();
     if (this.allowed(userId)) this.participants.set(userId, name);

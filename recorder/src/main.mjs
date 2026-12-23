@@ -62,7 +62,10 @@ async function main() {
   // closed); once recording it stops, and sends what was transcribed so far
   const startup = new AbortController();
   let onError = (e) => startup.abort(e);
-  let onSignal = () => startup.abort(new Error("stopped before the recording started"));
+  let onSignal = () => {
+    if (startup.signal.aborted) process.exit(1); // a second Ctrl+C: the start is stuck, quit now
+    startup.abort(new Error("stopped before the recording started"));
+  };
   process.on("SIGINT", () => onSignal());
   process.on("SIGTERM", () => onSignal());
   process.on("uncaughtException", (e) => {
@@ -88,12 +91,13 @@ async function main() {
   function finish(reason) {
     finishing ??= (async () => {
       log(`stopping (${reason}); reading what is left...`);
-      for (const s of stops) s();
+      const flushed = link.flush(); // nothing new is heard from here on; what is being said now still goes into the notes
       // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
       const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), async () => {
-        await link.flush(); // what is being said right now goes into the notes too
+        await flushed;
         return rec.stop(reason);
       });
+      for (const s of stops) s(); // only now: a 🚫 while Whisper was still reading counted
       link.leave();
       await notices.stop(reason, outcome);
       discord.close();

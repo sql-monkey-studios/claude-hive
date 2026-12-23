@@ -15,6 +15,9 @@ export function cleanWhisper(out) {
     .trim();
 }
 
+/** ended by the Ctrl+C that stops the recording: the signal, or Windows's STATUS_CONTROL_C_EXIT */
+const interrupted = (err) => err?.signal === "SIGINT" || err?.code === 0xc000013a;
+
 /**
  * Transcriber over `bin` (whisper-cli) and a model file. `exec` and `fs` are injectable so tests need no Whisper.
  * Returns an async `(samples) => text` (an empty string when there was nothing to say).
@@ -26,9 +29,14 @@ export function makeTranscriber({ bin = "whisper-cli", model, exec = nodeExecFil
     const wav = join(work, "u.wav");
     try {
       await fs.writeFile(wav, wavFromSamples(samples));
-      const stdout = await new Promise((resolve, reject) => {
-        // an argument list, never a shell line: nothing in a path or a model name can be run
-        exec(bin, ["-m", model, "-f", wav, "-l", lang, "-nt", "-np"], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(String(out))));
+      const run = () =>
+        new Promise((resolve, reject) => {
+          // an argument list, never a shell line: nothing in a path or a model name can be run
+          exec(bin, ["-m", model, "-f", wav, "-l", lang, "-nt", "-np"], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(String(out))));
+        });
+      const stdout = await run().catch((e) => {
+        if (!interrupted(e)) throw e;
+        return run(); // once
       });
       return cleanWhisper(stdout);
     } finally {

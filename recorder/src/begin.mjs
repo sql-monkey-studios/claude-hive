@@ -17,7 +17,13 @@ export async function beginRecording({ notices, discord, channel, rec, humans, s
   try {
     signal?.throwIfAborted();
     const aborted = new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
-    const link = await Promise.race([discord.join(channel, { allowed: (id) => rec.allowed(id), onUtterance: (u) => rec.utterance(u) }), aborted]);
+    // an aborted start also reaches the join itself (it must leave the channel at once) and keeps nothing more
+    const join = discord.join(channel, {
+      allowed: (id) => !signal?.aborted && rec.allowed(id),
+      onUtterance: (u) => void (signal?.aborted || rec.utterance(u)),
+      signal,
+    });
+    const link = await Promise.race([join, aborted]);
     return { link, stops };
   } catch (e) {
     for (const s of stops) s();
