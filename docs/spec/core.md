@@ -279,7 +279,7 @@ hive sessions and anything not one plain command stay refused. Only the hook add
 denied in every mode). Words carried only as data pass, here and in the hive plugin's guard (#643, `core/src/plugin/inert.ts`),
 in two Bash shapes: one plain `grep`, `egrep`, `fgrep`, `rg` or `git grep`, by that bare name, with listed options only (none
 that runs a program); and `cat > file <<'WORD'` (or `>>`), with a single-quoted delimiter and nothing after the terminator line.
-Anything else, pipes and every PowerShell call included, is judged as above). It has no guard hook and none
+Anything else, pipes and every PowerShell call included, is judged as above. The member plugin has no guard hook and none
 of the skills above. `hive install` copies it into a local marketplace at `~/.claude-hive/member-marketplace/` (its version
 is the release tag) and registers it at user level for each account's Claude config dir (`claude plugin marketplace add`,
 `claude plugin install hive-member@hive-members --scope user`);
