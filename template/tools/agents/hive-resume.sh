@@ -7,8 +7,8 @@ export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:/u
 . "$(dirname "$0")/hive-env.sh" || exit 1
 screen -ls 2>/dev/null | grep -q "\.hive-${HIVE_SLUG#*__}-$HIVE_ACCOUNT[[:space:]]" && exit 0   # keepalive owns this one
 hive_limit_stalled || exit 0
-mkdir "$HIVE_STATE/resume.lock" 2>/dev/null || exit 0
-trap 'rmdir "$HIVE_STATE/resume.lock"' EXIT
+hive_lock "$HIVE_STATE/resume.lock" || exit 0
+trap 'hive_unlock "$HIVE_STATE/resume.lock"' EXIT
 LOG=$HIVE_STATE/resume.log
 echo "$(date '+%F %T %Z') stalled on a usage limit; starting a resume run" >> "$LOG"
 prompt="AT resume (headless, started by tools/agents/hive-resume.sh): Claude work in this repo stopped on a usage limit and nothing has run for ${STALL_MINUTES}+ min. Continue the in-flight AT work autonomously under CLAUDE.md and docs/agents/hive.md: resume each open work package from its saved state (verify branches, worktrees and commits first; never duplicate a worker, commit or PR), then keep working ready tickets. Use simple one-line Bash commands. End with a 3-line plain-English summary."

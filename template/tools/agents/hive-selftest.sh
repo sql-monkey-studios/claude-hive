@@ -161,13 +161,13 @@ run_daily() {
   [ $(( 10#${hr:-0} )) -ge "${HIVE_SELFTEST_HOUR:-9}" ] || return 0
   done_today() { [ "$(tr -d '\r \n' < "$HIVE_STATE/.selftest-day" 2>/dev/null)" = "$day" ]; }
   done_today && return 0
-  # Claim the day before running anything: mkdir is atomic, so two ticks cannot both post. A lock older than 10 min is a
+  # Claim the day before running anything: hive_lock is atomic, so two ticks cannot both post. A lock older than 10 min is a
   # crashed tick's; it is reclaimed.
-  if ! mkdir "$lock" 2>/dev/null; then
+  if ! hive_lock "$lock"; then
     [ "$(hive_file_age "$lock")" -gt 600 ] || return 0
-    rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || return 0
+    hive_unlock "$lock"; hive_lock "$lock" || return 0
   fi
-  trap "rmdir '$lock' 2>/dev/null" EXIT
+  trap "hive_unlock '$lock'" EXIT
   done_today && return 0
   if [ "$(head -n 1 "$pending" 2>/dev/null)" != "$day" ]; then   # no result saved for today yet: run the checks once
     out=$(run_checks); summary=$(printf '%s\n' "$out" | tail -n 1); summary=${summary#selftest: }

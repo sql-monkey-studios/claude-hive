@@ -187,11 +187,12 @@ check "C2: FIRE sent once" "$(sent FIRE)" 1
 check "C2: digest retried and posted" "$(sent INFO)" 1
 echo 200 > "$T/hub.code"
 # D: the day is claimed with an atomic lock before the checks run
-rm -f "$S/.selftest-day" "$S/.selftest-pending"; : > "$T/msg.log"; mkdir "$S/.selftest-lock"; daily $ET9
-check "D: a held lock blocks a second tick" "$(sent INFO)" 0
+hive_stub_mkdir "$T/nomkdir" || exit 1
+rm -f "$S/.selftest-day" "$S/.selftest-pending"; : > "$T/msg.log"; : > "$S/.selftest-lock"; PATH="$T/nomkdir:$PATH" daily $ET9
+check "D: a held lock blocks a second tick, mkdir always exits 0 (#616)" "$(sent INFO)" 0
 perl -e 'utime(time-3000,time-3000,$ARGV[0])' "$S/.selftest-lock"; daily $ET9
 check "D: a crashed tick's old lock is reclaimed" "$(sent INFO)" 1
-check "D: lock released after the run" "$([ -d "$S/.selftest-lock" ] && echo yes || echo no)" no
+check "D: lock released after the run" "$([ -e "$S/.selftest-lock" ] && echo yes || echo no)" no
 # F: configuration states are INFO, never FAIL (hub and PR checks would otherwise be red)
 echo 500 > "$T/hub.code"; echo 'not json' > "$T/prs.example_project"; touch "$T/ping.fail"; rm -f "$S/.tm-pass-start"
 for mode in "SINGLE_ACCOUNT=1" "PRIVATE=1" "TRACKER=local"; do
