@@ -30,6 +30,8 @@ export interface GhComment {
   body?: string | null;
   user: { login: string } | null;
   created_at?: string;
+  /** the writer's relation to the repo: OWNER, MEMBER, COLLABORATOR, NONE, … */
+  author_association?: string;
 }
 
 export interface GhMergedPull {

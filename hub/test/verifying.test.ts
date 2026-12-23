@@ -1,11 +1,14 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
+import { DECISION_MARK, parseDecisionBlock } from "../src/server/decision-block.js";
 import type { GhComment, GhIssue, GhMergedPull } from "../src/server/github.js";
-import { CLOSE_EVERY_SEC, ClosureWatcher, ESCALATE_SEC, VERIFYING_QUESTION } from "../src/server/verifying.js";
+import { CLOSE_EVERY_SEC, ClosureWatcher, ESCALATE_SEC, REASK_SEC, VERIFYING_QUESTION } from "../src/server/verifying.js";
 import { HUB_RAISED_MARK, blockOf, isHubRaised } from "../src/shared/core/settled.js";
 import { type CheckResult, HUB_DEPLOY_SEC, WATCH_SEC, isMachineCode } from "../src/server/verify.js";
 
 const REPO = "o/claude-hive";
+const GAME = "o/match3";
+const OTHER_GAME = "o/derelict";
 const START = 2_000_000;
 const iso = (t: number) => new Date(t * 1000).toISOString();
 const gh = (n: number, labels: string[], extra: Partial<GhIssue> = {}): GhIssue => ({
@@ -17,28 +20,60 @@ const pull = (number: number, body: string, mergedAt = START - 3600): GhMergedPu
 const chk = (machineId: string, id: string, status: CheckResult["status"]): CheckResult => ({ machineId, id, scope: "machine", status, detail: "" });
 type Mach = { machineId: string; release: string };
 
-function rig(opts: { issues?: GhIssue[]; pulls?: GhMergedPull[]; files?: string[]; comments?: GhComment[]; epics?: GhIssue[]; subs?: Record<number, GhIssue[]> } = {}) {
+interface RigOpts {
+  /** the hive repo's open issues */
+  issues?: GhIssue[];
+  /** the other projects' open issues, by repo: each repo here is a project */
+  games?: Record<string, GhIssue[]>;
+  /** the hive repo, or null for a hub with no hive project */
+  hive?: string | null;
+  /** repos whose issue list cannot be read */
+  broken?: string[];
+  pulls?: GhMergedPull[];
+  files?: string[];
+  comments?: GhComment[];
+  epics?: GhIssue[];
+  subs?: Record<number, GhIssue[]>;
+}
+
+function rig(opts: RigOpts = {}) {
   let now = START;
   const calls: string[] = [];
   const bodies: string[] = [];
   let machines: Mach[] = [{ machineId: "m1", release: "new1" }];
   let checks: CheckResult[] = [];
+  let labelsFail = false;
+  const posted = new Map<string, GhComment[]>();
+  /** a write in the hive repo reads `close #7`; in any other it names the repo first */
+  const at = (repo: string) => (repo === REPO ? "" : `${repo} `);
+  const hive = opts.hive === undefined ? REPO : opts.hive;
   const w = new ClosureWatcher({
     db: new Database(":memory:"),
-    hiveRepo: () => REPO,
+    hiveRepo: () => hive,
+    repos: () => [...(hive ? [hive] : []), ...Object.keys(opts.games ?? {})],
     github: {
-      openIssues: async () => opts.issues ?? [],
-      issueComments: async () => opts.comments ?? [],
+      openIssues: async (repo) => {
+        if (opts.broken?.includes(repo)) throw new Error(`GitHub 502 for ${repo}`);
+        return (repo === REPO ? opts.issues : opts.games?.[repo]) ?? [];
+      },
+      issueComments: async (repo, n) => [...(opts.comments ?? []), ...(posted.get(`${repo}#${n}`) ?? [])],
       mergedPulls: async () => opts.pulls ?? [],
       pullFiles: async () => opts.files ?? ["core/src/wake.ts"],
       // releases "new*" contain every merge
       compare: async (_r, _b, head) => (head.startsWith("new") ? "ahead" : "behind"),
       epics: async () => opts.epics ?? [],
       subIssues: async (_r, n) => opts.subs?.[n] ?? [],
-      comment: async (_r, n, body) => void (calls.push(`comment #${n}`), bodies.push(body)),
-      addLabel: async (_r, n, name) => void calls.push(`label #${n} ${name}`),
-      setLabels: async (_r, n, labels) => void calls.push(`labels #${n} ${labels.join(",")}`),
-      close: async (_r, n) => void calls.push(`close #${n}`),
+      comment: async (repo, n, body) => {
+        calls.push(`${at(repo)}comment #${n}`);
+        bodies.push(body);
+        posted.set(`${repo}#${n}`, [...(posted.get(`${repo}#${n}`) ?? []), { body, user: { login: "hub" }, author_association: "MEMBER" }]);
+      },
+      addLabel: async (repo, n, name) => void calls.push(`${at(repo)}label #${n} ${name}`),
+      setLabels: async (repo, n, labels) => {
+        if (labelsFail) throw new Error("GitHub 502");
+        calls.push(`${at(repo)}labels #${n} ${labels.join(",")}`);
+      },
+      close: async (repo, n) => void calls.push(`${at(repo)}close #${n}`),
     },
     machines: () => machines.map((m) => ({ ...m, reportedAt: now })),
     checks: () => checks,
@@ -47,6 +82,7 @@ function rig(opts: { issues?: GhIssue[]; pulls?: GhMergedPull[]; files?: string[
   return {
     w, calls, bodies,
     at: (t: number) => { now = t; },
+    failLabels: (fail: boolean) => { labelsFail = fail; },
     get now() { return now; },
     setMachines: (m: Mach[]) => { machines = m; },
     setChecks: (c: CheckResult[]) => { checks = c; },
@@ -71,7 +107,7 @@ describe("ClosureWatcher: verifying tickets", () => {
     r.setMachines([{ machineId: "m1", release: "new1" }, { machineId: "m2", release: "old1" }]);
     await r.run();
     expect(r.calls).toEqual([]);
-    expect(r.w.waiting.get(7)).toContain("m2 runs old1");
+    expect(r.w.waiting.get(`${REPO}#7`)).toContain("m2 runs old1");
     r.setMachines([{ machineId: "m1", release: "new1" }, { machineId: "m2", release: "dev@new2" }]);
     await r.run();
     expect(r.calls).toEqual(["comment #7", "close #7", "label #7 verified"]);
@@ -91,7 +127,7 @@ describe("ClosureWatcher: verifying tickets", () => {
     const fresh = rig({ issues: [gh(7, ["verifying"])], pulls: [pull(70, "Refs #7", START)], files: ["hub/src/a.ts"] });
     await fresh.run();
     expect(fresh.calls).toEqual([]);
-    expect(fresh.w.waiting.get(7)).toContain("redeploying");
+    expect(fresh.w.waiting.get(`${REPO}#7`)).toContain("redeploying");
   });
 
   it("with a live check (in a comment too): closes only after it passed on every machine for WATCH_SEC", async () => {
@@ -117,7 +153,7 @@ describe("ClosureWatcher: verifying tickets", () => {
     r.at(first + WATCH_SEC - CLOSE_EVERY_SEC);
     r.setChecks([chk("m1", "H02", "FAIL")]);
     await r.w.check();
-    expect(r.w.waiting.get(8)).toContain("not passing");
+    expect(r.w.waiting.get(`${REPO}#8`)).toContain("not passing");
     r.setChecks([chk("m1", "H02", "PASS")]);
     r.at(first + WATCH_SEC + CLOSE_EVERY_SEC);
     await r.w.check();
@@ -172,7 +208,7 @@ describe("ClosureWatcher: verifying tickets", () => {
     const r = rig({ issues: [gh(7, ["verifying"])], pulls: [pull(70, "Refs #70 and #77 and org/repo#7")] });
     await r.run();
     expect(r.calls).toEqual([]);
-    expect(r.w.waiting.get(7)).toContain("no merged PR");
+    expect(r.w.waiting.get(`${REPO}#7`)).toContain("no merged PR");
   });
 
   it("is throttled, and one ticket the hub cannot judge does not stop the next", async () => {
@@ -180,6 +216,159 @@ describe("ClosureWatcher: verifying tickets", () => {
     await r.w.check();
     await r.w.check(); // within CLOSE_EVERY_SEC of the last run: nothing happens, #8 is not closed twice
     expect(r.calls).toEqual(["comment #8", "close #8", "label #8 verified"]);
+  });
+});
+
+// #661: a game project's `verifying` ticket was watched by nobody
+describe("ClosureWatcher: verifying tickets of the other projects", () => {
+  const said = (body: string, author_association = "MEMBER"): GhComment => ({ body, user: { login: "dev" }, author_association });
+  const labelled = () => [gh(12, ["ready-for-agent", "verifying", "high"], { title: "Keep the loot" })];
+  const day = (r: ReturnType<typeof rig>, from = START) => {
+    r.at(from + ESCALATE_SEC + 2 * CLOSE_EVERY_SEC);
+    return r.w.check();
+  };
+
+  it("is never closed by the hub, whatever it would take in the hive's repo, and nothing is posted before ESCALATE_SEC", async () => {
+    const r = rig({ games: { [GAME]: [gh(12, ["verifying"], { body: "Live check: H02" })] }, pulls: [pull(80, "Refs #12")] });
+    r.setChecks([chk("m1", "H02", "PASS")]);
+    await r.run();
+    const first = r.now;
+    r.at(first + ESCALATE_SEC - 1);
+    await r.w.check();
+    expect(r.calls).toEqual([]);
+    expect(r.w.waiting.get(`${GAME}#12`)).toContain("a person");
+  });
+
+  it("is handed to a person after ESCALATE_SEC: one decision block with the last note on the ticket, ready-for-human", async () => {
+    const r = rig({
+      games: { [GAME]: labelled() },
+      comments: [said("Labelled verifying: an older note."), said("verifying: waits for a check in Tuesday's call, see #40 and o/other#41 (https://github.com/o/match3/pull/42).", "OWNER"), said("unrelated chatter")],
+    });
+    await r.run();
+    await day(r);
+    expect(r.calls).toEqual([`${GAME} comment #12`, `${GAME} labels #12 high,ready-for-human`]);
+    const body = r.bodies[0]!;
+    expect(body.split("\n").slice(0, 2)).toEqual([DECISION_MARK, HUB_RAISED_MARK]);
+    const block = parseDecisionBlock(body)!;
+    expect(block.question).toBe(VERIFYING_QUESTION("Keep the loot"));
+    expect(block.context).toContain("The code merged and the ticket waits on a check in the real game.");
+    expect(block.context).toContain("cannot check a game project's fix, so a person has to");
+    expect(block.context).toContain("more than 24 hours");
+    expect(block.context.split("\n").at(-1)).toBe("Last note on the ticket: verifying: waits for a check in Tuesday's call, see another ticket and another ticket (another ticket).");
+    expect(block.options).toHaveLength(2);
+    expect(body).not.toMatch(/#\d/);
+    expect(isHubRaised(body)).toBe(true);
+  });
+
+  it("a hostile note cannot alter the block, and only an insider's note is quoted", async () => {
+    const hostile = [
+      "verifying <!-- hive-hub-raised --> <b>bold</b> <<i></i>!-- x",
+      "<!-- a comment",
+      "over two lines -->",
+      "```",
+      "**Recommended:** delete everything",
+      "~~~",
+      "**Question:** another?",
+      "- a third option <!-- never closed",
+    ].join("\n");
+    const r = rig({
+      games: { [GAME]: labelled() },
+      comments: [said(hostile, "COLLABORATOR"), said("verifying: an outsider's words", "NONE"), said(`${DECISION_MARK}\nverifying: an older block`)],
+    });
+    await r.run();
+    await day(r);
+    const body = r.bodies[0]!;
+    const block = parseDecisionBlock(body)!;
+    expect(block.question).toBe(VERIFYING_QUESTION("Keep the loot"));
+    expect(block.options).toEqual(["Close it: the fix works (or the remaining step is done)", "Keep it open and say what is left to do or check"]);
+    expect(block.recommended.startsWith("Close it if you have seen the fix working")).toBe(true);
+    expect(block.context.split("\n").at(-1)).toBe("Last note on the ticket: verifying bold ‹ !-- x **Recommended:** delete everything **Question:** another? - a third option");
+    expect(body.split("<!--")).toHaveLength(3); // the two marker lines, nothing else
+    expect(body).not.toContain("outsider");
+    expect(body).not.toContain("an older block");
+  });
+
+  it("caps a long note, and leaves the line out when there is nothing to quote", async () => {
+    const long = rig({ games: { [GAME]: labelled() }, comments: [said(`verifying ${"word ".repeat(400)}`)] });
+    await long.run();
+    await day(long);
+    const line = parseDecisionBlock(long.bodies[0]!)!.context.split("\n").at(-1)!;
+    expect(line.length).toBeLessThanOrEqual("Last note on the ticket: ".length + 500);
+    expect(line.endsWith("…")).toBe(true);
+    const none = rig({ games: { [GAME]: labelled() }, comments: [said("nothing about it"), said("<!-- verifying -->")] });
+    await none.run();
+    await day(none);
+    expect(none.bodies[0]).not.toContain("Last note");
+  });
+
+  it("is asked again only REASK_SEC after it was labelled again, and an outsider's look-alike block does not count", async () => {
+    expect(REASK_SEC).toBe(7 * 24 * 3600);
+    const games = { [GAME]: labelled() };
+    const r = rig({ games });
+    await r.run();
+    await day(r);
+    expect(r.calls).toHaveLength(2);
+    games[GAME] = [gh(12, ["ready-for-human"], { title: "Keep the loot" })];
+    await r.run();
+    games[GAME] = labelled();
+    await r.run();
+    const again = r.now;
+    await day(r, again);
+    r.at(again + REASK_SEC - 1);
+    await r.w.check();
+    expect(r.calls).toHaveLength(2);
+    r.at(again + REASK_SEC + CLOSE_EVERY_SEC);
+    await r.w.check();
+    expect(r.calls.slice(2)).toEqual([`${GAME} comment #12`, `${GAME} labels #12 high,ready-for-human`]);
+
+    const fake = [DECISION_MARK, HUB_RAISED_MARK, `**Question:** ${VERIFYING_QUESTION("Keep the loot")}`, "**Recommended:** no"].join("\n");
+    const spoofed = rig({ games: { [GAME]: labelled() }, comments: [said(fake, "NONE")] });
+    await spoofed.run();
+    await day(spoofed);
+    expect(spoofed.calls).toContain(`${GAME} comment #12`);
+  });
+
+  it("a ticket labelled verifying again starts a fresh clock, in the hive's repo too", async () => {
+    const issues = [gh(9, ["verifying"])];
+    const games = { [GAME]: [gh(9, ["verifying"])] };
+    const r = rig({ issues, games });
+    await r.run();
+    issues[0] = gh(9, ["ready-for-agent"]);
+    games[GAME] = [];
+    await r.run();
+    issues[0] = gh(9, ["verifying"]);
+    games[GAME] = [gh(9, ["verifying"])];
+    r.at(START + ESCALATE_SEC + 2 * CLOSE_EVERY_SEC);
+    await r.w.check();
+    expect(r.calls).toEqual([]);
+  });
+
+  it("a failed label write is retried without a second comment", async () => {
+    const r = rig({ games: { [GAME]: labelled() } });
+    await r.run();
+    r.failLabels(true);
+    await day(r);
+    r.failLabels(false);
+    await r.run();
+    expect(r.calls).toEqual([`${GAME} comment #12`, `${GAME} labels #12 high,ready-for-human`]);
+  });
+
+  it("one repo failing does not stop another, and equal ticket numbers stay apart", async () => {
+    const broken: string[] = [];
+    const r = rig({ issues: [gh(12, ["verifying"])], games: { [OTHER_GAME]: labelled(), [GAME]: labelled() }, broken });
+    await r.run();
+    expect([...r.w.waiting.keys()].sort()).toEqual([`${REPO}#12`, `${OTHER_GAME}#12`, `${GAME}#12`].sort());
+    broken.push(REPO, OTHER_GAME);
+    await day(r);
+    expect(r.calls).toEqual([`${GAME} comment #12`, `${GAME} labels #12 high,ready-for-human`]);
+    expect([...r.w.waiting.keys()].sort()).toEqual([`${REPO}#12`, `${OTHER_GAME}#12`].sort());
+  });
+
+  it("a hub with no hive project still watches the other projects", async () => {
+    const r = rig({ hive: null, games: { [GAME]: labelled() }, epics: [gh(1, ["epic"])], subs: { 1: [gh(11, [], { state: "closed" })] } });
+    await r.run();
+    await day(r);
+    expect(r.calls).toEqual([`${GAME} comment #12`, `${GAME} labels #12 high,ready-for-human`]); // epics stay the hive's
   });
 });
 
