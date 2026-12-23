@@ -40,8 +40,8 @@ export interface GateReads {
    * the PR's base branch last changed, null when it never did (#624).
    */
   reviewPassed(): Promise<Result<{ at: string; by: string; retargetedAt: string | null } | null>>;
-  /** the newest REVIEW_MARKER comment by this login: the head it names and when it was last edited; null when there is none */
-  newestReview(by: string): Promise<Result<{ head: string | null; at: string } | null>>;
+  /** the newest REVIEW_MARKER comment by this login: the head it names, when it was posted and when it was last edited; null when there is none */
+  newestReview(by: string): Promise<Result<{ head: string | null; postedAt: string; at: string } | null>>;
 }
 
 export interface GateContext {
@@ -57,8 +57,8 @@ const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  * The merge gate, in order: ready and mergeable; not review-blocked; review-passed; then, on every PR, the label stands
  * for a review of this head (#620): the account that added it is not the PR's author (the TM's own PRs excepted, grill R2
  * Q6, #118), that account's newest REVIEW_MARKER comment names this head, the comment was last edited no later than
- * the label went on, and the PR's base branch has not changed since that edit (#624: the head stays the same, but the
- * change reviewed was the one against the old base); then every check finished and green, and at least one check exists.
+ * the label went on, and the PR's base branch has not changed since the comment was posted (#624: the head stays the same,
+ * but the change reviewed was the one against the old base; an edit of an old comment is not a new review); then every check finished and green, and at least one check exists.
  * A head with no check is never merged; NO_CHECKS_GRACE_MS after review-passed was added its skip also carries `tell`,
  * and the pass says so on the PR (#613).
  */
@@ -80,14 +80,14 @@ export async function judge(pr: Pr, reads: GateReads, ctx: GateContext): Promise
   const review = await reads.newestReview(passed.by);
   if (!review.ok) return { kind: "skip", why: `cannot read the review findings comment: ${review.error}` };
   if (!review.value) return stale(`no ${REVIEW_MARKER} comment by ${passed.by}, who added review-passed`);
-  const { head, at } = review.value;
+  const { head, postedAt, at } = review.value;
   if (!head) return stale(`the ${REVIEW_MARKER} comment by ${passed.by} names no Head: commit`);
   if (head !== pr.headSha) return stale(`the review by ${passed.by} is of ${head.slice(0, 8)}, not of head ${pr.headSha.slice(0, 8)}`);
   // negated, so a date that cannot be read fails it
   if (!(Date.parse(at) <= Date.parse(passed.at))) return stale(`the ${REVIEW_MARKER} comment by ${passed.by} (edited ${at}) is not from before review-passed was added (${passed.at})`);
   // a retarget keeps the head, so only its time tells. Negated too; no comment time in the reason, so one retarget is told once
-  if (passed.retargetedAt !== null && !(Date.parse(passed.retargetedAt) < Date.parse(at))) {
-    return stale(`the PR's base branch changed (${passed.retargetedAt}), so the review by ${passed.by} was of the change against another base: it needs reviewing again against the current base`);
+  if (passed.retargetedAt !== null && !(Date.parse(passed.retargetedAt) < Date.parse(postedAt))) {
+    return stale(`the PR's base branch changed (${passed.retargetedAt}) after the review comment by ${passed.by} was posted, so that review may be of the change against another base: review it again against ${pr.baseRef} and post a new comment (editing the old one does not count)`);
   }
 
   if (pr.checks.length === 0) {
@@ -127,7 +127,7 @@ export function githubReads(gh: GhAs, login: string, repo: string, pr: Pr): Gate
         .filter((c) => c.user?.login && sameLogin(String(c.user.login), by) && isReviewComment(String(c.body ?? "")))
         .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
         .pop();
-      return ok(newest ? { head: reviewedHead(String(newest.body)), at: String(newest.updated_at ?? "") } : null);
+      return ok(newest ? { head: reviewedHead(String(newest.body)), postedAt: String(newest.created_at ?? ""), at: String(newest.updated_at ?? "") } : null);
     },
   };
 }
@@ -187,7 +187,7 @@ export async function mergePass(
     for (const k of Object.keys(state.told ?? {})) if (!open.has(k)) delete state.told![k];
     for (const pr of o.prs.value) {
       if (gone.has(pr.baseRef)) {
-        res.skipped.push({ pr: pr.number, why: `its base branch ${pr.baseRef} was merged in this pass, which can retarget it` });
+        res.skipped.push({ pr: pr.number, why: `the merger tried to merge its base branch ${pr.baseRef} in this pass, which can retarget it` });
         continue;
       }
       const v = await judge(pr, githubReads(gh, o.account, o.repo, pr), { account: o.account, now: res.at });
@@ -224,10 +224,10 @@ export async function mergePass(
         continue;
       }
       const m = await gh.run(o.account, ["pr", "merge", String(pr.number), "-R", o.repo, `--${o.method}`, "--match-head-commit", v.sha, "--delete-branch"]);
-      if (m.ok) {
-        res.merged.push(pr.number);
-        gone.add(pr.headRef);
-      }
+      // whatever gh answered: it merges first and deletes the branch after, so a failure can follow a merge. A fork's
+      // branch name is not one of ours, and its branch is not deleted
+      if (!pr.fork) gone.add(pr.headRef);
+      if (m.ok) res.merged.push(pr.number);
       // GitHub refuses when a push landed after the gate judged the head: the next pass judges the new head
       else res.errors.push(`#${pr.number}: merge refused: ${m.error}`);
     }
