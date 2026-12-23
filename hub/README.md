@@ -358,9 +358,11 @@ fly deploy
 ```
 
 After the first deploy, deploys are automatic: the `deploy hub` GitHub Action (`.github/workflows/deploy-hub.yml`) runs the
-hub's typecheck and tests and deploys whenever a change under `hub/` reaches `main`. It needs two repository secrets:
-`FLY_API_TOKEN` (`fly tokens create deploy -a <app>`) and `HUB_CONFIG_JSON` (this instance's `hub.config.json`, which is
-gitignored). Run it from the Actions tab to redeploy by hand.
+hub's typecheck and tests and deploys whenever a change under `hub/` reaches `main`. It needs two secrets:
+`FLY_API_TOKEN` (`fly tokens create deploy -a <app>`), in the `hub-production` GitHub environment, and `HUB_CONFIG_JSON` (this
+instance's `hub.config.json`, which is gitignored), in the repository. Limit the environment's deployment branches to `main`
+and never add the token as a repository secret too: any pushed branch could then use it to reach the hub's data (#644).
+Run it from the Actions tab to redeploy by hand.
 
 The chat transcript (every finished message on every tab) is `chat-transcript.txt` next to the database: `/data` on Fly.
 

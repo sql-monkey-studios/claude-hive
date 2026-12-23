@@ -1,6 +1,7 @@
 # Deploys the hive hub (hub/) to Fly.io whenever a change to it reaches main, after its tests pass, so hive work done from
-# the hub's studio chat ships without anyone at a terminal. Secrets: FLY_API_TOKEN (a deploy token for the hive-hub app)
-# and HUB_CONFIG_JSON (the instance's hub.config.json, which is gitignored). Run it by hand from the Actions tab to redeploy.
+# the hub's studio chat ships without anyone at a terminal. Secrets: FLY_API_TOKEN (a deploy token for the hive-hub app,
+# kept in the hub-production environment, which only main may use: #644) and HUB_CONFIG_JSON (the instance's hub.config.json,
+# which is gitignored). Run it by hand from the Actions tab to redeploy.
 name: deploy hub
 on:
   push:
@@ -16,6 +17,8 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # its deployment branch policy is main alone, so a workflow on any other branch cannot read the deploy token (#644)
+    environment: hub-production
     defaults:
       run:
         working-directory: hub
