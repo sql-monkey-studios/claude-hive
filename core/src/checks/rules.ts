@@ -223,7 +223,8 @@ const P07: ProjectCheck = (f, h, p) => {
       !pr.isDraft &&
       !pr.author.endsWith("[bot]") &&
       !pr.labels.some((l) => GATE_DONE_LABELS.includes(l)) &&
-      f.now - Date.parse(pr.createdAt) > GATE_WAIT_MS,
+      // a draft waits on nobody: its wait starts when it is marked ready (#663)
+      f.now - Date.parse(pr.readiedAt ?? pr.createdAt) > GATE_WAIT_MS,
   );
   // #560: a reviewed PR the merger keeps skipping is as stuck as one nobody reviewed; name the merger's last reason when this machine has it
   const stuck = p.tracker.value.prs.filter(
