@@ -45,15 +45,18 @@ itself "🔴 Recording". When the hub supports game state, the notice also carri
 game's Feedback panel to add the game's state to the notes; no voice or screen); an older hub, or no answer within 5 seconds,
 means no code and no extra line. If the call ends without notes being filed (nothing transcribed, the hub refused it, or it is
 saved to send later), the recorder closes the code. Press **Ctrl+C** to stop. It also stops by itself when nobody but bots has been in the channel for 2
-minutes, or after 3 hours. On stop it ends what is being said, reads what is left, sends the call to the hub, posts one link to the call-notes issue
-in the channel, and leaves.
+minutes, or after 3 hours. On stop it ends what is being said, then the bot at once posts a stop notice, takes its old name
+back and leaves the voice channel. Your computer may need some minutes more to read what is left: **keep the recorder running**
+until it exits. It then sends the call to the hub and posts one link to the call-notes issue in the channel (or says why there
+is none). A 🚫 still counts while it reads.
 
 - **Opt out:** anyone reacting 🚫 to the notice is dropped at once (what was already recorded from them is thrown away), and
   the hub remembers it for every member's recorder. The reaction counts only on the one start notice: someone who joins later
   does not see it (their voice is recorded unless they react to it or the starter stops).
 - **No notice, no recording:** the recorder posts the start notice before it joins. If the notice cannot be posted (the bot lacks
   Send Messages) it exits without joining; if the join fails it posts a stop notice and puts the nickname back.
-- **One recording per server:** the bot can be in only one voice channel per server, so a second recorder refuses to start.
+- **One recording per server:** the bot can be in only one voice channel per server, so a second recorder refuses to start while the
+  first is in a call. Once the first has left the channel and only reads what is left, another can start.
 - **Hub down at the end:** the transcript is saved in `~/.claude-hive/recorder/pending/` and sent the next time you start the recorder.
 - **Bot permissions** (Discord Developer Portal, once, by the owner): View Channel, Connect, Send Messages, Add Reactions,
   Read Message History, Change Nickname. No privileged intents.

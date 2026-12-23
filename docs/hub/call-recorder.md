@@ -31,9 +31,13 @@ the recorder costs nothing to run.
    People on the hub's opt-out list, and anyone who reacts 🚫, are never subscribed to.
 2. For each utterance (a speaker's audio up to 800 ms of silence) the recorder decodes Opus to 16 kHz mono WAV, runs
    whisper.cpp on it, keeps `{speaker, start, end, text}` and deletes the WAV.
-3. On stop it drains the queue and `POST`s the call to the hub's `/calls` with `Authorization: GitHub <the member's token>`.
+3. On stop it ends what is being said (at most 5 seconds) and the bot hangs up: it posts the stop notice ("the call notes are
+   on their way"), takes its old nickname back and leaves the voice channel. Those writes are best effort, and the bot leaves
+   after 5 seconds even if they hang. It stays logged in while Whisper reads the backlog, which can take minutes, so a 🚫
+   still counts. Then it `POST`s the call to the hub's `/calls` with `Authorization: GitHub <the member's token>`.
 4. The hub checks the notes repo is private, creates the call-notes issue (idempotent on the recorder's call id, and
-   noting whose machine recorded it) and replies `{issue, url}`. The recorder posts that link in the channel and leaves.
+   noting whose machine recorded it) and replies `{issue, url}`. The recorder posts that link in the
+   channel (or why there are no notes), logs out and exits.
 5. The hub sends the transcript to the elected TM's machine as a no-tools, one-turn ask (`voice.summarize`, the same kind
    What's new uses), in parts of at most 26 000 characters (the prompt is a command-line argument, and Windows caps those
    near 32 000). The answer is JSON: a summary and up to 10 items, each `ticket` or `decision` with its project repo.
@@ -216,7 +220,9 @@ machines later removed the shared recorder secret altogether. Left for PR 2: ext
   config file holds only the member's own Discord user id (to find their voice channel), the hub URL and the Whisper
   model path.
 - One recording per server at a time: a bot can be in only one voice channel per server, so the recorder refuses to start
-  when ClaudeChat is already in one.
+  when ClaudeChat is already in one. A recorder that has hung up and only transcribes does not count, so the next call can be
+  recorded meanwhile. That is why the nickname goes back **before** the bot leaves: put back later, it would undo the next
+  recorder's "🔴 Recording". The only thing the first one still writes is its notes link.
 - Auto-stop: nobody but bots left for 2 minutes, or 3 hours. Ctrl+C stops and still sends what was recorded.
 - If the hub cannot be reached at the end, the transcript is saved locally and sent again on the next start.
 - Tests: utterance windowing, opt-out filtering (list and 🚫), auto-stop timers, the single-channel guard and the payload
@@ -229,8 +235,9 @@ payload, saving a call the hub could not take), `src/audio.mjs` (48 kHz stereo t
 sounds under 400 ms), `src/opus.mjs` (one Opus decoder per speaker, on `opus-decoder`; the start fails when none can be loaded),
 `src/utterances.mjs` (the utterances still being spoken, ended and waited for at a stop), `src/whisper.mjs` (`whisper-cli` with an argument list, temp WAV deleted at once), `src/hub.mjs` (sign-in
 with `gh auth token`, the bot, opt-outs, `POST /calls`), `src/pending.mjs`, `src/config.mjs`, `src/discord.mjs` (the only part
-that needs a live Discord: login, the member's channel, voice receive with `AfterSilence` 800 ms, no privileged intents) and
-`src/notices.mjs` (every Discord write: the start notice with its 🚫 reaction and nickname, the stop notice, one link).
+that needs a live Discord: login, the member's channel, voice receive with `AfterSilence` 800 ms, no privileged intents),
+`src/finish.mjs` (the stop: hang up first, then transcribe and send) and `src/notices.mjs` (every Discord write: the start
+notice with its 🚫 reaction and nickname, the stop notice, one link or why there is none).
 `discord-post-guard.sh` fails if another recorder file writes to Discord and pins notices.mjs to exactly those writes. CI runs
 `node --test` in `recorder/`. A 🚫 mid-call also throws away what was already recorded from that person. A call with nothing
 transcribed is not sent (the channel is told). The recorder was not run against a live Discord in this PR (it needs the bot
@@ -254,7 +261,8 @@ re-invited and a model file); the first real call is the live check.
   only gateway session. Two recorders at once would both be logged in; the single-channel guard keeps only one recording.
 - **The recorder's machine leaves.** If the member running it drops off the call or their machine sleeps, recording
   stops; what was transcribed so far is sent when it reconnects or next starts.
-- **Whisper speed.** `base.en` runs faster than real time on a recent laptop. A backlog only delays the notes.
+- **Whisper speed.** `base.en` runs faster than real time on a recent laptop. A backlog only delays the notes: the bot has
+  already left the call.
 - **No TM online.** `voice.summarize` falls back to another connected member's machine, else fails at once; the hub
   retries every 15 minutes for a day. The call-notes issue already exists, so nothing is lost.
 - **Prompt size on Windows.** A summary ask's prompt is a command-line argument on the machine; parts are kept under

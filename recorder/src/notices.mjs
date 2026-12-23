@@ -1,7 +1,7 @@
 // EVERY write the recorder makes on Discord is in this file, and nothing else in recorder/ writes (the guard test
 // template/tools/agents/tests/discord-post-guard.sh checks that). The allowed writes are the narrow exception to issue #273 that
 // docs/hub/call-recorder.md documents: the start notice (with its 🚫 reaction and the "🔴 Recording" nickname), the stop notice,
-// and one link to the call-notes issue. Hive agents and scripts still never post on Discord.
+// and one link to the call-notes issue (or why there is none). Hive agents and scripts still never post on Discord.
 
 export const RECORDING_NICK = "🔴 Recording";
 export const OPTOUT_EMOJI = "🚫";
@@ -9,10 +9,11 @@ export const OPTOUT_EMOJI = "🚫";
 export const startText = (who, code = null) =>
   `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).${code ? ` Testing a game? Enter call code \`${code}\` in the game's Feedback panel to add its game state, and tick the box to add a recording of the game screen (never your voice or other windows) to these notes. Members can watch it for 30 days.` : ""}`;
 export const stopText = (reason) =>
-  `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)", failed: " (the recorder could not join the call, so nothing was recorded)" }[reason] ?? ""}.`;
+  `⏹️ Recording stopped${{ empty: " (nobody left in the channel)", cap: " (the 3 hour limit)", error: " (the recorder lost the call)", failed: " (the recorder could not join the call, so nothing was recorded)" }[reason] ?? ""}.${reason === "failed" ? "" : " The call notes are on their way: the link is posted here when they are ready."}`;
 export const linkText = (url) => `📝 Call notes: ${url}`;
 export const emptyText = () => "📝 Nothing was said that could be transcribed, so there are no call notes.";
 export const savedText = () => "📝 The hive could not be reached; the notes are kept on the recorder's computer and are sent the next time a recorder starts.";
+export const failedText = () => "📝 The call notes could not be filed; the recorder's own log says why.";
 
 /**
  * The notices over a Discord channel and the bot's own member. `channel.send`, `msg.react` and `me.setNickname` are the only
@@ -41,12 +42,16 @@ export function makeNotices({ channel, me, log = () => {} }) {
       }
       return msg.id ?? null;
     },
-    /** the stop notice, then the one link (or why there is none), then the nickname back */
-    async stop(reason, outcome) {
-      await tryTo("post the stop notice", () => channel.send({ content: stopText(reason), allowedMentions: { parse: [] } }));
-      const text = outcome.url ? linkText(outcome.url) : outcome.empty ? emptyText() : outcome.saved ? savedText() : null;
-      if (text) await tryTo("post the call-notes link", () => channel.send({ content: text, allowedMentions: { parse: [] } }));
+    /** the stop notice and the nickname back, asked for together so that a slow notice does not keep "Recording" on */
+    async stop(reason) {
+      const said = tryTo("post the stop notice", () => channel.send({ content: stopText(reason), allowedMentions: { parse: [] } }));
       if (me && nickBefore !== undefined) await tryTo("restore the nickname", () => me.setNickname(nickBefore, "call recording ended"));
+      await said;
+    },
+    /** the last word, once the notes are made: the one link, or why there is none */
+    async notes(outcome) {
+      const text = outcome.url ? linkText(outcome.url) : outcome.empty ? emptyText() : outcome.saved ? savedText() : failedText();
+      await tryTo("post the call-notes link", () => channel.send({ content: text, allowedMentions: { parse: [] } }));
     },
   };
 }

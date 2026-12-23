@@ -118,7 +118,7 @@ test("the nickname a crashed recorder left on is cleared, not restored", async (
   const channel = { name: "dev", send: async () => ({ id: "1", react: async () => {} }) };
   const n = makeNotices({ channel, me, log: () => {} });
   await n.start("Austin", null);
-  await n.stop("command", { url: "https://x/1" });
+  await n.stop("command");
   assert.deepEqual(nicks, [RECORDING_NICK, null]);
 });
 
