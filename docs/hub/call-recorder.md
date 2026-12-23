@@ -206,7 +206,7 @@ machines later removed the shared recorder secret altogether. Left for PR 2: ext
 ## PR 2: recorder
 
 - A `recorder/` Node package in claude-hive with its own `package.json`, run on a member's machine (macOS, Windows,
-  Linux): `discord.js`, `@discordjs/voice` with DAVE support, and a pure-JavaScript Opus decoder (`opusscript`), so
+  Linux): `discord.js`, `@discordjs/voice` with DAVE support, and a WebAssembly Opus decoder with its own memory per speaker (`opus-decoder`), so
   nothing has to compile on Windows. whisper.cpp's `whisper-cli` on the PATH, with a model file (`base.en` by default;
   `small.en` is more accurate and fine on a laptop).
 - One command: `npm run record` in `recorder/` (or a `hive` subcommand later). It signs in to the hub with `gh auth

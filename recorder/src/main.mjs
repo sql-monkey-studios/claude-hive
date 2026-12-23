@@ -87,9 +87,14 @@ async function main() {
       else if (outcome.saved) log(`the hub did not take it (${outcome.error}); saved at ${outcome.saved} and sent the next time you start the recorder`);
       else log(`the hub refused the call: ${outcome.error}`);
       process.exit(outcome.error && !outcome.saved ? 1 : 0);
-    })();
+    })().catch((e) => die(`stopping failed: ${e instanceof Error ? e.message : e}`));
     return finishing;
   }
+  // an error nobody caught must not lose the call: stop, and send what was transcribed so far
+  process.on("uncaughtException", (e) => {
+    log(`unexpected error: ${e instanceof Error ? (e.stack ?? e.message) : e}`);
+    void finish("error");
+  });
   process.on("SIGINT", () => void finish("command"));
   process.on("SIGTERM", () => void finish("command"));
 }

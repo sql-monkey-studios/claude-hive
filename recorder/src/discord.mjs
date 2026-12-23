@@ -4,6 +4,7 @@
 import { createRequire } from "node:module";
 import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
 import { OPTOUT_EMOJI } from "./notices.mjs";
+import { makeDecoders } from "./opus.mjs";
 
 const require = createRequire(import.meta.url);
 /** an utterance ends after this much silence */
@@ -61,11 +62,11 @@ export async function connectDiscord({ token, guildId, log }) {
      */
     async join(channel, { allowed, onUtterance }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
-      const OpusScript = require("opusscript");
+      const decoders = makeDecoders({ log });
+      await decoders.warm([...channel.members.values()].filter((m) => !m.user.bot && allowed(m.id)).map((m) => m.id));
       const connection = joinVoiceChannel({ channelId: channel.id, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: true });
       await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
       const active = new Set();
-      let decodeFails = 0;
 
       const onSpeak = (userId) => {
         if (active.has(userId) || userId === client.user.id || !allowed(userId)) return;
@@ -73,7 +74,6 @@ export async function connectDiscord({ token, guildId, log }) {
         if (member?.user?.bot) return;
         active.add(userId);
         const name = nameOf(member, userId);
-        const decoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
         const stream = connection.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS } });
         let chunks = [];
         let bytes = 0;
@@ -87,25 +87,18 @@ export async function connectDiscord({ token, guildId, log }) {
           startAt = Date.now();
           onUtterance({ userId, name, startAt: at, samples: toMono16k(pcm) });
         };
+        const speech = decoders.open(userId, (pcm) => {
+          chunks.push(pcm);
+          bytes += pcm.length;
+          if (bytes / BYTES_PER_MS >= MAX_UTTERANCE_MS) flush();
+        });
         stream.on("data", (packet) => {
           if (!allowed(userId)) return; // they reacted 🚫 mid-speech: nothing more is kept
-          try {
-            const pcm = decoder.decode(packet);
-            chunks.push(pcm);
-            bytes += pcm.length;
-            if (bytes / BYTES_PER_MS >= MAX_UTTERANCE_MS) flush();
-          } catch (e) {
-            if (decodeFails++ === 0) log(`could not decode a voice packet (${e instanceof Error ? e.message : e}); more of these are not logged`);
-          }
+          speech.push(packet);
         });
         const done = () => {
-          flush();
           active.delete(userId);
-          try {
-            decoder.delete();
-          } catch {
-            /* already freed */
-          }
+          speech.close(flush);
         };
         stream.once("end", done);
         stream.once("error", (e) => {
@@ -132,6 +125,7 @@ export async function connectDiscord({ token, guildId, log }) {
           } catch {
             /* already gone */
           }
+          decoders.free();
         },
       };
     },
