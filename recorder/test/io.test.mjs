@@ -8,7 +8,7 @@ import { listPending, resendPending, savePending } from "../src/pending.mjs";
 import { checkConfig } from "../src/config.mjs";
 import { cleanWhisper, makeTranscriber } from "../src/whisper.mjs";
 import { emptyText, linkText, makeNotices, OPTOUT_EMOJI, RECORDING_NICK, savedText, startText, stopText } from "../src/notices.mjs";
-import { beginRecording } from "../src/begin.mjs";
+import { beginRecording, startInterrupt } from "../src/begin.mjs";
 import { startProblem } from "../src/session.mjs";
 
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -327,4 +327,19 @@ test("whisper: a run killed by the stop's Ctrl+C is run again, once", async () =
   const always = (b, a, o, cb) => (runs++, cb(Object.assign(new Error("interrupted"), { signal: "SIGINT" })));
   await assert.rejects(makeTranscriber({ model: "m", exec: always, dir: tmpdir() })(new Int16Array(16000)), /interrupted/);
   assert.equal(runs, 2);
+});
+
+test("starting: a Ctrl+C delivered twice fails the start once; only a later one quits", () => {
+  const crash = new AbortController();
+  let now = 0;
+  let quits = 0;
+  const press = startInterrupt(crash, () => quits++, () => now);
+  press();
+  now = 5;
+  press(); // npm forwarding the same press
+  assert.equal(crash.signal.aborted, true);
+  assert.equal(quits, 0);
+  now = 2_000;
+  press();
+  assert.equal(quits, 1);
 });

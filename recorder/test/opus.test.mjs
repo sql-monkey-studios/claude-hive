@@ -122,7 +122,7 @@ test("the nickname a crashed recorder left on is cleared, not restored", async (
   assert.deepEqual(nicks, [RECORDING_NICK, null]);
 });
 
-// the real decoder, when the packages are installed (CI's recorder job installs none): opusscript died on this
+// the real decoder, when the packages are installed (CI's recorder job installs them): opusscript died on this
 const installed = await import("opus-decoder").then(() => true, () => false);
 test("six people talking at once decode cleanly with the real decoder", { skip: !installed && "opus-decoder is not installed" }, async () => {
   const logs = [];
@@ -137,4 +137,15 @@ test("six people talking at once decode cleanly with the real decoder", { skip: 
   assert.deepEqual(bytes, users.map(() => 500 * 960 * 4));
   assert.deepEqual(logs, []);
   d.free();
+});
+
+test("an unreadable packet does not hide that a decoder will not load", async () => {
+  const f = fakes();
+  const logs = [];
+  let calls = 0;
+  const d = makeDecoders({ create: () => (calls++ ? Promise.reject(new Error("no wasm")) : f.create()), log: (l) => logs.push(l) });
+  await say(d, "1", ["bad"]);
+  await say(d, "2", ["a"]);
+  assert.equal(logs.length, 2);
+  assert.match(logs[1], /could not load a voice decoder/);
 });

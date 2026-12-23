@@ -48,10 +48,15 @@ export class Recording {
 
   /** a person (not a bot) is in the channel */
   present(userId, name) {
-    if (this.stopping) return; // arriving after the stop is not part of the call
+    if (this.closed || this.stopping) return; // arriving after the stop is not part of the call
     this.humans.add(userId);
     this.#clearEmpty();
     if (this.allowed(userId)) this.participants.set(userId, name);
+  }
+
+  /** the stop has begun: what is still being said is kept, newcomers are not listed */
+  closing() {
+    this.closed = true;
   }
 
   /** a person left; the last one out starts the 2-minute clock */

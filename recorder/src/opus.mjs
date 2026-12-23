@@ -37,10 +37,12 @@ export async function createOpusDecoder() {
 
 export function makeDecoders({ create = createOpusDecoder, log = () => {} } = {}) {
   const slots = new Map(); // userId -> { decoder, ready }
-  let failures = 0;
-  // our own log says it once (opus-decoder prints every libopus error to the console by itself)
+  const said = new Set();
+  // our own log says each kind of failure once (opus-decoder prints every libopus error to the console by itself)
   const failed = (what, e) => {
-    if (failures++ === 0) log(`${what} (${e instanceof Error ? e.message : e}); the recorder says this only once`);
+    if (said.has(what)) return;
+    said.add(what);
+    log(`${what} (${e instanceof Error ? e.message : e}); the recorder says this only once`);
   };
   const load = (userId) => {
     const slot = { decoder: null };

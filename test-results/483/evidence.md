@@ -2,7 +2,7 @@
 
 | Check | Result |
 |---|---|
-| `node --test` in `recorder/`, packages installed (Node 26.13.1; the worker also ran 22.24.0) | 56 of 56 pass, none skipped |
+| `node --test` in `recorder/`, packages installed (Node 26.13.1; the worker also ran 22.24.0) | 58 of 58 pass, none skipped |
 | `bash template/tools/agents/tests/discord-post-guard.sh` | 33 passed, 0 failed |
 | Without `opus-decoder` installed | `check()` rejects, telling the member to run `npm install` |
 

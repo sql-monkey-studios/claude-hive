@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
 import { connectDiscord } from "./discord.mjs";
 import { closeThenStop, ghToken, makeHub, retryable } from "./hub.mjs";
-import { beginRecording } from "./begin.mjs";
+import { beginRecording, startInterrupt } from "./begin.mjs";
 import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
 import { callId, Recording, startProblem } from "./session.mjs";
@@ -62,10 +62,7 @@ async function main() {
   // closed); once recording it stops, and sends what was transcribed so far
   const startup = new AbortController();
   let onError = (e) => startup.abort(e);
-  let onSignal = () => {
-    if (startup.signal.aborted) process.exit(1); // a second Ctrl+C: the start is stuck, quit now
-    startup.abort(new Error("stopped before the recording started"));
-  };
+  let onSignal = startInterrupt(startup, () => process.exit(1));
   process.on("SIGINT", () => onSignal());
   process.on("SIGTERM", () => onSignal());
   process.on("uncaughtException", (e) => {
@@ -91,6 +88,7 @@ async function main() {
   function finish(reason) {
     finishing ??= (async () => {
       log(`stopping (${reason}); reading what is left...`);
+      rec.closing(); // who arrives from now on was not on the call
       const flushed = link.flush(); // nothing new is heard from here on; what is being said now still goes into the notes
       // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
       const outcome = await closeThenStop(hub, rec.o.id, Boolean(live), async () => {

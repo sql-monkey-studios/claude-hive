@@ -3,6 +3,20 @@
 // nickname behind. So is `signal` aborting while starting (an error nobody caught, or Ctrl+C):
 // the voice library can throw outside any promise, and the join would then never settle. A failure throws; the caller closes Discord and exits.
 
+/** one Ctrl+C can arrive twice (the terminal signals the process group and `npm run` forwards it too): repeats this close are one */
+const SAME_PRESS_MS = 1_000;
+
+/** the Ctrl+C handler while starting: the first fails the start; a later, separate one means it is stuck, so `quit` */
+export function startInterrupt(controller, quit, now = Date.now) {
+  let first = null;
+  return () => {
+    if (first === null) {
+      first = now();
+      controller.abort(new Error("stopped before the recording started"));
+    } else if (now() - first >= SAME_PRESS_MS) quit();
+  };
+}
+
 /**
  * @returns {Promise<{link, stops: Function[]}>} the voice link, and the watchers to stop when the recording ends
  */
