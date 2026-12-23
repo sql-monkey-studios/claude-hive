@@ -129,10 +129,10 @@ export class HiveProtocol {
     return { ok: true, value: false };
   }
 
-  /** one machine frame from a connection signed in as `login`; returns what to answer */
-  async handle(login: string, msg: MachineToHub): Promise<HubToMachine[]> {
+  /** one machine frame from a connection signed in as `login`, its reports naming `machineId` (null before one); returns what to answer */
+  async handle(login: string, msg: MachineToHub, machineId: string | null = null): Promise<HubToMachine[]> {
     if (msg.type === "report") return this.report(login, msg);
-    if (msg.type === "fire") return this.fire(login, msg);
+    if (msg.type === "fire") return this.fire(login, msg, machineId);
     // the chat's answers (#376) belong to the voice hub, which takes them before they get here
     if (msg.type === "answer") return [{ type: "protocol-error", about: "answer", error: "an answer must come on the connection the ask was sent to" }];
     // channel messages are relayed to other machines by the voice hub (channel()), which takes them before they get here
@@ -262,6 +262,7 @@ export class HiveProtocol {
     s.putAccounts(key, msg.machineId, accounts);
     const gone = s.putChecks(key, msg.machineId, checks, at);
     for (const c of gone) if (s.clearFire(key, checkKey(c), at)) this.log(`${hive}: ${c.id} ${c.scope} on ${c.machineId} is no longer reported; its FIRE is cleared`);
+    this.clearMachineFires(hive, signedIn, msg, at);
     if (s.clearFire(key, NO_MACHINES_KEY, at)) this.log(`${hive}: machine ${msg.machineId} is reporting again`);
     await this.checkFires(hive, s.checks(key, msg.machineId));
     return this.elect(hive);
@@ -269,16 +270,77 @@ export class HiveProtocol {
 
   // ---- fire ----
 
-  private async fire(signedIn: string, msg: FireMsg): Promise<HubToMachine[]> {
+  /**
+   * a FIRE a machine raised itself ends when a report shows its check no longer failing: the `clear` message is sent once
+   * and can be lost (#674)
+   */
+  private clearMachineFires(hive: string, signedIn: string, msg: ReportMsg, at: number): void {
+    const key = lc(hive);
+    for (const f of this.d.store.openMachineFires(key)) {
+      // the row's key is `machine:<checkId>|<scope>`, with `@<machineId>` when it names its machine
+      const problem = f.key.slice("machine:".length, f.machineId ? -(f.machineId.length + 1) : undefined);
+      const bar = problem.indexOf("|");
+      if (bar < 0) continue;
+      const id = problem.slice(0, bar);
+      const scope = problem.slice(bar + 1);
+      const failing = (c: { id: string; scope: string; status: string }) => c.id === id && c.scope === scope && c.status !== "PASS";
+      if (msg.checks.some(failing)) continue;
+      if (f.machineId !== null ? f.machineId !== msg.machineId : !this.mayBeFrom(key, f, msg.machineId, signedIn, failing, at)) continue;
+      if (this.d.store.clearFire(key, f.key, at)) this.log(`${hive}: ${id} ${scope} on ${msg.machineId} is no longer failing; its FIRE is cleared`);
+    }
+  }
+
+  private async fire(signedIn: string, msg: FireMsg, machineId: string | null): Promise<HubToMachine[]> {
     const hive = this.served.get(lc(msg.hive));
     const m = hive ? await this.d.membership.isMember(hive, signedIn) : ({ ok: true, value: false } as const);
     if (!m.ok) return [{ type: "protocol-error", about: "fire", error: m.error }];
     if (!hive || !m.value) return [{ type: "protocol-error", about: "fire", error: `${msg.hive}: no such hive on this hub for ${signedIn}` }];
-    const key = `machine:${msg.key}`;
+    // one FIRE per machine and problem; a connection that has not reported yet names no machine
+    const unnamed = `machine:${msg.key}`;
+    const key = machineId ? `${unnamed}@${machineId}` : unnamed;
     if (msg.clear) {
-      if (this.d.store.clearFire(lc(hive), key, this.now())) this.log(`${hive}: ${signedIn} cleared FIRE ${msg.key}`);
-    } else await this.raise(hive, key, `machine:${signedIn}`, msg.text);
+      const at = this.now();
+      // the unnamed row too: FIREs raised before rows named their machine
+      const cleared = [...new Set([key, unnamed])].filter((k) => this.d.store.clearFire(lc(hive), k, at));
+      if (cleared.length) this.log(`${hive}: ${signedIn} cleared FIRE ${msg.key}`);
+      return [];
+    }
+    if (machineId) this.nameUnnamed(lc(hive), unnamed, key, machineId, signedIn);
+    // two machines with the same problem are two FIREs: the text says which is which
+    await this.raise(hive, key, `machine:${signedIn}`, machineId ? `${msg.text} (machine ${machineId})` : msg.text, machineId);
     return [];
+  }
+
+  /**
+   * a FIRE raised before rows named their machine, raised again by the only machine it can be from, becomes that
+   * machine's: no second FIRE or notification
+   */
+  private nameUnnamed(key: string, unnamed: string, named: string, machineId: string, signedIn: string): void {
+    const f = this.d.store.openMachineFires(key).find((x) => x.key === unnamed && x.machineId === null);
+    if (!f) return;
+    const problem = unnamed.slice("machine:".length);
+    const failing = (c: CheckRow) => `${c.id}|${c.scope}` === problem && c.status !== "PASS";
+    if (this.mayBeFrom(key, f, machineId, signedIn, failing, this.now())) this.d.store.nameFire(key, unnamed, named, machineId);
+  }
+
+  /**
+   * can a FIRE that names no machine be taken as this machine's: it signed in as the account that raised it, and no other
+   * machine heard from since the FIRE still fails the check, nor did one of that account go quiet
+   */
+  private mayBeFrom(key: string, f: { source: string; raisedAt: number }, machineId: string, signedIn: string, failing: (c: CheckRow) => boolean, at: number): boolean {
+    const login = lc(f.source.slice("machine:".length));
+    if (lc(signedIn) !== login) return false;
+    // a machine running several accounts reports once per account, so its rows name only the last one
+    const theirs = new Set(this.d.store.accounts(key).filter((a) => lc(a.login) === login).map((a) => a.machineId));
+    const checks = this.d.store.checks(key);
+    return !this.d.store.machines(key).some(
+      (m) =>
+        m.machineId !== machineId &&
+        m.reportedAt >= f.raisedAt - STALE_MS &&
+        (checks.some((c) => c.machineId === m.machineId && failing(c)) ||
+          // the report's own age, not fresh(): just after a hub restart fresh() passes a dead machine
+          ((lc(m.signedIn) === login || theirs.has(m.machineId)) && at - m.reportedAt > STALE_MS)),
+    );
   }
 
   // ---- claim ----
@@ -472,8 +534,8 @@ export class HiveProtocol {
     };
   }
 
-  private async raise(hive: string, key: string, source: string, text: string): Promise<void> {
-    const fire = this.d.store.raiseFire(lc(hive), key, source, text, this.now());
+  private async raise(hive: string, key: string, source: string, text: string, machineId: string | null = null): Promise<void> {
+    const fire = this.d.store.raiseFire(lc(hive), key, source, text, this.now(), machineId);
     if (!fire) return;
     this.log(`${hive}: FIRE ${key}: ${text}`);
     const { decisions, error } = await this.d.decisions.get(hive);
