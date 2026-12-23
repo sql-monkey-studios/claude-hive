@@ -14,7 +14,7 @@ const gate = () => {
 };
 
 /** a call being recorded, with two utterances Whisper is still reading until `whisper.open()`; `events` is what happened, in order */
-async function setup({ send, setNickname, link: linkExtra = {}, postCall, save, goodbyeMs } = {}) {
+async function setup({ send, setNickname, link: linkExtra = {}, postCall, save, goodbyeMs, answerer } = {}) {
   const events = [];
   const whisper = gate();
   const channel = {
@@ -45,7 +45,7 @@ async function setup({ send, setNickname, link: linkExtra = {}, postCall, save, 
     free: () => void events.push("freed"),
     ...linkExtra,
   };
-  const finish = makeFinish({ rec, hub, registered: true, link, notices, stops: [() => events.push("unwatched")], log, goodbyeMs });
+  const finish = makeFinish({ rec, hub, registered: true, link, answerer: answerer?.(events), notices, stops: [() => events.push("unwatched")], log, goodbyeMs });
   return { events, whisper, rec, hear, finish, logged };
 }
 
@@ -155,4 +155,18 @@ test("a second recorder that starts once the first has left keeps its nickname",
   assert.equal(nick, RECORDING_NICK);
   await second.stop("command");
   assert.equal(nick, "ClaudeChat");
+});
+
+test("the answerer is closed first, so the bot goes quiet at once; one that cannot close delays nothing", async () => {
+  const s = await setup({ answerer: (events) => ({ close: () => events.push("answerer closed") }) });
+  s.whisper.open();
+  const done = s.finish("command");
+  assert.deepEqual(s.events.slice(0, 2), ["answerer closed", "flushed"]); // already, before anything else is waited for
+  assert.equal((await done).url, URL);
+
+  const broken = await setup({ answerer: () => ({ close: () => { throw new Error("close broke"); } }) });
+  broken.whisper.open();
+  assert.equal((await broken.finish("command")).url, URL);
+  assert.ok(broken.logged.some((m) => m.includes("close broke")));
+  assert.ok(broken.events.includes("left"));
 });

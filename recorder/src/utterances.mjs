@@ -32,3 +32,36 @@ export function openUtterances({ waitMs = 5_000, timers = { setTimeout, clearTim
     },
   };
 }
+
+/**
+ * One person's decoded audio, handed on as onStretch({pcm, startAt, endAt}) at flush() or once maxBytes are in. Both times are
+ * the wall clock's: endAt is when the last packet arrived, which the length of the audio cannot say, as it leaves out pauses.
+ */
+export function gatherSpeech({ maxBytes, onStretch, now = Date.now }) {
+  let chunks = [];
+  let bytes = 0;
+  let startAt = now();
+  let endAt = startAt;
+  const flush = () => {
+    if (!bytes) return;
+    const pcm = Buffer.concat(chunks, bytes);
+    // a decoder that lags can hand audio over after the stretch before it was cut: its packets are older than that cut
+    const u = { pcm, startAt: Math.min(startAt, endAt), endAt };
+    chunks = [];
+    bytes = 0;
+    startAt = now();
+    onStretch(u);
+  };
+  return {
+    /** a packet arrived (said before it is decoded, which can take a while) */
+    packet() {
+      endAt = now();
+    },
+    add(pcm) {
+      chunks.push(pcm);
+      bytes += pcm.length;
+      if (bytes >= maxBytes) flush();
+    },
+    flush,
+  };
+}

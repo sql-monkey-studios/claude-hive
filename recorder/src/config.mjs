@@ -19,7 +19,9 @@ export function checkConfig(raw, env = process.env) {
   if (typeof c.discordUserId !== "string" || !SNOWFLAKE.test(c.discordUserId)) need.push('"discordUserId": "<your Discord user id>" (Discord: Settings > Advanced > Developer Mode, then right-click yourself > Copy User ID)');
   if (typeof c.whisperModel !== "string" || !c.whisperModel) need.push('"whisperModel": "<path to a whisper.cpp model, for example ggml-base.en.bin>"');
   if (need.length) throw new Error(`add to ${configPath(env)}:\n  ${need.join("\n  ")}`);
-  return { whisperBin: "whisper-cli", ...c };
+  // the bot answers out loud after the wake phrase (#635) unless the member says `"answers": false`; any other value
+  // that is not true is off too, so that a mistyped "false" never sends the call's text
+  return { whisperBin: "whisper-cli", ...c, answers: c.answers === undefined || c.answers === true };
 }
 
 export async function loadConfig(env = process.env) {

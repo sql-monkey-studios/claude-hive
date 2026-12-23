@@ -2,6 +2,8 @@
 // Whisper wants 16 kHz mono. No Discord, no files: everything here is testable offline.
 
 export const WHISPER_RATE = 16_000;
+/** what Discord sends and takes */
+export const DISCORD_RATE = 48_000;
 /** an utterance shorter than this is a cough or a click, and Whisper invents words for those: it is dropped */
 export const MIN_UTTERANCE_MS = 400;
 /** an utterance longer than this is cut here (Whisper handles ~30 s windows best, and one segment's text stays short) */
@@ -40,6 +42,42 @@ export function wavFromSamples(samples, rate = WHISPER_RATE) {
   buf.writeUInt32LE(data, 40);
   for (let i = 0; i < samples.length; i++) buf.writeInt16LE(samples[i], 44 + i * 2);
   return buf;
+}
+
+/** the bot's voice (#635): a 16-bit PCM WAV of any rate, mono or stereo -> 48 kHz stereo s16le bytes, what Opus takes */
+export function stereo48kFromWav(wav) {
+  if (wav.length < 12 || wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE") throw new Error("not a WAV file");
+  let fmt = null;
+  let data = null;
+  for (let at = 12; at + 8 <= wav.length; ) {
+    const id = wav.toString("ascii", at, at + 4);
+    const size = wav.readUInt32LE(at + 4);
+    // a size larger than the file (a writer that never went back to fill it in) is cut to what is there
+    const body = wav.subarray(at + 8, Math.min(at + 8 + size, wav.length));
+    if (id === "fmt ") fmt = body;
+    else if (id === "data") data = body;
+    at += 8 + size + (size % 2);
+  }
+  if (!fmt || fmt.length < 16 || !data) throw new Error("not a WAV file with a format and sound");
+  const format = fmt.readUInt16LE(0);
+  const channels = fmt.readUInt16LE(2);
+  const rate = fmt.readUInt32LE(4);
+  // 0xfffe is the "extensible" header some writers use for plain PCM
+  if ((format !== 1 && format !== 0xfffe) || fmt.readUInt16LE(14) !== 16 || (channels !== 1 && channels !== 2) || !rate) throw new Error("the WAV is not 16-bit PCM, mono or stereo");
+  const frames = Math.floor(data.length / (2 * channels));
+  const out = Buffer.alloc(Math.floor((frames * DISCORD_RATE) / rate) * 4);
+  for (let i = 0; i < out.length / 4; i++) {
+    const pos = (i * rate) / DISCORD_RATE;
+    const a = Math.floor(pos);
+    const b = Math.min(a + 1, frames - 1);
+    for (let side = 0; side < 2; side++) {
+      const c = Math.min(side, channels - 1);
+      const from = data.readInt16LE((a * channels + c) * 2);
+      const to = data.readInt16LE((b * channels + c) * 2);
+      out.writeInt16LE(Math.round(from + (to - from) * (pos - a)), i * 4 + side * 2);
+    }
+  }
+  return out;
 }
 
 export const msOf = (samples, rate = WHISPER_RATE) => Math.round((samples.length / rate) * 1000);
