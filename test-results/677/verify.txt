@@ -1,0 +1,15 @@
+# a config read in flight when the hub commits is dropped; Node v22.24.0
+
+## the new tests against the old Decisions class (before the fix)
+Test Files  1 failed (1)
+Tests  4 failed | 12 passed (16)
+
+## with the fix: npm --prefix hub test -- hives-shared --reporter=verbose
+ Test Files  no tests
+      Tests  no tests
+
+## npm --prefix hub test (whole suite)
+Test Files  72 passed (72)
+Tests  1228 passed (1228)
+
+## npm --prefix hub run typecheck: clean; npm --prefix hub run build: built

@@ -84,7 +84,8 @@ export async function readDecisions(gh: Pick<HiveGitHub, "file" | "dir">, hive: 
  */
 export class Decisions {
   private cache = new Map<string, { at: number; good: HiveDecisions | null; error: string | null }>();
-  private inflight = new Map<string, Promise<void>>();
+  /** the read a get may join; it resolves to false when an invalidate dropped it, and its result then counts for nothing */
+  private inflight = new Map<string, Promise<boolean>>();
 
   constructor(
     private read: (hive: string) => Promise<Parsed<HiveDecisions>>,
@@ -92,29 +93,38 @@ export class Decisions {
     private ttlMs = DECISIONS_TTL_MS,
   ) {}
 
-  /** forget the cached read so the next get reads GitHub (after the hub commits to the config repo) */
+  /**
+   * forget the cached read so the next get reads GitHub (after the hub commits to the config repo). A read already in
+   * flight may have missed the commit, so it is dropped too (#677).
+   */
   invalidate(hive: string): void {
-    const c = this.cache.get(hive.toLowerCase());
+    const key = hive.toLowerCase();
+    const c = this.cache.get(key);
     if (c) c.at = -Infinity;
+    this.inflight.delete(key);
   }
 
   async get(hive: string): Promise<{ decisions: HiveDecisions | null; error: string | null }> {
     const key = hive.toLowerCase();
     const hit = this.cache.get(key);
-    if (!hit || this.now() - hit.at >= this.ttlMs) {
-      let p = this.inflight.get(key);
-      if (!p) {
-        p = this.read(hive)
-          .then((r) => {
-            const prev = this.cache.get(key);
-            this.cache.set(key, r.ok ? { at: this.now(), good: r.value, error: null } : { at: this.now(), good: prev?.good ?? null, error: r.error });
-          })
-          .finally(() => this.inflight.delete(key));
-        this.inflight.set(key, p);
-      }
-      await p;
-    }
+    // a dropped read answers nobody, not even those who asked before the commit: they take the read that replaced it
+    if ((!hit || this.now() - hit.at >= this.ttlMs) && !(await (this.inflight.get(key) ?? this.start(hive, key)))) return this.get(hive);
     const c = this.cache.get(key)!;
     return { decisions: c.good, error: c.error };
+  }
+
+  private start(hive: string, key: string): Promise<boolean> {
+    const p: Promise<boolean> = this.read(hive)
+      .then((r) => {
+        if (this.inflight.get(key) !== p) return false;
+        const prev = this.cache.get(key);
+        this.cache.set(key, r.ok ? { at: this.now(), good: r.value, error: null } : { at: this.now(), good: prev?.good ?? null, error: r.error });
+        return true;
+      })
+      .finally(() => {
+        if (this.inflight.get(key) === p) this.inflight.delete(key);
+      });
+    this.inflight.set(key, p);
+    return p;
   }
 }
