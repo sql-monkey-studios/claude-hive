@@ -130,6 +130,25 @@ export class IntakeLedger {
     this.db.prepare("UPDATE discord_intake SET issue = ? WHERE message_id = ?").run(issue, messageId);
   }
 
+  /** an in-game report's issue, kept until it is filed (feedback.ts) */
+  addPending(messageId: string, repo: string, title: string, body: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO feedback_pending (message_id, repo, title, body, at) VALUES (?, ?, ?, ?, ?)").run(messageId, repo, title, body, Date.now());
+  }
+
+  removePending(messageId: string): void {
+    this.db.prepare("DELETE FROM feedback_pending WHERE message_id = ?").run(messageId);
+  }
+
+  /** the kept reports, oldest first; `issue` is set when the message was filed after all */
+  pending(): { messageId: string; repo: string; title: string; body: string; issue: number | null }[] {
+    return this.db
+      .prepare(
+        `SELECT p.message_id AS messageId, p.repo, p.title, p.body, i.issue FROM feedback_pending p
+         LEFT JOIN discord_intake i ON i.message_id = p.message_id ORDER BY p.at, p.message_id`,
+      )
+      .all() as { messageId: string; repo: string; title: string; body: string; issue: number | null }[];
+  }
+
   /** the filed report a message answers: its own report, or a question the bot asked about one */
   reportFor(messageId: string): { messageId: string; project: string; issue: number } | null {
     const row = this.db
