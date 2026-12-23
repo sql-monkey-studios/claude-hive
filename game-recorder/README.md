@@ -1,0 +1,170 @@
+# Desktop call recorder
+
+A Godot addon that records the game's own picture during a recorded dev call and uploads it to the hive hub, so that the
+video lines up with what was said. It is for desktop builds; what the hub does with the video is in
+[`docs/hub/call-recorder.md`](../docs/hub/call-recorder.md), "Screen recording (#536)".
+
+It records nothing until the tester's call code is confirmed **and** they tick "Also record the game screen (only the game,
+no sound)". While it records it shows `● REC` with a Stop button. Nothing is remembered after the game closes.
+
+**Needs** Godot 4.6 (4.5 or later loads it) with the Compatibility renderer, and macOS 11 or later, or Windows x86_64 on
+native OpenGL. On Windows on ANGLE, a Windows without Media Foundation, Linux, the web and headless runs, the box is disabled
+and says that screen recording isn't available on this computer. What it costs is measured on macOS
+([the plan](../docs/plans/640-desktop-call-recorder.md), section 1); **on Windows it is not measured yet**.
+
+## Add this to a game
+
+### 1. Fetch a pinned release
+
+A game keeps the version and the sha256 of the release in a script, and never commits the binaries. Releases are tagged
+`call-recorder-v<version>`; each holds a zip and its `.sha256`. Save this as `tools/fetch_call_recorder.sh`, fill in `VER` and
+`SHA`, and add `addons/call_recorder/` to `.gitignore`:
+
+```bash
+#!/usr/bin/env bash
+# Installs the desktop call recorder (claude-hive, game-recorder/) into addons/call_recorder/, which is git-ignored.
+#   bash tools/fetch_call_recorder.sh      (before the first import, and in CI before an export)
+set -euo pipefail
+VER=1.0.0
+SHA=paste_the_64_characters_from_the_release
+URL="https://github.com/sql-monkey-studios/claude-hive/releases/download/call-recorder-v$VER/call-recorder-v$VER.zip"
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+curl -fsSL -o "$tmp/recorder.zip" "$URL"
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$tmp/recorder.zip"); else sum=$(shasum -a 256 "$tmp/recorder.zip"); fi
+[ "${sum%% *}" = "$SHA" ] || { echo "the call recorder's sha256 does not match" >&2; exit 1; }
+rm -rf addons/call_recorder
+unzip -q "$tmp/recorder.zip" # no unzip on a Windows CI runner: 7z x "$tmp/recorder.zip"
+# Godot 4.6 crashes on the first headless --import of a project with an extension it has not listed yet.
+mkdir -p .godot
+grep -qxsF 'res://addons/call_recorder/call_recorder.gdextension' .godot/extension_list.cfg || echo 'res://addons/call_recorder/call_recorder.gdextension' >> .godot/extension_list.cfg
+echo "call recorder $VER installed"
+```
+
+**The first import.** Godot 4.6 crashes on the first headless `--import` of a project with a `.gdextension` unless
+`.godot/extension_list.cfg` already lists it. These two lines, the last but one above, avoid it; keep them wherever a fresh
+checkout or a CI runner imports the project:
+
+```bash
+mkdir -p .godot
+grep -qxsF 'res://addons/call_recorder/call_recorder.gdextension' .godot/extension_list.cfg || echo 'res://addons/call_recorder/call_recorder.gdextension' >> .godot/extension_list.cfg
+```
+
+### 2. Add the autoload
+
+In **Project Settings, Globals, Autoload**, add `res://addons/call_recorder/call_recorder.gd` with the name `CallRecorder`,
+or in `project.godot`:
+
+```ini
+[autoload]
+
+CallRecorder="*res://addons/call_recorder/call_recorder.gd"
+```
+
+It has to be an autoload: **leaving the scene tree counts as quitting the game**, which stops the recording and deletes what
+was not uploaded. A recorder inside a scene would do that at every change of scene.
+
+### 3. Confirm the call code, and show the box
+
+The game tells the recorder when the hub has confirmed the tester's code. Match3's `CallLink.gd` does that with a `join`
+event to `POST /calls/game/<code>`; a game that already sends its state to a call calls `call_confirmed` from there. Any
+other game copies [`sample/call_link.gd`](sample/call_link.gd) (from the tag it pins) into its project. A whole scene, with a
+`Control` as its root:
+
+```gdscript
+extends Control
+
+const CallLink := preload("res://call_link.gd")
+
+var link := CallLink.new()
+
+
+func _ready() -> void:
+	var column := VBoxContainer.new()
+	add_child(column)
+	var code := LineEdit.new()
+	code.placeholder_text = "Call code"
+	column.add_child(code)
+	var join := Button.new()
+	join.text = "Join"
+	column.add_child(join)
+	column.add_child(CallRecorder.make_consent_box())  # unticked, with the exact label
+	var status := Label.new()
+	column.add_child(status)
+
+	add_child(link)
+	# The second value is the game's project id in the hive; the hub refuses any other.
+	join.pressed.connect(func() -> void: link.join(CallRecorder.hub_url, "match3", code.text, "Tester"))
+	link.confirmed.connect(func(confirmed_code: String, player: String) -> void:
+		code.secret = true  # the window is what is recorded: keep the code out of it
+		status.text = "in the call"
+		CallRecorder.call_confirmed(confirmed_code, player))
+	link.ended.connect(func(text: String) -> void:
+		status.text = text
+		CallRecorder.call_ended())
+	link.status_changed.connect(func(text: String) -> void: status.text = text)
+	CallRecorder.status_changed.connect(func(text: String) -> void: status.text = text)
+```
+
+**Call `call_ended()` only when the call really ends** (the hub says so, or the tester leaves): it clears the tester's box
+and any hold. Do not call it between rounds or at a change of scene. To pause or end the video alone, call `stop()`.
+
+The `● REC` badge, its Stop button, a ring at the pointer (the system's pointer is not in the picture) and "uploading, N
+left" after a call come with the addon. Set `show_badge = false` only if the game shows its own recording mark **and** Stop
+button.
+
+### 4. The rest of the interface
+
+| Call | What it does |
+| --- | --- |
+| `available()` | Whether this computer can record |
+| `make_consent_box()` | A `CheckBox` that follows the recorder; make a new one for each screen that shows it |
+| `set_consent(on)`, `consented()` | The box's state, never saved |
+| `call_confirmed(code, player)` | The hub took the code; a different code ends the earlier call first |
+| `call_ended()` | The call is over or the tester left |
+| `stop()` | Record no more; what is recorded is still uploaded |
+| `hold_uploads(on)` | During a round of an online match, keep finished segments back (two at most; a session's first is always sent) |
+| `is_recording()`, `pending_uploads()` | For the game's own screens; quitting loses what is pending |
+| `recording_changed`, `status_changed(text)` | Signals; `status_changed` carries a line to show the tester |
+
+Uploads go one at a time at no more than 1 Mbit/s. A segment is dropped after 2 minutes of failing, at 9 minutes old, or when
+more than 4 wait. A slow computer gets 7 frames a second instead of 15, and then no video. Testers behind one router share
+the hub's rate limit and may lose their last segment.
+
+### 5. Export
+
+- **Web:** in the web preset, exclude `addons/call_recorder/call_recorder.gdextension,addons/call_recorder/bin/*`
+  (Resources, "Filters to exclude files"). Without this the game prints errors.
+- **Linux:** nothing to do; the zip has a small library that says recording is not available.
+- **macOS:** universal or one architecture, minimum 11.0. An ad-hoc signed app gets the entitlement it needs from Godot.
+- **Windows:** ship the `.dll` Godot puts next to the program.
+
+To try it without a call, set `CallRecorder.hub_url` to a server on your own computer (`http://127.0.0.1:<port>`; plain
+`http` is taken from this computer only) that answers the `join` with `{"accepted": 1}` and each segment with 200.
+
+After a Godot upgrade or a change of renderer or graphics driver, run the sample's bench again. The log has one line for
+each event, `[CallRecorder] seq= at= status= action=`, and never the call code or the session id.
+
+## Working on the recorder
+
+| Folder | What it is |
+| --- | --- |
+| `addon/call_recorder/` | What a game gets: the GDScript, the `.gdextension`, and the built libraries (never committed) |
+| `native/` | The library: C++ and Objective-C++, on the system's H.264 encoder |
+| `sample/` | A sample game: a wall clock, the code field, the box, a hold switch and a bench |
+| `tests/` | Offline tests in headless Godot, with a fake recorder and a fake hub |
+| `bench/` | The measurement of the plan's step 1 |
+
+```bash
+cd game-recorder/native && ./fetch-godot-cpp.sh && scons && cd ../..   # needs scons and a C++ compiler
+bash game-recorder/tests/run.sh                                        # GODOT=<path> if godot is not on the PATH
+bash game-recorder/sample/export.sh macos                              # or windows, linux, web
+```
+
+**The sample** takes these after `--`: `hub=http://127.0.0.1:<port>` (a local hub, for tests), `game=<project id>` (default
+`match3`; only a label on the hub), `smoke`, and `bench [runs=5] [secs=60] [settle=5] [out=<file>]`. The bench caps the game
+at 60 frames a second, measures the frame time with recording off and on in turn, and uploads to a hub of its own inside the
+program. It says `BLOCKED` when the frame time is not steady with recording off (p99 of 20 ms or more).
+
+**Releasing.** Push a tag `call-recorder-v<version>` on `main`. CI builds the three libraries and publishes the zip and its
+sha256 as a release that is not marked as the latest. The zip holds `addons/call_recorder/` with godot-cpp's MIT notice.

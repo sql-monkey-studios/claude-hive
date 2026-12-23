@@ -6,6 +6,11 @@ config/name="call-recorder-tests"
 config/features=PackedStringArray("4.6", "GL Compatibility")
 run/max_fps=200
 
+[autoload]
+
+; as the guide asks a game to add it
+CallRecorder="*res://addons/call_recorder/call_recorder.gd"
+
 [debug]
 
 file_logging/enable_file_logging=false

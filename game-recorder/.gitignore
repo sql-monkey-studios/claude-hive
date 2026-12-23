@@ -13,3 +13,6 @@ bench/.godot/
 .sconf_temp/
 config.log
 __pycache__/
+sample/addons/
+sample/build/
+sample/.godot/

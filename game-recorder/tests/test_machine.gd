@@ -265,6 +265,7 @@ func test_the_folder_stamp_is_refreshed_every_minute() -> void:
 
 
 func test_driven_by_the_engine_it_hangs_on_the_drawn_frames() -> void:
+	var others := RenderingServer.frame_post_draw.get_connections().size()  # the autoload's
 	var r: Node = Recorder.new()
 	r.clock = clock
 	r.native = native
@@ -275,4 +276,4 @@ func test_driven_by_the_engine_it_hangs_on_the_drawn_frames() -> void:
 	check("connected to frame_post_draw", RenderingServer.frame_post_draw.is_connected(r.frame))
 	check("processing, paused games too", r.is_processing() and r.process_mode == Node.PROCESS_MODE_ALWAYS)
 	cleanup()
-	check("no connections left", RenderingServer.frame_post_draw.get_connections().is_empty())
+	check("no connections left", RenderingServer.frame_post_draw.get_connections().size() == others)

@@ -60,3 +60,13 @@ incorrect, `BLOCKED` when it cannot be observed or exercised, and `SKIPPED` only
 for an approved exception with the attempted command and reason. Sanitize every
 retained artifact before storage or sharing.
 <!-- atlas-v3:testing:end -->
+
+## Desktop call recorder (`game-recorder/`)
+
+| Check | Command | Coverage | When | Status |
+|---|---|---|---|---|
+| recorder tests | `bash game-recorder/tests/run.sh` | The addon's GDScript in headless Godot 4.6, with a fake recorder and a fake hub on 127.0.0.1 | During implementation on game-recorder changes and before PR | verified |
+| sample export | `bash game-recorder/sample/export.sh macos\|windows\|linux\|web` | The sample game exports with no `ERROR` line; macOS, Windows and Linux need their library built in `addon/call_recorder/bin` | When the addon, the sample or a preset changes; CI runs all four | verified |
+
+Never point a test or a sample at the real hub: the sample takes `-- hub=http://127.0.0.1:<port>`, and its bench uploads
+only to itself.

@@ -159,8 +159,31 @@ with access to the private notes repo; in this studio both are the studio member
 9.8G. A volume can grow but not shrink, and the extend may restart the hub's machine. Rollback: `DROP TABLE call_screen;` and
 `rm -rf /data/screen` on the hub.
 
-**The game side** is a separate ticket in the game's repo (the capture, the box, `● REC`, the retries); its reference for the
-wire format is this section and `hub/test/fixtures/screen-clock.html`.
+**The game side** is a separate ticket in the game's repo. A browser build records its canvas itself (match3); its reference
+for the wire format is this section and `hub/test/fixtures/screen-clock.html`. A desktop build copies in the recorder below.
+
+### Desktop games (#640)
+
+Godot cannot record video while a game runs, so `game-recorder/` in this repo holds one recorder that each desktop game copies
+in as a pinned release. `game-recorder/README.md` is the "add this to a game" guide; the plan, with the measurements and why
+this method, is `docs/plans/640-desktop-call-recorder.md`. **The hub is the same** for desktop and browser video: the same
+route, limits, answers, notes and links.
+
+- **What is recorded.** The game's own picture, read from its own texture: no other windows, no desktop, no system pointer
+  (a ring marks where it is), no sound and no audio track. The computer asks for no screen-recording permission.
+- **Consent.** As above: the call code, confirmed by the hub, and the separate unticked box. Neither is saved. Before both,
+  the game's picture is never read; ticking the box only warms the encoder up on a blank picture.
+- **Format.** H.264 in MP4 from the system's own encoder, fitted within 854x480 at 15 frames a second and 500 kbit/s, in
+  segments of 60 seconds with a key frame every 2 seconds. A minimized window is a gap.
+- **Uploads** go one at a time at no more than 1 Mbit/s, so they do not fill the line an online match uses. A game may hold
+  them during a round: two finished segments wait, and a session's first is sent at once so that the notes can link it.
+- **Dropped footage.** A segment is deleted when uploaded, after 2 minutes of failing, at 9 minutes old, when more than 4
+  wait, and when the game quits. 404, 410 and 507 delete what that call recorded. Testers behind one router share the hub's
+  rate limit and may lose their last segment.
+- **Slow computers** get 7 frames a second, then no video; game state goes on.
+- **Not available** on Linux, the web export of a desktop game, Windows on ANGLE, Windows without Media Foundation and
+  headless runs: the box is disabled and says so.
+- **Not yet known:** what recording costs on Windows (the plan's step 1).
 
 ## PR 1: hub side (as built)
 

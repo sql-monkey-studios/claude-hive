@@ -667,6 +667,33 @@ describe("the member-only routes (#536 part II, V-S3)", () => {
   });
 });
 
+// ---- a desktop game's recorder (#640) -----------------------------------------------------------------------------------------
+
+describe("a desktop game's segment (#640)", () => {
+  // made by game-recorder's own library on macOS (AVFoundation): one second of still colour bars at 320x180, no sound
+  const desktop = readFileSync(new URL("./fixtures/screen-desktop.mp4", import.meta.url));
+
+  it("is stored as MP4, joined to the call and served with Range", async () => {
+    const s = setup();
+    const code = await s.open();
+    s.clock.now = T0 + 61 * SEC;
+    const posted = await s.upload(code, s.query({ at: String(T0 + 60 * SEC), sentAt: String(s.clock.now), dur: "1000" }), Uint8Array.from(desktop), { "Content-Type": "video/mp4" });
+    expect(posted.status).toBe(200);
+    expect(s.rows()[0]).toMatchObject({ type: "video/mp4", bytes: desktop.length, state: "stored" });
+    expect(s.stored()[0]).toMatch(/^[0-9a-f]{32}\.mp4$/);
+    s.game.takeFor("call-1", "austin-gh", T0, T0 + 5 * MIN);
+    const cookie = s.cookie("austin-gh");
+    const found = await s.app.request(`/api/calls/call-1/screen?session=${S1}&t=1:00`, { headers: cookie });
+    const id = s.rows()[0]!.id;
+    expect(found.headers.get("location")).toBe(`/api/calls/screen/${id}#t=0`);
+    const part = await s.app.request(`/api/calls/screen/${id}`, { headers: { ...cookie, Range: "bytes=0-99" } });
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-type")).toBe("video/mp4");
+    expect(part.headers.get("content-range")).toBe(`bytes 0-99/${desktop.length}`);
+    expect(Buffer.from(await part.arrayBuffer())).toEqual(desktop.subarray(0, 100));
+  });
+});
+
 // ---- retention (#536 part II, V-S4) ----------------------------------------------------------------------------------------
 
 describe("the sweep (#536 part II, V-S4)", () => {

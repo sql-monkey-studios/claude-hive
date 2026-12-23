@@ -1,12 +1,14 @@
-# The desktop call recorder (#640): the native library for macOS and Windows, and the bench for the W0 measurement as one
-# self-contained zip per system. Linux proves that the stub builds and loads, and runs the addon's offline tests. Nothing is
-# published from here.
+# The desktop call recorder (#640): the native library for macOS and Windows, the bench for the W0 measurement as one
+# self-contained zip per system, and the sample game exported for macOS, Windows, Linux and web. Linux proves that the stub
+# builds and loads, and runs the addon's offline tests. A call-recorder-v* tag also publishes the addon as a release that is
+# not marked as the latest one; only that job may write.
 name: game-recorder
 on:
   pull_request:
     paths: ["game-recorder/**", ".github/workflows/game-recorder.yml"]
   push:
     branches: [main]
+    tags: ["call-recorder-v*"] # path filters do not apply to tags
     paths: ["game-recorder/**", ".github/workflows/game-recorder.yml"]
   workflow_dispatch:
 permissions:
@@ -30,6 +32,7 @@ jobs:
             godot: Godot.app/Contents/MacOS/Godot
             templates: Library/Application Support/Godot/export_templates
             template_files: macos.zip
+            samples: macos
           - system: windows
             runner: windows-latest
             editor: win64.exe.zip
@@ -37,11 +40,15 @@ jobs:
             godot: Godot_v4.6.2-stable_win64_console.exe
             templates: AppData/Roaming/Godot/export_templates
             template_files: windows_release_x86_64.exe windows_debug_x86_64.exe windows_release_x86_64_console.exe windows_debug_x86_64_console.exe
+            samples: windows
           - system: linux
             runner: ubuntu-22.04
             editor: linux.x86_64.zip
             sha512: b6e4d5a716085e9649905be2afe77f723f97853544fb33392ce3d32594c730a95d9eb4d1042ed51508904c9e1d996bd36b7c7a2bf4f93f5b1885e98d81b792e7
             godot: Godot_v4.6.2-stable_linux.x86_64
+            templates: .local/share/godot/export_templates
+            template_files: linux_release.x86_64 linux_debug.x86_64 web_nothreads_release.zip web_nothreads_debug.zip
+            samples: linux web
     name: ${{ matrix.system }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
@@ -108,7 +115,7 @@ jobs:
           set -o pipefail
           if [ "${{ matrix.system }}" = macos ]; then
             codesign --verify --deep --strict call-recorder-bench.app
-            lipo call-recorder-bench.app/Contents/Frameworks/*.dylib -verify_arch arm64 x86_64
+            for arch in arm64 x86_64; do lipo call-recorder-bench.app/Contents/Frameworks/*.dylib -verify_arch $arch; done
             exe=call-recorder-bench.app/Contents/MacOS/call-recorder-bench
           else
             exe=./call-recorder-bench.exe
@@ -119,6 +126,26 @@ jobs:
           test $rc -eq 0
           grep -q "CHECK PASSED" "$RUNNER_TEMP/smoke.log"
           ! grep ERROR "$RUNNER_TEMP/smoke.log"
+      - name: Export the sample
+        run: for system in ${{ matrix.samples }}; do bash game-recorder/sample/export.sh $system; done
+      - name: The exported sample starts and loads the library
+        working-directory: game-recorder/sample/build
+        run: |
+          set -o pipefail
+          case "${{ matrix.system }}" in
+            macos)
+              codesign --verify --deep --strict macos/call-recorder-sample.app
+              for arch in arm64 x86_64; do lipo macos/call-recorder-sample.app/Contents/Frameworks/*.dylib -verify_arch $arch; done
+              exe=macos/call-recorder-sample.app/Contents/MacOS/call-recorder-sample ;;
+            windows) exe=windows/call-recorder-sample.exe ;;
+            linux) exe=linux/call-recorder-sample.x86_64 ;;
+          esac
+          rc=0
+          "$exe" --headless --log-file "$RUNNER_TEMP/sample.log" -- smoke || rc=$?
+          cat "$RUNNER_TEMP/sample.log"
+          test $rc -eq 0
+          grep -q "^SMOKE .* library=true" "$RUNNER_TEMP/sample.log"
+          ! grep ERROR "$RUNNER_TEMP/sample.log"
       - name: Pack the macOS app (artifacts lose the executable bit)
         if: matrix.system == 'macos'
         working-directory: game-recorder/bench/build
@@ -134,3 +161,32 @@ jobs:
           name: library-${{ matrix.system }}
           path: game-recorder/addon/call_recorder/bin/*call_recorder.*
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/call-recorder-v')
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: library-*
+          merge-multiple: true
+          path: game-recorder/addon/call_recorder/bin
+      - name: Pack the addon and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bin=game-recorder/addon/call_recorder/bin
+          test -s $bin/libcall_recorder.macos.universal.dylib
+          test -s $bin/call_recorder.windows.x86_64.dll
+          test -s $bin/libcall_recorder.linux.x86_64.so
+          bash game-recorder/native/fetch-godot-cpp.sh # for its licence notice
+          zip="$RUNNER_TEMP/$GITHUB_REF_NAME.zip"
+          bash game-recorder/package.sh "$zip"
+          gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sha256" --verify-tag --latest=false \
+            --title "Call recorder ${GITHUB_REF_NAME#call-recorder-}" \
+            --notes "The desktop call recorder addon for Godot. Install it as game-recorder/README.md says, pinning this version and the sha256 in $GITHUB_REF_NAME.zip.sha256."

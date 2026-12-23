@@ -1,8 +1,8 @@
-class_name CallRecorder
 extends Node
 ## Records the game's own picture for a recorded dev call and uploads it to the hive hub, one segment of about a minute per
-## POST /calls/screen/<code>. Add it once, as an autoload, so that it lives as long as the game. It records only while the call
-## is confirmed and the tester's box is ticked. Protocol: claude-hive docs/hub/call-recorder.md.
+## POST /calls/screen/<code>. Add it once, as an autoload named CallRecorder, so that it lives as long as the game; it has no
+## class_name, because one of the same name would stop that autoload loading. It records only while the call is confirmed and
+## the tester's box is ticked. Protocol: claude-hive docs/hub/call-recorder.md.
 
 signal recording_changed()  ## is_recording() or consented() changed
 signal status_changed(text: String)  ## a line to show the tester
