@@ -12,6 +12,10 @@ native OpenGL. On Windows on ANGLE, a Windows without Media Foundation, Linux, t
 and says that screen recording isn't available on this computer. What it costs is measured on both
 ([the plan](../docs/plans/640-desktop-call-recorder.md), section 1): under 1 ms for each captured frame after a one-off warm-up.
 
+**A large window on an AMD Mac.** Under ANGLE an AMD card makes a game wait, for up to a whole frame, when it asks for the small
+picture through a pixel buffer. From 1.1.0 the recorder reads it through shared memory there, and the cost does not grow with the
+window ([why](../docs/plans/659-recorder-large-window.md)). 1.0.0 gives up on such a Mac as "too slow".
+
 ## Add this to a game
 
 ### 1. Fetch a pinned release
@@ -25,7 +29,7 @@ A game keeps the version and the sha256 of the release in a script, and never co
 # Installs the desktop call recorder (claude-hive, game-recorder/) into addons/call_recorder/, which is git-ignored.
 #   bash tools/fetch_call_recorder.sh      (before the first import, and in CI before an export)
 set -euo pipefail
-VER=1.0.0
+VER=1.1.0
 SHA=paste_the_64_characters_from_the_release
 URL="https://github.com/sql-monkey-studios/claude-hive/releases/download/call-recorder-v$VER/call-recorder-v$VER.zip"
 cd "$(dirname "$0")/.."
@@ -110,9 +114,15 @@ func _ready() -> void:
 and any hold. Do not call it between rounds or at a change of scene. To pause or end the video alone, call `stop()`.
 
 The `● REC` badge, its Stop button, a ring at the pointer (the system's pointer is not in the picture) and "uploading, N
-left" after a call come with the addon. Set `show_badge = false` only if the game shows its own recording mark **and** Stop
-button. It also hides "uploading, N left", so such a game must show `pending_uploads()` itself after a call, or a tester
-may quit and lose what is left.
+left" after a call come with the addon. There is no ring while the mouse is captured (`Input.MOUSE_MODE_CAPTURED`), when it
+has no position to show. When a recording ends by itself (too slow, the video could not be written, the call ended, the call's
+limit was reached), the badge's corner says which for 10 seconds, with the text `status_changed` carries; the recording is over
+by then, so the line is never in the video. It is not shown for the player's own Stop or untick.
+
+Set `show_badge = false` only if the game shows its own recording mark **and** Stop button. It also hides "uploading, N
+left" and the line that says why a recording ended, so such a game must show `pending_uploads()` itself after a call, or a
+tester may quit and lose what is left, and must show `status_changed` during play, or a tester is not told that the video
+stopped.
 
 ### 4. The rest of the interface
 
@@ -170,9 +180,15 @@ loads and that the system's encoder writes a file, which is what CI can run.
 
 **The sample** takes these after `--`: `hub=http://127.0.0.1:<port>` (a local hub, for tests), `game=<project id>` (default
 `match3`; only a label on the hub), `smoke`, `record=<code> secs=<n>` (with `hub=` only: join, tick the box itself, record,
-upload and quit), and `bench [runs=5] [secs=60] [settle=5] [out=<file>]`. The bench caps the game
-at 60 frames a second, measures the frame time with recording off and on in turn, and uploads to a hub of its own inside the
-program. It says `BLOCKED` when the frame time is not steady with recording off (p99 of 20 ms or more).
+upload and quit), and `bench [runs=5] [secs=60] [settle=5] [out=<file>] [load=<steps>]`. The bench
+caps the game at 60 frames a second, measures the frame time with recording off and on in turn, and uploads to a hub of its own
+inside the program. `load=` covers the window with a shader of that many steps, to keep the graphics card busy (400 is heavy);
+for each run with recording on it prints what was captured and dropped, what a frame cost the main thread, how the picture was
+read and the frame rate. It says `BLOCKED` when the frame time is not steady with recording off (p99 of 20 ms or more).
+
+**The measuring bench** (`bench/`) takes `out=<folder> secs=8 rounds=3 append=1 size=<w>x<h> load=<steps>` after `--`: `size`
+is the window, `load` one shader load in place of its light and heavy ones. For either bench,
+`CALL_RECORDER_READBACK=buffer` in the environment reads through a pixel buffer where shared memory would be used.
 
 Automated tests and agent runs never use the real hub. The person running the plan's live check V2 does: they start the sample
 without `hub=`, and it then uses the real hub.

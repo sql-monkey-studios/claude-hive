@@ -1,5 +1,6 @@
 #pragma once
 #include "encoder.h"
+#include "shared_picture.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -16,6 +17,7 @@ int64_t wall_ms();
 
 struct Frame {
 	std::vector<uint8_t> rgba;
+	std::unique_ptr<PictureRead> picture; // when set, the worker fills rgba from it
 	int width = 0, height = 0;
 	int64_t at_us = 0; // steady clock
 	int64_t wall_ms = 0; // Unix time
@@ -45,6 +47,7 @@ public:
 
 	std::atomic<bool> finished{ false };
 	std::atomic<int64_t> encoded{ 0 }, cpu_us{ 0 };
+	std::atomic<int64_t> unread{ 0 }; // pictures that could not be read
 	std::string kind();
 
 private:

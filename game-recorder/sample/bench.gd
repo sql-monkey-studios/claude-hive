@@ -2,8 +2,8 @@ extends Node
 ## `-- bench`: what recording costs the frame time at 60 frames a second (V3 of docs/plans/640-desktop-call-recorder.md). Turns
 ## recording off and on in turn, over a segment change and an upload. Uploads go to a hub of its own on 127.0.0.1, which takes
 ## them and throws them away, so it needs no call and sends nothing off the computer. Leave the window in front.
-## Arguments after "bench", all optional: runs=5 secs=60 settle=5 out=<file>. ANGLE: start the program with
-## --rendering-driver opengl3_angle.
+## Arguments after "bench", all optional: runs=5 secs=60 settle=5 out=<file> load=<steps> (a full-window shader of that many
+## steps, for a graphics card that is kept busy; default none). ANGLE: start the program with --rendering-driver opengl3_angle.
 
 const CODE := "BENCH2"
 const STEADY_P99_MS := 20.0
@@ -15,6 +15,10 @@ var runs := 5
 var secs := 60.0
 var settle := 5.0
 var out := ""
+var load_steps := 0
+
+var _stats: Dictionary = {}  # the recorder's, as last seen while it recorded
+var _fps := 0
 
 var _server := TCPServer.new()
 var _peers: Array = []
@@ -35,9 +39,12 @@ func _ready() -> void:
 			"secs": secs = float(kv[1])
 			"settle": settle = float(kv[1])
 			"out": out = kv[1]
+			"load": load_steps = int(kv[1])
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	Engine.max_fps = 60
 	get_window().always_on_top = true
+	if load_steps > 0:
+		_add_load()
 	_server.listen(0, "127.0.0.1")
 	CallRecorder.hub_url = "http://127.0.0.1:%d" % _server.get_local_port()
 	CallRecorder.status_changed.connect(func(text: String) -> void: _say("recorder: " + text))
@@ -55,7 +62,8 @@ func _after_draw() -> void:
 func _run_all() -> void:
 	_say("%s %s, Godot %s" % [OS.get_name(), OS.get_version(), Engine.get_version_info().string])
 	_say("%s, driver %s, %s" % [OS.get_processor_name(), RenderingServer.get_current_rendering_driver_name(), RenderingServer.get_video_adapter_api_version()])
-	_say("Window %s, capped at 60 fps, vsync off, %d runs of %.0f s each way, settle %.0f s" % [get_window().size, runs, secs, settle])
+	_say("Window %s, capped at 60 fps, vsync off, %d runs of %.0f s each way, settle %.0f s, shader load %d" % [
+			get_window().size, runs, secs, settle, load_steps])
 	if not CallRecorder.available():
 		_finish("BLOCKED: recording is not available here")
 		return
@@ -79,6 +87,8 @@ func _run_all() -> void:
 		var still: bool = CallRecorder.is_recording()
 		var began := _uploads + _peers.size() - uploads_before
 		_say("run %d on:  %s, uploads begun while measuring %d%s" % [i + 1, _summary(on), began, "" if still else ", RECORDING STOPPED"])
+		_say("run %d recorder: %d captured, %d dropped, %.2f ms of the main thread each, readback %s, %d fps" % [i + 1, _stats.captured,
+				_stats.dropped, _stats.main_us / 1000.0 / maxi(_stats.captured, 1), _stats.readback, _fps])
 		CallRecorder.call_ended()
 		if not await _until(func() -> bool: return CallRecorder.pending_uploads() == 0, 240.0):
 			_finish("BLOCKED: the uploads did not finish")
@@ -95,6 +105,23 @@ func _run_all() -> void:
 		_finish("PASS")
 	else:
 		_finish("FAIL: over a limit")
+
+
+# The addon has no call for the recorder's own counts, so the bench looks inside it.
+func _note_stats() -> void:
+	if CallRecorder.is_recording():
+		_stats = CallRecorder._live.native.stats()
+		_fps = CallRecorder._fps
+
+
+func _add_load() -> void:
+	var shader := Shader.new()
+	shader.code = "shader_type canvas_item; void fragment(){ float a=0.0; for(int i=0;i<%d;i++){ a+=sin(UV.x*float(i)+TIME)*cos(UV.y*float(i)-a);} COLOR=vec4(fract(a),fract(a*0.5),UV.x,0.25);}" % load_steps
+	var rect := ColorRect.new()
+	rect.size = get_viewport().get_visible_rect().size
+	rect.material = ShaderMaterial.new()
+	rect.material.shader = shader
+	add_child(rect)
 
 
 func _measure() -> PackedFloat64Array:
@@ -162,6 +189,7 @@ func _long(a: PackedFloat64Array) -> int:
 # --- The bench's own hub -------------------------------------------------------
 
 func _process(_delta: float) -> void:
+	_note_stats()
 	while _server.is_connection_available():
 		_peers.append({"tcp": _server.take_connection(), "head": PackedByteArray(), "left": -1, "length": 0})
 	for peer: Dictionary in _peers.duplicate():

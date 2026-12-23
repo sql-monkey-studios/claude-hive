@@ -39,6 +39,22 @@ the recorder's main-thread time for each captured frame, the worst of the light 
 - Integrated graphics (Intel UHD on the same laptop, chosen by Windows' per-program setting), later that day: all four
   limit rows pass (`test-results/640/windows/results-integrated.txt`).
 
+### AMD cards under ANGLE (#659)
+
+The numbers above hold for the cards they were taken on. On an AMD card under ANGLE, mapping the pixel buffer makes the main
+thread wait for everything the card has queued, so a large window looked like a slow computer. There the recorder now reads
+through shared memory; the cause, the choice and these measurements are in
+[`659-recorder-large-window.md`](659-recorder-large-window.md) (AMD Radeon Pro 5300M, ms on the main thread per capture,
+from its scratch build; the built code's own runs are in `test-results/659/`):
+
+| Window, load | Per capture, today | Per capture, D1 | Worst, D1 | Worker's lock |
+| --- | --- | --- | --- | --- |
+| 640x360, none | 3.77 | 0.26 | 68.0 (first start) | 1.97 |
+| 1280x720, none | 9.30 | 0.22 | 0.5 | 6.97 |
+| 3584x1958, none | 4.83 | 0.28 | 1.2 | 6.29 |
+| 3584x1958, load 400 | 23.13 | 0.34 | 1.3 | 0.53 |
+| 3584x1958, load 900 | 52.60 | 0.31 | 1.4 | 0.53 |
+
 ### Measurements on macOS with the spike (candidate evidence)
 
 MacBook, Apple M1, macOS 26.6.2, Godot 4.6.2, Compatibility renderer, 1600x900 window, vsync off, recording 854x480 at

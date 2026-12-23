@@ -1,6 +1,7 @@
 #pragma once
 #include "gl_api.h"
 #include "segment_worker.h"
+#include "shared_picture.h"
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/array.hpp>
@@ -42,11 +43,14 @@ private:
 		int64_t at_us = 0, wall_ms = 0;
 		gl::Uint query = 0; // times this slot's scaling copy
 		bool timing = false; // its result has not been read yet
+		std::unique_ptr<SharedPicture> picture; // the shared route's, in place of the buffer
 	};
 
 	bool refuse(const std::string &why);
 	bool context_is_ours() const;
 	bool make_target(int w, int h);
+	void ready_picture(Slot &slot);
+	void drop_picture(Slot &slot);
 	bool settle_size(int src_w, int src_h, int64_t now);
 	void collect();
 	void read_timers();
@@ -61,6 +65,7 @@ private:
 	int wanted_w = 0, wanted_h = 0;
 	int64_t wanted_since = 0;
 	int64_t checked_texture = 0;
+	bool shared = false; // pictures are read through shared memory, not a pixel buffer
 	bool running = false;
 	std::string reason;
 	int64_t captured = 0, dropped = 0, main_us = 0, main_worst_us = 0;

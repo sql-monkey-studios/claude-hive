@@ -162,6 +162,15 @@ void SegmentWorker::run() {
 		if (last) {
 			break;
 		}
+		if (have && frame.picture) {
+			have = frame.picture->read(frame.rgba);
+			frame.picture.reset(); // before the encoder: the picture can be drawn into again
+			if (!have) {
+				unread++;
+				std::lock_guard<std::mutex> lock(mutex);
+				spares.push_back(std::move(frame.rgba));
+			}
+		}
 		if (have) {
 			const bool cut = current.encoder &&
 					(frame.width != current.width || frame.height != current.height ||

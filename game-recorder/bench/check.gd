@@ -87,7 +87,12 @@ func _windowed() -> void:
 		await get_tree().process_frame
 	segments.append_array(rec.poll())
 	RenderingServer.frame_post_draw.disconnect(_after_draw)
-	print("stats ", rec.stats())
+	var stats: Dictionary = rec.stats()
+	print("stats ", stats)
+	var mean_ms: float = stats.main_us / 1000.0 / maxi(stats.captured, 1)
+	_expect("a captured frame costs the main thread under 1 ms on average (%.2f ms)" % mean_ms, mean_ms < 1.0)
+	if RenderingServer.get_current_rendering_driver_name() == "opengl3_angle" and RenderingServer.get_video_adapter_vendor().contains("AMD"):
+		_expect("on ANGLE with an AMD card the picture is read through shared memory (%s)" % stats.readback, stats.readback == "surface")
 	for s: Dictionary in segments:
 		print("segment ", s)
 	_expect("stop hands over the last segment", segments.size() == 4)

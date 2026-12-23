@@ -1,0 +1,34 @@
+Godot Engine v4.6.2.stable.official.71f334935 - https://godotengine.org
+OpenGL API 4.1 ATI-7.1.8 - Compatibility - Using Device: ATI Technologies Inc. - AMD Radeon Pro 5300M OpenGL Engine
+
+ok   the library is loaded
+ok   poll, capture and stop do nothing before a start
+ok   the system's encoder writes a file 
+ok   which is a non-empty MP4 (1343 bytes)
+driver opengl3, 4.1 ATI-7.1.8
+ok   a bad size is refused
+ok   start says yes 
+ok   a second start is refused
+ok   one segment after 63 s
+ok   the second ends by itself when frames stop
+ok   a new window size starts a new segment
+ok   the addon hands over the size the picture has, (800, 800)
+ok   which keeps the picture's shape
+stats { "running": false, "finished": true, "reason": "already recording", "captured": 1042, "dropped": 0, "encoded": 1042, "main_us": 337455, "main_worst_us": 1593, "gpu_us": 0, "gpu_timed": 1042, "encoder_cpu_us": 897983, "process_cpu_us": 65537586, "encoder": "hardware allowed", "readback": "buffer", "width": 480, "height": 480 }
+ok   a captured frame costs the main thread under 1 ms on average (0.32 ms)
+segment { "path": "/private/tmp/claude-501/659-run/check-opengl/check/seg-1798044792475-0.mp4", "at": 1798044792586, "dur": 60008, "bytes": 3770643, "error": "" }
+segment { "path": "/private/tmp/claude-501/659-run/check-opengl/check/seg-1798044792475-1.mp4", "at": 1798044852593, "dur": 2805, "bytes": 195921, "error": "" }
+segment { "path": "/private/tmp/claude-501/659-run/check-opengl/check/seg-1798044792475-2.mp4", "at": 1798044858389, "dur": 3071, "bytes": 204104, "error": "" }
+segment { "path": "/private/tmp/claude-501/659-run/check-opengl/check/seg-1798044792475-3.mp4", "at": 1798044862003, "dur": 3456, "bytes": 228280, "error": "" }
+ok   stop hands over the last segment
+ok   the first began at the start
+ok   the first lasts 60 s
+ok   the second follows without a gap
+ok   the time without frames is a gap (2991 ms)
+ok   seg-1798044792475-0.mp4 is an MP4 of the size it says
+ok   seg-1798044792475-1.mp4 is an MP4 of the size it says
+ok   seg-1798044792475-2.mp4 is an MP4 of the size it says
+ok   seg-1798044792475-3.mp4 is an MP4 of the size it says
+ok   it can start again
+CHECK PASSED
+exit 0

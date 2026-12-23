@@ -1,6 +1,6 @@
 # The call recorder must not give up on a large window: technical plan (issue #659)
 
-Status: **draft**, planned at `456dd29`, 2026-12-23, on the Mac from the issue. The contract is issue #659; the recorder's own
+Status: **built.** Planned at `456dd29`, 2026-12-23, on the Mac from the issue; the runs of §5 on the built code are in `test-results/659/`. The contract is issue #659; the recorder's own
 plan is [`640-desktop-call-recorder.md`](640-desktop-call-recorder.md) (TD and F numbers below are its). No decision is left
 for a member.
 

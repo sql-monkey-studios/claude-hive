@@ -1,0 +1,35 @@
+Godot Engine v4.6.2.stable.official.71f334935 - https://godotengine.org
+OpenGL API OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40) - Compatibility - Using Device: Google Inc. (AMD) - ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Version 26.7.5 (Build 25G450))
+
+ok   the library is loaded
+ok   poll, capture and stop do nothing before a start
+ok   the system's encoder writes a file 
+ok   which is a non-empty MP4 (1343 bytes)
+driver opengl3_angle, OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40)
+ok   a bad size is refused
+ok   start says yes 
+ok   a second start is refused
+ok   one segment after 63 s
+ok   the second ends by itself when frames stop
+ok   a new window size starts a new segment
+ok   the addon hands over the size the picture has, (800, 800)
+ok   which keeps the picture's shape
+stats { "running": false, "finished": true, "reason": "already recording", "captured": 1040, "dropped": 0, "encoded": 1040, "main_us": 1057014, "main_worst_us": 21993, "gpu_us": 0, "gpu_timed": 0, "encoder_cpu_us": 624486, "process_cpu_us": 39597403, "encoder": "hardware allowed", "readback": "buffer", "width": 480, "height": 480 }
+FAIL a captured frame costs the main thread under 1 ms on average (1.02 ms)
+FAIL on ANGLE with an AMD card the picture is read through shared memory (buffer)
+segment { "path": "/private/tmp/claude-501/659-run/check-angle-buffer/check/seg-1798044867635-0.mp4", "at": 1798044867774, "dur": 60060, "bytes": 3772518, "error": "" }
+segment { "path": "/private/tmp/claude-501/659-run/check-angle-buffer/check/seg-1798044867635-1.mp4", "at": 1798044927810, "dur": 2800, "bytes": 194323, "error": "" }
+segment { "path": "/private/tmp/claude-501/659-run/check-angle-buffer/check/seg-1798044867635-2.mp4", "at": 1798044933574, "dur": 3013, "bytes": 200982, "error": "" }
+segment { "path": "/private/tmp/claude-501/659-run/check-angle-buffer/check/seg-1798044867635-3.mp4", "at": 1798044937203, "dur": 3410, "bytes": 224983, "error": "" }
+ok   stop hands over the last segment
+ok   the first began at the start
+ok   the first lasts 60 s
+ok   the second follows without a gap
+ok   the time without frames is a gap (2964 ms)
+ok   seg-1798044867635-0.mp4 is an MP4 of the size it says
+ok   seg-1798044867635-1.mp4 is an MP4 of the size it says
+ok   seg-1798044867635-2.mp4 is an MP4 of the size it says
+ok   seg-1798044867635-3.mp4 is an MP4 of the size it says
+ok   it can start again
+CHECK FAILED
+exit 1
