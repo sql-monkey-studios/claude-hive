@@ -85,6 +85,7 @@ function setup(o: { game?: boolean; screen?: boolean; notesPrivate?: boolean | n
     },
     comment: async (repo: string, n: number, body: string) => void comments.push({ repo, n, body }),
     close: async (repo: string, n: number) => void closed.push(`${repo}#${n}`),
+    issue: async (repo: string, n: number) => ({ state: closed.includes(`${repo}#${n}`) ? "closed" : "open" }) as GhIssue,
     repoPrivate: async (repo: string) => priv[repo] ?? null,
     searchOpenIssues: async (repo: string) => (repo === GAME ? [{ number: 7, title: "Shop bug", html_url: `https://github.com/${GAME}/issues/7` }] : []),
   };
@@ -211,6 +212,8 @@ describe("the proposal", () => {
     expect(read(good.replace("},{", "}、{"))).toEqual(want);
     expect(read(good.replace("},{", "} {"))).toEqual(want);
     expect(read(good.replace(/\]\}$/, "]]}"))).toEqual(want);
+    // an item that lost its opening brace: the others are not the full list
+    expect(read(good.replace("},{", "},"))).toBeNull();
     // cut off after an item or inside one, an item that does not read, not JSON at all
     expect(read(good.slice(0, good.indexOf("},{") + 1))).toBeNull();
     expect(read(good.slice(0, good.lastIndexOf("speaker")) + "}")).toBeNull();
@@ -326,6 +329,21 @@ describe("CallNotes", () => {
     expect(g.prompts).toHaveLength(ASK_TRIES);
     expect(g.notes.row("call-1")).toMatchObject({ status: "filed", next_at: g.clock.now + RETRY_MS });
     expect(g.created.filter((x) => x.repo !== NOTES)).toHaveLength(0);
+  });
+
+  it("files nothing from notes a member closed by hand while the hub was still retrying", async () => {
+    let answer = "no JSON here";
+    const s = setup({ answer: async () => answer });
+    await s.notes.submit(call(), "austin-gh");
+    await s.notes.work("call-1");
+    const asked = s.prompts.length;
+    s.closed.push(`${NOTES}#${s.notes.row("call-1")!.issue}`);
+    answer = ANSWER;
+    s.clock.now += RETRY_MS;
+    await s.notes.tick();
+    expect(s.prompts).toHaveLength(asked);
+    expect(s.created.filter((x) => x.repo !== NOTES)).toHaveLength(0);
+    expect(s.notes.row("call-1")).toMatchObject({ status: "done", call: null });
   });
 
   it("never files an item twice when filing stops part way", async () => {

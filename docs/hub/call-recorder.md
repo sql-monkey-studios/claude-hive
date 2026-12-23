@@ -182,7 +182,7 @@ wire format is this section and `hub/test/fixtures/screen-clock.html`.
   one 200 and one 409, a GitHub failure on the notes frees the id for a retry. An answer with a typo between its parts is
   read item by item; one that cannot be read is asked for again at once, three times in all. A proposal that fails (no TM machine, a
   timeout, no JSON in three asks, GitHub down) is retried every 15 minutes for a day, then noted on the call-notes
-  issue; items already filed are never filed again.
+  issue; closing that issue by hand before anything was filed stops the retries; items already filed are never filed again.
 - **Filed items.** At most 10; the rest, and items with no matching project, are listed on the call-notes issue. Quotes
   go only into private repos; a public repo's issue gets the description and the link. `@` is split in model text.
 - **Decisions panel.** `decisionItems` treats an open `needs-triage` issue (not approved, not ready-for-agent) whose body

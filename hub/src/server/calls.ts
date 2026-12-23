@@ -362,21 +362,27 @@ export function decisionText(d: DecisionBlock): string {
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
-/** the complete `{...}` objects in a list's `text`, brackets inside strings ignored; null when the list is cut off (nothing closes it) */
+/** the complete `{...}` objects in a list's `text`, brackets inside strings ignored; null when the list is
+ *  cut off (nothing closes it) or holds more than punctuation between them (an item that lost its brace) */
 function objectsIn(text: string): string[] | null {
   const found: string[] = [];
   let depth = 0;
   let from = 0;
   let end = 0;
+  let between = "";
   for (const m of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}"]/gs)) {
     if (m[0] === '"') return null; // a string that never ends
-    if (m[0] === "{" && depth++ === 0) from = m.index;
+    if (m[0] === "{" && depth++ === 0) {
+      from = m.index;
+      between += text.slice(end, from);
+    }
     if (m[0] === "}" && depth > 0 && --depth === 0) {
       end = m.index + 1;
       found.push(text.slice(from, end));
     }
   }
-  return depth === 0 && text.slice(end).includes("]") ? found : null;
+  const tail = text.slice(end);
+  return depth === 0 && tail.includes("]") && !/["\p{L}\p{N}]/u.test(between + tail) ? found : null;
 }
 
 /**
@@ -483,7 +489,7 @@ export interface CallNotesOptions {
   tab: string;
   /** the site hive's project repos, read when filing: items go only to these */
   projects: () => { repo: string }[];
-  github: Pick<GitHub, "createIssue" | "comment" | "close" | "repoPrivate" | "searchOpenIssues">;
+  github: Pick<GitHub, "createIssue" | "comment" | "close" | "repoPrivate" | "searchOpenIssues" | "issue">;
   /** voice.summarize: one no-tools model answer from the triagemaster's machine */
   summarize: (tab: string, prompt: string, timeoutMs?: number) => Promise<string>;
   db: Database.Database;
@@ -705,6 +711,13 @@ export class CallNotes {
     let proposal: Proposal;
     if (r.proposal) proposal = JSON.parse(r.proposal) as Proposal;
     else {
+      // closed by a member before the hub filed anything: they dealt with the call by hand, so filing it now would double it
+      const notes = await this.o.github.issue(r.repo, r.issue).catch(() => null);
+      if (notes?.state === "closed") {
+        this.o.db.prepare("UPDATE call_notes SET status = 'done', call = NULL WHERE call_id = ?").run(id);
+        this.o.log(`calls: ${notesRef} was closed by hand, so nothing is filed from it`);
+        return;
+      }
       proposal = { summary: [], items: [] };
       const parts = transcriptChunks(call, PROMPT_TRANSCRIPT);
       for (const [i, part] of parts.entries()) {
