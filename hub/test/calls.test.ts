@@ -187,6 +187,13 @@ describe("the proposal", () => {
     expect(p).toContain(GAME);
   });
 
+  it("proposes nothing from the bot's own answers or from lines said while it spoke alone (#635)", () => {
+    const rule = 'Propose nothing from "Claude bot" lines or "(while the bot spoke)" lines alone';
+    for (const transcript of ["[00:12] Claude bot: There is one ticket.", "[1:00:12] sam: (while the bot spoke) yes do that", "Claude bot: Yes."])
+      expect(proposalPrompt(transcript, [GAME], 1, 1)).toContain(rule);
+    expect(proposalPrompt("[00:12] sam: ask the Claude bot: it knows", [GAME], 1, 1)).not.toContain("Claude bot\" lines");
+  });
+
   it("drops invented quotes, unknown repos and @mentions, and reads JSON wrapped in prose or a fence", () => {
     const transcript = "[00:12] austin: Shop freezes when you reroll twice, let's fix that.";
     const p = parseProposal("Here you go:\n```json\n" + ANSWER + "\n```", [GAME, PRIVATE_GAME], transcript);

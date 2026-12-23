@@ -344,6 +344,14 @@ export class HubStore {
     });
   }
 
+  /** every open issue (and PR) the hub holds, per project repo it has read at least once: call-ask.ts picks the tickets (#635) */
+  openIssues(): { repo: string; issues: GhIssue[] }[] {
+    return this.list.flatMap((p) => {
+      const d = this.data.get(p.id);
+      return d && d.github.at !== null ? [{ repo: d.cfg.repo, issues: d.issues }] : [];
+    });
+  }
+
   private lanesOf(site: SiteSnapshot, roster: Account[]) {
     const accounts = siteAccounts(site, roster, this.activityRows(site.hive)).map((a) => ({ handle: a.handle, displayName: a.displayName, active: !a.paused }));
     return lanes(accounts, this.workProjects());
