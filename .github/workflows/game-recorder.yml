@@ -1,5 +1,6 @@
 # The desktop call recorder (#640): the native library for macOS and Windows, and the bench for the W0 measurement as one
-# self-contained zip per system. Linux only proves that the stub builds and loads. Nothing is published from here.
+# self-contained zip per system. Linux proves that the stub builds and loads, and runs the addon's offline tests. Nothing is
+# published from here.
 name: game-recorder
 on:
   pull_request:
@@ -83,6 +84,9 @@ jobs:
             done
             rm templates.zip
           fi
+      - name: The addon's offline tests
+        if: matrix.system == 'linux'
+        run: bash game-recorder/tests/run.sh
       - name: The stub loads, and says that recording is not available
         if: matrix.system == 'linux'
         working-directory: game-recorder/bench
