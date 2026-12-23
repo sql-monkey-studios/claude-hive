@@ -26,6 +26,8 @@ const review = (o: { by?: string; sha?: string; body?: string; at?: string; edit
   created_at: o.at ?? REVIEWED,
   updated_at: o.edited ?? o.at ?? REVIEWED,
 });
+/** how the merger's query for the newest closed PRs starts (#628), longer than the prefix the branch query is faked by */
+const CLOSED_QUERY = "gh api graphql -f query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){closed:";
 const commentPage = (...comments: object[]) => out(JSON.stringify([comments]));
 const labelledBy = (login: string | null) =>
   out(JSON.stringify([[{ event: "labeled", label: { name: "review-passed" }, actor: login === null ? null : { login }, created_at: PASSED }]]));
@@ -49,7 +51,7 @@ const pr = (o: Partial<Pr> = {}): Pr => ({ ...base, ...o });
 
 function reads(o: Partial<{ [K in keyof GateReads]: Awaited<ReturnType<GateReads[K]>> }> = {}): GateReads {
   return {
-    reviewPassed: async () => o.reviewPassed ?? ok({ at: PASSED, by: "carol", retargetedAt: null }),
+    reviewPassed: async () => o.reviewPassed ?? ok({ at: PASSED, by: "carol", retargetedAt: null, reopenedAt: null }),
     newestReview: async () => o.newestReview ?? ok({ head: HEAD, postedAt: REVIEWED, at: REVIEWED }),
   };
 }
@@ -64,6 +66,8 @@ function gh() {
     // The same goes for the two conflict-risk answers below it: they keep the #620 tests a reproduction against that gate
     .on(`gh api repos/${PROJ}/commits/`, out("2026-12-04T09:30:00Z\n"))
     // #626: no branch is a merged one with PRs left on it, and no PR is stacked on a head
+    // #628: no closed PR is owed a reopen
+    .on(CLOSED_QUERY, out(JSON.stringify({ data: { repository: {} } })))
     .on("gh api graphql", out(JSON.stringify({ data: { repository: { defaultBranchRef: { name: "main" }, pullRequest: { closingIssuesReferences: { nodes: [] } } } } })))
     .on(`gh api repos/${PROJ}/pulls?`, out("[[]]"))
     .on(`gh api repos/${PROJ}/issues/12`, out("false\n"))
@@ -251,8 +255,8 @@ describe("merge gate: a retarget drops review-passed (#624)", () => {
     expect(await judged(io)).toMatchObject({ kind: "stale", why: expect.stringContaining("base branch changed") });
   });
 
-  it.each(BASE_CHANGES)("#624: %s before the review comment still merges", async (event) => {
-    expect(await judged(withEvents({ event, created_at: "2026-12-04T09:00:00Z" }))).toEqual({ kind: "merge", sha: HEAD });
+  it.each(BASE_CHANGES)("#624: %s before the review comment leaves the review standing (#628: CI has to run again first)", async (event) => {
+    expect(await judged(withEvents({ event, created_at: "2026-12-04T09:00:00Z" }))).toEqual({ kind: "recheck", sha: HEAD, since: "2026-12-04T09:00:00Z" });
   });
 
   it.each([
@@ -968,8 +972,352 @@ describe("merge pass: PRs stacked on a merged branch are moved, never closed (#6
     const io = stack();
     refs(io, {});
     await pass(io, parent, child);
-    const query = io.calls.find((x) => x.startsWith("gh api graphql -f query="))!;
+    const query = io.calls.find((x) => x.startsWith("gh api graphql -f query=") && !x.startsWith(CLOSED_QUERY))!;
     for (const part of ["states:MERGED", "states:OPEN", "comments(last:100)", "=refs/heads/main", "=refs/heads/feat/parent"]) expect(query).toContain(part);
+  });
+});
+
+describe("merge gate: after a base change only checks of the new base count (#628)", () => {
+  const MOVED = "2026-12-04T09:00:00Z";
+  const REOPENED = "2026-12-04T10:05:00Z";
+  const OLD = "2026-12-04T08:00:00Z";
+  const FRESH = "2026-12-04T10:05:05Z";
+  type Check = Pr["checks"][number];
+  /** a green pull_request run of job ci in workflow 7, its suite opened before the base change unless said otherwise */
+  const run = (o: Partial<Check> = {}): Check => ({ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", workflow: "7", event: "pull_request", suiteAt: OLD, startedAt: o.suiteAt ?? OLD, ...o });
+  const fresh = (o: Partial<Check> = {}) => run({ suiteAt: FRESH, ...o });
+  const moved = (reopenedAt: string | null = REOPENED) => reads({ reviewPassed: ok({ at: PASSED, by: "carol", retargetedAt: MOVED, reopenedAt }) });
+  const after = (ms: number) => ({ ...ctx, now: Date.parse(REOPENED) + ms });
+  const SETTLED = after(5 * 60_000);
+  const gate = (checks: Check[], reopenedAt: string | null = REOPENED, at = SETTLED) => judge(pr({ checks }), moved(reopenedAt), at);
+  const MERGE = { kind: "merge", sha: HEAD };
+  const RECHECK = { kind: "recheck", sha: HEAD, since: MOVED };
+  const notRun = (jobs: string) => ({ kind: "skip", why: `checks have not run since its base changed (${MOVED}): ${jobs}` });
+
+  it("green checks from before the base change ask for a recheck; nothing changes without one", async () => {
+    expect(await gate([run()], null)).toEqual(RECHECK);
+    expect(await judge(pr({ checks: [run()] }), reads(), ctx)).toEqual(MERGE);
+  });
+
+  it("checks run again after the reopen merge", async () => {
+    expect(await gate([run(), fresh()])).toEqual(MERGE);
+  });
+
+  it("a re-run of an old run keeps its suite's time, so it does not count, green or red", async () => {
+    expect(await gate([run({ startedAt: FRESH })])).toEqual(notRun("ci"));
+    expect(await gate([run({ startedAt: FRESH, conclusion: "FAILURE" }), fresh()])).toEqual(MERGE);
+  });
+
+  it.each(["push", "workflow_dispatch", "schedule"])("a fresh %s run of the same workflow and job does not stand in for a stale pull_request run", async (event) => {
+    expect(await gate([run(), fresh({ event })])).toEqual(notRun("ci"));
+  });
+
+  it("checks that test the head alone count however old, but still need the reopen", async () => {
+    const push = run({ event: "push" });
+    expect(await gate([push], null)).toEqual(RECHECK);
+    expect(await gate([push])).toEqual(MERGE);
+  });
+
+  it("one workflow run again and another not is not merged", async () => {
+    expect(await gate([fresh(), run(), run({ name: "lint", workflow: "8" })])).toEqual(notRun("lint"));
+    expect(await gate([fresh(), run({ workflow: "8" })])).toEqual(notRun("ci"));
+  });
+
+  it("CI that never ran against the old base is started by closing and reopening before anything is merged", async () => {
+    const label = fresh({ name: "review-gate", workflow: "9" });
+    expect(await gate([label], null)).toEqual(RECHECK);
+    expect(await gate([label], "2026-12-04T08:59:59Z")).toEqual(RECHECK);
+    expect(await gate([label], MOVED)).toEqual(RECHECK);
+  });
+
+  it("nothing is merged within 5 minutes of the reopen", async () => {
+    expect(await gate([fresh()], REOPENED, after(5 * 60_000 - 1))).toEqual({ kind: "skip", why: "reopened less than 5 minutes ago: waiting for its checks to start" });
+    expect(await gate([fresh()])).toEqual(MERGE);
+  });
+
+  it("failed and running checks that count are skips before anything else", async () => {
+    expect(await gate([fresh({ conclusion: "FAILURE" })], null)).toEqual({ kind: "skip", why: "checks failed: ci" });
+    expect(await gate([fresh({ conclusion: null, status: "QUEUED" })], null)).toEqual({ kind: "skip", why: "checks still running: ci" });
+    expect(await gate([run({ conclusion: "FAILURE" })], null)).toEqual(RECHECK);
+  });
+
+  it("a skipped run does not stand in for one that ran, only for one that was skipped too", async () => {
+    expect(await gate([run(), fresh({ conclusion: "SKIPPED" })])).toEqual(notRun("ci"));
+    expect(await gate([run({ conclusion: "SKIPPED" }), fresh({ conclusion: "SKIPPED" })])).toEqual(MERGE);
+    expect(await gate([run({ conclusion: "SKIPPED" }), run(), fresh({ conclusion: "SKIPPED" })])).toEqual(notRun("ci"));
+  });
+
+  it.each([
+    ["opened in the same second as the base change", { suiteAt: MOVED }],
+    ["with no suite time", { suiteAt: null, startedAt: FRESH }],
+    ["with a time that cannot be read", { suiteAt: "soon" }],
+    ["from no workflow that started before it", { workflow: null, event: null, suiteAt: FRESH, startedAt: OLD }],
+  ])("a check %s is old", async (_n, o) => {
+    expect(await gate([run(o)])).toEqual(notRun("ci"));
+  });
+
+  it("a commit status or another app's check counts by its own start time", async () => {
+    const status = { name: "deploy", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: OLD };
+    expect(await gate([status])).toEqual(notRun("deploy"));
+    expect(await gate([{ ...status, startedAt: FRESH }])).toEqual(MERGE);
+  });
+
+  it("15 minutes after the reopen, jobs still missing are to be said on the PR", async () => {
+    expect(await gate([run()], REOPENED, after(NO_CHECKS_GRACE_MS - 1))).toEqual(notRun("ci"));
+    const v = await gate([run()], REOPENED, after(NO_CHECKS_GRACE_MS));
+    expect(v).toMatchObject({ ...notRun("ci"), say: expect.stringContaining("push a commit") });
+    const say = (v as { say: string }).say;
+    expect(say.split("\n")[0]).toContain(`[MERGER] Checks have not run since this PR's base changed (${MOVED})`);
+    for (const marker of ["[INTEGRATOR]", "[HIVE-REVIEW]", "[CLAIM]", HEAD, "[MERGER] Closing and reopening"]) expect(say).not.toContain(marker);
+  });
+});
+
+describe("merge pass: closing and reopening a PR after a base change (#628)", () => {
+  const o = { hive: HIVE, repo: PROJ, account: "alice", method: "squash" as const };
+  const MOVED = "2026-12-04T09:00:00Z";
+  const REOPENED = "2026-12-04T10:05:00Z";
+  const NOW = Date.parse("2026-12-04T11:00:00Z");
+  const NOTICE = "[MERGER] Closing and reopening to check this against its new base";
+  const CLOSE = `gh pr close 9 -R ${PROJ}`;
+  const REOPEN = `gh pr reopen 9 -R ${PROJ}`;
+  const COMMENT = `gh pr comment 9 -R ${PROJ}`;
+  const STATE = `gh pr view 9 -R ${PROJ} --json state --jq .state`;
+  type Fake = ReturnType<typeof gh>;
+  const green = (suiteAt: string, name = "ci") => ({ name, status: "COMPLETED", conclusion: "SUCCESS" as const, workflow: "7", event: "pull_request", suiteAt, startedAt: suiteAt });
+  const stale = pr({ checks: [green("2026-12-04T08:00:00Z")] });
+  /** #9's events: moved to another base, passed by carol, and reopened when a time is given */
+  const events = (io: Fake, movedAt = MOVED, reopenedAt?: string) =>
+    io.on(`gh api repos/${PROJ}/issues/9/events`, out(JSON.stringify([[
+      { event: "base_ref_changed", created_at: movedAt },
+      { event: "labeled", label: { name: "review-passed" }, actor: { login: "carol" }, created_at: PASSED },
+      ...(reopenedAt ? [{ event: "closed", created_at: reopenedAt }, { event: "reopened", created_at: reopenedAt }] : []),
+    ]])));
+  function retargeted(reopenedAt?: string) {
+    const io = gh();
+    io.setNow(NOW);
+    events(io, MOVED, reopenedAt);
+    io.on(STATE, out("OPEN\n")).on("gh pr close", out("")).on("gh pr reopen", out(""));
+    return io;
+  }
+  const pass = (io: Fake, ...prs: Pr[]) => mergePass(io, P, new GhAs(io), { ...o, prs: ok(prs) });
+  const writes = (io: Fake) => io.calls.filter((x) => /^gh pr (comment|close|reopen|merge|edit) /.test(x)).map((x) => x.split(" --body ")[0]);
+  const bodies = (io: Fake) => io.calls.filter((x) => x.startsWith(COMMENT)).map((x) => x.split(" --body ")[1]!);
+  /** the notice this merger posts for #9 */
+  const noticeBody = async () => {
+    const io = retargeted();
+    await pass(io, stale);
+    return bodies(io)[0]!;
+  };
+  const commented = (body: string, at: number, association = "COLLABORATOR") => ({ body, created_at: new Date(at).toISOString(), author_association: association });
+  const withComments = (io: Fake, ...more: object[]) => io.on(`gh api repos/${PROJ}/issues/9/comments`, commentPage(review(), ...more));
+
+  it("#628: passed again after a retarget, green checks from before it do not merge it: said, closed, reopened", async () => {
+    const io = retargeted();
+    const r = await pass(io, stale);
+    expect(r.merged).toEqual([]);
+    expect(r.errors).toEqual([]);
+    expect(writes(io)).toEqual([COMMENT, CLOSE, REOPEN]);
+    expect(r.skipped).toEqual([{ pr: 9, why: `its checks have not run since its base changed (${MOVED}): to be closed and reopened` }]);
+    const body = bodies(io)[0]!;
+    expect(body.split("\n")[0]).toBe(`${NOTICE}: it changed to main at ${MOVED}.`);
+    for (const marker of ["[INTEGRATOR]", "[HIVE-REVIEW]", "[CLAIM]", HEAD]) expect(body).not.toContain(marker);
+  });
+
+  it("#628: once reopened it is not closed again, and it merges on the new checks", async () => {
+    const io = retargeted(REOPENED);
+    io.setNow(Date.parse(REOPENED) + 5 * 60_000);
+    const waiting = await pass(io, stale);
+    expect(writes(io)).toEqual([]);
+    expect(waiting.merged).toEqual([]);
+    const r = await pass(io, pr({ checks: [green("2026-12-04T08:00:00Z"), green("2026-12-04T10:05:05Z")] }));
+    expect(r.merged).toEqual([9]);
+    expect(io.calls).not.toContain(CLOSE);
+  });
+
+  it("#628: jobs still missing 15 minutes after the reopen are said once", async () => {
+    const io = retargeted(REOPENED);
+    io.setNow(Date.parse(REOPENED) + NO_CHECKS_GRACE_MS);
+    await pass(io, stale);
+    expect(writes(io)).toEqual([COMMENT]);
+    withComments(io, { body: bodies(io)[0] });
+    io.calls.length = 0;
+    const r = await pass(io, stale);
+    expect(r.errors).toEqual([]);
+    expect(writes(io)).toEqual([]);
+  });
+
+  it("#628: a comment about missing jobs that cannot be posted is an error", async () => {
+    const io = retargeted(REOPENED);
+    io.on("gh pr comment", out("", 1, "HTTP 502"));
+    const r = await pass(io, stale);
+    expect(r.errors).toEqual([expect.stringMatching(/^#9: .*HTTP 502/)]);
+  });
+
+  it("#628: a second base change posts its own notice", async () => {
+    const first = await noticeBody();
+    const io = retargeted("2026-12-04T09:10:00Z");
+    events(io, "2026-12-04T09:30:00Z", "2026-12-04T09:10:00Z");
+    withComments(io, commented(first, NOW - 60_000));
+    await pass(io, stale);
+    expect(writes(io)).toEqual([COMMENT, CLOSE, REOPEN]);
+    expect(bodies(io)[0]).not.toBe(first);
+  });
+
+  it.each([
+    ["the same notice under an hour old does nothing", 3600_000 - 1, "COLLABORATOR", []],
+    ["the same notice an hour old is posted again", 3600_000, "COLLABORATOR", [COMMENT, CLOSE, REOPEN]],
+    ["an outsider's copy of the notice does not stand in", 60_000, "NONE", [COMMENT, CLOSE, REOPEN]],
+  ])("#628: %s", async (_n, age, association, done) => {
+    const io = retargeted();
+    withComments(io, commented(await noticeBody(), NOW - age, association));
+    await pass(io, stale);
+    expect(writes(io)).toEqual(done);
+  });
+
+  it.each([
+    ["the notice cannot be posted", (io: Fake) => io.on("gh pr comment", out("", 1, "HTTP 502")), [COMMENT]],
+    ["its state cannot be read", (io: Fake) => io.on(STATE, out("", 1, "HTTP 502")), []],
+    [
+      "the comments cannot be read",
+      (io: Fake) => {
+        let read = 0;
+        // the first read is the gate's own
+        return io.on(`gh api repos/${PROJ}/issues/9/comments`, () => (++read === 2 ? out("", 1, "HTTP 502") : commentPage(review())));
+      },
+      [],
+    ],
+    ["it cannot be closed", (io: Fake) => io.on("gh pr close", out("", 1, "HTTP 502")), [COMMENT, CLOSE]],
+  ])("#628: when %s, it is an error and the PR is not reopened", async (_n, broken, done) => {
+    const io = retargeted();
+    broken(io);
+    const r = await pass(io, stale);
+    expect(writes(io)).toEqual(done);
+    expect(r.errors).toEqual([expect.stringMatching(/^#9: .*HTTP 502/)]);
+  });
+
+  it.each(["CLOSED", "MERGED"])("#628: a PR read as %s before closing is left alone", async (state) => {
+    const io = retargeted();
+    io.on(STATE, out(`${state}\n`));
+    const r = await pass(io, stale);
+    expect(writes(io)).toEqual([]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it("#628: a close that reported failure but closed the PR is still followed by the reopen", async () => {
+    const io = retargeted();
+    let read = 0;
+    io.on(STATE, () => out(++read === 1 ? "OPEN\n" : "CLOSED\n")).on("gh pr close", out("", 1, "HTTP 502"));
+    const r = await pass(io, stale);
+    expect(writes(io)).toEqual([COMMENT, CLOSE, REOPEN]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it("#628: a reopen is tried up to 3 times, 2 seconds apart", async () => {
+    const io = retargeted();
+    let tries = 0;
+    io.on("gh pr reopen", () => (++tries < 3 ? out("", 1, "HTTP 502") : out("")));
+    const r = await pass(io, stale);
+    expect(tries).toBe(3);
+    expect(io.now()).toBe(NOW + 4000);
+    expect(r.errors).toEqual([]);
+  });
+
+  /** what the query for closed PRs answers */
+  const closed = (io: Fake, ...nodes: object[]) => io.on(CLOSED_QUERY, out(JSON.stringify({ data: { repository: { closed: { nodes } } } })));
+  /** #9, closed one second after this notice */
+  const closedPr = (body: string, c: { noticeAt?: number; closedAt?: number; association?: string; reopenedAt?: number; base?: string } = {}) => {
+    const noticeAt = c.noticeAt ?? NOW - 60_000;
+    return {
+      number: 9,
+      closedAt: new Date(c.closedAt ?? noticeAt + 1000).toISOString(),
+      baseRefName: c.base ?? "main",
+      comments: { nodes: [{ body, createdAt: new Date(noticeAt).toISOString(), authorAssociation: c.association ?? "COLLABORATOR" }] },
+      timelineItems: { nodes: c.reopenedAt === undefined ? [] : [{ createdAt: new Date(c.reopenedAt).toISOString() }] },
+    };
+  };
+  const NOTE = `${NOTICE}: it changed to main at ${MOVED}.`;
+
+  it.each([
+    ["just closed", {}],
+    ["closed 5 minutes after the notice", { closedAt: NOW - 60_000 + 5 * 60_000 }],
+    ["reopened only before the notice", { reopenedAt: NOW - 120_000 }],
+  ])("#628: a PR the merger's notice closed and nobody reopened, %s, is reopened at the start of a pass", async (_n, c) => {
+    const io = retargeted();
+    closed(io, closedPr(NOTE, c));
+    const r = await pass(io);
+    expect(writes(io)).toEqual([REOPEN]);
+    expect(r.errors).toEqual([]);
+    expect(r.skipNotes).toEqual(["#9 reopened: the merger had closed it and it had stayed closed"]);
+  });
+
+  it.each([
+    ["closed more than 5 minutes after the notice", NOTE, { closedAt: NOW - 60_000 + 5 * 60_000 + 1 }],
+    ["closed before the notice", NOTE, { closedAt: NOW - 60_000 - 1 }],
+    ["reopened since", NOTE, { reopenedAt: NOW - 30_000 }],
+    ["closed a day ago", NOTE, { noticeAt: NOW - 24 * 3600_000 - 1000 }],
+    ["noticed only by an outsider", NOTE, { association: "NONE" }],
+    ["closed after another [MERGER] comment", "[MERGER] No check has reported.", {}],
+  ])("#628: a PR %s is not reopened", async (_n, body, c) => {
+    const io = retargeted();
+    closed(io, closedPr(body, c));
+    await pass(io);
+    expect(writes(io)).toEqual([]);
+  });
+
+  it("#628: the reopen is owed also when the open PRs cannot be listed", async () => {
+    const io = retargeted();
+    closed(io, closedPr(NOTE));
+    const r = await mergePass(io, P, new GhAs(io), { ...o, prs: err("HTTP 401") });
+    expect(writes(io)).toEqual([REOPEN]);
+    expect(r.errors).toEqual(["cannot list PRs: HTTP 401"]);
+  });
+
+  it.each([
+    ["the query fails", out("", 1, "HTTP 502")],
+    ["the answer is not JSON", out("<html>")],
+    ["the answer holds no repository", out(JSON.stringify({ data: { repository: null } }))],
+    ["the closed PRs cannot be read in it", out(JSON.stringify({ data: { repository: { closed: null } } }))],
+  ])("#628: when %s for the closed PRs, that is one error", async (_n, answer) => {
+    const io = retargeted();
+    io.on(CLOSED_QUERY, answer);
+    const r = await pass(io);
+    expect(r.errors).toEqual([expect.stringContaining("closed")]);
+  });
+
+  it("#628: a PR that cannot be reopened is left to the next pass, said once, and its base branch is not merged away", async () => {
+    const io = retargeted();
+    // #8 is the PR from #9's base branch
+    io.on(`gh api repos/${PROJ}/issues/8/events`, labelledBy("carol")).on(`gh api repos/${PROJ}/issues/8/comments`, commentPage(review()));
+    io.on(`gh pr view 8 -R ${PROJ} --json baseRefName`, out("main\n")).on("gh pr reopen", out("", 1, "HTTP 502"));
+    const child = { ...stale, baseRef: "feat/grand" };
+    const parent = pr({ number: 8, headRef: "feat/grand" });
+    const held = [{ pr: 8, why: "PRs still wait for its head branch feat/grand (to be moved to it, or reopened on it), which merging it would delete" }];
+    const first = await pass(io, child, parent);
+    expect(writes(io)).toEqual([COMMENT, CLOSE, REOPEN, REOPEN, REOPEN]);
+    expect(first.errors).toEqual([expect.stringMatching(/^#9: .*left closed.*HTTP 502/)]);
+    expect(first.merged).toEqual([]);
+    expect(first.skipped.slice(1)).toEqual(held);
+
+    closed(io, closedPr(bodies(io)[0]!, { base: "feat/grand" }));
+    io.calls.length = 0;
+    const second = await pass(io, parent);
+    expect(writes(io)).toEqual([REOPEN, REOPEN, REOPEN, COMMENT]);
+    expect(second.errors).toEqual([expect.stringMatching(/^#9: .*left closed.*HTTP 502/)]);
+    expect(second.skipped).toEqual(held);
+    const asked = bodies(io)[0]!;
+    expect(asked.split("\n")[0]).toMatch(/^\[MERGER\] .*reopen/i);
+    expect(asked).not.toContain(NOTICE);
+    expect(asked).not.toContain(HEAD);
+
+    withComments(io, { body: asked });
+    io.calls.length = 0;
+    await pass(io, parent);
+    expect(writes(io)).toEqual([REOPEN, REOPEN, REOPEN]);
+
+    io.on("gh pr reopen", out(""));
+    io.calls.length = 0;
+    await pass(io);
+    expect(writes(io)).toEqual([REOPEN]);
   });
 });
 

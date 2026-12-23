@@ -21,12 +21,16 @@ export interface PrCheck {
   status: string;
   /** null while running */
   conclusion: CheckState | null;
-  /** when this run started (check runs only); null while queued. Picks the newest run of a name (#432) */
+  /** when this run started; null while queued. Picks the newest run of a name (#432). For a commit status, when it was set */
   startedAt?: string | null;
   /** when this run finished (check runs only). GitHub can leave `status` IN_PROGRESS on a run that has a conclusion and a completedAt (#560) */
   completedAt?: string | null;
   /** the Actions workflow (its id) a check run belongs to; only runs of one workflow's job collapse to the newest (#432) */
   workflow?: string | null;
+  /** when the run's check suite was opened (check runs only). A re-run keeps it, so it tells which base the run tests (#628) */
+  suiteAt?: string | null;
+  /** the event that started the Actions run (pull_request, push, ...); null for a check no workflow ran (#628) */
+  event?: string | null;
 }
 
 export interface Pr {
@@ -193,7 +197,7 @@ const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository 
 const LABELED = `labeledEvents: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`;
 
 const CHECKS = `commits(last: 1) { nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt } } statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
-  nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { databaseId } } } } ... on StatusContext { context state } } } } } } }`;
+  nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { createdAt workflowRun { event workflow { databaseId } } } } ... on StatusContext { context state createdAt } } } } } } }`;
 
 export function projectQuery(owner: string, name: string, prAfter: string | null, issueAfter: string | null): string {
   const s = (v: string) => JSON.stringify(v);
@@ -256,9 +260,10 @@ function parsePr(n: any, repo: string): Result<Pr> {
   const checks: PrCheck[] = (rollup?.contexts?.nodes ?? []).map((c: any) =>
     c.__typename === "CheckRun"
       ? { name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.startedAt ?? null, completedAt: c.completedAt ?? null,
-          workflow: c.checkSuite?.workflowRun?.workflow?.databaseId != null ? String(c.checkSuite.workflowRun.workflow.databaseId) : null }
+          workflow: c.checkSuite?.workflowRun?.workflow?.databaseId != null ? String(c.checkSuite.workflowRun.workflow.databaseId) : null,
+          suiteAt: c.checkSuite?.createdAt ?? null, event: c.checkSuite?.workflowRun?.event ?? null }
       : // a commit status: PENDING is still running, anything else is final
-        { name: c.context, status: c.state === "PENDING" ? "PENDING" : "COMPLETED", conclusion: c.state === "PENDING" ? null : c.state },
+        { name: c.context, status: c.state === "PENDING" ? "PENDING" : "COMPLETED", conclusion: c.state === "PENDING" ? null : c.state, startedAt: c.createdAt ?? null },
   );
   return ok({
     number: n.number,

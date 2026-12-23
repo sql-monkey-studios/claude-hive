@@ -218,6 +218,28 @@ describe("tracker", () => {
     expect(projectQuery("o", "n", null, null)).toContain("reviewMarks: comments(");
   });
 
+  it("#628: reads when each check's suite was opened and the event that ran it, and when a commit status was set", async () => {
+    const io = world();
+    const answer = graphqlRepo({ prs: [{ number: 7 }] });
+    const rollup = answer.data.repository.pullRequests.nodes[0]!.commits.nodes[0]!.commit;
+    Object.assign(rollup, { statusCheckRollup: { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false }, nodes: [
+      { __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-16T03:00:00Z", completedAt: "2026-12-16T03:05:00Z", checkSuite: { createdAt: "2026-12-16T02:00:00Z", workflowRun: { event: "pull_request", workflow: { databaseId: 7 } } } },
+      { __typename: "CheckRun", name: "app", status: "QUEUED", conclusion: null, checkSuite: { createdAt: "2026-12-16T02:00:00Z", workflowRun: null } },
+      { __typename: "StatusContext", context: "deploy", state: "SUCCESS", createdAt: "2026-12-16T04:00:00Z" },
+    ] } } });
+    io.on("gh api graphql", out(JSON.stringify(answer)));
+    const r = await fetchProject(new GhAs(io), "alice", PROJ);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.prs[0]?.checks).toMatchObject([
+      { name: "ci", startedAt: "2026-12-16T03:00:00Z", suiteAt: "2026-12-16T02:00:00Z", event: "pull_request", workflow: "7" },
+      { name: "app", suiteAt: "2026-12-16T02:00:00Z", event: null, workflow: null },
+      { name: "deploy", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-16T04:00:00Z" },
+    ]);
+    const query = projectQuery("o", "n", null, null);
+    expect(query).toContain("checkSuite { createdAt workflowRun { event workflow { databaseId } } }");
+    expect(query).toContain("... on StatusContext { context state createdAt }");
+  });
+
   it("judges only the newest run of each check name (#432: a stale failed review-gate run blocked pickfight#1370)", () => {
     const old = { name: "review-passed", status: "COMPLETED", conclusion: "FAILURE" as const, startedAt: "2026-12-08T16:40:42Z", workflow: "7" };
     const newer = { name: "review-passed", status: "COMPLETED", conclusion: "SUCCESS" as const, startedAt: "2026-12-08T16:58:18Z", workflow: "7" };

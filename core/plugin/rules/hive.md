@@ -222,7 +222,8 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
 5. **Look after the team.** Each pass, look for stalls: a claim with no push for 2 hours, a `review-blocked` PR with
    no fix for 2 hours, a ticket assigned for 2 hours with no claim, a question on a ticket with no answer, a
    `review-passed` PR the merger marked `[MERGER]` for having no check (get the project a workflow that runs on pull
-   requests, then close and reopen the PR). Comment
+   requests, then close and reopen the PR), a PR with a `[MERGER]` comment saying checks have not run since a base
+   change (the PR's holder pushes a commit). Comment
    on the ticket or PR saying what you saw and what should happen next; reassign an unstarted ticket (no claim, no
    branch, no PR) whose account has not touched it in a day.
 6. **Take back an absent account's work.** The accounts list marks an account absent when it has had no machine report
