@@ -5,6 +5,7 @@
 //       item read fresh from GitHub, refreshing its snapshot entry. Read-only, so a hive session may run it.
 //   decide <n> --project P (--yes | --option <i> | --answer-file F | --approve [--note-file F] | --deny [--note-file F])
 //       one answer, through the hub's own store.decide (the same `expect` check, the same comment and relabel as a tab answer).
+//       --unprompted is added by the member plugin's hook when it ran the command without a prompt (#642): the comment says so.
 //
 // Every answer needs the item in the snapshot `hive decisions` wrote, and the verb must fit the item's kind: --yes, --option and
 // --answer-file answer a question that has a decision block; --approve and --deny answer a suggestion. `expect` is never typed by
@@ -192,7 +193,7 @@ function parseArgs(args: string[], values: string[], bools: string[]): Result<Pa
 }
 
 const DECIDE_VALUES = ["--hive", "--project", "--option", "--answer-file", "--note-file", "--as"];
-const DECIDE_BOOLS = ["--yes", "--approve", "--deny"];
+const DECIDE_BOOLS = ["--yes", "--approve", "--deny", "--unprompted"];
 
 // ---------- hive decide: what would be sent ----------
 
@@ -213,7 +214,7 @@ export interface Prepared {
   file: string | null;
   snapshotFile: string;
   /** what the hub is sent */
-  body: { verdict: "approve" | "deny"; text?: string; option?: number; expect?: string };
+  body: { verdict: "approve" | "deny"; text?: string; option?: number; expect?: string; unprompted?: true };
 }
 
 const oneNewline = (t: string) => t.replace(/\r?\n$/, "");
@@ -300,7 +301,8 @@ export async function prepareDecide(io: Io, p: Paths, args: string[], o: DecideO
     text = t.value;
     file = named;
   }
-  return ok({ ctx: ctx.value, project, n, item, verb, optionNumber, text, file, snapshotFile, body: bodyOf(verb, item, optionNumber, text) });
+  const body = { ...bodyOf(verb, item, optionNumber, text), ...(bools.has("--unprompted") ? { unprompted: true as const } : {}) };
+  return ok({ ctx: ctx.value, project, n, item, verb, optionNumber, text, file, snapshotFile, body });
 }
 
 /** what an answer says, for the member to confirm: the item and the exact words that would be recorded */

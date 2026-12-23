@@ -270,7 +270,11 @@ claimed PR), the `hive-grill-decisions` skill (answer a project's Decisions pane
 hook and a PreToolUse hook on Bash and PowerShell that confirms every `hive decide` (`bin/decide-confirm.mjs`, which runs `hive decide-confirm`
 of the installed release: one plain `hive decide` makes Claude Code ask the member, quoting the option or recommendation text and
 the answer or note file's words; a decide inside a longer command, or in a permission mode where an ask would not stop the
-member, or in a hive session, is denied; anything else passes untouched, ahead of any process start). It has no guard hook and none
+member, or in a hive session, is denied; anything else passes untouched, ahead of any process start. One opt-in exception, #642:
+in `bypassPermissions` mode, when the member has turned on "Answer decisions in bypass permissions mode" for themselves on the hub's
+Settings page, the one plain Bash command is allowed without a prompt, with `--unprompted` added so the ticket comment says so. The hook
+reads the setting from the hub with the member's token; off or unreadable is today's refusal. `dontAsk`, `auto`, unknown modes,
+PowerShell, hive sessions and anything not one plain command stay refused). It has no guard hook and none
 of the skills above. `hive install` copies it into a local marketplace at `~/.claude-hive/member-marketplace/` (its version
 is the release tag) and registers it at user level for each account's Claude config dir (`claude plugin marketplace add`,
 `claude plugin install hive-member@hive-members --scope user`);

@@ -21,6 +21,19 @@ const input = (over: Partial<EntryInput> = {}): EntryInput => ({
 });
 const NOW = new Date("2026-12-06T08:00:00.000Z");
 
+describe("an answer comment that says no prompt was shown (#642)", () => {
+  const note = "\n\n_Given in a member's own session without a permission prompt._";
+  it.each([
+    ["one line", "Decision (via site, mia): Five dollars.", "Five dollars."],
+    ["quoted lines", "Decision (via site, mia):\n\n> Five dollars.\n> Six in May.", "Five dollars.\nSix in May."],
+    ["a refusal", "**Declined** by @mia.\n\n> not now\n\n_via the hive hub, as signed in by @mia_", "Declined: not now"],
+  ])("%s: the note is not part of the answer", (_what, body, answer) => {
+    expect(answerOf(body + note)?.answer).toBe(answer);
+    expect(answerOf((body + note).replace(/\n/g, "\r\n"))?.answer).toBe(answer);
+    expect(answerOf(body + note)).toEqual(answerOf(body));
+  });
+});
+
 describe("scopeFile, refOf, parseRef", () => {
   it("names a project's file by lower-cased owner and repo, and the hive's file", () => {
     expect(scopeFile("Acme/Game")).toBe("decisions/acme__game.json");

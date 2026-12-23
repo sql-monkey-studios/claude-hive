@@ -5,7 +5,7 @@ import type { AccountLimits, ChannelMessage, EpicDetail, Gate, IntakeStatus, Mer
 import { newestDecision, parseDecisionBlock, type DecisionRead, type DecisionSource } from "./decision-block.js";
 import { ACTIVITY_S } from "./state.js";
 import { openFires, type FireEntry, siteAccounts, siteLimits, siteReasons, siteSource, type SiteReader, type SiteSnapshot } from "./sitehive.js";
-import type { SettledItem } from "../shared/core/settled.js";
+import { UNPROMPTED_NOTE, type SettledItem } from "../shared/core/settled.js";
 import type { Parsed } from "../shared/core/protocol.js";
 import type { MachineActivityRow } from "./hives/machine-activity.js";
 import { digestProject, type DigestHive, type DigestProject } from "./digest.js";
@@ -745,7 +745,7 @@ export class HubStore {
    * A question's answer is its decision block's recommendation ("Yes": text null, option null), one of its options (option
    * = its index) or the member's own words (text). A suggestion's note is optional.
    */
-  async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null, option: number | null = null, expect: string | null = null): Promise<void> {
+  async decide(login: string, id: string, n: number, verdict: Verdict, text: string | null, option: number | null = null, expect: string | null = null, unprompted = false): Promise<void> {
     this.requireMember(login, "answer decisions");
     const d = this.data.get(id);
     if (!d) throw new StudioError(404, `no project ${id}`);
@@ -756,7 +756,7 @@ export class HubStore {
     if (this.deciding.has(key)) throw new StudioError(409, `#${n} ${DECISION_BUSY}`);
     this.deciding.add(key);
     try {
-      await this.decideNow(login, id, d, n, verdict, text, option, expect);
+      await this.decideNow(login, id, d, n, verdict, text, option, expect, unprompted);
     } finally {
       this.deciding.delete(key);
     }
@@ -773,7 +773,7 @@ export class HubStore {
     return login();
   }
 
-  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null, expect: string | null): Promise<void> {
+  private async decideNow(login: string, id: string, d: ProjectData, n: number, verdict: Verdict, text: string | null, option: number | null, expect: string | null, unprompted: boolean): Promise<void> {
     const gh = this.deps.github;
     const fresh = await gh.issue(d.cfg.repo, n).catch(() => undefined);
     if (fresh === undefined) throw new StudioError(502, "could not read the issue from GitHub");
@@ -804,14 +804,16 @@ export class HubStore {
     }
     const quoted = note ? `\n\n${note.split("\n").map((l) => `> ${l}`).join("\n")}` : "";
     const signed = `_via the hive hub, as signed in by @${login}_`;
+    // how it was given, when a member's session recorded it without a prompt (#642): the comment's last line
+    const how = unprompted ? `\n\n${UNPROMPTED_NOTE}` : "";
     try {
       if (verdict === "approve") {
         const body = item.kind === "question" ? answer.includes("\n") ? `Decision (via site, ${login}):\n\n${answer.split("\n").map((l) => `> ${l}`).join("\n")}` : `Decision (via site, ${login}): ${answer}` : `**Approved** by @${login}.${quoted}\n\n${signed}`;
-        await gh.comment(d.cfg.repo, n, body);
+        await gh.comment(d.cfg.repo, n, body + how);
         // one call, so a failure cannot leave the issue half relabelled
         await gh.setLabels(d.cfg.repo, n, [...fresh!.labels.map((l) => l.name).filter((l) => l !== "ready-for-human" && l !== "needs-triage"), "ready-for-agent"]);
       } else {
-        await gh.comment(d.cfg.repo, n, `**Declined** by @${login}.${quoted}\n\n${signed}`);
+        await gh.comment(d.cfg.repo, n, `**Declined** by @${login}.${quoted}\n\n${signed}${how}`);
         await gh.closeNotPlanned(d.cfg.repo, n);
       }
     } catch (e) {

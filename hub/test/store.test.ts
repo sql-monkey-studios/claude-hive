@@ -324,6 +324,16 @@ describe("HubStore", () => {
     expect(writes).toEqual(["comment o/a#21 **Declined** by @tk.\n\n> not our game\n\n_via the hive hub, as signed in by @tk_", "close o/a#21"]);
     expect(seen).toEqual(["approve question 22 Use port b.\nIt is free.", "approve suggestion 20 -", "approve question 26 Plan it.", "deny suggestion 21 not our game"]);
     expect(store.state("a")?.decisions).toEqual([]);
+
+    // an answer given in a member's session without a prompt says so on the ticket (#642), and changes nothing else
+    writes.length = 0;
+    await store.decide("tk", "a", 22, "approve", "Use port b.\nIt is free.", null, null, true);
+    await store.decide("tk", "a", 26, "approve", "Plan it.", null, null, true);
+    const note = "_Given in a member's own session without a permission prompt._";
+    expect(writes.filter((w) => w.startsWith("comment"))).toEqual([
+      `comment o/a#22 Decision (via site, tk):\n\n> Use port b.\n> It is free.\n\n${note}`,
+      `comment o/a#26 Decision (via site, tk): Plan it.\n\n${note}`,
+    ]);
   });
 
   it("does not relabel when the comment fails, and keeps the item listed", async () => {

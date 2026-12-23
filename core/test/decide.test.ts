@@ -7,6 +7,7 @@ import { DECISION_BUSY, DECISION_CHANGED, DECISION_NOT_WAITING } from "../src/sh
 import { HIVE, P, PROJ, hiveFiles, world } from "./helpers.js";
 
 const CWD = "/work/game";
+
 const HUB = `HTTP GET https://hub.example/hives/${HIVE}`;
 const HUB_POST = `HTTP POST https://hub.example/hives/${HIVE}`;
 const Q = encodeURIComponent(PROJ);
@@ -451,5 +452,17 @@ describe("hive decide: the hub's refusals", () => {
     expect(await r.run("decide", ["12", "--project", PROJ, "--yes"])).toBe(1);
     expect(r.said.join("\n")).toContain("does not serve decisions to the terminal yet");
     expect(r.snapshot()!.items.map((i) => i.number)).toEqual([12]);
+  });
+});
+
+describe("an answer given without a prompt (#642)", () => {
+  it("--unprompted tells the hub so; without it nothing is said", async () => {
+    const r = rig();
+    const q = question(12);
+    await r.listed([q]);
+    expect(await r.run("decide", ["12", "--project", PROJ, "--yes", "--unprompted"])).toBe(0);
+    await r.listed([q]);
+    expect(await r.run("decide", ["12", "--project", PROJ, "--yes"])).toBe(0);
+    expect(r.hub.posts.map((x) => x.body)).toEqual([{ verdict: "approve", expect: q.block!.recommended, unprompted: true }, { verdict: "approve", expect: q.block!.recommended }]);
   });
 });

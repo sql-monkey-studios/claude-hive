@@ -859,6 +859,9 @@ export interface AnswerRead {
 
 const YES = /^yes, go with the recommendation:\s*/i;
 
+/** the line the hub ends an answer comment with when a member's session recorded it without a permission prompt (#642) */
+export const UNPROMPTED_NOTE = "_Given in a member's own session without a permission prompt._";
+
 function answerFrom(text: string, block: SettledBlock | null, by: string | null): AnswerRead {
   const t = text.trim();
   const same = /^Same as\s+(\S+)\s*$/i.exec(t);
@@ -879,13 +882,16 @@ const unquote = (body: string): string => body.split("\n").map((l) => l.replace(
  * and `**Declined** by @<login>.` with an optional quoted note. "Yes" (the block's recommendation) is the
  * recommendation with the tag `accepted-recommendation`; a refusal is `Declined: <note>` or `Declined, no reason given`.
  * Null when the text is neither (an `**Approved**` ticket approval is not an answer to a question).
+ * A closing UNPROMPTED_NOTE says how the answer was given (#642) and is not part of it.
  */
 export function answerOf(from: string | { verdict: "approve" | "deny"; reason: string | null }, block: SettledBlock | null = null): AnswerRead | null {
   if (typeof from !== "string") {
     if (from.verdict === "deny") return { answer: declined(from.reason ?? ""), tags: [], sameAs: null, by: null };
     return from.reason === null && !block ? null : answerFrom(from.reason ?? "", block, null);
   }
-  const body = from.replace(/\r\n/g, "\n").trim();
+  const whole = from.replace(/\r\n/g, "\n").trim();
+  const tail = `\n\n${UNPROMPTED_NOTE}`;
+  const body = whole.endsWith(tail) ? whole.slice(0, -tail.length).trim() : whole;
   const dec = /^Decision \(via site, ([^,)]+)\):(.*)$/s.exec(body);
   if (dec) {
     const rest = dec[2]!;

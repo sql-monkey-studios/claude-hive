@@ -210,13 +210,13 @@ export async function context(io: Io, p: Paths, o: ClaimOptions, flags: Record<s
  * endpoint is read here (no sign-in, hub not reached); each caller maps the statuses it knows (a 403 is "not a member" for a
  * GET of the board, but "the site has no writer" for an answer, #564).
  */
-export async function hubRequest(io: Io, ctx: Ctx, method: "GET" | "POST", path: string, body?: unknown): Promise<Result<{ status: number; body: string }>> {
+export async function hubRequest(io: Io, ctx: Ctx, method: "GET" | "POST", path: string, body?: unknown, timeoutMs?: number): Promise<Result<{ status: number; body: string }>> {
   const auth = await ctx.gh.authHeader(ctx.login);
   if (!auth.ok) return err(`no GitHub sign-in for ${ctx.login} on this machine (${auth.error}): run \`gh auth login\`.`);
   const url = `${ctx.hubUrl.replace(/\/+$/, "")}/hives/${ctx.hive}${path}`;
   const headers: Record<string, string> = { Authorization: auth.value, Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const r = await io.http(url, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  const r = await io.http(url, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
   if (!r.ok) return err(`the hub at ${ctx.hubUrl} could not be reached (${r.error}); nothing was changed. Try again in a minute.`);
   return ok({ status: r.value.status, body: r.value.body });
 }

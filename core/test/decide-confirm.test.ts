@@ -30,6 +30,104 @@ const hook = async (command: string, o: { mode?: string; env?: Record<string, st
 };
 const D = "hive decide 12 --project acme/game";
 
+// the member's own setting (#642): off by default, set on the hub's Settings page, read by the hook from the hub
+describe("the member's setting for bypass permissions mode", () => {
+  const READ = `HTTP GET https://hub.example/hives/${HIVE}/decide-bypass`;
+  const ON = out('{"on":true}');
+  const NAME = "Answer decisions in bypass permissions mode";
+  type Read = Parameters<ReturnType<typeof rig>["on"]>[1];
+  const judge = async (command: string, o: { mode?: string; env?: Record<string, string>; read?: Read | null; tool?: string; raw?: string; snapshot?: boolean } = {}) => {
+    const io = rig({}, o.snapshot);
+    if (o.read !== null) io.on(READ, o.read ?? ON);
+    const call = o.raw ?? JSON.stringify({ tool_name: o.tool ?? "Bash", tool_input: { command, description: "answer" }, cwd: CWD, permission_mode: o.mode ?? "bypassPermissions" });
+    const said = await decideConfirm(io, P, call, o.env ?? {});
+    const r = said ? (JSON.parse(said).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string; updatedInput?: Record<string, unknown> }) : null;
+    return { r, reads: io.calls.filter((c) => c === READ).length };
+  };
+
+  it("on: the one plain command is allowed without a prompt, and is told to record that no prompt was shown", async () => {
+    const { r, reads } = await judge(`${D} --yes`);
+    expect(r).toMatchObject({ permissionDecision: "allow" });
+    expect(r!.updatedInput).toEqual({ command: `${D} --yes --unprompted`, description: "answer" });
+    expect(reads).toBe(1);
+  });
+
+  it("on: the form the member skills run, the cli by node, is allowed too", async () => {
+    const cmd = "node ~/.claude-hive/current/core/dist/cli.js decide 12 --project acme/game --option 2";
+    expect((await judge(cmd)).r).toMatchObject({ permissionDecision: "allow", updatedInput: { command: `${cmd} --unprompted` } });
+  });
+
+  it("off: refused as before, naming the setting", async () => {
+    const { r } = await judge(`${D} --yes`, { read: out('{"on":false}') });
+    expect(r).toMatchObject({ permissionDecision: "deny" });
+    expect(r!.permissionDecisionReason).toContain("Leave that mode");
+    expect(r!.permissionDecisionReason).toContain(NAME);
+    expect(r!.permissionDecisionReason).not.toContain("could not be read");
+    expect(r!.updatedInput).toBeUndefined();
+  });
+
+  it.each<[string, Read | null]>([
+    ["the hub not reached", () => ({ ok: false as const, error: "ECONNREFUSED" })],
+    ["a rejected sign-in", out('{"error":"no"}', 401)],
+    ["not a member", out('{"error":"no"}', 403)],
+    ["a server error that says on", out('{"on":true}', 500)],
+    ["an older hub's web page", out("<!doctype html>")],
+    ["a string for the value", out('{"on":"true"}')],
+    ["no value", out("{}")],
+    ["null", out("null")],
+    ["no answer at all", null],
+  ])("unreadable (%s): acts as off and says so", async (_what, read) => {
+    const { r } = await judge(`${D} --yes`, { read });
+    expect(r).toMatchObject({ permissionDecision: "deny" });
+    expect(r!.permissionDecisionReason).toContain("could not be read");
+    expect(r!.permissionDecisionReason).toContain(NAME);
+  });
+
+  it.each(["dontAsk", "auto", "somethingNew"])("on: %s is still refused", async (mode) => {
+    expect(await judge(`${D} --yes`, { mode })).toMatchObject({ r: { permissionDecision: "deny" }, reads: 0 });
+  });
+  it.each(["default", "acceptEdits", "plan"])("on: %s still asks", async (mode) => {
+    expect(await judge(`${D} --yes`, { mode })).toMatchObject({ r: { permissionDecision: "ask" }, reads: 0 });
+  });
+  it.each(["acme/acme-hive:alice", ""])("on: a hive session (HIVE_SESSION=%j) is still refused", async (session) => {
+    const { r, reads } = await judge(`${D} --yes`, { env: { HIVE_SESSION: session } });
+    expect(r).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("never answers decisions") });
+    expect(reads).toBe(0);
+  });
+
+  it.each([
+    ["chained", `${D} --yes && echo done`],
+    ["chained before", `cd x && ${D} --yes`],
+    ["piped", `${D} --yes | tee out`],
+    ["redirected", `${D} --yes > out.txt`],
+    ["substituted", `${D} --answer-file $(echo a.md)`],
+    ["bash -c", `bash -c '${D} --yes'`],
+    ["env", `env X=1 ${D} --yes`],
+    ["a variable prefix", `X=1 ${D} --yes`],
+    ["an assignment whose value ends in the command's name, so bash would run another program", "X=/usr/bin/hive decide 12 --project acme/game --yes"],
+    ["an open quote", `${D} --yes "`],
+    ["words that only mention it", "echo hive; echo decide"],
+  ])("on: %s is still refused", async (_what, cmd) => {
+    expect(await judge(cmd)).toMatchObject({ r: { permissionDecision: "deny" }, reads: 0 });
+  });
+
+  it("on: a PowerShell call, a call that cannot be read and an answer that would be refused are still refused", async () => {
+    expect(await judge(`${D} --yes`, { tool: "PowerShell" })).toMatchObject({ r: { permissionDecision: "deny" }, reads: 0 });
+    expect(await judge("", { raw: `{"tool_input": hive decide` })).toMatchObject({ r: { permissionDecision: "deny" }, reads: 0 });
+    expect(await judge(`${D} --yes`, { snapshot: false })).toMatchObject({ r: { permissionDecision: "deny" }, reads: 0 });
+  });
+});
+
+describe("an assignment in front of a command is not the command", () => {
+  it.each(["default", "plan"])("%s: it is not shown as an answer to confirm, it is refused as not plain", async (mode) => {
+    expect(await hook("X=/usr/bin/hive decide 12 --project acme/game --yes", { mode })).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Run `hive decide` alone") });
+  });
+  it("nor is it read as the exempt settled command", () => {
+    expect(settledArgs(["X=/usr/bin/hive", "settled", "search", "x"])).toBeNull();
+    expect(settledArgs(["X=/usr/bin/node", "/x/cli.js", "settled", "search", "x"])).toBeNull();
+  });
+});
+
 describe("what passes without a word", () => {
   it.each(["ls -la", "gh pr view 12", "hive decisions --project acme/game --json", "hive board", "git commit -m 'decided to wait'", "node cli.js decisions --item 3"])("%s", async (cmd) => {
     expect(await hook(cmd)).toBeNull();

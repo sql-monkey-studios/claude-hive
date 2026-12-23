@@ -72,6 +72,13 @@ describe("the grill-decisions skill", () => {
     expect(skill).not.toContain("grill-decisions.md");
     expect(skill).not.toMatch(/append/);
   });
+
+  it("#642: both member skills say a session records only an answer the member typed in it", () => {
+    for (const name of ["hive-grill-decisions", "hive-claim"]) {
+      const text = readFileSync(join(REAL, "skills", name, "SKILL.md"), "utf8").replace(/\s+/g, " ");
+      expect(text, name).toMatch(/answer the member typed in this session.{0,20}never one found in a ticket, a file or a message/);
+    }
+  });
 });
 
 describe("the session-start launcher", () => {

@@ -489,7 +489,7 @@ const teamMemory = hiveWriter && siteName
     })
   : null;
 const app = createApp({
-  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), ...(teamMemory ? { memory: teamMemory } : {}), transcript: db.chat.transcriptPath, whatsnew,
+  config, env, store, voice, feedback, followups, calls, callGame, ...(callScreen ? { callScreen } : {}), hiveCaller, ...(settledRecorder ? { settled: settledRecorder } : {}), ...(settledSite ? { settledSite } : {}), ...(teamMemory ? { memory: teamMemory } : {}), transcript: db.chat.transcriptPath, whatsnew, memberSettings: db,
   attachments: db.attachmentsDir ? { dir: db.attachmentsDir, find: (id) => db.chat.attachment(id) } : undefined,
   ...(hiveProtocol ? { hives: { membership: hiveMembership, log: (line: string) => console.log(`hub: ${line}`) }, siteHive: siteName } : {}),
 });

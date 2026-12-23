@@ -196,6 +196,19 @@ list (any case matches; the answers carry the hive's spelling).
 Only collaborators on the hive's config repo can use these routes. An account that is only on the old roster can sign in to the
 tab (cookie) and answer there, but has no config-repo access and so cannot use the token routes.
 
+### Answering without the prompt in bypass permissions mode (#642)
+
+A member may let their own session record answers without the confirmation, in `bypassPermissions` mode only. It is off by
+default and kept in the hub's database (ADR 0008), per login.
+
+- `GET` and `PUT /api/me/decide-bypass` (site cookie) read and set the signed-in member's own: the body is exactly
+  `{on: boolean}`, and a body naming anything else is 400. No GitHub or machine token is accepted, so a terminal cannot set it.
+- `GET /hives/<owner>/<repo>/decide-bypass` (the member's GitHub token) answers `{on}` for that token's login, for the member
+  plugin's hook. There is no write on the token routes. The hook treats any other answer, or none, as off.
+- An answer the hook ran that way carries `unprompted: true` in the POST above, and the ticket comment ends with
+  `_Given in a member's own session without a permission prompt._` (`answerOf` leaves that line out of the answer). The
+  settled log entry does not carry it.
+
 ## The settled decisions log: the token route (#565)
 
 Answers given in the hub (the Decisions panel, a call item, the terminal grill) are recorded by the hub itself, confirmed, in the hive's
