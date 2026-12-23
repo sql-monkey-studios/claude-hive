@@ -1,12 +1,15 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { keepAwakeLauncher } from "../src/awake.js";
 import { installBoot, launchdPlist, systemdUnit, toolPath, windowsTaskScript } from "../src/boot.js";
 import type { HiveConfig, MachineConfig } from "../src/shared/config.js";
 import { fakeIo, out } from "../src/io/fake.js";
+import { mergerLauncher } from "../src/merge.js";
 import { reconcileCheckouts } from "../src/reconcile.js";
 import { isOldLaunchd, isOldWinTask, oldProcesses, scanRemnants } from "../src/remnants.js";
-import { resolve, servedHives, type ChildSpec } from "../src/resolve.js";
-import { ok } from "../src/result.js";
+import { resolve, servedHives, type ChildSpec, type Live } from "../src/resolve.js";
+import { err, ok } from "../src/result.js";
+import { sessionLauncher } from "../src/session.js";
 import { CRASH_LOOP_STARTS, readChildren, stopAll, supervise } from "../src/supervise.js";
 import { HIVE, P, PROJ, world } from "./helpers.js";
 
@@ -143,17 +146,6 @@ describe("ending a session child ends its whole pass (#636)", () => {
     expect([...io.procs.keys()]).toEqual([3000]);
   });
 
-  // the TM moving to another account rewrites a running merger's record with the new login
-  it("also a child whose record has since taken another account", () => {
-    const io = world();
-    const merger = (login: string): ChildSpec => ({ id: `merger:${HIVE}:acme/game`, kind: "merger", hive: HIVE, cmd: "node", args: ["/releases/v1/cli.js", "merger", HIVE, "acme/game", login] });
-    supervise(io, P, [merger("alice")]);
-    const pid = readChildren(io, P)[0]!.pid!;
-    supervise(io, P, [merger("bob")]);
-    stopAll(io, P);
-    expect(io.procs.has(pid)).toBe(false);
-  });
-
   // after a reboot or a killed daemon the recorded pid may be anything: a terminal with every session in it, say
   it("but not the tree of a stranger on the child's reused pid", () => {
     const { io, runner } = running();
@@ -161,6 +153,94 @@ describe("ending a session child ends its whole pass (#636)", () => {
     stopAll(io, P);
     expect(io.killed).toEqual([]);
     expect([...io.procs.keys()]).toContain(2000);
+  });
+});
+
+// #647: a merger's id is its project, so the TM moving to another account only changes the running child's arguments
+describe("a child whose command or arguments changed is restarted (#647)", () => {
+  const launchers = [mergerLauncher("node", "cli.js"), sessionLauncher("node", "cli.js"), keepAwakeLauncher("darwin", 42)];
+  /** what this machine wants while `tm` is the triagemaster */
+  function wanted(tm: string, receivedAt = 0) {
+    const live: Live = { tm: { login: tm, machineId: "m-1", since: 0 }, receivedAt, assignments: [{ login: "alice", machineId: "m-1" }, { login: "bob", machineId: "m-1" }] };
+    return resolve(machine, new Map([[HIVE, ok(hive)]]), new Map([[HIVE, live]]), launchers, P).children;
+  }
+  const merger = `merger:${HIVE}:${PROJ}`;
+  const pidOf = (io: ReturnType<typeof world>, id: string) => readChildren(io, P).find((c) => c.id === id)!.pid!;
+  const commands = (io: ReturnType<typeof world>) => [...io.procs.values()].map((x) => x.command);
+
+  it("restarts the merger with the new login when the TM moves to another account on this machine", () => {
+    const io = world();
+    supervise(io, P, wanted("alice"));
+    const old = pidOf(io, merger);
+    io.procs.set(2000, { pid: 2000, ppid: old, command: "git fetch origin" });
+    const r = supervise(io, P, wanted("bob"));
+    expect(io.procs.has(old)).toBe(false);
+    expect(io.procs.has(2000)).toBe(false);
+    expect(r.started).toContain(merger);
+    expect(r.stopped).toContain(merger);
+    expect(pidOf(io, merger)).not.toBe(old);
+    expect(commands(io)).toContain(`node cli.js merger ${HIVE} ${PROJ} bob`);
+    expect(commands(io).filter((c) => c.includes(" merger ") && c.endsWith("alice"))).toEqual([]);
+  });
+
+  it("leaves every child of an unchanged spec alone, tick after tick", () => {
+    const io = world();
+    const first = supervise(io, P, wanted("alice"));
+    expect(first.started).toHaveLength(5); // two mergers, two sessions, keep-awake
+    for (let i = 1; i <= 3; i++) {
+      io.setNow(io.now() + 60_000);
+      expect(supervise(io, P, wanted("alice", io.now()))).toMatchObject({ started: [], stopped: [], problems: [] });
+    }
+    expect(io.killed).toEqual([]);
+  });
+
+  it("does not count the restart toward the crash loop", () => {
+    const io = world();
+    supervise(io, P, wanted("alice"));
+    for (let i = 0; i < CRASH_LOOP_STARTS * 2; i++) {
+      const r = supervise(io, P, wanted(i % 2 ? "alice" : "bob"));
+      expect(r.started).toContain(merger);
+      expect(r.problems).toEqual([]);
+    }
+    expect(readChildren(io, P).find((c) => c.id === merger)).toMatchObject({ crashLoop: false, starts: [io.now()] });
+  });
+
+  it("restarts a live child that has used up its starts", () => {
+    const io = world();
+    for (let i = 1; i < CRASH_LOOP_STARTS; i++) {
+      supervise(io, P, wanted("alice"));
+      io.procs.clear(); // it died
+    }
+    supervise(io, P, wanted("alice"));
+    expect(supervise(io, P, wanted("bob")).started).toContain(merger);
+  });
+
+  it("starts no second copy when the old one cannot be ended, and tries again next time", () => {
+    const io = world();
+    supervise(io, P, wanted("alice"));
+    const old = pidOf(io, merger);
+    const spawned = io.spawned.length;
+    const killTree = io.killTree;
+    io.killTree = () => err("access denied");
+    for (let i = 0; i < 2; i++) {
+      const r = supervise(io, P, wanted("bob"));
+      expect(r.started).toEqual([]);
+      expect(r.problems).toContainEqual({ id: merger, error: "access denied" });
+    }
+    expect(io.spawned).toHaveLength(spawned);
+    expect(pidOf(io, merger)).toBe(old);
+    io.killTree = killTree;
+    expect(supervise(io, P, wanted("bob")).started).toContain(merger);
+    expect(io.procs.has(old)).toBe(false);
+  });
+
+  it("leaves a child with no recorded spec alone", () => {
+    const io = world();
+    io.procs.set(77, { pid: 77, ppid: 1, command: "node cli.js" });
+    io.writeFile(P.children, JSON.stringify([{ id: merger, kind: "merger", pid: 77, starts: [], crashLoop: false, lastError: null }]));
+    const r = supervise(io, P, wanted("bob").filter((c) => c.id === merger));
+    expect(r.started).toEqual([]);
+    expect(io.killed).toEqual([]);
   });
 });
 

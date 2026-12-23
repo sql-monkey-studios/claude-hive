@@ -28,7 +28,11 @@ rebuild answers is `docs/audit/2026-12-hive-audit.md` (#320, PR #321). ADRs: `do
   long-running hive process the boot entry starts; every other hive process is its child. No `screen`, no per-daemon
   supervisors, no per-repo watchdogs. When the daemon stops, each child is ended with everything under it (#636: a
   pass and its tool shells lead process groups of their own). A child recorded in its pid file that is still alive when
-  it starts is kept, or ended the same way once it is no longer wanted.
+  it starts is kept, or ended the same way once it is no longer wanted. A live child whose command or arguments differ
+  from what is now wanted (#647: the TM moving to another account on the same machine gives the merger a new login) is
+  ended the same way and started again. That restart is not a crash and does not count toward the crash loop. If the old
+  one cannot be ended, no second one is started and the next tick tries again. A record with no stored command is left
+  alone.
 - **One tick loop**, every 60 s: load → resolve → reconcile → check → report. Each step is a pure function of its
   inputs plus an injected I/O layer (`Io`: fs, git, gh, process, clock, hub), so every module is unit-tested with
   fakes.
@@ -142,7 +146,7 @@ merged: independent, each in its own issue and branch.
 | 2 | `config` | F | Load and validate `machine.json` and each hive's config repo; pull the config clone; report its commit and age. | conf loader, studio cache, `hive.conf`, `accounts/*.conf` |
 | 3 | `resolve` | F | From config: the desired state per hive (projects and their checkouts, accounts and their hives, which children should run here given `live`). Pure. | `own_hive`, `hive-stack.sh`, project resolver |
 | 4 | `reconcile` | F | Diff desired vs actual (checkouts present and on main, children running), act (clone, fetch, start, stop), and return what it did and what it could not do. Anything it could not do is a FAIL. | `hive-watchdog.sh`, `hive-watchdog.ps1`, `hive-start.ps1` |
-| 5 | `supervise` | F | Children: spawn, pid file, restart with backoff, FIRE after 5 restarts in 30 min, kill on daemon exit (the child's whole process tree, #636). | `hive-supervise.sh`, `hive-common.ps1`, screens |
+| 5 | `supervise` | F | Children: spawn, pid file, restart with backoff, FIRE after 5 restarts in 30 min, restart when the command or arguments change (#647), kill on daemon exit (the child's whole process tree, #636). | `hive-supervise.sh`, `hive-common.ps1`, screens |
 | 6 | `checks` | F | The health contract (section 8) as code; runs every tick; results go in the `report`. | `hive-selftest.sh`, `hive-tm-check.sh`, `hive-stalls.sh` |
 | 7 | `daemon` + `cli` | F | The tick loop, `hive daemon`, `hive status` (renders the last checks), `hive check` (one tick of checks, read-only). | `hive.sh`, `hive-beacon.sh` |
 | 8 | `boot` | F | Install and remove the boot entry: launchd agent (macOS), systemd user unit (Linux), Task Scheduler task (Windows), each running `node <release>/core/dist/cli.js daemon`. | launcher generator, `hive-install-*.sh/.ps1`, plists |
