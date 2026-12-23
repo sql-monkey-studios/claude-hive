@@ -1,0 +1,8 @@
+hub: calls: opened a game code for call local-call (local)
+CODE TCXVZE on http://127.0.0.1:8787
+hub: calls: stored a screen segment of call local-call (session f597, 3779838 bytes)
+hub: calls: stored a screen segment of call local-call (session f597, 1893292 bytes)
+events: [{"player":"sample·f597","start":9429,"kind":"recording"},{"player":"sample·f597","start":99427,"kind":"stopped"}]
+call began 2026-12-23T11:44:00.050Z (1798026240050)
+segment {"id":"0432e7eb1d07f0b12fd69657961c2241","seq":0,"call_at":9429,"dur":60005,"bytes":3779838,"type":"video/mp4"}
+segment {"id":"6f155ada2b573db527b008cd16723de6","seq":1,"call_at":69427,"dur":30000,"bytes":1893292,"type":"video/mp4"}
