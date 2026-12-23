@@ -54,6 +54,8 @@ export interface Pr {
   closes?: number[];
   /** from a fork (isCrossRepository): its author has no write access, so it is tied to no ticket (#492) */
   fork?: boolean;
+  /** when it was last marked ready for review; null when it was never a draft, absent in a snapshot from before #663 */
+  readiedAt?: string | null;
   /** when `review-passed` was last added (its newest labeled event); null when unknown or the label is not on the PR (#560) */
   reviewPassedAt?: string | null;
   /** when the head reached GitHub, as near as it says: the later of its commit date and its first check suite (#610) */
@@ -206,6 +208,9 @@ const CLOSING = `closingIssuesReferences(first: 10) { nodes { number repository 
 /** when labels went on a PR, newest 50 of all label events: reviewPassedAt reads the newest review-passed among them (#560) */
 const LABELED = `labeledEvents: timelineItems(last: 50, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }`;
 
+/** when a draft was last marked ready: its wait for review starts there, not when it was opened (#663) */
+const READIED = `readied: timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) { nodes { ... on ReadyForReviewEvent { createdAt } } }`;
+
 const CHECKS = `commits(last: 1) { nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt } } statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage }
   nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt checkSuite { createdAt workflowRun { event workflow { databaseId } } } } ... on StatusContext { context state createdAt } } } } } } }`;
 
@@ -216,7 +221,7 @@ export function projectQuery(owner: string, name: string, prAfter: string | null
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${PAGE}${prAfter ? `, after: ${s(prAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title isDraft createdAt updatedAt headRefName baseRefName mergeable reviewDecision author { login }
-      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${LABELED} ${REVIEW_MARKS} isCrossRepository ${CHECKS} } }
+      labels(first: 50) { nodes { name } } ${LAST_COMMENT} ${CLOSING} ${LABELED} ${READIED} ${REVIEW_MARKS} isCrossRepository ${CHECKS} } }
   issues(states: OPEN, first: ${PAGE}${issueAfter ? `, after: ${s(issueAfter)}` : ""}) { pageInfo { hasNextPage endCursor }
     nodes { number title body createdAt updatedAt labels(first: 50) { nodes { name } } assignees(first: 20) { nodes { login } } ${LAST_COMMENT} ${HANDOVER} } }${
     prAfter === null && issueAfter === null
@@ -291,6 +296,7 @@ function parsePr(n: any, repo: string): Result<Pr> {
     checks,
     lastComment: parseLastComment(n),
     fork: n.isCrossRepository === true,
+    readiedAt: n.readied?.nodes?.[0]?.createdAt ?? null,
     reviewPassedAt: reviewPassedAt(n),
     headPushedAt: headPushedAt(commit),
     reviewedAt: reviewedAt(n),
