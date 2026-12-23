@@ -123,6 +123,14 @@ has "cached: the refresh ran" "$(grep -c 'api --paginate' "$T/calls.log")" 1
 bash "$AG/hive.sh" status --short --cached >/dev/null
 i=0; while [ -e "$S/.hive-refresh.lock" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i+1)); done
 has "cached: an old refresh lock is reclaimed" "$(grep -c 'api --paginate' "$T/calls.log")" 1
+# a held refresh lock stops a second refresh, with a mkdir that always exits 0 (#616); a refresh that did start would call gh and
+# remove the lock within the wait
+hive_stub_mkdir "$T/nomkdir" || exit 1
+: > "$T/calls.log"; : > "$S/.hive-refresh.lock"; touch -t 202001010000 "$S/hive-status-short.txt"
+PATH="$T/nomkdir:$PATH" bash "$AG/hive.sh" status --short --cached >/dev/null
+i=0; while [ -e "$S/.hive-refresh.lock" ] && [ "$i" -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+has "cached: a held refresh lock stops a second refresh" "$([ -e "$S/.hive-refresh.lock" ] && echo held) $(grep -c 'api --paginate' "$T/calls.log")" "held 0"
+rm -f "$S/.hive-refresh.lock"
 rm -f "$S/hive-status-short.txt"; HIVE_DRY_RUN=1 bash "$AG/hive.sh" status --short --cached >/dev/null
 has "nothing cached: exit 3" "$?" 3
 

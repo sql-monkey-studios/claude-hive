@@ -155,7 +155,7 @@ hive_test_guard() {  # hive_test_guard [seconds]: arm the watchdog and the traps
 hive_stub_jq() { local real; real=$(command -v jq) || return 0
   case "$("$real" -n -r '"x","y"' 2>/dev/null)" in *$'\r'*) printf '#!/bin/bash\nexec "%s" -b "$@"\n' "$real" > "$1/jq"; chmod +x "$1/jq";; esac; return 0; }
 # hive_stub_mkdir <bin dir>: a mkdir that does what it is asked and always exits 0, so the loser of a race "succeeds" too, as
-# uutils mkdir does on ubuntu-26.04 (#616). Put <bin dir> on PATH only for the call under test.
+# uutils mkdir does on ubuntu-26.04 (#616). Put <bin dir> on PATH for the code under test, not for the test's own setup.
 hive_stub_mkdir() { local real; real=$(command -v mkdir) || return 1
   "$real" -p "$1" && printf '#!/bin/bash\n"%s" "$@" 2>/dev/null\nexit 0\n' "$real" > "$1/mkdir" && chmod +x "$1/mkdir"; }
 # hive_require_stub <bin dir> <cmd>...: abort the test unless each command resolves to the stub, so a PATH problem can never
