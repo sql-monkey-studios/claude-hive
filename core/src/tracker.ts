@@ -121,10 +121,13 @@ export function jobDiedInSetup(steps: { name: string; conclusion: string | null 
   return steps.every((s) => SETUP_STEPS.includes(s.name) || s.conclusion === null || s.conclusion === "skipped");
 }
 
-/** was this job cancelled before any hosted runner took it (#651): an empty runner name and no steps. A self-hosted job is
- *  not: a re-run would only queue for the same absent machine and keep main from reading red. Pure. */
+/** GitHub's own runner labels: `ubuntu-latest`, `macos-15`, `windows-2022` and the like */
+const HOSTED_LABEL = /^(ubuntu|windows|macos)-(latest|\d)/;
+
+/** was this job cancelled before any hosted runner took it (#651): an empty runner name, no steps, and only GitHub's labels.
+ *  A self-hosted job is not: a re-run would only queue for the same absent machine and keep main from reading red. Pure. */
 export function jobNeverAcquired(job: { conclusion: string | null; runner_name?: string | null; labels?: string[]; steps?: unknown[] }): boolean {
-  return job.conclusion === "cancelled" && job.runner_name === "" && (job.steps ?? []).length === 0 && !job.labels?.includes("self-hosted");
+  return job.conclusion === "cancelled" && job.runner_name === "" && (job.steps ?? []).length === 0 && (job.labels ?? []).every((l) => HOSTED_LABEL.test(l));
 }
 
 /** the failed runs to re-run once: there are some, every one died in setup, and none has been re-run yet (#461). Else null. */

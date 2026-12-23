@@ -19,7 +19,7 @@ const SETUP_STEPS = [step("Set up job", "success"), step("Initialize containers"
 const REAL_STEPS = [step("Set up job", "success"), step("Run actions/checkout@v4", "success"), step("Run tests", "failure"), step("Complete job", "success")];
 const PASSED = { conclusion: "success", runner_name: "GitHub Actions 2", steps: [step("Set up job", "success"), step("Run tests", "success")] };
 /** #651, claude-hive run 51345008234: no hosted macOS runner took the job, so it was cancelled with no steps and no runner */
-const UNACQUIRED = { conclusion: "cancelled", runner_name: "", steps: [] };
+const UNACQUIRED = { conclusion: "cancelled", runner_name: "", labels: ["macos-15"], steps: [] };
 
 interface RunSpec {
   id: number;
@@ -141,6 +141,7 @@ describe("a job no runner ever picked up (#651)", () => {
     ["a job that failed in a real step", [UNACQUIRED, { conclusion: "failure", runner_name: "GitHub Actions 3", steps: REAL_STEPS }]],
     ["no failed or unacquired job", [PASSED, skipped]],
     ["a self-hosted job no runner took", [{ ...UNACQUIRED, labels: ["self-hosted", "mac"] }]],
+    ["a custom-labelled runner that took no job", [{ ...UNACQUIRED, labels: ["my-mac"] }]],
   ])("fails at once for %s", async (_name, jobs) => {
     const io = redMain([{ id: 5, jobs }]);
     await tick(io, P, { ...opts, live: async () => live("m-1") });
