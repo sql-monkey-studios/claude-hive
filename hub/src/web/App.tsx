@@ -1196,6 +1196,8 @@ export function Settings({ login }: { login: string }) {
     try {
       setState(await f());
     } catch (e) {
+      // signed out: nothing on this page can save, so go to sign-in instead of failing without a word
+      if (e instanceof LoginRequired) return location.reload();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
@@ -1213,11 +1215,12 @@ export function Settings({ login }: { login: string }) {
   // an account the pending order does not name (added meanwhile) goes after the ones it does
   const place = (handle: string) => {
     const at = pending?.indexOf(handle) ?? -1;
-    return at < 0 ? state.accounts.length : at;
+    return at < 0 ? (pending?.length ?? 0) : at;
   };
   const accounts = pending ? [...state.accounts].sort((a, b) => place(a.handle) - place(b.handle)) : state.accounts;
   const reorder = (i: number, to: number) => {
-    if (to < 0 || to >= accounts.length || to === i) return;
+    // one save at a time: a drop can still arrive while cards are not draggable (dragging the avatar image)
+    if (busy !== null || to < 0 || to >= accounts.length || to === i) return;
     const handles = accounts.map((a) => a.handle);
     const [h] = handles.splice(i, 1);
     handles.splice(to, 0, h);

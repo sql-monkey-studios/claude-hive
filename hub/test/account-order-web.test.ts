@@ -145,6 +145,34 @@ describe("Settings: moving an account (#662)", () => {
     expect(shown()).toEqual(["1 Bob", "2 Ann", "3 Dan"]);
   });
 
+  it("keeps an added account last even when others are gone", () => {
+    click("Move Bob up");
+
+    LiveStream.open.push(studio(["dan", "cat"]));
+
+    expect(shown()).toEqual(["1 Cat", "2 Dan"]);
+  });
+
+  it("ignores a second move while the first is saving", () => {
+    click("Move Bob up");
+
+    dragAndDrop(2, 0);
+
+    expect(shown()).toEqual(["1 Bob", "2 Ann", "3 Cat"]);
+    expect(held).toHaveLength(1);
+  });
+
+  it("goes to sign-in when the save finds the session gone", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    click("Move Bob up");
+
+    await answer(401, {});
+
+    expect(reload).toHaveBeenCalled();
+    expect(shown()).toEqual(["1 Ann", "2 Bob", "3 Cat"]);
+  });
+
   it("follows the hub again once the save succeeds", async () => {
     click("Move Bob up");
 
