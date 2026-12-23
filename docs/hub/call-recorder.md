@@ -179,8 +179,8 @@ wire format is this section and `hub/test/fixtures/screen-clock.html`.
   HTML; runs of three backticks or tildes in speech are cut to two). A long transcript continues in comments. No labels.
 - **Ledger.** `call_notes` (status creating, filed, proposed, done or failed; the parsed call kept only until done),
   `call_items` (each filed item) and `call_optouts` in the hub DB. A repeated POST returns the same issue, two at once get
-  one 200 and one 409, a GitHub failure on the notes frees the id for a retry. An answer with a stray closing bracket is
-  repaired; one that still is not JSON is asked for again at once, three times in all. A proposal that fails (no TM machine, a
+  one 200 and one 409, a GitHub failure on the notes frees the id for a retry. An answer with a typo between its parts is
+  read item by item; one that cannot be read is asked for again at once, three times in all. A proposal that fails (no TM machine, a
   timeout, no JSON in three asks, GitHub down) is retried every 15 minutes for a day, then noted on the call-notes
   issue; items already filed are never filed again.
 - **Filed items.** At most 10; the rest, and items with no matching project, are listed on the call-notes issue. Quotes

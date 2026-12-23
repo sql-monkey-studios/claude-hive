@@ -13,7 +13,7 @@
 // (only the hive's projects, at most MAX_FILED), quotes go only into private repos and only when they really are in the
 // transcript, and the transcript sits in code blocks (no @mentions, #links or HTML on GitHub). scrub() removes written
 // secrets ("token: ...") but cannot catch a secret said aloud, which is why the notes repo must be private.
-// An answer with a stray bracket is repaired, and one that still is not JSON is asked for again at once (ASK_TRIES in all).
+// An answer with a typo between its parts is still read, and one that cannot be is asked for again at once (ASK_TRIES in all).
 // A call whose proposal fails (no triagemaster connected, a timeout, GitHub down) is retried every RETRY_MS for a day;
 // what was already filed is never filed twice.
 import type Database from "better-sqlite3";
@@ -362,40 +362,48 @@ export function decisionText(d: DecisionBlock): string {
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
-/** `json` without the closing brackets that close nothing (a model's `]]` for `]`); brackets inside strings are left alone */
-function dropStrayClosers(json: string): string {
-  const open: string[] = [];
-  let out = "";
-  let inString = false;
-  for (let i = 0; i < json.length; i++) {
-    const c = json[i]!;
-    if (inString) {
-      if (c === "\\") out += json[i++]!; // the escaped character is copied below, whatever it is
-      else if (c === '"') inString = false;
-      out += json[i] ?? "";
-      continue;
+/** the complete `{...}` objects in a list's `text`, brackets inside strings ignored; null when the list is cut off (nothing closes it) */
+function objectsIn(text: string): string[] | null {
+  const found: string[] = [];
+  let depth = 0;
+  let from = 0;
+  let end = 0;
+  for (const m of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}"]/gs)) {
+    if (m[0] === '"') return null; // a string that never ends
+    if (m[0] === "{" && depth++ === 0) from = m.index;
+    if (m[0] === "}" && depth > 0 && --depth === 0) {
+      end = m.index + 1;
+      found.push(text.slice(from, end));
     }
-    if (c === '"') inString = true;
-    else if (c === "{" || c === "[") open.push(c === "{" ? "}" : "]");
-    else if (c === "}" || c === "]") {
-      if (open.at(-1) !== c) continue;
-      open.pop();
-    }
-    out += c;
   }
-  return out;
+  return depth === 0 && text.slice(end).includes("]") ? found : null;
 }
 
-/** JSON.parse, then once more without stray closing brackets; undefined when neither reads */
-function parseLoose(json: string): unknown {
-  for (const read of [() => json, () => dropStrayClosers(json)]) {
-    try {
-      return JSON.parse(read());
-    } catch {
-      /* the next reading, or undefined */
-    }
+/**
+ * the answer as an object. Models slip on the punctuation BETWEEN the parts (a list closed twice, a full-width comma), so an
+ * answer that does not parse is read piece by piece: the summary's strings, then each item by itself. An item that does not
+ * read, or an answer that is cut off, refuses the whole answer: a partial list is never taken for the full one.
+ */
+function readAnswer(json: string): unknown {
+  try {
+    return JSON.parse(json);
+  } catch {
+    /* piece by piece */
   }
-  return undefined;
+  const key = /"items"\s*:\s*\[/.exec(json);
+  if (!key) return null;
+  const items = objectsIn(json.slice(key.index + key[0].length));
+  if (!items) return null;
+  const head = json.slice(0, key.index);
+  const list = /"summary"\s*:\s*\[/.exec(head);
+  try {
+    return {
+      summary: list ? [...head.slice(list.index + list[0].length).matchAll(/"(?:[^"\\]|\\.)*"/gs)].map((m) => JSON.parse(m[0])) : [],
+      items: items.map((x) => JSON.parse(x)),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** the model's answer, checked: anything not in the expected shape is dropped, and a quote must really be in `transcript` */
@@ -403,7 +411,7 @@ export function parseProposal(answer: string, repos: string[], transcript: strin
   const start = answer.indexOf("{");
   const end = answer.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
-  const j = parseLoose(answer.slice(start, end + 1));
+  const j = readAnswer(answer.slice(start, end + 1));
   if (typeof j !== "object" || j === null) return null;
   const o = j as Record<string, unknown>;
   const summary = (Array.isArray(o.summary) ? o.summary : [])

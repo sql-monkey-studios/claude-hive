@@ -198,17 +198,24 @@ describe("the proposal", () => {
     expect(parseProposal('{"items": [{"kind": "rm -rf", "title": "x"}]}', [GAME], transcript)?.items).toEqual([]);
   });
 
-  it("reads an answer with a stray closing bracket, and leaves brackets inside strings alone", () => {
-    const item = (title: string) => ({ kind: "ticket", repo: GAME, title, body: 'a "]" and \\ then }', speaker: "a", quotes: [] });
-    const good = JSON.stringify({ summary: ["one ]] two"], items: [item("first"), item("second")] });
-    const want = parseProposal(good, [GAME], "");
+  it("reads an answer with a typo between its parts, and refuses one that is cut off or has a broken item", () => {
+    const item = (title: string) => ({ kind: "ticket", repo: GAME, title, body: 'a "]} and \\ then {[ "items": [', speaker: "a", quotes: [] });
+    const good = JSON.stringify({ summary: ["one ]] two", 'say "hi"'], items: [item("first"), item("second")] });
+    const read = (s: string) => parseProposal(s, [GAME], "");
+    const want = read(good);
     expect(want!.items).toHaveLength(2);
-    // the answer that blocked a real call's tickets: the summary list closed twice
-    expect(parseProposal(good.replace('two"]', 'two"]]'), [GAME], "")).toEqual(want);
-    expect(parseProposal(good.replace("},{", "}},{"), [GAME], "")).toEqual(want);
-    // cut off, or not JSON at all: still refused
-    expect(parseProposal(good.slice(0, good.indexOf("},{") + 1), [GAME], "")).toBeNull();
-    expect(parseProposal('{"summary": [oops], "items": []}', [GAME], "")).toBeNull();
+    expect(want!.summary).toHaveLength(2);
+    // the two answers that blocked a real call's tickets: the summary list closed twice, and a full-width comma after it
+    expect(read(good.replace('"],"items"', '"]],"items"'))).toEqual(want);
+    expect(read(good.replace('"],"items"', '"]、"items"'))).toEqual(want);
+    expect(read(good.replace("},{", "}、{"))).toEqual(want);
+    expect(read(good.replace("},{", "} {"))).toEqual(want);
+    expect(read(good.replace(/\]\}$/, "]]}"))).toEqual(want);
+    // cut off after an item or inside one, an item that does not read, not JSON at all
+    expect(read(good.slice(0, good.indexOf("},{") + 1))).toBeNull();
+    expect(read(good.slice(0, good.lastIndexOf("speaker")) + "}")).toBeNull();
+    expect(read(good.replace('"kind":"ticket"', '"kind":ticket'))).toBeNull();
+    expect(read('{"summary": [oops]}')).toBeNull();
   });
 
   it("writes the Decisions marker on line one and quotes only when asked", () => {
