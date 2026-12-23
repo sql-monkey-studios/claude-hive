@@ -15,6 +15,9 @@ case "$system" in
   windows) target=call-recorder-bench.exe; run=run-bench.bat ;;
   *) echo "macos or windows" >&2; exit 2 ;;
 esac
+# Godot 4.6 crashes on the first import of a project with an extension it has not listed yet.
+mkdir -p .godot
+echo 'res://addons/call_recorder/call_recorder.gdextension' > .godot/extension_list.cfg
 "$godot" --headless --path . --import
 log="build/$system.log"
 "$godot" --headless --path . --export-release "$system" "build/$system/$target" 2>&1 | tee "$log"

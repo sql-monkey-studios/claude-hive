@@ -68,14 +68,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/godot" && cd "$RUNNER_TEMP/godot"
           curl -fsSL --retry 3 -o editor.zip "${base}_${{ matrix.editor }}"
           test "$(sha512 editor.zip)" = "${{ matrix.sha512 }}"
-          unzip -q editor.zip
+          # Git Bash on the Windows runner has no unzip.
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -y editor.zip > /dev/null; else unzip -q editor.zip; fi
           echo "GODOT=$PWD/${{ matrix.godot }}" >> "$GITHUB_ENV"
           if [ -n "${{ matrix.template_files }}" ]; then
             curl -fsSL --retry 3 -o templates.zip "${base}_export_templates.tpz"
             test "$(sha512 templates.zip)" = "$TEMPLATES_SHA512"
             to="$HOME/${{ matrix.templates }}/$GODOT_VERSION.stable"
             mkdir -p "$to"
-            for f in ${{ matrix.template_files }}; do unzip -q -j -o templates.zip "templates/$f" -d "$to"; done
+            for f in ${{ matrix.template_files }}; do
+              if [ "$RUNNER_OS" = Windows ]; then 7z e -y "-o$(cygpath -w "$to")" templates.zip "templates/$f" > /dev/null
+              else unzip -q -j -o templates.zip "templates/$f" -d "$to"; fi
+              test -e "$to/$f"
+            done
             rm templates.zip
           fi
       - name: The stub loads, and says that recording is not available
@@ -83,7 +88,9 @@ jobs:
         working-directory: game-recorder/bench
         run: |
           set -o pipefail
-          mkdir -p addons && cp -R ../addon/call_recorder addons/
+          mkdir -p addons .godot && cp -R ../addon/call_recorder addons/
+          # Godot 4.6 crashes on the first import of a project with an extension it has not listed yet.
+          echo 'res://addons/call_recorder/call_recorder.gdextension' > .godot/extension_list.cfg
           "$GODOT" --headless --path . --import
           "$GODOT" --headless --path . -- check | tee check.log
           ! grep ERROR check.log
