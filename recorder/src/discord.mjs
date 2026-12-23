@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
 import { OPTOUT_EMOJI } from "./notices.mjs";
 import { makeDecoders } from "./opus.mjs";
-import { openUtterances } from "./utterances.mjs";
+import { gatherSpeech, openUtterances } from "./utterances.mjs";
 
 const require = createRequire(import.meta.url);
 /** an utterance ends after this much silence */
@@ -57,8 +57,8 @@ export async function connectDiscord({ token, guildId, log }) {
     },
 
     /**
-     * join the channel and call onUtterance({userId, name, startAt, samples}) for each stretch of speech (800 ms of silence ends
-     * one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
+     * join the channel and call onUtterance({userId, name, startAt, endAt, samples}) for each stretch of speech (800 ms of
+     * silence ends one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
      * Throws before joining when the voice decoder cannot be loaded. `signal` aborting while this runs means the start failed:
      * the bot never joins, or leaves at once. Returns { flush(), leave(), free(), onLost(cb) }.
      */
@@ -82,25 +82,14 @@ export async function connectDiscord({ token, guildId, log }) {
         active.add(userId);
         const name = nameOf(member, userId);
         const stream = connection.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS } });
-        let chunks = [];
-        let bytes = 0;
-        let startAt = Date.now();
-        const flush = () => {
-          if (!bytes) return;
-          const pcm = Buffer.concat(chunks, bytes);
-          chunks = [];
-          bytes = 0;
-          const at = startAt;
-          startAt = Date.now();
-          onUtterance({ userId, name, startAt: at, samples: toMono16k(pcm) });
-        };
-        const speech = decoders.open(userId, (pcm) => {
-          chunks.push(pcm);
-          bytes += pcm.length;
-          if (bytes / BYTES_PER_MS >= MAX_UTTERANCE_MS) flush();
+        const heard = gatherSpeech({
+          maxBytes: MAX_UTTERANCE_MS * BYTES_PER_MS,
+          onStretch: ({ pcm, startAt, endAt }) => onUtterance({ userId, name, startAt, endAt, samples: toMono16k(pcm) }),
         });
+        const speech = decoders.open(userId, (pcm) => heard.add(pcm));
         stream.on("data", (packet) => {
           if (!allowed(userId)) return; // they reacted 🚫 mid-speech: nothing more is kept
+          heard.packet();
           speech.push(packet);
         });
         let over = false;
@@ -109,7 +98,7 @@ export async function connectDiscord({ token, guildId, log }) {
           over = true;
           active.delete(userId);
           speech.close(() => {
-            flush();
+            heard.flush();
             finished();
           });
         };
