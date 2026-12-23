@@ -8,6 +8,7 @@ import {
   MAX_FILED,
   PROMPT_TRANSCRIPT,
   RETRY_FOR_MS,
+  ASK_TRIES,
   RETRY_MS,
   callBody,
   channelSlug,
@@ -197,6 +198,19 @@ describe("the proposal", () => {
     expect(parseProposal('{"items": [{"kind": "rm -rf", "title": "x"}]}', [GAME], transcript)?.items).toEqual([]);
   });
 
+  it("reads an answer with a stray closing bracket, and leaves brackets inside strings alone", () => {
+    const item = (title: string) => ({ kind: "ticket", repo: GAME, title, body: 'a "]" and \\ then }', speaker: "a", quotes: [] });
+    const good = JSON.stringify({ summary: ["one ]] two"], items: [item("first"), item("second")] });
+    const want = parseProposal(good, [GAME], "");
+    expect(want!.items).toHaveLength(2);
+    // the answer that blocked a real call's tickets: the summary list closed twice
+    expect(parseProposal(good.replace('two"]', 'two"]]'), [GAME], "")).toEqual(want);
+    expect(parseProposal(good.replace("},{", "}},{"), [GAME], "")).toEqual(want);
+    // cut off, or not JSON at all: still refused
+    expect(parseProposal(good.slice(0, good.indexOf("},{") + 1), [GAME], "")).toBeNull();
+    expect(parseProposal('{"summary": [oops], "items": []}', [GAME], "")).toBeNull();
+  });
+
   it("writes the Decisions marker on line one and quotes only when asked", () => {
     const item = { kind: "ticket" as const, repo: GAME, title: "t", body: "b", speaker: "austin", quotes: ["[00:12] austin: hi"] };
     const pub = itemBody(item, `${NOTES}#100`, "https://x/100", "dev-call", { quotes: false, related: [] });
@@ -288,6 +302,23 @@ describe("CallNotes", () => {
     await g.notes.tick();
     expect(g.notes.row("call-1")).toMatchObject({ status: "failed", call: null });
     expect(g.comments.at(-1)!.body).toContain("within a day");
+  });
+
+  it("asks again at once when the answer is not JSON, and waits only after ASK_TRIES of them", async () => {
+    let n = 0;
+    const s = setup({ answer: async () => (++n < ASK_TRIES ? "Sure! Here are the tickets." : ANSWER) });
+    await s.notes.submit(call(), "austin-gh");
+    await s.notes.work("call-1");
+    expect(s.prompts).toHaveLength(ASK_TRIES);
+    expect(s.notes.row("call-1")!.status).toBe("done");
+    expect(s.created.filter((x) => x.repo === GAME)).toHaveLength(1);
+
+    const g = setup({ answer: "no JSON here" });
+    await g.notes.submit(call(), "austin-gh");
+    await g.notes.work("call-1");
+    expect(g.prompts).toHaveLength(ASK_TRIES);
+    expect(g.notes.row("call-1")).toMatchObject({ status: "filed", next_at: g.clock.now + RETRY_MS });
+    expect(g.created.filter((x) => x.repo !== NOTES)).toHaveLength(0);
   });
 
   it("never files an item twice when filing stops part way", async () => {

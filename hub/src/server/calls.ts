@@ -13,6 +13,7 @@
 // (only the hive's projects, at most MAX_FILED), quotes go only into private repos and only when they really are in the
 // transcript, and the transcript sits in code blocks (no @mentions, #links or HTML on GitHub). scrub() removes written
 // secrets ("token: ...") but cannot catch a secret said aloud, which is why the notes repo must be private.
+// An answer with a stray bracket is repaired, and one that still is not JSON is asked for again at once (ASK_TRIES in all).
 // A call whose proposal fails (no triagemaster connected, a timeout, GitHub down) is retried every RETRY_MS for a day;
 // what was already filed is never filed twice.
 import type Database from "better-sqlite3";
@@ -52,6 +53,8 @@ export const RETRY_MS = 15 * 60_000;
 /** a claim or a half-posted transcript older than this is a hub that died mid-filing: it is cleared or carried on */
 const CREATING_TTL_MS = 10 * 60_000;
 export const RETRY_FOR_MS = 24 * 60 * 60_000;
+/** how often one part is asked for in a row when the answer is not the JSON asked for, before RETRY_MS applies */
+export const ASK_TRIES = 3;
 export const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** a Discord user id (a snowflake) */
 export const DISCORD_ID = /^\d{5,25}$/;
@@ -359,17 +362,48 @@ export function decisionText(d: DecisionBlock): string {
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
+/** `json` without the closing brackets that close nothing (a model's `]]` for `]`); brackets inside strings are left alone */
+function dropStrayClosers(json: string): string {
+  const open: string[] = [];
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i]!;
+    if (inString) {
+      if (c === "\\") out += json[i++]!; // the escaped character is copied below, whatever it is
+      else if (c === '"') inString = false;
+      out += json[i] ?? "";
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === "{" || c === "[") open.push(c === "{" ? "}" : "]");
+    else if (c === "}" || c === "]") {
+      if (open.at(-1) !== c) continue;
+      open.pop();
+    }
+    out += c;
+  }
+  return out;
+}
+
+/** JSON.parse, then once more without stray closing brackets; undefined when neither reads */
+function parseLoose(json: string): unknown {
+  for (const read of [() => json, () => dropStrayClosers(json)]) {
+    try {
+      return JSON.parse(read());
+    } catch {
+      /* the next reading, or undefined */
+    }
+  }
+  return undefined;
+}
+
 /** the model's answer, checked: anything not in the expected shape is dropped, and a quote must really be in `transcript` */
 export function parseProposal(answer: string, repos: string[], transcript: string): Proposal | null {
   const start = answer.indexOf("{");
   const end = answer.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
-  let j: unknown;
-  try {
-    j = JSON.parse(answer.slice(start, end + 1));
-  } catch {
-    return null;
-  }
+  const j = parseLoose(answer.slice(start, end + 1));
   if (typeof j !== "object" || j === null) return null;
   const o = j as Record<string, unknown>;
   const summary = (Array.isArray(o.summary) ? o.summary : [])
@@ -666,14 +700,18 @@ export class CallNotes {
       proposal = { summary: [], items: [] };
       const parts = transcriptChunks(call, PROMPT_TRANSCRIPT);
       for (const [i, part] of parts.entries()) {
-        let answer: string;
-        try {
-          answer = await this.o.summarize(this.o.tab, proposalPrompt(part, repos, i + 1, parts.length), PROPOSE_TIMEOUT_MS);
-        } catch (e) {
-          return retry(`the triagemaster did not read part ${i + 1} of ${parts.length}: ${errText(e)}`);
+        let p: Proposal | null = null;
+        for (let ask = 1; !p && ask <= ASK_TRIES; ask++) {
+          let answer: string;
+          try {
+            answer = await this.o.summarize(this.o.tab, proposalPrompt(part, repos, i + 1, parts.length), PROPOSE_TIMEOUT_MS);
+          } catch (e) {
+            return retry(`the triagemaster did not read part ${i + 1} of ${parts.length}: ${errText(e)}`);
+          }
+          p = parseProposal(answer, repos, part);
+          if (!p) this.o.log(`calls: ${notesRef}: the answer for part ${i + 1} of ${parts.length} was not the JSON asked for (ask ${ask} of ${ASK_TRIES})`);
         }
-        const p = parseProposal(answer, repos, part);
-        if (!p) return retry(`the answer for part ${i + 1} of ${parts.length} was not the JSON asked for`);
+        if (!p) return retry(`no usable answer for part ${i + 1} of ${parts.length} in ${ASK_TRIES} asks`);
         proposal.summary.push(...p.summary);
         proposal.items.push(...p.items);
       }
