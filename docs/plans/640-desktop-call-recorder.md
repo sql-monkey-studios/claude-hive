@@ -131,15 +131,16 @@ three. "Per capture" is all the recorder's main-thread time divided by the numbe
   sample for both and fails on any `ERROR` line.
 - **TD6. The slow-machine fallback.** Each 5 s window is "over" if capture averages more than 2 ms per captured frame, if over 20% of
   captures are dropped, or if a GPU timer query around the scaling copy averages more than 2 ms (skipped where the
-  driver has none), or if the encoder thread's CPU time per frame is over a limit set from W0's integrated-graphics run. One window over: go to 7 fps. The next also over: stop the video with "screen recording stopped: this computer
+  driver has none). One window over: go to 7 fps. The next also over: stop the video with "screen recording stopped: this computer
   is too slow". It never goes back up in that session. A slow game alone does not trigger it.
   - **GPU timer, as built.** Desktop OpenGL only. On ANGLE it is not used: on the Metal backend of an Apple M1 the query
     around the copy read the game's own GPU time (0.4 ms idle, 27 to 29 ms under the bench's heavy load, with or without a
     flush around it), which would stop the video for a busy game. On macOS's own OpenGL it reads 0 there, so it never counts.
-    W0 reads `gpu_us` and `gpu_timed` (the stats line of `-- check`) on integrated graphics, under a heavy game, for the same fault.
+    Still open: reading `gpu_us` and `gpu_timed` (the stats line of `-- check`) on integrated graphics, under a heavy game,
+    for the same fault.
   - **Encoder CPU.** Not judged (the limit stays 0), decided after W0. An encoder that cannot keep up fills its queue of 4
     frames, and the dropped frames already count against the 20% rule. A CPU limit would measure less: on Windows
-    `encoder_cpu_us` counts the recorder's own thread only, not Media Foundation's. W0's encoder used under 2% of one core.
+    `encoder_cpu_us` counts the recorder's own thread only, not Media Foundation's. W0's encoder thread used under 2% of one core.
 - **TD7. Upload.** A thread sends HTTP/1.1 over `StreamPeerTLS` (certificate checked) in 4 KB pieces, at most 1 Mbit/s. That is twice
   the video rate, so a backlog clears. `sentAt` is taken just before the headers go out. One upload at a time.
   The hub can answer before the body is sent, so the client checks for an answer between pieces and stops sending when one arrives.
@@ -212,7 +213,7 @@ says the times; afterwards delete the footage from the manage page and confirm i
 
 ## 6. Risks, rollout and security
 
-- **Windows is unproven** until W0. It is the main risk, so it is first.
+- **Windows** was the main risk, so W0 came first. Integrated-only graphics is still unmeasured.
 - **Macs with two graphics chips** (Derelict's stalls) cannot be tested on this M1; derelict#790 tests one before shipping.
 - **A Godot upgrade** could stop exporting `eglGetProcAddress`. `start` then answers false and the box is disabled; the README says to
   rerun the bench after an upgrade.

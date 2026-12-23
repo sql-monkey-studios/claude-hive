@@ -10,7 +10,7 @@ no sound)". While it records it shows `● REC` with a Stop button. Nothing is r
 **Needs** Godot 4.6 (4.5 or later loads it) with the Compatibility renderer, and macOS 11 or later, or Windows x86_64 on
 native OpenGL. On Windows on ANGLE, a Windows without Media Foundation, Linux, the web and headless runs, the box is disabled
 and says that screen recording isn't available on this computer. What it costs is measured on both
-([the plan](../docs/plans/640-desktop-call-recorder.md), section 1): under 1 ms for each captured frame.
+([the plan](../docs/plans/640-desktop-call-recorder.md), section 1): under 1 ms for each captured frame after a one-off warm-up.
 
 ## Add this to a game
 
@@ -182,8 +182,10 @@ call code, takes the sample's segments and says where each landed on the call's 
 then checks the alignment.
 
 ```bash
-(cd hub && npx tsx test/local-call-hub.ts /tmp/recorded 3)      # prints CODE <code>
-godot --path game-recorder/sample -- hub=http://127.0.0.1:8787 record=<code> secs=90    # after copying the addon, as export.sh does
+bash game-recorder/sample/export.sh macos      # builds the sample; the library must be in addon/call_recorder/bin
+npm --prefix hub ci && (cd hub && npx tsx test/local-call-hub.ts /tmp/recorded 5)      # prints CODE <code>; leave it running
+# in a second terminal (export.sh has copied the addon into the sample):
+godot --path game-recorder/sample -- hub=http://127.0.0.1:8787 record=<code> secs=90
 ```
 
 **Releasing.** Push a tag `call-recorder-v<version>` on `main`. CI builds the three libraries and publishes the zip and its

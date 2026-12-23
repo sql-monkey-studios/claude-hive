@@ -44,7 +44,8 @@ func _ready() -> void:
 	if args.has("hub"):
 		# Never fall back to the real hub when the one asked for cannot be used.
 		var hub := str(args.hub)
-		if not (hub.begins_with("http://127.0.0.1:") or hub.begins_with("http://localhost:")):
+		# The whole address, not its start: in "http://127.0.0.1:1@example.org" the host is example.org.
+		if RegEx.create_from_string("^http://(127\\.0\\.0\\.1|localhost):[0-9]{1,5}$").search(hub) == null:
 			printerr("hub= takes a hub on this computer only")
 			set_process(false)
 			get_tree().quit(1)
@@ -63,6 +64,10 @@ func _ready() -> void:
 
 
 func _record(code: String, secs: float) -> void:
+	var actions: Array[String] = []
+	CallRecorder.log_sink = func(line: String) -> void:
+		print(line)
+		actions.append(line.get_slice("action=", 1))
 	CallRecorder.status_changed.connect(func(text: String) -> void: print("RECORD status: ", text))
 	code_field.text = code
 	name_field.text = "sample"
@@ -78,10 +83,19 @@ func _record(code: String, secs: float) -> void:
 		return
 	print("RECORD started %d" % int(Time.get_unix_time_from_system() * 1000.0))
 	await get_tree().create_timer(secs).timeout
+	var still: bool = CallRecorder.is_recording()
 	_on_join()  # leaves the call, which ends the recording
 	var sent := await _until(func() -> bool: return CallRecorder.pending_uploads() == 0, 180.0)
-	print("RECORD DONE" if sent else "RECORD FAILED: uploads still waiting")
-	get_tree().quit(0 if sent else 1)
+	# Nothing left to upload also after segments were given up on, so the log of each upload is judged too.
+	var why := ""
+	if not still:
+		why = "the recording stopped early"
+	elif not sent:
+		why = "uploads still waiting"
+	elif actions.is_empty() or actions.any(func(a: String) -> bool: return a != "ok"):
+		why = "uploads answered %s" % [actions]
+	print("RECORD DONE" if why == "" else "RECORD FAILED: " + why)
+	get_tree().quit(0 if why == "" else 1)
 
 
 func _until(done: Callable, limit_s: float) -> bool:

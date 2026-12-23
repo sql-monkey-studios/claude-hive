@@ -2,6 +2,7 @@
 //   npm --prefix hub ci && (cd hub && npx tsx test/local-call-hub.ts <out folder> [minutes=5] [port=8787])
 // It opens one call, prints its code, takes state and screen segments like the real hub, and after `minutes` (or Ctrl-C)
 // joins them to the call's clock and prints where each landed. Only members' sign-in is faked. Nothing leaves this computer.
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { serve } from "@hono/node-server";
@@ -19,7 +20,7 @@ const dir = resolve(out);
 mkdirSync(dir, { recursive: true });
 
 const config: HubConfig = { hiveName: "local", studioName: "local", projects: [] };
-const env: HubEnv = { port: Number(port), baseUrl: `http://127.0.0.1:${port}`, dbPath: ":memory:", githubToken: "x", githubClientId: "x", githubClientSecret: "x", sessionSecret: "x", devUser: null, production: false, voiceToken: null, discordToken: null, discordGuildId: null };
+const env: HubEnv = { port: Number(port), baseUrl: `http://127.0.0.1:${port}`, dbPath: ":memory:", githubToken: "x", githubClientId: "x", githubClientSecret: "x", sessionSecret: randomBytes(32).toString("hex"), devUser: null, settledFixture: null, production: false, voiceToken: null, discordToken: null, discordGuildId: null };
 const db = new HubDb(":memory:").raw;
 const log = (line: string) => console.log(`hub: ${line}`);
 const game = new CallGame({ db, projects: () => [{ id: "match3" }], log });
