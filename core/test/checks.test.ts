@@ -15,6 +15,7 @@ import { AWAKE_ID } from "../src/awake.js";
 import { refreshUsage } from "../src/usage.js";
 import { MODELS_URL, refreshNewest, syncUserSettings } from "../src/newest.js";
 import { tickThrottle } from "../src/throttle.js";
+import { workflowScopeFix, workflowScopes } from "../src/shared/scopes.js";
 import { HIVE, P, PROJ, claudeCreds, hiveFiles, SYNCED_ATLAS_SKILL, world } from "./helpers.js";
 
 const target = { node: "/usr/bin/node", cli: "/home/me/.claude-hive/releases/v2.0.0/core/dist/cli.js", logFile: "/l" };
@@ -113,6 +114,24 @@ describe("checks", () => {
     expect(isDaemonCommand("grep cli.js daemon")).toBe(false);
     expect(isDaemonCommand("node dist/cli.js daemons")).toBe(false);
     expect(isDaemonCommand("node dist/cli.js status")).toBe(false);
+  });
+
+  it("M04 passes with a note when the account's token has no workflow scope, so it raises no FIRE (#689)", async () => {
+    const io = await healthy();
+    const m04 = async () => byId(runChecks(await gatherFacts(io, P, loadMachine(io, P), "v2.0.0", target)), "M04")[0]!;
+    expect(await m04()).toMatchObject({ status: "PASS", scope: "account:alice", detail: "gh signed in" });
+    io.on("gh auth status", out(authStatus(entry("Alice", "'gist', 'read:org', 'repo'"))));
+    const noted = await m04();
+    expect(noted).toMatchObject({ status: "PASS" });
+    expect(noted.detail).toContain("has no workflow scope, so GitHub refuses its pushes to .github/workflows/");
+    expect(noted.detail).toContain("`gh auth switch -u alice`");
+    expect(noted.detail).toContain("`gh auth refresh -h github.com -s workflow`");
+    io.on("gh auth status", out(authStatus(entry("alice", "'repo', 'workflow'"))));
+    expect(await m04()).toMatchObject({ status: "PASS", detail: "gh signed in" });
+    io.on("gh auth status", out(authStatus(entry("alice", null))));
+    expect(await m04()).toMatchObject({ status: "PASS", detail: "gh signed in" });
+    io.on("gh auth status", out(authStatus(entry("bob", "'repo'"))));
+    expect(await m04()).toMatchObject({ status: "FAIL", detail: expect.stringContaining("`gh auth login -s workflow`") });
   });
 
   it("M01 fails with no boot entry; M02 with no daemon", async () => {
@@ -241,6 +260,46 @@ describe("checks", () => {
 
   it("reads gh logins from both gh auth status formats", () => {
     expect(ghLoginsFrom("✓ Logged in to github.com account alice (keyring)\n✓ Logged in to github.com as bob (oauth)")).toEqual(["alice", "bob"]);
+  });
+});
+
+// #689: a token without the `workflow` scope cannot push any change under .github/workflows/
+const entry = (login: string, scopes: string | null, source = "keyring", host = "github.com") =>
+  `  ✓ Logged in to ${host} account ${login} (${source})\n  - Active account: true\n  - Token: gho_************\n${scopes === null ? "" : `  - Token scopes: ${scopes}\n`}`;
+const authStatus = (...entries: string[]) => `github.com\n${entries.join("\n")}`;
+
+describe("the workflow scope in gh auth status (#689)", () => {
+  it("reads quoted and unquoted scope lists: true with workflow, false without", () => {
+    expect(workflowScopes(authStatus(entry("alice", "'gist', 'read:org', 'repo'"), entry("Bob", "'gist', 'repo', 'workflow'")))).toEqual({ alice: false, bob: true });
+    expect(workflowScopes("github.com\n  ✓ Logged in to github.com as carol (oauth_token)\n  ✓ Token scopes: gist, repo, workflow\n")).toEqual({ carol: true });
+    expect(workflowScopes("github.com\n  ✓ Logged in to github.com as carol (oauth_token)\n  ✓ Token scopes: gist, repo\n")).toEqual({ carol: false });
+  });
+
+  it("`none` or an empty list is false; no scopes line at all (a fine-grained token) is null", () => {
+    expect(workflowScopes(authStatus(entry("alice", "none"), entry("bob", ""), entry("carol", null)))).toEqual({ alice: false, bob: false, carol: null });
+  });
+
+  it("one login twice: the stored token wins over an environment token, whichever comes first", () => {
+    for (const env of ["GH_TOKEN", "GITHUB_TOKEN"]) {
+      expect(workflowScopes(authStatus(entry("alice", "'workflow'", env), entry("alice", "'repo'")))).toEqual({ alice: false });
+      expect(workflowScopes(authStatus(entry("alice", "'workflow'"), entry("alice", "'repo'", env)))).toEqual({ alice: true });
+      expect(workflowScopes(authStatus(entry("alice", "'repo'", env)))).toEqual({ alice: false });
+    }
+  });
+
+  it("another host and a failed login give no answer, and their scopes do not join the entry above", () => {
+    const failed = "  X Failed to log in to github.com account dave (keyring)\n  - Token scopes: 'repo'\n";
+    const other = entry("alice", "'repo'", "keyring", "ghe.example.com");
+    expect(workflowScopes(authStatus(entry("alice", "'workflow'"), failed, other))).toEqual({ alice: true });
+    expect(workflowScopes(authStatus(entry("bob", null), other, failed))).toEqual({ bob: null });
+  });
+
+  it("the fix is separate commands on that account's machine, never joined with &&", () => {
+    const fix = workflowScopeFix("alice");
+    expect(fix).toContain("`gh auth switch -u alice`");
+    expect(fix).toContain("`gh auth refresh -h github.com -s workflow`");
+    expect(fix).toContain("switch back");
+    expect(fix).not.toContain("&&");
   });
 });
 
