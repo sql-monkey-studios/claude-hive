@@ -316,6 +316,12 @@ describe("daemon tick", () => {
     expect(byId(s.results, "P01")[0]!.status).toBe("PASS");
   });
 
+  it("the tick's status says which gh logins have the workflow scope (#689)", async () => {
+    const io = await healthy();
+    io.on("gh auth status", out(authStatus(entry("Alice", "'repo'"))));
+    expect((await tick(io, P, opts)).workflowScope).toEqual({ alice: false });
+  });
+
   it("a step that throws does not stop the upgrade or the report (#531)", async () => {
     const io = await healthy();
     const upgrade = async () => ({ action: "switched to release v2.0.1; restarting", problem: null, restart: true });
