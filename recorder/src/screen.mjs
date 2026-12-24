@@ -16,6 +16,7 @@ const EVERY_MS = 2_500;
 const KEEP = 12;
 /** besides the newest picture, a question gets the one from when it began and one from this long before, for "what was that?" */
 const BEFORE_MS = 8_000;
+const BARRED = "streams are not looked at when somebody who opted out shares";
 const STREAM = "the stream somebody shares in Discord";
 /** a picture taken this far from the moment asked for is not of that moment */
 const NEAR_MS = 3_000;
@@ -83,11 +84,12 @@ export async function gameNames(repos, read = readFile) {
 /**
  * @param o.games      gameNames
  * @param o.who        the member whose computer this is
- * @param o.streaming  () => whether somebody in the call shares their screen in Discord, and nobody who opted out does
+ * @param o.streaming  () => the user ids of those in the call who share their screen in Discord
+ * @param o.allowed    (userId) => whether they did not opt out. Whose stream a window shows cannot be told, so one of them is enough
  * @returns start() to watch, look(since) for a question that began at `since`, close(). look gives {who, shots: [{at, jpeg, what}],
  *          problem, unseen}: the pictures, oldest first, why the game cannot be seen right now, and why a shared stream cannot, or null
  */
-export function makeScreen({ games, who, streaming = () => false, platform = process.platform, exec = nodeExecFile, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, timers = { setTimeout, clearTimeout }, log = () => {} }) {
+export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep = () => true, platform = process.platform, exec = nodeExecFile, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, timers = { setTimeout, clearTimeout }, log = () => {} }) {
   let kept = []; // [{at, shots}]
   let timer = null;
   let closed = false;
@@ -115,17 +117,19 @@ export function makeScreen({ games, who, streaming = () => false, platform = pro
       const { allowed, locked, windows } = JSON.parse(await run("osascript", ["-l", "JavaScript", "-e", LIST]));
       if (!allowed) return { shots: [], problem: "macOS does not let the recorder take pictures of windows: allow it in System Settings, Privacy and Security, Screen Recording" };
       if (locked) return { shots: [], problem: "that computer's screen is locked" };
-      const shared = streaming();
+      const sharers = streaming();
+      const shared = sharers.length > 0;
+      const barred = !sharers.every(mayKeep);
       const found = [
         { w: gameWindow(windows, games), what: "the game's own window" },
-        { w: shared ? discordStream(windows) : null, what: STREAM },
+        { w: shared && !barred ? discordStream(windows) : null, what: STREAM, sharers },
       ].filter((f) => f.w);
-      const unseen = shared && !found.some((f) => f.what === STREAM) ? "it is not popped out into its own window beside Discord's main one" : null;
+      const unseen = shared && !found.some((f) => f.what === STREAM) ? (barred ? BARRED : "it is not popped out into its own window beside Discord's main one") : null;
       if (!found.length) {
         const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
         return { shots: [], problem: missing, unseen };
       }
-      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await shoot(f.w), what: f.what }))), problem: null, unseen };
+      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await shoot(f.w), what: f.what, sharers: f.sharers ?? [] }))), problem: null, unseen };
     } catch (e) {
       log(`taking a picture of the game failed: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
       return { shots: [], problem: "taking a picture of the game failed" };
@@ -156,9 +160,11 @@ export function makeScreen({ games, who, streaming = () => false, platform = pro
     async look(since) {
       const earlier = [near(since - BEFORE_MS), near(since)].filter(Boolean);
       const { shots, problem, unseen = null } = await take();
-      // whoever shared it may have opted out since
-      const before = [...new Set(earlier)].flatMap((k) => k.shots).filter((x) => x.what !== STREAM || streaming());
-      return { who, shots: [...before, ...shots], problem, unseen };
+      // somebody who shared when a picture was taken may have opted out since, also while the newest was
+      const all = [...new Set(earlier)].flatMap((k) => k.shots).concat(shots);
+      const may = all.filter((x) => x.sharers.every(mayKeep));
+      const nothing = !may.length && all.length > 0;
+      return { who, shots: may, problem: nothing ? BARRED : problem, unseen: may.length < all.length ? BARRED : unseen };
     },
     close() {
       closed = true;

@@ -22,6 +22,7 @@ function setup({ speak, playError, cue } = {}) {
   const logs = [];
   const asks = [];
   const signals = [];
+  const filings = [];
   const plays = []; // {words, done: {resolve, reject}}
   const spoken = [];
   const texts = [];
@@ -59,6 +60,7 @@ function setup({ speak, playError, cue } = {}) {
     ask: (q, from) => {
       const answer = later();
       signals.push(from.signal);
+      filings.push(from.filing);
       asks.push({ ...q, answer });
       return answer.promise;
     },
@@ -80,6 +82,7 @@ function setup({ speak, playError, cue } = {}) {
     answerer,
     asks,
     signals,
+    filings,
     plays,
     spoken,
     logs,
@@ -580,9 +583,16 @@ for (const [how, act] of [["told to stop while the ticket was being filed", "sto
     await h.say(ANN, "Listen up, Claude, file a ticket that the door sticks.");
     await h.played();
     if (act === "stop") await h.say(BOB, "Listen up, Claude, shut up.");
-    h.asks[0].answer.resolve({ say, filed: true });
+    let over = false;
+    await h.answerer.settled(); // a question alone does not hold up the end of the recording
+    h.filings[0]();
+    void h.answerer.settled().then(() => (over = true));
+    await tick();
+    assert.equal(over, false); // the end of the recording waits for it
+    h.asks[0].answer.resolve({ say, note: say });
     await tick();
     await tick();
+    assert.equal(over, true);
     assert.deepEqual(h.words(), act === "voice" ? [CUE, FILED] : [CUE]);
     if (act === "voice") await h.played();
     assert.equal((await h.transcript()).filter((l) => l === `Claude bot: ${say}`).length, 1);

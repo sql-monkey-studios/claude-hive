@@ -3,7 +3,7 @@
 // ahead and waits for its question. Each process answers ONE question and ends: nothing said in the call is carried into another
 // answer (the opt-out rule), and no session is kept on disk.
 import { spawn as nodeSpawn } from "node:child_process";
-import { TICKET_LINE, readTickets, wantsTicket } from "./tickets.mjs";
+import { TICKET_LINE, readTickets, refusesTicket, wantsTicket } from "./tickets.mjs";
 
 /** an answer later than this is no use in a conversation */
 export const ANSWER_MS = 25_000;
@@ -123,7 +123,7 @@ export function claudeArgs(repos) {
  * @param o.dir    the bot's temp folder, with tickets.md and commits.md
  * @param o.facts  { summary(): string } (knowledge.mjs makeProjectFacts)
  * @param o.game   async () => the hub's live state of the call, or null
- * ask's second argument is what answer.mjs gives: {userId, startAt, signal}
+ * ask's second argument is what answer.mjs gives: {userId, startAt, signal, filing}; filing() is called when tickets are about to be filed
  * @param o.view   async ({startAt}) => what the bot sees of the game (screen.mjs look()), or null when it does not watch
  * @param o.file   async ({repo, title, body}) => {repo, issue}: files a ticket (hub.mjs fileTicket)
  */
@@ -167,18 +167,41 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
     return p;
   }
 
-  /** files one, and gives the words that say so: never the model's, which cannot know */
+  /** files one; {name, issue, existing, words, failed}. The words are never the model's, which cannot know */
   async function fileOne({ repo, name, title, body }, speaker) {
+    const called = title.replace(/[.!?]+$/, "");
     try {
-      const made = await file({ repo, title, body });
-      filed.push(`${name}#${made.issue}: ${title}`);
-      log(`filed ${made.repo}#${made.issue}, asked for by ${speaker}`);
-      return `Filed in ${name}, number ${made.issue}: ${title.replace(/[.!?]+$/, "")}.`;
+      const { issue, existing = false, added = true, repo: at } = await file({ repo, title, body });
+      const entry = `${name}#${issue}: ${title}`;
+      if (!filed.includes(entry)) filed.push(entry);
+      log(`${existing ? "was filed already" : "filed"}: ${at}#${issue}, asked for by ${speaker}`);
+      const lost = existing && !added ? " What was said about it now could not be added to it." : "";
+      return { name, issue, existing, failed: Boolean(lost), words: `${existing ? "That was filed on this call already," : "Filed"} in ${name}, number ${issue}: ${called}.${lost}` };
     } catch (e) {
       log(`could not file the ticket ${speaker} asked for: ${e instanceof Error ? e.message : e}`);
       // only a refusal is a no: when the hub or GitHub broke off, the ticket may be there
-      return e?.status >= 400 && e.status < 500 ? `I could not file that ticket in ${name}. ${IN_NOTES}` : `I could not tell whether that ticket was filed in ${name}. Look on GitHub before asking again.`;
+      const no = e?.status >= 400 && e.status < 500;
+      return { name, issue: null, failed: true, words: no ? `I could not file this in ${name}: ${called}. ${IN_NOTES}` : `I could not tell whether this was filed in ${name}: ${called}. Look on GitHub before asking again.` };
     }
+  }
+
+  /** files them all at once, so that an opt-out or the end of the recording never leaves some behind; {say, note}: the whole of it is for the transcript */
+  async function fileAll({ tickets, broken }, speaker) {
+    const done = await Promise.all(tickets.map((t) => fileOne(t, speaker)));
+    const lost = broken ? [`I did not get ${broken} of them together. ${IN_NOTES}`] : [];
+    const failed = done.filter((d) => d.failed);
+    const note = [...lost, ...failed.map((d) => d.words), ...done.filter((d) => !d.failed).map((d) => d.words)].join(" ");
+    if (done.length === 1) return { say: spoken(note), note };
+    // what went wrong first, and only the numbers of the others: a list of titles is long to listen to
+    const numbers = (existing) => [...new Set(done.filter((d) => !d.failed && d.existing === existing).map((d) => `${d.name} number ${d.issue}`))];
+    const [fresh, old] = [numbers(false), numbers(true)];
+    const say = [
+      ...lost,
+      ...(failed.length ? [`${failed.length} of ${done.length} did not go through; the call notes say which.`] : []),
+      ...(fresh.length ? [`Filed ${fresh.length}: ${fresh.join(", ")}.`] : []),
+      ...(old.length ? [`Filed before: ${old.join(", ")}.`] : []),
+    ].join(" ");
+    return { say: spoken(say), note };
   }
 
   const stop = (p) => {
@@ -193,13 +216,13 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
   return {
     /** starts the process for the first question */
     warm: () => void ready(),
-    /** {say}, and filed: true when a ticket was; rejects with TooSlow when it took too long, or with why claude gave nothing */
+    /** {say}, and note, the words for the transcript, when filing was tried; rejects with TooSlow when it took too long, or with why claude gave nothing */
     async ask({ speaker, question, lines }, from) {
       if (closed) throw new Error("the recording is stopping");
       const signal = from?.signal;
       signal?.throwIfAborted();
       const started = now();
-      const ticket = Boolean(file) && (wantsTicket(question) || (askedBack?.userId === from?.userId && started - askedBack?.at < TICKET_FOLLOW_MS));
+      const ticket = Boolean(file) && (wantsTicket(question) || (!refusesTicket(question) && askedBack?.userId === from?.userId && started - askedBack?.at < TICKET_FOLLOW_MS));
       askedBack = null;
       const p = ready();
       next = null;
@@ -224,19 +247,16 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
         }
         const read = readTickets(await answer, repos);
         signal?.throwIfAborted();
-        const before = filed.length;
+        let note;
         let say = spoken(read.say);
         if (ticket && read.tickets.length) {
-          const said = [];
-          // whatever is told to the bot from here on, all of them are filed: half of what was asked for would be worse
-          for (const t of read.tickets) said.push(await fileOne(t, speaker));
-          if (read.broken) said.push(`I did not get ${read.broken} more together. ${IN_NOTES}`);
-          say = spoken(said.join(" "));
+          from?.filing?.();
+          ({ say, note } = await fileAll(read, speaker));
         } else if (ticket && read.broken) say = `I did not get that ticket together, so nothing is filed. ${IN_NOTES}`;
         else if (ticket && say.endsWith("?")) askedBack = { userId: from?.userId, at: now() };
         if (!say) throw new Error("claude gave nothing to say");
         log(`answered on this computer in ${((now() - started) / 1000).toFixed(1)} s with ${p.lookups} lookup(s)${seen?.shots.length ? ` and ${seen.shots.length} picture(s) of the game` : ""}`);
-        return filed.length > before ? { say, filed: true } : { say };
+        return note ? { say, note } : { say };
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", cancel);

@@ -188,7 +188,7 @@ test("spoken words that ask for a ticket, and only those, file one; the bot says
   assert.equal((await ask("make a bug ticket for that", "Which project is that for?")).say, "Which project is that for?");
   const there = await ask("the lantern one", TICKET);
   assert.match(there.say, /^Filed/);
-  assert.equal(there.filed, true);
+  assert.equal(there.note, there.say);
   assert.match(there.prompt, /Filed on this call already[\s\S]*lantern#12: The door sticks/);
   // somebody else's next words are not the answer to what Ann was asked
   await ask("file a ticket", "For which project?");
@@ -201,7 +201,11 @@ test("spoken words that ask for a ticket, and only those, file one; the bot says
   assert.match((await ask("file a ticket for the door", "TICKET: {oops")).say, /nothing is filed/);
   assert.equal(filed.length, 2);
   const two = await ask("file two tickets", `${TICKET}\nTICKET: {"project": "lantern", "title": "The lamp is dim"}`);
-  assert.equal(two.say, "Filed in lantern, number 12: The door sticks. Filed in lantern, number 12: The lamp is dim.");
+  assert.equal(two.say, "Filed 1: lantern number 12.");
+  assert.equal(two.note, "Filed in lantern, number 12: The door sticks. Filed in lantern, number 12: The lamp is dim.");
+  // asked back, and then told not to
+  await ask("file a ticket", "For which project?");
+  assert.equal((await ask("no, don't file a ticket", TICKET)).say, "Sure.");
   assert.equal(filed.length, 4);
   s.brain.close();
 });
@@ -212,14 +216,31 @@ test("a ticket the hub refused is said to be not filed; one it did not answer ab
     const got = s.brain.ask({ ...Q, question: "file a ticket about the door" }, { userId: "1", startAt: 0 });
     await tick();
     s.children[0].answer(TICKET);
-    assert.match((await got).say, want);
+    const { say, note } = await got;
+    assert.match(say, want);
+    assert.equal(note, say); // in the transcript even when it is not spoken
     s.brain.close();
   }
 });
 
+test("when one of several could not be filed, that is said first; an existing one is said to be that", async () => {
+  const file = async (t) => {
+    if (t.title === "b") throw Object.assign(new Error("limit"), { status: 429 });
+    return { repo: "inv/lantern", issue: 7, ...(t.title === "c" ? { existing: true } : {}) };
+  };
+  const s = setup({ file });
+  const got = s.brain.ask({ ...Q, question: "file three tickets" }, { userId: "1", startAt: 0 });
+  await tick();
+  s.children[0].answer(["a", "b", "c"].map((title) => `TICKET: {"project": "lantern", "title": "${title}"}`).join("\n"));
+  const { say, note } = await got;
+  assert.equal(say, "1 of 3 did not go through; the call notes say which. Filed 1: lantern number 7. Filed before: lantern number 7.");
+  assert.match(note, /^I could not file this in lantern: b\..*Filed in lantern, number 7: a\. That was filed on this call already, in lantern, number 7: c\.$/);
+  s.brain.close();
+});
+
 test("which words ask for a ticket", () => {
-  for (const q of ["file a ticket that the music is loud", "can you make me a new bug ticket", "open an issue for this", "log a bug", "ticket that", "create a high priority ticket", "yes, file one", "put in a ticket", "file something about the shop", "file a feature request for doors", "report this bug", "log this bug", "turn that into a ticket", "file two tickets"]) assert.ok(wantsTicket(q), q);
-  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop", "do not file a ticket for this", "don't make that a ticket", "which file has the shop bug", "what does the file that loads the shop do", "which file this is in", "did anyone file a bug for the door"]) assert.ok(!wantsTicket(q), q);
+  for (const q of ["file a ticket that the music is loud", "can you make me a new bug ticket", "open an issue for this", "log a bug", "ticket that", "create a high priority ticket", "yes, file one", "put in a ticket", "file something about the shop", "file a feature request for doors", "report this bug", "log this bug", "turn that into a ticket", "file two tickets", "the doors don't open, file a ticket", "the doors don't open file a ticket", "don't forget to file a ticket", "file a ticket that the lamps don't turn on", "I don't know why, file a ticket", "for this create a ticket", "after that make a ticket", "about that file a ticket", "Did you see that? File a ticket.", "Did that just happen? Log a bug.", "I did the tutorial, file a ticket about it."]) assert.ok(wantsTicket(q), q);
+  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop", "do not file a ticket for this", "don't make that a ticket", "please don't file that", "don't file the ticket", "do not file these bugs", "did you file the ticket?", "don't file my issue yet", "don't file two tickets", "no need to file the ticket", "don't bother to file a ticket", "don't go and file a ticket", "why is this file that big", "don't open an issue for it", "which file has the shop bug", "is the turn timer bug fixed", "is the add button bug fixed", "what does the file that loads the shop do", "which file this is in", "did anyone file a bug for the door"]) assert.ok(!wantsTicket(q), q);
   assert.deepEqual(readTickets("Two doors.", REPOS), { say: "Two doors.", tickets: [], broken: 0 });
   for (const mark of ["Okay. TICKET: ", "- TICKET: ", "**TICKET:** ", "\n  TICKET: "]) assert.equal(readTickets(`${mark}{"project": "lantern", "title": "x"}`, REPOS).tickets.length, 1, mark);
   assert.equal(readTickets('TICKET: {"project": "other", "title": "x"}', REPOS).broken, 1);

@@ -69,7 +69,7 @@ async function open({ hub, callId, extra = [], viewer = null, platform = process
     if (!repos.length) throw new Error("no repo could be copied");
     const facts = makeProjectFacts({ repos, dir, recopy: copyCode, log });
     facts.start(); // not waited for: it must not hold up the recording
-    // viewer: {who, streaming}, or null when the member turned it off
+    // viewer: {who, streaming, allowed}, or null when the member turned it off
     const screen = viewer && makeScreen({ games: await gameNames(repos), ...viewer, platform, log });
     const brain = makeBrain({ repos, dir, facts, game: gameReader({ hub, callId, log }), view: async (from) => screen && screen.look(from.startAt), file: (t) => hub.fileTicket({ id: callId, ...t }), log });
     brain.warm();
