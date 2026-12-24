@@ -30,8 +30,9 @@ check "no script reaches Discord outside $ALLOWED (found:$hits)" "$hits" ""
 REPO=$ROOT; [ -d "$REPO/recorder/src" ] || REPO=$(cd "$ROOT/.." && pwd)
 if [ -d "$REPO/recorder/src" ]; then
   rw=""
+  # child.send and process.send are messages between the recorder's own processes (#701)
   for f in $(cd "$REPO" && find recorder/src -type f -name '*.mjs' ! -name notices.mjs); do
-    if grep -vE '^\s*(//|\*)' "$REPO/$f" | grep -nE '\.(react|reply|edit|deferReply|editReply|followUp|deferUpdate|showModal|setNickname|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|(channel|msg|message|user|member|author|webhook)\.send\(|(commands|rest)\.(create|set|post|put|patch|delete)\(|(message|msg|channel|guild|member|reaction|client)\.delete\(|discord(app)?\.com|/api/webhooks' >/dev/null; then rw="$rw $f"; fi
+    if grep -vE '^\s*(//|\*)' "$REPO/$f" | sed -E 's/(^|[^A-Za-z0-9_$.])(child|process)\.send\(//g' | grep -nE '\.(send|react|reply|edit|deferReply|editReply|followUp|deferUpdate|showModal|setNickname|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|(commands|rest)\.(create|set|post|put|patch|delete)\(|(message|msg|channel|guild|member|reaction|client)\.delete\(|discord(app)?\.com|/api/webhooks' >/dev/null; then rw="$rw $f"; fi
   done
   check "no recorder file but notices.mjs writes to Discord or calls its API (found:$rw)" "$rw" ""
   N=$REPO/recorder/src/notices.mjs

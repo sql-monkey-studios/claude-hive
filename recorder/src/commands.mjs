@@ -25,7 +25,7 @@ export function makeStopper({ callId, channel, over, stop, log = () => {} }) {
     if ((name !== STOP && name !== stopButtonId(callId)) || over()) return;
     if (channelId !== channel.id) return void answer.say(`Only people in #${channel.name} can stop this recording.`);
     log("told on Discord to stop");
-    void answer.say("Stopping. The link to the call notes is posted in the channel when they are ready.");
+    void answer.say("Stopping. If anything was recorded, the link to the call notes is posted in the channel when they are ready.");
     stop();
   };
 }
