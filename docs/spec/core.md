@@ -257,6 +257,11 @@ Rules are not files in projects. A session for account `a` in hive `h` runs in t
    max workers, the projects in priority order with each one's ticket-maker mode and its `projects.json` rules (which
    win over the hive rules for that project, except section 1: what the core does), the hive's accounts, and the done command.
 
+A pass ends when claude exits. A worker still running after the session's last turn is waited for, up to the pass's 2 h cap
+(`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; print mode would stop it after 10 min, #687). A pass that ran the done command
+and whose log has not grown for 10 min since is ended by the runner, so a forgotten background command does not hold the
+account; that counts as a clean end, so unchanged standing work still waits its hour.
+
 The plugin carries what a session loads on demand and what guards it:
 
 - **Skills** `claude-hive:hive-ticket` (build an assigned ticket: claim, worktree, `cd` into it, Atlas, PR. Atlas finds `.atlas/manifest.json` from the current directory upward only, so the skill changes into the worktree first; a project with no tracked manifest is built as plain mode says, #584),

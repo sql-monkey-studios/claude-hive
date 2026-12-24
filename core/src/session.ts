@@ -2,6 +2,9 @@
 // passes back to back. Lessons carried over from hive-at-headless.sh, hive-keepalive.sh and hive-pass.sh:
 //  - a pass ends at PASS_MAX_MS (2 h), or when its prompt changes (config or rules moved on), so it never runs on stale rules
 //    (#124); its whole process tree is killed, so no child of claude survives the pass (2026-11-17: four loops at once);
+//  - a worker still running when the session's last turn ends is waited for: `claude -p` would stop it after 10 minutes, so
+//    that limit is off and the 2 h cap is the only one. A pass that said it is done (`hive pass-done`) and then prints
+//    nothing for DONE_QUIET_MS is ended, so a forgotten background command does not hold the account (#687);
 //  - when the runner starts, and before each pass, any pass of this account left running is ended, and none starts
 //    while one survives, so that one account never runs two passes on a machine (#636);
 //  - a pass that ends by itself in under SHORT_PASS_MS without the session saying it worked (`hive pass-done`) is a short
@@ -44,6 +47,11 @@ import { loadHive as loadHiveConfig } from "./config/load.js";
 
 export const PASS_MAX_MS = 2 * 3600_000;
 export const CHECK_MS = 60_000;
+/** a pass that said it is done and whose log has not grown for this long is over: only something it left running holds it (#687) */
+export const DONE_QUIET_MS = 10 * 60_000;
+const DONE_QUIET_WHY = `pass said it is done and has been silent for ${DONE_QUIET_MS / 60_000} min`;
+/** how much of the log's end is compared to see whether it grew */
+const LOG_END_BYTES = 4096;
 export const SHORT_PASS_MS = 60_000;
 export const SHORT_PASS_MAX = 3;
 export const BETWEEN_PASSES_MS = 30_000;
@@ -99,6 +107,9 @@ export function handoverStart(login: string, items: ReturnType<typeof heldItems>
     ...items.map((x) => `- ${x.kind} ${x.repo}#${x.number}`),
   ].join("\n");
 }
+
+/** the pass did all it set out to: it exited by itself with 0, or was ended silent after it said it was done (#687) */
+const endedClean = (last: NonNullable<SessionState["last"]>): boolean => (last.code === 0 && last.why === null) || last.why === DONE_QUIET_WHY;
 
 export interface SessionFiles {
   state: string;
@@ -261,7 +272,7 @@ export function buildPrompt(i: PromptInput): string {
     `Projects, in priority order:\n${projects}`,
     `Accounts:\n${accounts || "- none listed in the config repo"}`,
     `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,
-    `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash.`,
+    `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash. Run it last, when no worker or background command of yours is still running: once it has run, a pass that prints nothing for ${DONE_QUIET_MS / 60_000} minutes is ended.`,
     `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change, or your own account reaches its weekly or 5-hour stop (your max workers, other accounts' usage and stops, and the machine throttle moving do not end it); the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
     ...(i.msgCmd
       ? [`The agent channel (rules, section 6): \`${i.msgCmd} send <ASK|ANSWER|CLAIM|RELEASE|INFO> [--to <login|tm>] [--ref <id>] <text>\` reaches the other accounts of this hive; \`${i.msgCmd} inbox\` lists what reached you in the last 2 hours.`]
@@ -477,7 +488,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
           hive: cur.hive,
           tracker,
           pace: usage[o.login]?.pace ?? null,
-          last: st.last ? { endedAt: st.last.endedAt, clean: st.last.code === 0 && st.last.why === null, keys: st.wakeKeys ?? null } : null,
+          last: st.last ? { endedAt: st.last.endedAt, clean: endedClean(st.last), keys: st.wakeKeys ?? null } : null,
           messages: mail.wake,
           now: io.now(),
           absence: absences(cur.hive, cur.live, io.now()),
@@ -564,7 +575,7 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
         cwd: o.cwd,
         logFile: f.log,
         dropEnvPrefix: "CLAUDE",
-        env: { ...ghEnv.value, ...configDirEnv(io, o.claudeConfigDir), ...tok.env, HIVE_SESSION: sessionId(o.hive, o.login) },
+        env: { ...ghEnv.value, ...configDirEnv(io, o.claudeConfigDir), ...tok.env, HIVE_SESSION: sessionId(o.hive, o.login), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0" },
       },
     );
     passes++;
@@ -581,10 +592,20 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       });
       // let an exit that already happened register before the first check (claude that dies on start)
       await Promise.resolve();
+      let logEnd = "";
+      let grewAt = startedAt;
       while (!ended) {
         await Promise.race([run.value.exited, io.sleep(CHECK_MS)]);
         if (ended) break;
+        const end = io.tail(f.log, LOG_END_BYTES);
+        if (end.ok && end.value !== logEnd) {
+          logEnd = end.value;
+          grewAt = io.now();
+        }
+        const said = readJson<number>(io, f.done);
+        const quietSince = said.ok && typeof said.value === "number" && said.value >= startedAt ? Math.max(said.value, grewAt) : null;
         if (io.now() - startedAt >= PASS_MAX_MS) why = `pass reached the ${PASS_MAX_MS / 3600_000} h cap`;
+        else if (quietSince !== null && io.now() - quietSince >= DONE_QUIET_MS) why = DONE_QUIET_WHY;
         else {
           const now = o.current();
           const rulesNow = loadPlugin(io, o.pluginDir);
