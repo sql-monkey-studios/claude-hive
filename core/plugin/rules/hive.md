@@ -155,7 +155,8 @@ owner merges"): in a hive, the merger merges.
 - **Conflict-risk:** a ticket that edits (not just appends to) a file another open ticket lists under Touches is
   labelled `conflict-risk`. Only the TM files, assigns and orders them, one in flight per project at a time.
 - **Claims:** before starting a ticket, comment `[CLAIM]` on it. Never start a ticket another account claimed in the
-  last 24 hours.
+  last 24 hours. The one exception, for the ticket's assignee: a newer `[RELEASE]` comment names that account
+  (`[RELEASE] <its login>: …`), written by that account or by any account in this prompt's accounts list.
 - **Human claim:** a ticket labelled `claimed-by-human` is a member building it themselves. It keeps `ready-for-agent`,
   but no account is given it, builds it, counts it as ready, chases it as a stall or takes it back, even when it is
   assigned to an account's own login. Skip it everywhere this section's other labels would send you to it.
@@ -215,7 +216,8 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
    (that skill's backlog step).
 2. **File** tickets only as that skill's filing bar and the project's ticket-maker mode allow.
 3. **Assign** every ready ticket nobody holds, by that skill's headroom rule. Only you assign. Never assign a
-   `claimed-by-human` ticket, and never chase one as a stall or take it back.
+   `claimed-by-human` ticket, and never chase one as a stall or take it back. A ticket that changes a file under
+   `.github/workflows/` never goes to an account on the prompt's "No workflow scope" line (that skill, Assigning).
 4. **Review** every open PR that has neither `review-passed` nor `review-blocked`, your own included, with the
    `claude-hive:hive-review` skill. Never wait on someone else to review your own PRs.
    **Re-check:** a `review-blocked` PR pushed to since its newest `[HIVE-REVIEW]` comment is reviewed again, the same

@@ -31,7 +31,8 @@ For each open issue labelled `needs-triage` or with no triage label at all
   (add `--in <owner/repo>` of the config repo on a machine that serves several hives; `--hive` is the hive-wide scope,
   never a way to pick a hive). The entry stays unconfirmed (only as good as its source); a member can delete it on the site.
 - **Otherwise:** label `ready-for-agent` and one priority (`critical` only for a true outage). Every ticket in
-  `sql-monkey-studios/claude-hive` is `high`. Make sure the body has a **Touches** list, and label it `conflict-risk` when it
+  `sql-monkey-studios/claude-hive` is `high`. Make sure the body has a **Touches** list, which names the
+  `.github/workflows/` file whenever the work changes one (CI, deploys, checks), and label it `conflict-risk` when it
   edits a file another open ticket lists, `needs-plan` when it has several deliverables or an open design question.
 - **A player's Discord report** (the body starts `Discord message:`) **much too vague to act on**, where you cannot
   tell what broke or where: ask the player one short question in a comment whose first line is exactly
@@ -165,9 +166,29 @@ oldest). Never assign an epic itself, a ticket whose `Depends on:` issues are st
 `gh issue view <N> -R <owner>/<repo> --json state`; one you cannot read counts as open), or a second
 `conflict-risk` ticket in a project that already has one in flight.
 
+**Held by an account that cannot push it.** Each pass, before assigning, when this prompt has a "No workflow scope"
+line, look at the tickets the accounts on it already hold for one that needs a change under `.github/workflows/`. Never
+touch one labelled `claimed-by-human`, nor one whose open PR already changes the workflow file: that push went through.
+
+- **Not started** (no claim, branch or PR): take it back at once.
+- **Started:** the account is live and may be building, so send it an INFO on the agent channel
+  (`hive msg send INFO --to <login> "#<n>: …"`) to give the ticket up as `hive-ticket` says. Take it back once the ticket
+  and its branch have had no update for 2 hours.
+
+Taking back: comment on the ticket, first line exactly `[RELEASE] <login>: no workflow scope`, then the branch, the PR
+and the last push; then `gh issue edit <n> -R <owner>/<repo> --remove-assignee <login>`, check it took, and assign it
+again below. The `[RELEASE]` comment lets the new owner claim it although the old claim is recent.
+
 Who gets it (this prompt's account list gives each account's state):
 
 1. Never an account that is paused, absent (see the sweep above) or at its 5-hour or weekly stop.
+   **Workflow files.** GitHub refuses a push that changes anything under `.github/workflows/` from a token without the
+   `workflow` scope. A ticket whose **Touches** list or text needs such a change never goes to an account on this prompt's
+   "No workflow scope" line, yourself included. Give it to the account with the most headroom among the others; if those
+   are only at a stop, leave it unassigned until one has room. If every account that is neither paused nor absent is on
+   the line, it needs a person: label it `ready-for-human` with a decision block asking a member to add the scope. For
+   such a ticket, rules 2 and 3 compare the remaining accounts only, so an able account with unknown usage is passed over
+   only for another able one.
 2. Split by **weekly headroom** (the weekly stop minus the week's usage): an account with twice the headroom gets
    about twice the tickets. An account whose usage is unknown gets tickets only when no account's usage is known;
    then split evenly by how many ready tickets each already holds.

@@ -9,11 +9,19 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
 
 1. **Check it is yours and free.** `gh issue view <n> -R <owner>/<repo> --json assignees,labels,state,comments`.
    Stop if it is closed, not assigned to you, or carries a `[CLAIM]` comment from another account in the last 24
-   hours. Check its `Depends on:` line: stop if any of those issues is still open. A plain `#N` is in this repo;
+   hours. That claim no longer stops you when a newer `[RELEASE]` comment names that account
+   (`[RELEASE] <its login>: …`), written by that account or by any account in this prompt's accounts list: continue from
+   the old branch's work on your own branch. Check its `Depends on:` line: stop if any of those issues is still open. A plain `#N` is in this repo;
    `owner/repo#N` is in another, so check it with `gh issue view <N> -R <owner>/<repo> --json state` (closed means done).
    If it cannot be read, treat it as still open.
 2. **Claim it.** `gh issue comment <n> -R <owner>/<repo> --body "[CLAIM] <your login>"`.
-   **Taking over from a member.** A `[CLAIM]` from another account stops you; a released human claim, or a ticket the TM
+   **No workflow scope.** When your account is on this prompt's "No workflow scope" line and the work turns out to need a
+   change under `.github/workflows/`, or a push is refused for the `workflow` scope, or the triagemaster asks you to give
+   the ticket up for it: stop the ticket's worker, push what you can to your branch, add the file to the ticket's
+   **Touches**, comment on the ticket, first line exactly `[RELEASE] <your login>: no workflow scope`, with where it got
+   to, remove yourself as assignee (`gh issue edit <n> -R <owner>/<repo> --remove-assignee <your login>`) and send
+   `hive msg send RELEASE "#<n>"`. Never work around it by leaving the workflow change out unsaid.
+   **Taking over from a member.** A `[CLAIM]` from another account stops you (but for the `[RELEASE]` in step 1); a released human claim, or a ticket the TM
    has given you after a member's work on it, does not (the TM's assignment is the hand-over). If a member already has a
    branch and PR for the ticket (named `<n>-<slug>` or `<type>/issue-<n>-<slug>`, in the project repo, never a fork), do
    not branch off and open a new PR (ADR 0005): check that branch out in the worktree (`git worktree add <path> <branch>`
