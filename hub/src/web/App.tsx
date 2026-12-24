@@ -337,6 +337,7 @@ export function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onTo
         {tmGames !== null && <span className="chip honey">Triagemaster{tmGames ? ` · ${tmGames}` : ""}</span>}
         {!a.active && <span className="chip warn">{c?.paused ? "Paused" : "Switched out"}</span>}
         {c?.overloaded && <span className="chip warn" title="Its machine starts no new work until this clears">Overloaded</span>}
+        {c?.workflowFix && <span className="chip warn" title="It is given no tickets that change GitHub workflows">No workflow scope</span>}
         {pc && <span className={pc.cls}>{pc.label}</span>}
         <span className="acct-controls">
           <span className="arrows">
@@ -370,6 +371,7 @@ export function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onTo
           {c.machines && c.machines.length > 0 && ` · on ${c.machines.join(", ")}`}
           {stale && u?.at && ` · usage ${ago(now - u.at)}`}
           {c.overloaded && ` · overloaded: ${c.overloaded}`}
+          {c.workflowFix && ` · no workflow scope: ${c.workflowFix}`}
         </div>
       )}
     </li>
