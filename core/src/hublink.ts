@@ -24,6 +24,12 @@ import { buildActivity } from "./activity.js";
 
 /** how long a new connection may take to open and have its claim answered before the tick goes on without it */
 export const CONNECT_WAIT_MS = 10_000;
+/**
+ * a connection that has sent a report and heard nothing for this long is closed and opened again (#683): after a sleep or a
+ * dropped NAT entry a socket takes sends without error while nothing comes back. The hub answers every report, and this is
+ * under TM_FRESH_MS, so the new connection is up before the live state counts as old
+ */
+export const SILENT_MS = 2 * 60_000;
 /** how often the daemon looks at its activity (#423) to send it when it changed; a hub gets it at most every ACTIVITY_MIN_MS */
 export const ACTIVITY_FLUSH_MS = 5_000;
 
@@ -54,6 +60,10 @@ interface Conn {
   sock: HubSocket | null;
   open: boolean;
   claim: Claim;
+  /** when the hub was last heard on this socket (its opening, then each frame) */
+  heardAt: number;
+  /** a report went out and nothing has come back since */
+  unanswered: boolean;
   /** why the connection is down, when it is */
   down: string | null;
   /** protocol-errors and refusals since the last report */
@@ -124,8 +134,15 @@ export class HubLink {
     const opening: Promise<void>[] = [];
     for (const [key, w] of want) {
       let c = this.conns.get(key);
+      const silent: string[] = [];
+      if (c?.sock && c.unanswered && this.io.now() - c.heardAt >= SILENT_MS) {
+        silent.push(...c.problems, `nothing from the hub for ${Math.round((this.io.now() - c.heardAt) / 1000)} s: connected again`);
+        c.sock.close();
+        // a new record: the old socket's late events reach only the old one
+        c = undefined;
+      }
       if (!c) {
-        c = { key, ...w, sock: null, open: false, claim: { state: "pending" }, down: "not connected yet", problems: [], waiters: [] };
+        c = { key, ...w, sock: null, open: false, claim: { state: "pending" }, heardAt: 0, unanswered: false, down: "not connected yet", problems: silent, waiters: [] };
         this.conns.set(key, c);
       }
       c.hives = w.hives;
@@ -177,11 +194,15 @@ export class HubLink {
       open: () => {
         c.open = true;
         c.down = null;
+        c.heardAt = this.io.now();
+        c.unanswered = false;
         const claim: ClaimMsg = { type: "claim", login: c.login, machineId: this.machineId };
         const s = c.sock?.send(JSON.stringify(claim));
         if (s && !s.ok) c.problems.push(`claim for ${c.login} not sent: ${s.error}`);
       },
       message: (data) => {
+        c.heardAt = this.io.now();
+        c.unanswered = false;
         this.onMessage(c, data);
         if (c.claim.state !== "pending") settle();
       },
@@ -290,6 +311,7 @@ export class HubLink {
         ...(activity && !withActivity.has(c.hubUrl) ? { activity } : {}),
       };
       const s = c.sock.send(JSON.stringify(msg));
+      if (s.ok) c.unanswered = true;
       if (s.ok && activity && !withActivity.has(c.hubUrl)) {
         withActivity.add(c.hubUrl);
         this.activitySent = activityContent(activity);

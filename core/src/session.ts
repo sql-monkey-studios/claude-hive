@@ -25,7 +25,7 @@ import type { GhAs } from "./io/ghas.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
-import type { Launcher, Live } from "./resolve.js";
+import { TM_FRESH_MS, cutOffTm, isCurrentTm, type Launcher, type Live } from "./resolve.js";
 import { DEFAULT_MAX_WORKERS, humanClaimed, promptStop, promptUsage, type Pace, type UsageRead } from "./pace.js";
 import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
@@ -141,7 +141,7 @@ export interface PromptInput {
   /** a project's canonical GitHub name (`full_name`) where it differs from the configured one (#577): GitHub search finds nothing
    * under the old name of a moved repo, so the prompt names the one to search with. Left out of the fingerprint (it is looked up, and a failed lookup must not end a pass). */
   canonical?: Record<string, string>;
-  /** the clock, for the accounts that are absent (#458); without it no account is marked absent */
+  /** the clock, for how old `live` is (#683) and the accounts that are absent (#458); without it the prompt names no triagemaster and marks no account absent */
   now?: number;
   /** this pass is the account's hand-over (#458): it was turned off on the site and must give its work back */
   handover?: boolean;
@@ -218,7 +218,8 @@ export async function canonicalNames(gh: GhAs, login: string, repos: string[], c
 
 /** the appended system prompt for one pass: the hive rules from the plugin, then this pass's context (spec section 9) */
 export function buildPrompt(i: PromptInput): string {
-  const role = i.handover ? "hand-over" : i.live?.tm?.login === i.login ? "triagemaster" : "developer";
+  // an unknown age reads as old, never as current
+  const role = i.handover ? "hand-over" : isCurrentTm(i.live, i.login, i.now ?? Infinity) ? "triagemaster" : "developer";
   const me = i.hive.accounts[i.login];
   const projects = i.hive.projects
     .map((p, n) => {
@@ -414,6 +415,21 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       await io.sleep(CHECK_MS);
       continue;
     }
+    // cut off while triagemaster (#683): start nothing until the hub is heard again. A hand-over is not the role's work
+    const me = cur.hive.accounts[o.login];
+    const cutOff = (live: Live | null) => !me?.paused && !!live && cutOffTm(live, o.login, io.now());
+    const waitForHub = async () => {
+      const why = `waiting for the hub: this account was the triagemaster when it was last heard from, over ${TM_FRESH_MS / 60_000} minutes ago`;
+      const changed = st.idleWhy !== why;
+      st.idleWhy = why;
+      writeJson(io, f.state, st);
+      if (changed) o.log(`session ${o.login}: no pass: ${why}`);
+      await io.sleep(CHECK_MS);
+    };
+    if (cutOff(cur.live)) {
+      await waitForHub();
+      continue;
+    }
     // out of usage (#374): claude -p would exit at once, which is no crash. Start nothing, and forget old short passes.
     const outOfUsage = usageStop(promptUsages(io, p, cur.hive, o.login)[o.login]?.pace ?? null, io.now());
     if (outOfUsage) {
@@ -442,8 +458,9 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const usage = promptUsages(io, p, cur.hive, o.login);
     // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
-    const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
-    const role = cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase() ? "triagemaster" : "developer";
+    const isTm = isCurrentTm(cur.live, o.login, io.now());
+    const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm, since, until: io.now() });
+    const role = isTm ? "triagemaster" : "developer";
     // a paused account (#458) runs no work: one hand-over pass gives its tickets back, then it idles
     const handover = !!cur.hive.accounts[o.login]?.paused;
     const held = handover ? heldItems(tracker, o.login) : [];
@@ -487,11 +504,23 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
     // looked up again each pass, so a repo moved while the runner is up is noticed by the next one
     const canonical = await canonicalNames(o.gh, o.login, cur.hive.projects.map((x) => x.repo), new Map());
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover, canonical });
-    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
+    // the lookups above can take minutes: the prompt, its fingerprint and the start message go by one reading of the hub,
+    // taken now, and a role that moved meanwhile is decided again from the top
+    const live = o.current().live;
+    const at = io.now();
+    if (cutOff(live)) {
+      await waitForHub();
+      continue;
+    }
+    if (!live || isCurrentTm(live, o.login, at) !== isTm) {
+      await io.sleep(CHECK_MS);
+      continue;
+    }
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), now: at, handover, canonical });
+    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: at, handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
-    const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
+    const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm, since, until: passAt }).shown)]
       .filter(Boolean)
       .join("\n\n");
     const wrote = io.writeFile(f.prompt, prompt);

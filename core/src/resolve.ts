@@ -39,6 +39,18 @@ export function currentTm(live: Live | null | undefined, now: number): Live["tm"
   return live && !liveStale(live, now) ? live.tm : null;
 }
 
+const names = (tm: Live["tm"] | undefined, login: string): boolean => tm?.login.toLowerCase() === login.toLowerCase();
+
+/** whether the hub, heard from lately, names `login` the triagemaster: what a session, its prompt and its messages go by (#683) */
+export const isCurrentTm = (live: Live | null | undefined, login: string, now: number): boolean => names(currentTm(live, now), login);
+
+/**
+ * the last live state named `login` the triagemaster, and it is old: the hub may have named another since, or may not have.
+ * Such a session starts nothing until the hub is heard again, so an outage never starts a developer pass that the hub's
+ * return would only end again (#683)
+ */
+export const cutOffTm = (live: Live, login: string, now: number): boolean => liveStale(live, now) && names(live.tm, login);
+
 export interface ChildSpec {
   /** stable across ticks: the supervisor matches running children to desired ones by id */
   id: string;
