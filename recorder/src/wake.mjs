@@ -26,6 +26,24 @@ export function findWake(text) {
   return { question: /[\p{L}\p{N}]/u.test(rest) ? rest : "" };
 }
 
+const STOP_WORDS = [
+  `shut(?:${GAP}the${GAP}\\p{L}+)?${GAP}(?:up|it)`,
+  `stop(?:${GAP}(?:it|that|talking|speaking|answering))?`,
+  `(?:be${GAP})?quiet(?:${GAP}down)?`,
+  `(?:that(?:['’]?s|${GAP}is)${GAP})?enough`,
+  `never${GAP}mind|nevermind`,
+  `cancel(?:${GAP}that)?`,
+  `zip${GAP}it|hush|silence`,
+].join("|");
+// the command is all there is, or a pause follows it: "stop the timer from resetting, how?" is a question
+const STOP = new RegExp(
+  `^[^\\p{L}\\p{N}]*(?:(?:okay|ok|hey|no|just|please|now|(?:can|could|would|will)${GAP}you)${GAP})*(?:${STOP_WORDS})(?:${GAP}(?:now|please|already|claude))*(?=\\s*$|[.,!?;:…]|\\s+[-–—])`,
+  "iu",
+);
+
+/** whether what follows the phrase tells the bot to be quiet: "shut up", "stop", "never mind" */
+export const isStop = (question) => STOP.test(question);
+
 const ANYWHERE = new RegExp(`\\blisten\\W+up\\W+${NAME}\\b[.,!?]?`, "gi");
 
 /** `text` without the phrase, wherever it is: an answer said aloud could wake the bot from a loudspeaker */

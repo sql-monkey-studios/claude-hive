@@ -188,3 +188,24 @@ in `recorder/`; two people are on the call. *Actions and expected results:*
 - **Slow answers.** 11 to 12 s may feel long. The cue covers it; a faster path would need a Claude process kept running, which is a separate change.
 - **Encrypted calls (DAVE).** Receiving works with it today. Sending uses the same library but was not tried; V9 is the first proof.
 - **Wrong answers.** The model sees titles, not ticket bodies. The prompt tells it to say when it does not know.
+
+## 8. Amendment, 2026-12-24: faster, and it knows the code
+
+The first real call (macOS, one person) waited 13.5 s and 16 s, and the bot could not see any code. The owner asked for less waiting and for
+the bot to see the games' code and the live game state. This replaces OD4 and the "Text goes through the hub" route; how it works is in
+`docs/hub/call-recorder.md`, "Where the answer is made".
+
+| Measured on 2026-12-24, M1, one run each | Before | After |
+| --- | --- | --- |
+| Answer, no lookup | 5.5 to 12.6 s through the hub | 0.9 to 1.8 s |
+| Answer that reads code | not possible | 2.7 to 4.4 s |
+| Voice, one sentence | 2.2 to 2.7 s (`say`) | 0.4 to 2.0 s |
+
+Models tried on two code questions at low effort, already started: haiku 3.7 s and 3.7 s, sonnet 1.9 s and 3.7 s, opus 9.0 s and 4.2 s.
+Known limits: the bot never sees the video testers record, nor a Discord screen share (bots get no video); it sees the game window of the member
+who records, on macOS, for that member's questions; only the state fields a game sends; and, without
+the hive's checkouts on the recording computer, it falls back to the old route.
+
+**Stop command (owner, 2026-12-24).** "Listen up, Claude, shut up" ends the answer. It is the one thing heard while the bot speaks that it acts
+on: it needs the wake phrase, which is taken out of everything the bot says, so the bot cannot stop itself. Anyone may say it. An
+answer that had begun stays in the notes whole, as with any other cut.

@@ -57,6 +57,9 @@ const MISS_BLOCK_MS = 10 * 60_000;
 /** client addresses remembered at once; past this the one untouched longest is forgotten */
 const MAX_TRACKED_CLIENTS = 10_000;
 
+/** current() gives this many events besides each player's newest */
+export const NOW_RECENT = 30;
+
 const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`);
 const KIND_RE = /^[a-z_]{1,24}$/;
 const KEY_RE = /^[a-z][a-z0-9_]{0,23}$/;
@@ -263,6 +266,8 @@ function renderGame(events: { player: string; start: number; kind: string; state
 
 export class CallGame {
   private clients = new Map<string, Client>();
+  /** call id -> player -> the project id their game named; only for `now()`, so a hub restart may forget it */
+  private playing = new Map<string, Map<string, string>>();
   private refused = new Map<string, number>();
   private screen: ScreenJoiner | null = null;
 
@@ -341,6 +346,23 @@ export class CallGame {
     const open = rows.find((r) => r.closed === null && r.opened > now - MAX_CALL_MS);
     if (open) return { row: open, open: true };
     return rows[0] ? { row: rows[0], open: false } : null;
+  }
+
+  /**
+   * the state of the games joined to a call that is being recorded, for the recorder that asks (#635: the bot answers from it):
+   * each player's newest event, and the newest NOW_RECENT others, oldest first. `ago` is ms before now
+   */
+  current(callId: string, login: string): GameResult {
+    const row = this.o.db.prepare("SELECT * FROM call_live WHERE call_id = ?").get(callId) as LiveRow | undefined;
+    if (!row) return fail(404, "no such call");
+    if (row.login !== login) return fail(403, "this call is registered by another member");
+    const now = this.now();
+    const games = this.playing.get(callId);
+    const events = (this.o.db.prepare("SELECT player, hub_time, kind, state FROM call_game_events WHERE call_id = ? ORDER BY hub_time DESC, id DESC").all(callId) as { player: string; hub_time: number; kind: string; state: string }[])
+      .map((e) => ({ player: e.player, game: games?.get(e.player) ?? null, kind: e.kind, ago: Math.max(0, now - e.hub_time), state: JSON.parse(e.state) as State }));
+    const players = events.filter((e, i) => events.findIndex((o) => o.player === e.player) === i);
+    const recent = events.filter((e) => !players.includes(e)).slice(0, NOW_RECENT).reverse();
+    return { status: 200, body: { players, recent } };
   }
 
   private refuse(reason: string, r: GameResult): GameResult {
@@ -431,10 +453,12 @@ export class CallGame {
     // within the grace after a close, only what started before the close is taken; a batch with nothing like that is told the call ended
     const events = a.closedAt === null ? parsed.events : parsed.events.filter((e) => e.at < a.closedAt!);
     if (a.closedAt !== null && !events.length) return this.refuse("closed code", fail(410, "this call has ended"));
-    return { status: 200, body: { ok: true, accepted: this.store(a.callId, parsed.player, events) } };
+    const accepted = this.store(a.callId, parsed.player, events);
+    if (accepted) this.playing.set(a.callId, (this.playing.get(a.callId) ?? new Map<string, string>()).set(parsed.player, parsed.game));
+    return { status: 200, body: { ok: true, accepted } };
   }
 
-  private parse(body: unknown, now: number): string | { player: string; events: { at: number; kind: string; state: State }[] } {
+  private parse(body: unknown, now: number): string | { game: string; player: string; events: { at: number; kind: string; state: State }[] } {
     if (typeof body !== "object" || body === null || Array.isArray(body)) return "the body must be a JSON object";
     const b = body as Record<string, unknown>;
     if (typeof b.game !== "string" || !this.o.projects().some((p) => p.id === b.game)) return "game must be one of the hive's projects";
@@ -454,7 +478,7 @@ export class CallGame {
       if (!state) continue;
       events.push({ at: Math.round(e.at + shift), kind: e.kind, state });
     }
-    return { player, events };
+    return { game: b.game, player, events };
   }
 
   /** one transaction: the batch's events (the same state twice in a row stored once), up to the call's player and event caps and the player's own */
@@ -536,6 +560,7 @@ export class CallGame {
       db.prepare("DELETE FROM call_live WHERE call_id = ?").run(id);
     }
     if (old.length) this.o.log(`calls: swept the game state of ${old.length} call${old.length === 1 ? "" : "s"} that never arrived`);
+    for (const id of this.playing.keys()) if (!db.prepare("SELECT 1 FROM call_live WHERE call_id = ? AND closed IS NULL").get(id)) this.playing.delete(id);
     this.pruneClients();
     if (this.refused.size) {
       this.o.log(`calls: refused game batches: ${[...this.refused].map(([r, n]) => `${r} ${n}`).join(", ")}`);

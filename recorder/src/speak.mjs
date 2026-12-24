@@ -1,11 +1,11 @@
 // The bot's voice (#635, docs/plans/635-call-bot-answers.md): the recording computer's own speech program turns text into
 // 48 kHz stereo PCM. Free, no account, and no audio leaves the computer. The text goes through a temp file, never an argument
 // or a shell line (it is a model's words), and is deleted after.
-import { execFile as nodeExecFile } from "node:child_process";
+import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stereo48kFromWav } from "./audio.mjs";
+import { stereo48kFromWav, wavFromAiff } from "./audio.mjs";
 
 const TIMEOUT_MS = 30_000;
 
@@ -44,5 +44,94 @@ export function makeSpeaker({ platform = process.platform, exec = nodeExecFile, 
     } finally {
       await fs.rm(work, { recursive: true, force: true }).catch(() => {});
     }
+  };
+}
+
+// macOS: `say` needs about 2 seconds to start, every time. This keeps one synthesizer running instead: the system's own scripting
+// host, a fixed script, one JSON line in per sentence ({text, file}) and one line back when the file is written
+const MAC_SCRIPT = `
+ObjC.import("AppKit");
+function run() {
+  const input = $.NSFileHandle.fileHandleWithStandardInput;
+  const output = $.NSFileHandle.fileHandleWithStandardOutput;
+  const voice = $.NSSpeechSynthesizer.alloc.initWithVoice($());
+  const reply = (s) => output.writeData($(s + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+  let buffer = "";
+  for (;;) {
+    const data = input.availableData;
+    if (data.length == 0) return;
+    buffer += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
+    for (let i; (i = buffer.indexOf("\\n")) >= 0; ) {
+      const job = JSON.parse(buffer.slice(0, i));
+      buffer = buffer.slice(i + 1);
+      const ok = voice.startSpeakingStringToURL($(job.text), $.NSURL.fileURLWithPath($(job.file)));
+      while (ok && voice.speaking) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));
+      reply(ok ? "ok" : "failed");
+    }
+  }
+}`;
+/** a sentence takes about a second; past this the synthesizer is stuck */
+const MAC_MS = 10_000;
+
+/**
+ * `speak` as makeSpeaker's, faster on macOS. Anything that goes wrong with the kept synthesizer is logged and that sentence, and
+ * all later ones, are made by `fallback` (makeSpeaker's). `close()` ends it; it also ends by itself when the recorder does.
+ */
+export function makeKeptSpeaker({ fallback, platform = process.platform, spawn = nodeSpawn, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), timeoutMs = MAC_MS, log = () => {} }) {
+  if (platform !== "darwin") return { speak: fallback, close() {} };
+  let child = null;
+  let broken = false;
+  let closed = false;
+  let waiting = null; // {resolve, reject} of the sentence being made
+  let queue = Promise.resolve();
+
+  function open() {
+    child = spawn("osascript", ["-l", "JavaScript", "-e", MAC_SCRIPT], { stdio: ["pipe", "pipe", "ignore"] });
+    const gone = (e) => waiting?.reject(e instanceof Error ? e : new Error("the synthesizer ended"));
+    child.on("error", gone);
+    child.on("close", gone);
+    child.stdin.on("error", gone);
+    child.stdout.on("data", (d) => (String(d).startsWith("ok") ? waiting?.resolve() : waiting?.reject(new Error("the synthesizer refused the text"))));
+  }
+
+  async function make(text) {
+    const work = await fs.mkdtemp(join(dir, "hive-voice-"));
+    let timer;
+    try {
+      const file = join(work, "say.aiff");
+      await new Promise((resolve, reject) => {
+        waiting = { resolve, reject };
+        timer = setTimeout(() => reject(new Error("the synthesizer is stuck")), timeoutMs);
+        if (!child) open();
+        child.stdin.write(`${JSON.stringify({ text: text.replace(/\[\[|\]\]/g, ""), file })}\n`);
+      });
+      return stereo48kFromWav(wavFromAiff(await fs.readFile(file)));
+    } finally {
+      clearTimeout(timer);
+      waiting = null;
+      await fs.rm(work, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  return {
+    speak(text) {
+      const made = queue.then(async () => {
+        if (broken || closed) return fallback(text);
+        try {
+          return await make(text);
+        } catch (e) {
+          if (!closed) log(`the fast voice failed, so answers are read by the slower one from now on: ${e instanceof Error ? e.message : e}`);
+          broken = true;
+          child?.kill();
+          return fallback(text);
+        }
+      });
+      queue = made.catch(() => {});
+      return made;
+    },
+    close() {
+      closed = true;
+      child?.kill();
+    },
   };
 }

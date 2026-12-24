@@ -44,6 +44,34 @@ export function wavFromSamples(samples, rate = WHISPER_RATE) {
   return buf;
 }
 
+/** the 80-bit float AIFF writes its sample rate in */
+function extended(buf, at) {
+  const exponent = buf.readUInt16BE(at) & 0x7fff;
+  return Number(buf.readBigUInt64BE(at + 2)) * 2 ** (exponent - 16383 - 63);
+}
+
+/** a 16-bit PCM AIFF or AIFF-C, which is what macOS's speech synthesizer writes -> the same sound as a WAV */
+export function wavFromAiff(aiff) {
+  const kind = aiff.length < 12 ? "" : aiff.toString("ascii", 0, 4) + aiff.toString("ascii", 8, 12);
+  if (kind !== "FORMAIFF" && kind !== "FORMAIFC") throw new Error("not an AIFF file");
+  let comm = null;
+  let data = null;
+  for (let at = 12; at + 8 <= aiff.length; ) {
+    const id = aiff.toString("ascii", at, at + 4);
+    const size = aiff.readUInt32BE(at + 4);
+    const body = aiff.subarray(at + 8, Math.min(at + 8 + size, aiff.length));
+    if (id === "COMM") comm = body;
+    else if (id === "SSND") data = body.subarray(8 + body.readUInt32BE(0));
+    at += 8 + size + (size % 2);
+  }
+  if (!comm || comm.length < 18 || !data) throw new Error("not an AIFF file with a format and sound");
+  const coding = kind === "FORMAIFC" ? comm.toString("ascii", 18, 22) : "NONE";
+  if (comm.readUInt16BE(0) !== 1 || comm.readUInt16BE(6) !== 16 || !["NONE", "twos", "sowt"].includes(coding)) throw new Error("the AIFF is not 16-bit PCM, mono");
+  const samples = new Int16Array(Math.floor(data.length / 2));
+  for (let i = 0; i < samples.length; i++) samples[i] = coding === "sowt" ? data.readInt16LE(i * 2) : data.readInt16BE(i * 2);
+  return wavFromSamples(samples, Math.round(extended(comm, 8)));
+}
+
 /** the bot's voice (#635): a 16-bit PCM WAV of any rate, mono or stereo -> 48 kHz stereo s16le bytes, what Opus takes */
 export function stereo48kFromWav(wav) {
   if (wav.length < 12 || wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE") throw new Error("not a WAV file");

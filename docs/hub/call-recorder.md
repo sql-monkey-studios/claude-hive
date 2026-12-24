@@ -67,7 +67,7 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
 | Wake phrase | **"Listen up, Claude"**, at the start of a sentence. Close mishearings such as "cloud" count, and so does a full stop between "up" and the name, but both only when a pause follows the name: "listen up, cloud saves are broken" does nothing. "Claude" or "hey Claude" alone do nothing. |
 | Whose voice | The recording computer's own: macOS `say`, Windows speech, `espeak-ng` on Linux. No account, and no audio leaves the computer. |
 | Filing tickets mid-call | **Not yet.** The bot says the request will be in the call notes, which are read for tickets when the recording ends. |
-| What it may know | The last 5 minutes of what people said (never its own earlier answers) and the open tickets (number, title, priority) of the hive's **public** repos. No tools, no private repo, no writes. Anyone in the voice channel hears the answer. |
+| What it may know (widened by the owner, 2026-12-24) | The last 5 minutes of what people said (never its own earlier answers); the live state of the games joined with the call code; and the code, docs, latest commits and open tickets (with their text) of the hive's **public** repos. It can read and search those files and nothing else: no private repo, no commands, no writes. Anyone in the voice channel hears the answer. |
 | Default | **On**, and said in the start notice. `"answers": false` in a member's recorder config turns it off. |
 
 **Flow.**
@@ -84,8 +84,26 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
    the bot's lines alone.
 5. On any failure it says "Sorry, I could not get an answer." and the recording is unaffected.
 
-**What keeps it quiet and honest.** One question at a time; a wake heard while the bot speaks, or within 2 seconds after,
-is ignored; a question read more than 20 seconds late is dropped. What a microphone hears back of the bot is dropped from
+**Where the answer is made (2026-12-24).** Steps 2 and 3 are the fallback. When the recording computer has checkouts of the
+hive's public repos (`~/.claude-hive/hives/*/projects/*`, kept on main by the hive, or `"code"` in the recorder's config), it answers
+itself, on the member's own Claude account:
+
+- `src/knowledge.mjs` keeps the repos GitHub reports as public, and reads their tickets and commits every 5 minutes.
+- `src/brain.mjs` runs one `claude -p` per question with only Read, Grep and Glob, limited to those checkouts and a temp folder. It loads
+  no settings, hooks, plugins or MCP servers, and keeps no session file. It is started before the question comes, because starting is most of a
+  short answer's time. Each process answers one question, so nothing said is carried into a later answer (the opt-out rule).
+- The live game state comes from the hub (`GET /calls/live/:id/game`), at most 1.5 s; without it the answer goes on.
+- `src/screen.mjs` (macOS) adds what the member who runs the recorder sees, to that member's own questions: a picture of the game's window from
+  when they began to speak and one from when the question is read. Only a window that is a studio game's, never the whole screen. The
+  pictures are kept in memory for a few questions and deleted from disk at once; the start notice says they are sent. On by default
+  (owner, 2026-12-24); `"screen": false` turns it off. The video testers record is not used: it reaches the hub a minute late.
+- When it fails, the hub is asked and the log says that the answer had no code or live state. When it takes over 25 s the bot apologises.
+
+On macOS one speech synthesizer is kept running (`say` takes about 2 s to start), and every system plays an answer sentence by
+sentence, the first while the next is made. `node tools/local-answer-check.mjs` in `recorder/` tries all of this for real, without Discord.
+
+**What keeps it quiet and honest.** One question at a time; a question heard while the bot speaks, or within 2 seconds after,
+is ignored, but "Listen up, Claude, shut up" (or "stop", "never mind") from anyone ends the answer at once, also while it is being made; a question read more than 20 seconds late is dropped. What a microphone hears back of the bot is dropped from
 the transcript; anything else said meanwhile is kept, marked `(while the bot spoke)`, and never sent. A 🚫 from anyone whose
 words went into a question cancels the answer, stops it, or removes it from the notes.
 

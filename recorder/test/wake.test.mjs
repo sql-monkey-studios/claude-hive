@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findWake, stripWake } from "../src/wake.mjs";
+import { findWake, isStop, stripWake } from "../src/wake.mjs";
 
 test("the phrase wakes it, and the question is what follows in the same utterance", () => {
   assert.deepEqual(findWake("Listen up, Claude, how many lamps are in the hall?"), { question: "how many lamps are in the hall?" });
@@ -60,4 +60,13 @@ test("the phrase is taken out of words the bot is about to speak, wherever it is
   assert.equal(stripWake("Say listen up, Claude, and ask again."), "Say and ask again.");
   assert.equal(stripWake("Listen up cloud! Two are open."), "Two are open.");
   assert.equal(stripWake("The cloud save works."), "The cloud save works.");
+});
+
+test("telling the bot to be quiet is a stop; a question that only begins like one is not", () => {
+  for (const text of ["shut up.", "Shut up!", "shut the hell up", "stop", "Stop talking, please.", "okay, stop.", "can you stop?", "be quiet now", "That's enough.", "never mind", "Nevermind.", "cancel that", "shut up, I get it", "Shut up. Shut up."]) {
+    assert.equal(isStop(text), true, text);
+  }
+  for (const text of ["", "stop the timer from resetting, how?", "what does the stop button do?", "how do I stop it?", "is one lamp enough?", "enough lamps for the hall?", "cancel button colour?", "why does the door shut up there?"]) {
+    assert.equal(isStop(text), false, text);
+  }
 });

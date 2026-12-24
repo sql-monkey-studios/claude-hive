@@ -186,7 +186,7 @@ export interface AppDeps {
   /** a question asked in a recorded call (call-ask.ts, #635): POST /calls/ask; needs `calls` enabled; missing: 404 */
   callAsk?: Pick<CallAsk, "ask">;
   /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
-  callGame?: Pick<CallGame, "open" | "close" | "ingest">;
+  callGame?: Pick<CallGame, "open" | "close" | "ingest" | "current">;
   /** the tester's recorded game screen beside a call (call-screen.ts, #536 part II): the public POST /calls/screen/:code; needs `calls` enabled */
   callScreen?: Pick<CallScreen, "begin" | "finish" | "abort" | "find" | "file" | "manage" | "remove">;
 }
@@ -309,6 +309,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   app.post("/calls/live/:id/close", recorder, (c) => {
     if (!deps.callGame) return c.json({ error: "not found" }, 404);
     const r = deps.callGame.close(c.req.param("id"), c.get("login"));
+    return c.json(r.body, r.status as 200);
+  });
+  // ...reads what the joined games are doing, to answer a question about them in the call (#635)...
+  app.get("/calls/live/:id/game", recorder, (c) => {
+    if (!deps.callGame) return c.json({ error: "not found" }, 404);
+    const r = deps.callGame.current(c.req.param("id"), c.get("login"));
     return c.json(r.body, r.status as 200);
   });
   // ...and a tester's game posts its state to that code: public like /feedback (the code is the only gate), so CORS, and

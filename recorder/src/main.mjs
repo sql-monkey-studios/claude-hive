@@ -13,7 +13,8 @@ import { makeNotices } from "./notices.mjs";
 import { resendPending, savePending } from "./pending.mjs";
 import { encodeOpus } from "./play.mjs";
 import { callId, Recording, startProblem } from "./session.mjs";
-import { makeSpeaker } from "./speak.mjs";
+import { makeKeptSpeaker, makeSpeaker } from "./speak.mjs";
+import { openLocalAnswers } from "./local.mjs";
 import { makeTranscriber } from "./whisper.mjs";
 
 const log = (m) => console.log(`[recorder] ${m}`);
@@ -74,9 +75,12 @@ async function main() {
   });
 
   // answering out loud (#635): settled before the notice, which says so only when it can happen
-  const speak = makeSpeaker();
+  const voice = makeKeptSpeaker({ fallback: makeSpeaker(), log });
+  const speak = voice.speak;
   const ready = await prepareAnswers({ enabled: cfg.answers, canSpeak: discord.canSpeak(channel), speak, encode: encodeOpus, log });
-  const answering = ready && { ...ready, speak, ask: (q) => hub.ask({ id: rec.o.id, ...q }) };
+  // on this computer with the games' code, or, when it cannot, through the hub, which knows only ticket titles
+  const local = ready && (await openLocalAnswers({ hub, callId: rec.o.id, extra: cfg.code, viewer: cfg.screen ? cfg.discordUserId : null, log }));
+  const answering = ready && { ...ready, speak, ask: local ? local.ask : (q) => hub.ask({ id: rec.o.id, ...q }), onSpeech: local?.onSpeech ?? null };
 
   // game state (#536): register the call only now, so a refused start opens no code. It never throws and answers within 5 s;
   // without a code the recording goes ahead and the notice just has no code line.
@@ -89,6 +93,7 @@ async function main() {
     closeAndDie(e.message);
   });
   const { link, stops, answerer } = begun;
+  stops.push(() => voice.close(), () => local?.close());
   link.onLost(() => void finish("error"));
   log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
 

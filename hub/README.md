@@ -126,7 +126,8 @@ whose privacy is unknown is left out) and asks the triagemaster's machine throug
 hive's `summary` model. It answers 200 `{say}`: plain words to speak, at most 350 characters, scrubbed, with no links or
 markdown. 400 a bad body; 401/403/503 sign-in; 404 calls not configured; 413 too large; 429 with `Retry-After` (one question
 in flight and 30 an hour per login); 502 no machine or no usable answer; 504 none in 30 seconds. Nothing is stored; the log
-has only the login, the time taken and the outcome.
+has only the login, the time taken and the outcome. A recorder on a computer with the games' checkouts answers there instead
+and calls this route only when that fails; this route knows neither the code nor the live game state.
 
 ### Game state beside the call (#536)
 
@@ -139,6 +140,9 @@ A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-
   recorder's skew. A code is open until the call's `POST /calls`, until closed, or for 4 hours.
 - `POST /calls/live/:id/close` (same sign-in and login, idempotent) closes the code for a call that will not be posted
   (nothing transcribed, refused, or saved to send later). A pending call resent within 7 days still gets its game lines.
+- `GET /calls/live/:id/game` (same sign-in and login) is what the joined games are doing now, for the bot's spoken answers (#635):
+  `{players: [each player's newest event], recent: [up to 30 older ones, oldest first]}`, an event being `{player, game, kind,
+  ago (ms), state}`. `game` is null after a hub restart until that player's next batch. 403 another login's call, 404 no such call.
 - `POST /calls/game/:code` is **public** (no sign-in, CORS like `/feedback/:project`; the code is the gate). Body at most 16 KB:
   `{"game": "<a site hive project id>", "version", "player", "sentAt": <epoch ms>, "events": [{"at": <epoch ms>, "kind", "state": {...}}]}`.
   At most 50 events; `kind` is any lowercase word of 1-24 letters or `_` (match3 sends `join`, `scene`, `round_start`, `round_end`, `buy`, `boss`, `snapshot`, `leave`; any other kind is stored and shown as the lowest priority); `state` has at most 16 keys (`^[a-z][a-z0-9_]{0,23}$`) whose values are a

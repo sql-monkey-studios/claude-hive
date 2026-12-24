@@ -1,7 +1,7 @@
 // When the bot speaks (#635, docs/plans/635-call-bot-answers.md): only when someone uses the wake phrase, one question at a time.
 // Every rule about that is here or, for what goes into the transcript, in session.mjs. No Discord in here: the hub, the voice
 // and the player are handed in.
-import { findWake, stripWake } from "./wake.mjs";
+import { findWake, isStop, stripWake } from "./wake.mjs";
 
 export const CUE = "One sec.";
 export const APOLOGY = "Sorry, I could not get an answer.";
@@ -18,6 +18,9 @@ const MAX_LINE_BYTES = 24 * 1024;
 const messageOf = (e) => (e instanceof Error ? e.message : String(e));
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 
+/** an answer in the pieces it is spoken in: the first sentence plays while the voice makes the next */
+export const sentences = (text) => text.split(/(?<=[.!?]["')]*)\s+(?=["'(]?[\p{Lu}\p{N}])/u).filter(Boolean);
+
 /** the newest lines that fit */
 function trim(lines) {
   const out = [];
@@ -33,7 +36,7 @@ function trim(lines) {
 }
 
 /**
- * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}) => {say}; a rejection with status 404 turns answers off
+ * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt}) => {say}; a rejection with status 404 turns answers off
  * @param o.speak     async (text) => 48 kHz stereo s16le PCM
  * @param o.player    { play(pcm): Promise that resolves when the sound is over or stopped, and rejects when it cannot be played;
  *                    stop() }
@@ -45,8 +48,9 @@ function trim(lines) {
 export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue, now = Date.now, log = () => {} }) {
   let off = false;
   let closed = false;
-  let job = null; // the wake being answered: {people, cancelled, end}
+  let job = null; // the wake being answered: {people, askedAt, cancelled, end}
   let waiting = null; // the phrase alone, waiting for its question: {userId, endAt}
+  let hushing = null; // the phrase alone, said while the bot was busy: only a "stop" may follow it: {userId, endAt}
   let freeAt = -Infinity; // when the last answer was over
 
   // the two fixed sentences are made once, so that the apology does not depend on the voice working later
@@ -57,11 +61,21 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
   const cueSound = cue ? Promise.resolve(cue) : make(CUE);
   const apologySound = make(APOLOGY);
 
-  async function sound(mine, text, pcm, tiedIds) {
+  /** plays `text`, whose sound is `pieces` (PCM, or promises of it) in order: one sound to the transcript and to a cancel */
+  async function sound(mine, text, pieces, tiedIds) {
     const end = playback({ text, tiedIds });
     mine.end = end;
     try {
-      await player.play(pcm);
+      for (const piece of pieces) {
+        const pcm = await piece;
+        if (mine.cancelled) return;
+        if (!pcm?.length) {
+          log("the voice failed in the middle of an answer, so the rest of it was not said");
+          return;
+        }
+        await player.play(pcm);
+        if (mine.cancelled) return;
+      }
     } catch (e) {
       if (!mine.cancelled) {
         off = true;
@@ -73,8 +87,8 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
     }
   }
 
-  async function answer({ userId, speaker, endAt }, question) {
-    const mine = { people: new Set([userId]), cancelled: false, end: null };
+  async function answer({ userId, speaker, startAt, endAt }, question) {
+    const mine = { people: new Set([userId]), askedAt: endAt, cancelled: false, end: null };
     job = mine;
     const started = now();
     const stages = [`read ${seconds(started - endAt)} after it was said`];
@@ -85,7 +99,7 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
       // an opt-out by any of them cancels the answer, or drops it from the transcript
       const tiedIds = [...mine.people];
       const asked = Promise.resolve()
-        .then(() => ask({ speaker, question: question.slice(0, MAX_QUESTION), lines: sent.map((s) => s.line) }))
+        .then(() => ask({ speaker, question: question.slice(0, MAX_QUESTION), lines: sent.map((s) => s.line) }, { userId, startAt }))
         .then(
           (reply) => ({ reply, at: now() }),
           (error) => ({ error, at: now() }),
@@ -93,23 +107,28 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
 
       const one = await cueSound;
       if (mine.cancelled) return;
-      if (one) await sound(mine, CUE, one, []);
+      if (one) await sound(mine, CUE, [one], []);
       if (off) outcome = "could not be played";
       if (mine.cancelled || off) return;
 
       const { reply, error, at } = await asked;
-      stages.push(`hub ${seconds(at - started)}`);
+      stages.push(`answer ${seconds(at - started)}`);
       if (mine.cancelled) return;
       let say;
-      let pcm;
+      let pieces;
       try {
         if (error) throw error;
         say = stripWake(String(reply?.say ?? ""));
         if (!say) throw new Error("the hub gave nothing to say");
         const before = now();
-        pcm = await speak(say);
+        const [first, ...rest] = sentences(say);
+        const pcm = await speak(first);
         stages.push(`voice ${seconds(now() - before)}`);
         if (!pcm?.length) throw new Error("the voice made no sound");
+        stages.push(`first word after ${seconds(now() - endAt)}`);
+        // one after the other, while the first plays; a failed one is null, which ends the answer there
+        let made = Promise.resolve();
+        pieces = [pcm, ...rest.map((s) => (made = made.then(() => (mine.cancelled ? null : speak(s))).catch(() => null)))];
       } catch (e) {
         if (mine.cancelled) return;
         outcome = `no answer (${messageOf(e)})`;
@@ -118,13 +137,13 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
           log("this hub cannot answer questions, so answers are off for the rest of the call");
         }
         const sorry = await apologySound;
-        if (sorry && !mine.cancelled) await sound(mine, APOLOGY, sorry, []);
+        if (sorry && !mine.cancelled) await sound(mine, APOLOGY, [sorry], []);
         return;
       }
       if (mine.cancelled) return;
       // in the notes from the moment it starts, even when it is then cut off
       addLine({ text: say, tiedIds });
-      await sound(mine, say, pcm, tiedIds);
+      await sound(mine, say, pieces, tiedIds);
       if (!mine.cancelled) outcome = off ? "could not be played" : "answered";
     } catch (e) {
       outcome = `failed (${messageOf(e)})`;
@@ -153,13 +172,36 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
     mine.end();
   }
 
+  /** "Listen up, Claude, shut up", from anyone, also while the bot speaks: true when `u` was that, or the phrase before it */
+  function stopped(u) {
+    const wake = findWake(u.text);
+    const after = [hushing, waiting].some((w) => w?.userId === u.userId && u.startAt - w.endAt <= FOLLOW_MS);
+    const words = wake ? wake.question : after ? u.text : null;
+    if (words === null) return false;
+    if (isStop(words)) {
+      hushing = null;
+      if (waiting?.userId === u.userId) waiting = null;
+      // one read late must not end an answer to a question asked after it
+      if (job && u.endAt > job.askedAt) {
+        log(`${u.speaker} told the bot to stop`);
+        cancel();
+      }
+      return true;
+    }
+    if (wake && !words && job) {
+      hushing = { userId: u.userId, endAt: u.endAt };
+      return true;
+    }
+    return false;
+  }
+
   return {
     /**
      * an utterance the recording kept: {userId, speaker, text, startAt, endAt, duringPlayback}. One heard while the bot spoke
-     * (or just after) is never a wake or a question. Resolves when the answer it started is over.
+     * (or just after) is never a question, only a "stop". Resolves when the answer it started is over.
      */
     async heard(u) {
-      if (off || closed || u.duringPlayback) return;
+      if (closed || stopped(u) || off || u.duringPlayback) return;
       const wake = findWake(u.text);
       const following = waiting !== null && u.startAt - waiting.endAt <= FOLLOW_MS;
       let question;
@@ -181,6 +223,7 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
     /** someone reacted 🚫 (Recording.optOut drops their lines and what was built from them) */
     optedOut(userId) {
       if (waiting?.userId === userId) waiting = null;
+      if (hushing?.userId === userId) hushing = null;
       if (job?.people.has(userId)) cancel();
     },
 
