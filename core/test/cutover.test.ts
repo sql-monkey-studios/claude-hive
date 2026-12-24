@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cutover } from "../src/cutover.js";
 import { out } from "../src/io/fake.js";
-import { oldProcesses } from "../src/remnants.js";
+import { oldProcesses, scanRemnants } from "../src/remnants.js";
 import { world } from "./helpers.js";
 
 /** this machine on 2026-12-03 (audit section 5), in small */
@@ -122,5 +122,90 @@ describe("hive cutover", () => {
       "bash D:\\work\\Temp\\my.project\\tools\\agents\\hive-pace.sh",
     ].map((command, pid) => ({ pid, ppid: 0, command }));
     expect(oldProcesses(cmds)).toEqual(cmds);
+  });
+});
+
+// #693: a relative script path says nothing without the process's working folder
+describe("an old script run by a relative path", () => {
+  const SHIP = "bash tools/agents/hive-ship.sh 6 T S game";
+  const FIXTURE = "/private/var/folders/xx/yy/T/hive-label.AbC123/repo/.claude/worktrees/6/game";
+
+  /** one process, and the folder the machine says it runs in */
+  function running(command: string, cwd: string, platform: "darwin" | "linux" = "darwin") {
+    const io = world();
+    io.platform = platform;
+    io.procs.set(58305, { pid: 58305, ppid: 1, command });
+    io.on("systemctl", out(""));
+    if (platform === "linux") io.link(cwd, "/proc/58305/cwd");
+    else io.on("/usr/sbin/lsof -a -p 58305 -d cwd -Fn", out(`p58305\nfcwd\nn${cwd}\n`));
+    return io;
+  }
+
+  it("is not the old system when it runs in a test's mktemp folder (macOS)", async () => {
+    for (const cwd of [FIXTURE, "/private/var/folders/xx/yy/T/hive-label.AbC123/repo/My Game"])
+      expect(await scanRemnants(running(SHIP, cwd))).toEqual({ ok: true, value: [] });
+    // a full path into a test's folder among the arguments says nothing about where the script is
+    const withArg = `${SHIP} /tmp/t.AbC123/home/.claude/hive/x`;
+    expect(await scanRemnants(running(withArg, FIXTURE))).toEqual({ ok: true, value: [] });
+  });
+
+  it("nor on Linux, even after the test has removed the folder", async () => {
+    for (const cwd of ["/tmp/hive-label.AbC123/repo/.claude/worktrees/6/game", "/tmp/hive-label.AbC123/repo (deleted)"])
+      expect(await scanRemnants(running(SHIP, cwd, "linux"))).toEqual({ ok: true, value: [] });
+  });
+
+  it("is still the old system when it runs in a project checkout or a home folder", async () => {
+    for (const platform of ["darwin", "linux"] as const)
+      for (const [command, cwd] of [
+        [SHIP, "/Users/me/code/game"],
+        // the folder's name is not a `grep` in the command
+        [SHIP, "/Users/me/code/grep-quest"],
+        ["bash .claude/hive/watchdog.sh", "/Users/me"],
+        ["bash ./hive-supervise.sh automerge", "/Users/me/code/game/tools/agents"],
+        ["bash ../../Users/me/game/tools/agents/hive-msg.sh listen", "/tmp/x.AbC123"],
+      ] as const)
+        expect(await scanRemnants(running(command, cwd, platform))).toEqual({ ok: true, value: [`old process 58305: ${command}`] });
+  });
+
+  it("is left out when the process ended before its folder could be read", async () => {
+    const io = running(SHIP, "/Users/me/code/game");
+    io.on("/usr/sbin/lsof -a -p 58305 -d cwd -Fn", () => (io.procs.delete(58305), out("", 1)));
+    expect(await scanRemnants(io)).toEqual({ ok: true, value: [] });
+  });
+
+  it("is reported when the folder of a live process cannot be read, and always on Windows", async () => {
+    const reported = { ok: true, value: [`old process 58305: ${SHIP}`] };
+    const mac = running(SHIP, FIXTURE);
+    mac.on("/usr/sbin/lsof -a -p 58305 -d cwd -Fn", { ok: false, error: "lsof: ENOENT" });
+    expect(await scanRemnants(mac)).toEqual(reported);
+
+    const linux = running(SHIP, FIXTURE, "linux");
+    linux.readLink = () => ({ ok: false, error: "EACCES" });
+    expect(await scanRemnants(linux)).toEqual(reported);
+
+    const win = world();
+    win.platform = "win32";
+    win.procs.set(58305, { pid: 58305, ppid: 1, command: SHIP });
+    win.on("schtasks", out(""));
+    expect(await scanRemnants(win)).toEqual(reported);
+  });
+
+  it("does not move the judgement of a command that has a full path", async () => {
+    for (const command of [
+      "bash /Users/me/code/game/tools/agents/hive-msg.sh listen",
+      "bash ~/.claude/hive/watchdog.sh",
+      "env HOOK=/Users/me/.claude/hive/hook.sh bash tools/agents/hive-ship.sh",
+    ])
+      expect(await scanRemnants(running(command, FIXTURE))).toEqual({ ok: true, value: [`old process 58305: ${command}`] });
+  });
+
+  it("cutover leaves a test's process alone and still stops the old system's", async () => {
+    const io = running(SHIP, FIXTURE);
+    io.procs.set(6325, { pid: 6325, ppid: 1, command: "bash tools/agents/hive-automerge.sh" });
+    io.on("/usr/sbin/lsof -a -p 6325", out("p6325\nfcwd\nn/Users/me/code/game\n"));
+    const r = await cutover(io, { apply: true, archiveDir: "/home/me/.claude-hive" });
+    expect(r.ok && r.value.failed).toEqual([]);
+    expect(io.killed).toEqual([6325]);
+    expect(io.procs.has(58305)).toBe(true);
   });
 });
