@@ -21,7 +21,7 @@ export class HubError extends Error {
 }
 
 /** a hub client; `fetchFn` and `token` are injected so tests need no network and no gh */
-export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeoutMs = 5_000, askTimeoutMs = 35_000 }) {
+export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeoutMs = 5_000, askTimeoutMs = 35_000, gameTimeoutMs = 1_500 }) {
   const base = url.replace(/\/+$/, "");
   async function call(method, path, body, signal) {
     let res;
@@ -79,6 +79,11 @@ export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeo
       }
       return null;
     },
+    /**
+     * the live state of the games joined to this call (#635): {players: [{player, game, kind, ago, state}], recent: [...]}. Rejects
+     * with status 404 on an older hub
+     */
+    gameNow: (id) => within(gameTimeoutMs, (signal) => call("GET", `/calls/live/${encodeURIComponent(id)}/game`, undefined, signal)),
     /** closes the call's code (best effort: the hub also closes it after 4 hours) */
     closeLive: async (id) => {
       try {

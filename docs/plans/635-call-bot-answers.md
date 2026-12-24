@@ -1,6 +1,6 @@
 # Call bot answers out loud after a wake phrase: technical plan (issue #635)
 
-Status: **approved.** tkneeland answered the open decision on the site on 2026-12-23 ("Build it as described"), so OD1 to OD5 stand as recommended.
+Status: **approved.** tkneeland answered the open decision on the site on 2026-12-23 ("Build it as described"), so OD1 to OD5 stand as recommended, except that section 8 replaces OD4.
 Red team: failed three times on earlier drafts; the fourth run passed with warnings, which are folded in below. Planned at `2a3913a`, on `feat/issue-635-call-bot-answers`.
 
 The contract is issue #635 and the call notes it links (private: never quote or paraphrase them here, in tests or in evidence).
@@ -188,3 +188,38 @@ in `recorder/`; two people are on the call. *Actions and expected results:*
 - **Slow answers.** 11 to 12 s may feel long. The cue covers it; a faster path would need a Claude process kept running, which is a separate change.
 - **Encrypted calls (DAVE).** Receiving works with it today. Sending uses the same library but was not tried; V9 is the first proof.
 - **Wrong answers.** The model sees titles, not ticket bodies. The prompt tells it to say when it does not know.
+
+## 8. Amendment, 2026-12-24: faster, and it knows the code
+
+The first real call (macOS, one person) waited 13.5 s and 16 s, and the bot could not see any code. The owner asked for less waiting and for
+the bot to see the games' code and the live game state. This replaces OD4 and the "Text goes through the hub" route; how it works is in
+`docs/hub/call-recorder.md`, "Where the answer is made".
+
+| Measured on 2026-12-24, M1, one run each | Before | After |
+| --- | --- | --- |
+| Answer, no lookup | 5.5 to 12.6 s through the hub | 0.9 to 1.8 s |
+| Answer that reads code | not possible | 2.7 to 4.4 s |
+| Voice, one sentence | 2.2 to 2.7 s (`say`) | 0.4 to 2.0 s |
+
+In a real call that day (two people, before the stop command and the pictures) the first word came after 4.3 to 4.5 s, and after 10.5 s and
+13 s for two questions that needed 3 and 6 lookups. The hub route's limit of 30 questions an hour and its `scrub()` do not apply here: the
+answer runs on the member's own account and is made from public repos and the call itself.
+
+Models tried on two code questions at low effort, already started: haiku 3.7 s and 3.7 s, sonnet 1.9 s and 3.7 s, opus 9.0 s and 4.2 s.
+Known limits: the bot never sees the video testers record, nor a Discord screen share (bots get no video); it sees the game window of the member
+who records, on macOS, for that member's questions; only the state fields a game sends; and, without
+the hive's checkouts on the recording computer, it falls back to the old route.
+
+**The game on screen (owner, 2026-12-24).** The member who records gets pictures of their own game window sent with their own questions, on by
+default. The video testers record was not usable: it reaches the hub in one-minute pieces.
+
+| ID | Criterion | Check |
+| --- | --- | --- |
+| V11 | Code, ticket and state questions are answered from the real files, and nothing outside them is read | `node tools/local-answer-check.mjs` (real `claude`, `gh`, voice; the state invented) |
+| V12 | The bot sees the game as it was when the question began and as it is now; not for anyone else's question; no picture stays on disk | `node tools/game-view-check.mjs` (real window, camera and `claude`) |
+| V13 | The live state route: its own recorder only, newest per player | `npm --prefix hub test`; then the deployed hub with a real call and game (**human**, with V9) |
+| V14 | A spoken stop ends an answer, being spoken or being made, and nothing else does | `node --test` (wake, answer); in a real call (**human**, with V9) |
+
+**Stop command (owner, 2026-12-24).** "Listen up, Claude, shut up" ends the answer. It is the one thing heard while the bot speaks that it acts
+on: it needs the wake phrase, which is taken out of everything the bot says, so the bot cannot stop itself. Anyone may say it. An
+answer that had begun stays in the notes whole, as with any other cut.

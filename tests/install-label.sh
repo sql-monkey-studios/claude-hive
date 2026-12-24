@@ -36,7 +36,7 @@ ship() { # <id> <mode: 0 ordinary, 1 install, 2 install + hand-edited hive file,
     rm -f "$X/n"
   fi
   : > "$GH_LOG"; : > "$GH_LOG.create"
-  ( cd "$G/.claude/worktrees/$1/game" && bash tools/agents/hive-ship.sh "$1" "T" "S" game >"$X/ship$1.out" 2>&1 )
+  ( cd "$G/.claude/worktrees/$1/game" && bash "$PWD/tools/agents/hive-ship.sh" "$1" "T" "S" game >"$X/ship$1.out" 2>&1 )
 }
 has() { grep -q -- "$1" "$2"; }
 ship 1 1

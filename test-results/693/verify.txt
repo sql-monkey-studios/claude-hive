@@ -1,0 +1,27 @@
+# #693: an old script run by a relative path is judged by the process's folder; code at 54cabaf
+
+## the new tests against the old remnants.ts and cutover.ts (9c6a8e9): npx vitest run test/cutover.test.ts
+   x an old script run by a relative path > is not the old system when it runs in a test's mktemp folder (macOS)
+   x an old script run by a relative path > nor on Linux, even after the test has removed the folder
+   x an old script run by a relative path > is left out when the process ended before its folder could be read
+   x an old script run by a relative path > cutover leaves a test's process alone and still stops the old system's
+      Tests  4 failed | 12 passed (16)
+
+## with the fix: npm --prefix core test
+ Test Files  51 passed (51)
+      Tests  1703 passed (1703)
+
+## with the fix: npm --prefix core run typecheck: exit 0
+## with the fix: bash tests/install-label.sh: install-label: all passed
+
+## with the fix (at 816dbd1), real lsof on macOS: two real processes; the old-script command line is only in the list
+## handed to the check, so the machine's daemon never sees it
+mktemp folder (with a space in a folder name): oldProcesses true, oldSystemProcesses false
+home folder:                                  oldProcesses true, oldSystemProcesses true
+
+## bash tests/watchdog-stack.sh on this Mac: exit 1, with the same 16 FAIL lines on an export of 9c6a8e9
+## ("FAIL hive-at-game-zoe not started: ..." and the checks that follow from it). The three lines this change
+## edits pass: Windows generation runs hive-install-task.ps1; non-TM merger skips conflict-risk PRs; TM merger
+## takes them too. CI runs the file on Linux.
+
+## not covered: Windows gives no process folder, so a copy run by a relative path is still reported there.
