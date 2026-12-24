@@ -1,7 +1,8 @@
-// What the member who runs the recorder is looking at (#635): pictures of a studio game's own window on this computer, for a
-// question that member asks. On unless `"screen": false` in their config (owner, 2026-12-24); only macOS, only a window that is one of the games (never
-// the whole screen, another app, or Discord). One picture is taken when they begin to speak, since the question reaches the bot
-// seconds later, and one when it does. They stay in memory, a few seconds' worth, and leave this computer only with a question.
+// The bot watches the game (#635): while a call is recorded, a picture of the studio game's own window on the recording computer
+// every few seconds, for any question asked in the call. On unless `"screen": false` in that member's config (owner, 2026-12-24); only
+// macOS; only a game's window, or a stream popped out of Discord while somebody in the call shares one: never the whole screen or
+// another app. The pictures stay in memory, half a minute's worth, and leave this computer only with a question. When it cannot see
+// the game it knows why, so that the bot can say so.
 import { execFile as nodeExecFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,21 +11,26 @@ import { join } from "node:path";
 /** enough to read a game's text, small enough to be quick */
 const WIDTH = 1280;
 const TIMEOUT_MS = 3_000;
-/** speech starts again after every short pause: no more than one picture in this time */
-const APART_MS = 1_000;
-const KEEP = 6;
-const KEEP_MS = 60_000;
-/** a picture taken this far from the moment the question began is not of that moment */
-const NEAR_MS = 2_500;
+const EVERY_MS = 2_500;
+/** half a minute */
+const KEEP = 12;
+/** besides the newest picture, a question gets the one from when it began and one from this long before, for "what was that?" */
+const BEFORE_MS = 8_000;
+const STREAM = "the stream somebody shares in Discord";
+/** a picture taken this far from the moment asked for is not of that moment */
+const NEAR_MS = 3_000;
 
 // every window on the screen, front to back; whether this program may take pictures of windows (macOS asks the member the first time)
 const LIST = `
 ObjC.import("CoreGraphics");
 ObjC.bindFunction("CGPreflightScreenCaptureAccess", ["bool", []]);
 ObjC.bindFunction("CGRequestScreenCaptureAccess", ["bool", []]);
+ObjC.bindFunction("CGSessionCopyCurrentDictionary", ["@", []]);
 function run() {
   const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  const session = ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary()) || {};
   return JSON.stringify({
+    locked: Boolean(session.CGSSessionScreenIsLocked),
     allowed: Boolean($.CGPreflightScreenCaptureAccess() || $.CGRequestScreenCaptureAccess()),
     windows: all.map((w) => ({ id: w.kCGWindowNumber, app: w.kCGWindowOwnerName || "", title: w.kCGWindowName || "", width: w.kCGWindowBounds.Width, height: w.kCGWindowBounds.Height })),
   });
@@ -51,6 +57,16 @@ export function gameWindow(windows, games) {
   );
 }
 
+/**
+ * a stream popped out of Discord into its own window, or null. Never Discord's main window ("#general | Studio - Discord"): it shows
+ * messages. So that window has to be there too, known by its name, and any other with "Discord" in its title or none is not taken
+ */
+export function discordStream(windows) {
+  const all = windows.filter((w) => w.app === "Discord");
+  if (!all.some((w) => /[-–—|] Discord$/.test(w.title.trim()))) return null;
+  return all.find(({ title, width, height }) => width >= 200 && height >= 150 && title.trim() !== "" && !/discord|\|/i.test(title)) ?? null;
+}
+
 /** the names of the games among the checkouts: the folder's and the one in project.godot, which its window has */
 export async function gameNames(repos, read = readFile) {
   const names = [];
@@ -64,50 +80,90 @@ export async function gameNames(repos, read = readFile) {
   return names;
 }
 
-/** `glance()` when the member begins to speak; `look(since)` for a question that began at `since`: [{at, jpeg}], oldest first */
-export function makeScreen({ games, exec = nodeExecFile, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, log = () => {} }) {
-  let kept = [];
-  let last = -Infinity;
-  const said = new Set();
-  const once = (m) => said.has(m) || (said.add(m), log(m));
+/**
+ * @param o.games      gameNames
+ * @param o.who        the member whose computer this is
+ * @param o.streaming  () => whether somebody in the call shares their screen in Discord, and nobody who opted out does
+ * @returns start() to watch, look(since) for a question that began at `since`, close(). look gives {who, shots: [{at, jpeg, what}],
+ *          problem, unseen}: the pictures, oldest first, why the game cannot be seen right now, and why a shared stream cannot, or null
+ */
+export function makeScreen({ games, who, streaming = () => false, platform = process.platform, exec = nodeExecFile, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, timers = { setTimeout, clearTimeout }, log = () => {} }) {
+  let kept = []; // [{at, shots}]
+  let timer = null;
+  let closed = false;
+  let said = null;
   const run = (bin, args) =>
     new Promise((resolve, reject) => exec(bin, args, { timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (e, out) => (e ? reject(e) : resolve(String(out)))));
 
-  async function take() {
-    const at = now();
-    let work = null;
+  async function shoot(w) {
+    const work = await fs.mkdtemp(join(dir, "hive-look-"));
     try {
-      const { allowed, windows } = JSON.parse(await run("osascript", ["-l", "JavaScript", "-e", LIST]));
-      if (!allowed) {
-        once("macOS does not let this terminal take pictures of windows (System Settings, Privacy & Security, Screen Recording), so the bot answers WITHOUT seeing the game");
-        return null;
-      }
-      const w = gameWindow(windows, games);
-      if (!w) return null;
-      work = await fs.mkdtemp(join(dir, "hive-look-"));
       const file = join(work, "game.jpg");
       await run("screencapture", ["-x", "-o", "-t", "jpg", `-l${w.id}`, file]);
       await run("sips", ["--resampleWidth", String(WIDTH), "-s", "formatOptions", "70", file]);
-      return { at, jpeg: await fs.readFile(file) };
-    } catch (e) {
-      once(`could not take a picture of the game, so the bot answers WITHOUT seeing it: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
-      return null;
+      return await fs.readFile(file);
     } finally {
-      if (work) await fs.rm(work, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(work, { recursive: true, force: true }).catch(() => {});
     }
   }
 
+  /** {shots, problem}; never throws */
+  async function see() {
+    if (platform !== "darwin") return { shots: [], problem: "seeing the game works only when a Mac records the call" };
+    const at = now();
+    try {
+      const { allowed, locked, windows } = JSON.parse(await run("osascript", ["-l", "JavaScript", "-e", LIST]));
+      if (!allowed) return { shots: [], problem: "macOS does not let the recorder take pictures of windows: allow it in System Settings, Privacy and Security, Screen Recording" };
+      if (locked) return { shots: [], problem: "that computer's screen is locked" };
+      const shared = streaming();
+      const found = [
+        { w: gameWindow(windows, games), what: "the game's own window" },
+        { w: shared ? discordStream(windows) : null, what: STREAM },
+      ].filter((f) => f.w);
+      const unseen = shared && !found.some((f) => f.what === STREAM) ? "it is not popped out into its own window beside Discord's main one" : null;
+      if (!found.length) {
+        const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
+        return { shots: [], problem: missing, unseen };
+      }
+      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await shoot(f.w), what: f.what }))), problem: null, unseen };
+    } catch (e) {
+      log(`taking a picture of the game failed: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
+      return { shots: [], problem: "taking a picture of the game failed" };
+    }
+  }
+
+  /** see(), said in the log whenever it changes: a bot that went blind is not found out by asking it */
+  async function take() {
+    const seen = await see();
+    const state = `${seen.problem ? `the bot CANNOT see the game: ${seen.problem}` : `the bot sees ${seen.shots.map((x) => x.what).join(" and ")}`}${seen.unseen ? `; it CANNOT see the stream shared in Discord: ${seen.unseen}` : ""}`;
+    if (state !== said && !closed) log(state);
+    said = state;
+    return seen;
+  }
+
+  async function watch() {
+    const { shots } = await take();
+    if (closed) return;
+    if (shots.length) kept = [...kept, { at: shots[0].at, shots }].slice(-KEEP);
+    timer = timers.setTimeout(() => void watch(), EVERY_MS);
+    timer.unref?.();
+  }
+
+  const near = (at) => kept.filter((k) => Math.abs(k.at - at) <= NEAR_MS).sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
+
   return {
-    glance() {
-      if (now() - last < APART_MS) return;
-      last = now();
-      const shot = { at: last, taken: take() };
-      kept = [...kept.filter((k) => last - k.at < KEEP_MS), shot].slice(-KEEP);
-    },
+    start: () => void watch(),
     async look(since) {
-      const near = kept.filter((k) => Math.abs(k.at - since) <= NEAR_MS).sort((a, b) => Math.abs(a.at - since) - Math.abs(b.at - since))[0];
-      return (await Promise.all([near?.taken, take()])).filter(Boolean);
+      const earlier = [near(since - BEFORE_MS), near(since)].filter(Boolean);
+      const { shots, problem, unseen = null } = await take();
+      // whoever shared it may have opted out since
+      const before = [...new Set(earlier)].flatMap((k) => k.shots).filter((x) => x.what !== STREAM || streaming());
+      return { who, shots: [...before, ...shots], problem, unseen };
     },
-    close: () => void (kept = []),
+    close() {
+      closed = true;
+      timers.clearTimeout(timer);
+      kept = [];
+    },
   };
 }

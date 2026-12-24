@@ -20,7 +20,7 @@ import {
 } from "./auth.js";
 import { Followups } from "./followups.js";
 import { MAX_BODY_BYTES, type Feedback } from "./feedback.js";
-import { CALL_ID, MAX_CALL_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, etDate, type CallNotes } from "./calls.js";
+import { CALL_ID, MAX_CALL_BODY_BYTES, MAX_TICKET_BODY_BYTES, MAX_OPTOUT_BODY_BYTES, etDate, type CallNotes } from "./calls.js";
 import { MAX_ASK_BODY_BYTES, type CallAsk } from "./call-ask.js";
 import { MAX_GAME_BODY_BYTES, MAX_LIVE_BODY_BYTES, type CallGame } from "./call-game.js";
 import { SEGMENT_ID, parseRange, parseTime, renderDeleted, renderManage, type CallScreen } from "./call-screen.js";
@@ -182,7 +182,7 @@ export interface AppDeps {
   /** tester feedback (feedback.ts): POST /feedback/:project; missing: the route answers 404 */
   feedback?: Pick<Feedback, "submit">;
   /** recorded Discord calls (calls.ts): POST /calls and /calls/optouts, signed in with a member's GitHub token; missing or not enabled: 404 */
-  calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor">;
+  calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor" | "fileTicket">;
   /** a question asked in a recorded call (call-ask.ts, #635): POST /calls/ask; needs `calls` enabled; missing: 404 */
   callAsk?: Pick<CallAsk, "ask">;
   /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close and GET /calls/live/:id/game (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
@@ -297,6 +297,13 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
     const r = await deps.callAsk.ask(b.body, c.get("login"));
     return c.json(r.body, r.status, "retryAfter" in r && r.retryAfter ? { "Retry-After": String(r.retryAfter) } : {});
+  });
+  // a ticket someone asked the bot for out loud (#635): filed at once
+  app.post("/calls/tickets", recorder, bodyLimit({ maxSize: MAX_TICKET_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {
+    const b = await jsonBody(c);
+    if (!b.ok) return c.json({ error: "the body must be JSON" }, 400);
+    const r = await deps.calls!.fileTicket(b.body, c.get("login"));
+    return c.json(r.body, r.status);
   });
   // game state beside the call (#536): the recorder registers the call it is recording and gets a code to show testers...
   app.post("/calls/live", recorder, bodyLimit({ maxSize: MAX_LIVE_BODY_BYTES, onError: (c) => c.json({ error: "too large" }, 413) }), async (c) => {

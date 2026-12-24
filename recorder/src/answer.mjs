@@ -5,6 +5,8 @@ import { findStop, findWake, isStop, stripWake } from "./wake.mjs";
 
 export const CUE = "One sec.";
 export const APOLOGY = "Sorry, I could not get an answer.";
+/** when the voice fails for an answer that filed a ticket: the apology would have it asked for again */
+export const FILED = "That is filed. The number is in the call notes.";
 /** after the phrase alone, the same person's next words are the question when they start within this */
 const FOLLOW_MS = 10_000;
 /** a wake that ended longer ago than this when Whisper reads it is not answered */
@@ -36,7 +38,7 @@ function trim(lines) {
 }
 
 /**
- * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say}, sending nothing more once the signal aborts; a rejection with status 404 turns answers off
+ * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say, filed?}, sending nothing more once the signal aborts; a rejection with status 404 turns answers off
  * @param o.speak     async (text) => 48 kHz stereo s16le PCM
  * @param o.player    { play(pcm): Promise that resolves when the sound is over or stopped, and rejects when it cannot be played;
  *                    stop() }
@@ -53,13 +55,14 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
   let hushing = null; // the phrase alone, said while the bot was busy: only a "stop" may follow it: {userId, endAt}
   let freeAt = -Infinity; // when the last answer was over
 
-  // the two fixed sentences are made once, so that the apology does not depend on the voice working later
+  // the fixed sentences are made once, so that the apology does not depend on the voice working later
   const make = (text) =>
     Promise.resolve()
       .then(() => speak(text))
       .catch((e) => (log(`could not make the voice for "${text}": ${messageOf(e)}`), null));
   const cueSound = cue ? Promise.resolve(cue) : make(CUE);
   const apologySound = make(APOLOGY);
+  const filedSound = make(FILED);
 
   /** plays `text`, whose sound is `pieces` (PCM, or promises of it) in order: one sound to the transcript and to a cancel */
   async function sound(mine, text, pieces, tiedIds) {
@@ -101,7 +104,11 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
       const asked = Promise.resolve()
         .then(() => ask({ speaker, question: question.slice(0, MAX_QUESTION), lines: sent.map((s) => s.line) }, { userId, startAt, signal: mine.abort.signal }))
         .then(
-          (reply) => ({ reply, at: now() }),
+          (reply) => {
+            // a ticket is filed: that is in the transcript even when the bot is told to stop before it can say so
+            if (reply?.filed) addLine({ text: stripWake(reply.say), tiedIds });
+            return { reply, at: now() };
+          },
           (error) => ({ error, at: now() }),
         );
 
@@ -136,13 +143,14 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
           off = true;
           log("this hub cannot answer questions, so answers are off for the rest of the call");
         }
-        const sorry = await apologySound;
-        if (sorry && !mine.cancelled) await sound(mine, APOLOGY, [sorry], []);
+        const text = reply?.filed ? FILED : APOLOGY;
+        const sorry = await (reply?.filed ? filedSound : apologySound);
+        if (sorry && !mine.cancelled) await sound(mine, text, [sorry], []);
         return;
       }
       if (mine.cancelled) return;
       // in the notes from the moment it starts, even when it is then cut off
-      addLine({ text: say, tiedIds });
+      if (!reply.filed) addLine({ text: say, tiedIds });
       await sound(mine, say, pieces, tiedIds);
       if (!mine.cancelled) outcome = off ? "could not be played" : "answered";
     } catch (e) {

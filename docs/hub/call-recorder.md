@@ -3,7 +3,7 @@
 The studio's Discord bot (ClaudeChat, the hub's `DISCORD_BOT_TOKEN`) records a dev voice call when a member on the call
 runs the recorder on their own machine. Each speaker is transcribed locally with Whisper, and the text goes to the hive.
 The triagemaster's machine proposes the tickets and decisions the call produced, the hub files them as `needs-triage`
-issues, and members approve or decline them in the site's Decisions panel. Nothing is auto-approved and nothing is hosted:
+issues, and members approve or decline them in the site's Decisions panel. Nothing it proposes is auto-approved and nothing is hosted:
 the recorder costs nothing to run. The bot also answers out loud when someone asks it with its wake phrase ("Answering
 out loud (#635)" below).
 
@@ -66,8 +66,8 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
 | --- | --- |
 | Wake phrase | **"Listen up, Claude"**, at the start of a sentence. Close mishearings such as "cloud" count, and so does a full stop between "up" and the name, but both only when a pause follows the name: "listen up, cloud saves are broken" does nothing. "Claude" or "hey Claude" alone do nothing. |
 | Whose voice | The recording computer's own: macOS `say`, Windows speech, `espeak-ng` on Linux. No account, and no audio leaves the computer. |
-| Filing tickets mid-call | **Not yet.** The bot says the request will be in the call notes, which are read for tickets when the recording ends. |
-| What it may know (widened by the owner, 2026-12-24) | The last 5 minutes of what people said (never its own earlier answers); the live state of the games joined with the call code; pictures of the recording member's own game window, with that member's questions; and the code, docs, latest commits and open tickets (with their text) of the hive's **public** repos. It can read and search those files and nothing else: no private repo, no commands, no writes. Anyone in the voice channel hears the answer. |
+| Filing tickets mid-call (owner, 2026-12-24) | **On the spot, when asked out loud.** Filed as `needs-triage` like one a member files by hand, its text also in a public repo (someone asked for exactly that) but never who asked, with no approval in the Decisions panel. The recorder's code, not the model, decides that the spoken words ask for one. The notes list what was filed, and the triagemaster is told not to propose it again. An opt-out afterwards does not take a filed ticket back. |
+| What it may know (widened by the owner, 2026-12-24) | The last 5 minutes of what people said (never its own earlier answers); the live state of the games joined with the call code; pictures of the game's window on the recording computer, with anyone's question; and the code, docs, latest commits and open tickets (with their text) of the hive's **public** repos. It can read and search those files and nothing else: no private repo, no commands, no writes. Anyone in the voice channel hears the answer. |
 | Default | **On**, and said in the start notice. `"answers": false` in a member's recorder config turns it off. |
 
 **Flow.**
@@ -94,10 +94,13 @@ itself, on the member's own Claude account:
   no settings, hooks, plugins or MCP servers, and keeps no session file. It is started before the question comes, because starting is most of a
   short answer's time. Each process answers one question, so nothing said is carried into a later answer (the opt-out rule).
 - The live game state comes from the hub (`GET /calls/live/:id/game`), at most 1.5 s; without it the answer goes on.
-- `src/screen.mjs` (macOS) adds what the member who runs the recorder sees, to that member's own questions: a picture of the game's window from
-  when they began to speak and one from when the question is read. Only a window that is a studio game's, never the whole screen. The
-  pictures are kept in memory for a few questions and deleted from disk at once; the start notice says they are sent. On by default
+- `src/screen.mjs` (macOS) watches the game: a picture of its window on the recording computer every 2.5 s, the last 12 in memory and none on
+  disk. Any question gets the newest, the one from when it began and one from 8 s before. Only a window that is a studio game's, or a
+  stream popped out of Discord while somebody in the call shares one; never Discord's main window or the whole screen. When it cannot
+  see the game, the bot is told why and says so, and the log says it when it happens. The start notice says all this. On by default
   (owner, 2026-12-24); `"screen": false` turns it off. The video testers record is not used: it reaches the hub a minute late.
+- `src/tickets.mjs`: when the spoken words ask for a ticket, the model words it and the hub files it (`POST /calls/tickets`). The bot then says
+  the number the hub gave, never the model's own claim.
 - When it fails, the hub is asked and the log says that the answer had no code or live state. When it takes over 25 s the bot apologises.
 
 On macOS one speech synthesizer is kept running (`say` takes about 2 s to start), and every system plays an answer sentence by
