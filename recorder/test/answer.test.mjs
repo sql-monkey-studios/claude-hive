@@ -21,6 +21,7 @@ function setup({ speak, playError, cue } = {}) {
   let now = Date.parse("2026-12-23T20:00:00Z");
   const logs = [];
   const asks = [];
+  const signals = [];
   const plays = []; // {words, done: {resolve, reject}}
   const spoken = [];
   const texts = [];
@@ -55,8 +56,9 @@ function setup({ speak, playError, cue } = {}) {
     },
   };
   const answerer = makeAnswerer({
-    ask: (q) => {
+    ask: (q, from) => {
       const answer = later();
+      signals.push(from.signal);
       asks.push({ ...q, answer });
       return answer.promise;
     },
@@ -77,6 +79,7 @@ function setup({ speak, playError, cue } = {}) {
     rec,
     answerer,
     asks,
+    signals,
     plays,
     spoken,
     logs,
@@ -556,4 +559,16 @@ test("a stop with nothing to stop is not a question, and one read late does not 
   await h.played();
   await h.answered("The first thing.");
   assert.deepEqual(h.words(), [CUE, "The first thing."]);
+});
+
+test("an opt-out, a stop and the end of the recording each cancel what was asked, not only what is said", async () => {
+  for (const end of [(h) => h.answerer.optedOut("1"), (h) => h.say(BOB, "Listen up cloud shut up"), (h) => h.answerer.close()]) {
+    const h = setup();
+    await h.say(ANN, "Listen up, Claude, what is first?");
+    await h.played();
+    h.pass(3_000);
+    assert.equal(h.signals[0].aborted, false);
+    await end(h);
+    assert.equal(h.signals[0].aborted, true);
+  }
 });

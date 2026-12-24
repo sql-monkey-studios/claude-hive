@@ -3,7 +3,7 @@
 // report as public is left out, and so is one whose visibility cannot be read. Read-only: git and gh lookups, nothing written
 // but the bot's own temp folder.
 import { execFile as nodeExecFile } from "node:child_process";
-import { readdir as nodeReaddir, writeFile as nodeWriteFile } from "node:fs/promises";
+import { mkdir as nodeMkdir, readdir as nodeReaddir, rm as nodeRm, writeFile as nodeWriteFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -51,6 +51,33 @@ export async function publicRepos({ dirs, run = makeRun(), log = () => {} }) {
   return seen.filter((s, i) => s.repo && seen.findIndex((o) => o.repo === s.repo) === i);
 }
 
+/**
+ * A copy of each repo's main branch as it is on GitHub, in `dir`: a checkout also has files that were never committed (Godot's
+ * export passwords, notes, unpushed work), and the bot must not be able to read those out. Returns the repos with `dir` now the
+ * copy, `checkout` the original and `ref` what was copied; one that cannot be copied is left out and logged.
+ */
+export async function committedCopies({ repos, dir, run = makeRun(), fs = { mkdir: nodeMkdir, rm: nodeRm }, log = () => {} }) {
+  const copies = await Promise.all(
+    repos.map(async (r) => {
+      try {
+        const git = (...args) => run("git", ["-C", r.dir, ...args]);
+        const ref = (await git("rev-parse", "--verify", "origin/HEAD").catch(() => git("rev-parse", "--verify", "origin/main"))).trim();
+        const copy = join(dir, "code", r.name);
+        const tar = `${copy}.tar`;
+        await fs.mkdir(copy, { recursive: true });
+        await git("archive", "--format=tar", "-o", tar, ref);
+        await run("tar", ["-xf", tar, "-C", copy]);
+        await fs.rm(tar, { force: true });
+        return { ...r, dir: copy, checkout: r.dir, ref };
+      } catch (e) {
+        log(`the bot cannot read the code of ${r.name}: ${messageOf(e)}`);
+        return null;
+      }
+    }),
+  );
+  return copies.filter(Boolean);
+}
+
 const PRIORITIES = ["critical", "high", "medium", "low"];
 const rank = (t) => (t.priority ? PRIORITIES.indexOf(t.priority) : PRIORITIES.indexOf("medium"));
 
@@ -65,33 +92,38 @@ export function makeProjectFacts({ repos, dir, run = makeRun(), writeFile = node
   let text = "The ticket list is not available right now.";
   let readAt = -Infinity;
   let reading = null;
+  let timer = null;
+  // repo -> what was last read of it: a failed read keeps it
+  const ticketsOf = new Map();
+  const commitsOf = new Map();
 
   async function read() {
     const failed = [];
-    const tickets = [];
-    const commits = [];
     await Promise.all(
-      repos.map(async ({ repo, name, dir: checkout }) => {
+      repos.map(async ({ repo, name, checkout, ref }) => {
         try {
           const list = JSON.parse(await run("gh", ["issue", "list", "-R", repo, "--state", "open", "--limit", String(MAX_TICKETS), "--json", "number,title,body,labels,assignees"]));
+          const tickets = [];
           for (const t of list) {
             const labels = t.labels.map((l) => l.name);
             if (isTicket(labels)) tickets.push({ name, number: t.number, title: t.title, priority: PRIORITIES.find((p) => labels.includes(p)) ?? null, labels, who: t.assignees.map((a) => a.login), body: String(t.body ?? "").slice(0, MAX_BODY) });
           }
+          ticketsOf.set(repo, tickets);
         } catch (e) {
-          failed.push(name);
+          if (!ticketsOf.has(repo)) failed.push(name);
           log(`could not read the tickets of ${repo}: ${messageOf(e)}`);
         }
         try {
-          commits.push(`# ${name}\n${await run("git", ["-C", checkout, "log", `-${COMMITS}`, "--date=short", "--format=%h %ad %an: %s"])}`);
+          commitsOf.set(repo, `# ${name}\n${await run("git", ["-C", checkout, "log", ref, `-${COMMITS}`, "--date=short", "--format=%h %ad %an: %s"])}`);
         } catch (e) {
           log(`could not read the commits of ${repo}: ${messageOf(e)}`);
         }
       }),
     );
+    const tickets = [...ticketsOf.values()].flat();
     tickets.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.number - b.number);
     await writeFile(join(dir, "tickets.md"), tickets.map((t) => `# ${t.name}#${t.number} [${t.priority ?? "no priority"}] ${t.title}\nlabels: ${t.labels.join(", ")}\nassigned: ${t.who.join(", ") || "nobody"}\n\n${t.body}\n`).join("\n"));
-    await writeFile(join(dir, "commits.md"), commits.sort().join("\n"));
+    await writeFile(join(dir, "commits.md"), [...commitsOf.values()].sort().join("\n"));
     const count = (p) => tickets.filter((t) => t.priority === p).length;
     text = [
       `${tickets.length} open tickets: ${PRIORITIES.map((p) => `${count(p)} ${p}`).join(", ")}, ${count(null)} with no priority.`,
@@ -104,6 +136,13 @@ export function makeProjectFacts({ repos, dir, run = makeRun(), writeFile = node
   const refresh = () => (reading ??= read().catch((e) => log(`could not read the projects' tickets: ${messageOf(e)}`)).finally(() => (reading = null)));
   return {
     refresh,
+    /** read now and every REFRESH_MS, so that the first question after a long talk is not answered from an old list */
+    start() {
+      void refresh();
+      timer = setInterval(() => void refresh(), REFRESH_MS);
+      timer.unref?.();
+    },
+    stop: () => clearInterval(timer),
     /** never waits: an old list is used while a new one is read */
     summary() {
       if (now() - readAt > REFRESH_MS) void refresh();

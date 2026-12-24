@@ -1,12 +1,16 @@
 // Answering on this computer (#635): claude, gh and git are faked. Every name, ticket and sentence is invented.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MAX_SAY, TooSlow, claudeArgs, gameText, makeBrain, spoken } from "../src/brain.mjs";
-import { makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
+import { committedCopies, makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
 import { gameReader, withFallback } from "../src/local.mjs";
 
-const REPOS = [{ dir: "/code/lantern", repo: "inv/lantern", name: "lantern" }];
+const REPOS = [{ dir: "/code/lantern", checkout: "/work/lantern", ref: "abc", repo: "inv/lantern", name: "lantern" }];
 const tick = () => new Promise((r) => setTimeout(r, 5));
 const Q = { speaker: "Ann", question: "how many doors?", lines: [{ speaker: "Bob", text: "The door sticks." }] };
 
@@ -86,6 +90,12 @@ test("the hub is asked when claude failed, and the log says what the answer lack
   assert.equal(asked.length, 1);
 });
 
+test("a hub that cannot answer does not turn off a computer that can", async () => {
+  const brain = { ask: async () => { throw new Error("overloaded"); } };
+  const hub = { ask: async () => { throw Object.assign(new Error("not found"), { status: 404 }); } };
+  await assert.rejects(withFallback({ brain, hub, callId: "c" })(Q), (e) => e.status === undefined);
+});
+
 test("a hub without the live state is said once, and questions go on without it", async () => {
   const logs = [];
   const read = gameReader({ hub: { gameNow: async () => { throw Object.assign(new Error("no"), { status: 404 }); } }, callId: "c", log: (m) => logs.push(m) });
@@ -98,6 +108,8 @@ test("a hub without the live state is said once, and questions go on without it"
 
 test("an answer is plain words, cut at a sentence end", () => {
   assert.equal(spoken("# Doors\n- **Two** `doors`, see [the map](https://x.y/z) [[volm 1]]"), "Doors Two doors, see the map volm 1");
+  assert.equal(spoken("17. That is what you have."), "17. That is what you have.");
+  assert.equal(spoken("1. The hall\n2. The attic"), "The hall The attic");
   const long = spoken("This sentence is about a door. ".repeat(40));
   assert.ok(long.length <= MAX_SAY && long.endsWith("door."));
 });
@@ -142,4 +154,76 @@ test("pictures of the asker's game go with the question, and the words say which
   await tick();
   assert.match(JSON.parse(s.children[1].written[0]).message.content, /You cannot see Ann's screen/);
   s.brain.close();
+});
+
+test("a question cancelled while the game state is read is never sent, to claude or to the hub", async () => {
+  let release;
+  const s = setup({ game: () => new Promise((r) => (release = r)) });
+  const hubAsked = [];
+  const ask = withFallback({ brain: s.brain, hub: { ask: async (b) => void hubAsked.push(b) }, callId: "c" });
+  const abort = new AbortController();
+  const got = assert.rejects(ask(Q, { userId: "1", startAt: 0, signal: abort.signal }), /opted out/);
+  await tick();
+  abort.abort(new Error("opted out"));
+  release(null);
+  await got;
+  assert.deepEqual(s.children[0].written, []);
+  assert.equal(s.children[0].killed, true);
+  assert.deepEqual(hubAsked, []);
+  // and one cancelled while claude is thinking ends it at once
+  const later = new AbortController();
+  const second = assert.rejects(ask(Q, { userId: "1", startAt: 0, signal: later.signal }), /stopped/);
+  await tick();
+  release(null);
+  await tick();
+  assert.equal(s.children[1].written.length, 1);
+  later.abort(new Error("stopped"));
+  await second;
+  assert.equal(s.children[1].killed, true);
+  assert.deepEqual(hubAsked, []);
+  s.brain.close();
+});
+
+test("a failed read keeps the tickets that were read before, and does not call the totals incomplete", async () => {
+  let down = false;
+  const run = async (bin) => {
+    if (bin === "git") return "abc open the door";
+    if (down) throw new Error("rate limit");
+    return JSON.stringify([{ number: 1, title: "Door", body: "", labels: [{ name: "high" }], assignees: [] }]);
+  };
+  const facts = makeProjectFacts({ repos: REPOS, dir: "/t", run, writeFile: async () => {} });
+  await facts.refresh();
+  down = true;
+  await facts.refresh();
+  assert.match(facts.summary(), /^1 open tickets: 0 critical, 1 high/);
+  assert.doesNotMatch(facts.summary(), /incomplete/);
+});
+
+test("the bot gets what is on GitHub's main and nothing else of a checkout", async () => {
+  const work = await mkdtemp(join(tmpdir(), "hive-copy-test-"));
+  try {
+    const run = (bin, args) => new Promise((ok, no) => execFile(bin, args, (e, out) => (e ? no(e) : ok(out))));
+    const origin = join(work, "origin");
+    const checkout = join(work, "checkout");
+    const git = (dir, ...a) => run("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a]);
+    await run("git", ["init", "-q", "-b", "main", origin]);
+    await writeFile(join(origin, "door.gd"), "open");
+    await git(origin, "add", ".");
+    await git(origin, "commit", "-q", "-m", "door");
+    await run("git", ["clone", "-q", origin, checkout]);
+    await writeFile(join(checkout, "passwords.cfg"), "never committed");
+    await writeFile(join(checkout, "unpushed.gd"), "x");
+    await git(checkout, "add", "unpushed.gd");
+    await git(checkout, "commit", "-q", "-m", "not pushed");
+    await writeFile(join(checkout, "door.gd"), "changed, not pushed");
+    const logs = [];
+    const [copy, ...others] = await committedCopies({ repos: [{ dir: checkout, repo: "inv/lantern", name: "lantern" }, { dir: join(work, "gone"), repo: "inv/gone", name: "gone" }], dir: work, log: (m) => logs.push(m) });
+    assert.equal(others.length, 0);
+    assert.match(logs.join(), /code of gone/);
+    assert.deepEqual(await readdir(copy.dir), ["door.gd"]);
+    assert.equal(await readFile(join(copy.dir, "door.gd"), "utf8"), "open");
+    assert.equal(copy.checkout, checkout);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 });

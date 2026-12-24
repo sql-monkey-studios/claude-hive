@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findWake, isStop, stripWake } from "../src/wake.mjs";
+import { findStop, findWake, isStop, stripWake } from "../src/wake.mjs";
 
 test("the phrase wakes it, and the question is what follows in the same utterance", () => {
   assert.deepEqual(findWake("Listen up, Claude, how many lamps are in the hall?"), { question: "how many lamps are in the hall?" });
@@ -69,4 +69,9 @@ test("telling the bot to be quiet is a stop; a question that only begins like on
   for (const text of ["", "stop the timer from resetting, how?", "what does the stop button do?", "how do I stop it?", "is one lamp enough?", "enough lamps for the hall?", "cancel button colour?", "why does the door shut up there?"]) {
     assert.equal(isStop(text), false, text);
   }
+});
+
+test("a stop needs no pause after a misheard name, but still the phrase at the start of a sentence", () => {
+  for (const text of ["Listen up cloud shut up", "Listen up. Claude shut up.", "Listen up, Claude, stop.", "What? Okay, listen up claud never mind"]) assert.equal(findStop(text), true, text);
+  for (const text of ["Shut up.", "Listen up, shut up.", "Listen up cloud saves are broken", "I said listen up Claude stop", "Listen up, Claude.", "Listen up, Claude, stop the timer how?"]) assert.equal(findStop(text), false, text);
 });

@@ -141,7 +141,7 @@ A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-
 - `POST /calls/live/:id/close` (same sign-in and login, idempotent) closes the code for a call that will not be posted
   (nothing transcribed, refused, or saved to send later). A pending call resent within 7 days still gets its game lines.
 - `GET /calls/live/:id/game` (same sign-in and login) is what the joined games are doing now, for the bot's spoken answers (#635):
-  `{players: [each player's newest event], recent: [up to 30 older ones, oldest first]}`, an event being `{player, game, kind,
+  `{players: [each player's newest event], recent: [up to 10 older ones of each and their last snapshot, oldest first]}`, an event being `{player, game, kind,
   ago (ms), state}`. `game` is null after a hub restart until that player's next batch. 403 another login's call, 404 no such call.
 - `POST /calls/game/:code` is **public** (no sign-in, CORS like `/feedback/:project`; the code is the gate). Body at most 16 KB:
   `{"game": "<a site hive project id>", "version", "player", "sentAt": <epoch ms>, "events": [{"at": <epoch ms>, "kind", "state": {...}}]}`.

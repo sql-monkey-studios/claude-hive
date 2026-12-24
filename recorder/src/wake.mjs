@@ -44,6 +44,15 @@ const STOP = new RegExp(
 /** whether what follows the phrase tells the bot to be quiet: "shut up", "stop", "never mind" */
 export const isStop = (question) => STOP.test(question);
 
+// before a stop the name needs no pause after it: "listen up cloud shut up" is nothing anyone says about a cloud
+const BEFORE_STOP = new RegExp(`(?:^|[.!?…]["'”’)\\]]*(?=\\s))[^\\p{L}\\p{N}]*(?:(?:okay|ok|so|hey)${GAP})?listen${GAP}up${GAP}${NAME}(?=${GAP})`, "iu");
+
+/** whether the utterance is the phrase and then a stop */
+export function findStop(text) {
+  const m = BEFORE_STOP.exec(text);
+  return m !== null && isStop(text.slice(m.index + m[0].length));
+}
+
 const ANYWHERE = new RegExp(`\\blisten\\W+up\\W+${NAME}\\b[.,!?]?`, "gi");
 
 /** `text` without the phrase, wherever it is: an answer said aloud could wake the bot from a loudspeaker */

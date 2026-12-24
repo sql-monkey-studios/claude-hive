@@ -18,7 +18,7 @@ export function systemPrompt(repos) {
   return [
     'You are "Claude bot" in a game studio\'s developer voice call. Someone said the wake phrase and asked you one question; your answer is read out loud to everyone in the call.',
     "You can look things up with Read, Grep and Glob, and nothing else. What you can read:",
-    ...repos.map((r) => `- ${r.name}: ${r.dir} (the project's code and docs, its main branch)`),
+    ...repos.map((r) => `- ${r.name}: ${r.dir} (a copy of the project's main branch: code and docs)`),
     "- tickets.md in your working directory: every open ticket with its text. commits.md: each project's latest commits.",
     "With the question you get the live state of the games being tested in this call, the open tickets' titles and the last minutes of the call.",
     "Look a fact about a game or its code up before you state it; never guess. Speed matters, people are waiting: go straight to the likely file with Grep, look up as little as answers the question, and stop as soon as you know. Say nothing before or between lookups.",
@@ -62,11 +62,15 @@ export function questionPrompt({ speaker, question, lines, tickets, game, today,
   ].join("\n");
 }
 
+// "1. " at the start of a line: a list when there are several; alone it can be the answer ("17. That is what you have.")
+const NUMBERED = /^[ \t]*\d{1,2}[.)][ \t]+/gm;
+
 /** the model's answer as words to speak: one line of plain text, at most MAX_SAY characters, cut at a sentence end */
 export function spoken(answer) {
   const text = String(answer)
     .replace(/!?\[([^\[\]]*)\]\([^()\s]*\)/g, "$1")
-    .replace(/^[ \t]*(?:#{1,6}|>|[-*+]|\d{1,2}[.)])[ \t]+/gm, "")
+    .replace(/^[ \t]*(?:#{1,6}|>|[-*+])[ \t]+/gm, "")
+    .replace(NUMBERED, (mark, _at, all) => (all.match(NUMBERED).length > 1 ? "" : mark))
     .replace(/\b(?:https?:\/\/|www\.)\S*[^\s.,!?;:)\]]/gi, "")
     .replace(/(?<=\w)_(?=\w)/g, " ")
     .replace(/[*_`~|\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, "")
@@ -100,6 +104,7 @@ export function claudeArgs(repos) {
  * @param o.dir    the bot's temp folder, with tickets.md and commits.md
  * @param o.facts  { summary(): string } (knowledge.mjs makeProjectFacts)
  * @param o.game   async () => the hub's live state of the call, or null
+ * ask's second argument is what answer.mjs gives: {userId, startAt, signal}
  * @param o.view   async ({userId, startAt}) => [{at, jpeg}]: what the asker sees, or null when it is not shared
  */
 export function makeBrain({ repos, dir, facts, game, view = async () => null, spawn = nodeSpawn, env = process.env, now = Date.now, timeoutMs = ANSWER_MS, log = () => {} }) {
@@ -155,18 +160,25 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, sp
     /** {say}; rejects with TooSlow when it took too long, or with why claude gave nothing */
     async ask({ speaker, question, lines }, from) {
       if (closed) throw new Error("the recording is stopping");
+      const signal = from?.signal;
+      signal?.throwIfAborted();
       const started = now();
       const p = ready();
       next = null;
       let timer;
+      let cancel = () => {};
       try {
         const answer = new Promise((resolve, reject) => {
           p.waiting = { resolve, reject };
+          cancel = () => reject(signal.reason);
+          signal?.addEventListener("abort", cancel, { once: true });
           if (p.ended) reject(p.ended);
           timer = setTimeout(() => reject(new TooSlow(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
         });
         answer.catch(() => {}); // it can reject while the game state is still being read
         const [live, seen] = await Promise.all([game().catch(() => null), view(from).catch(() => [])]);
+        // someone whose words are in it opted out, or the recording stopped, while this waited: nothing is sent
+        signal?.throwIfAborted();
         if (!p.ended) {
           const text = questionPrompt({ speaker, question, lines, tickets: facts.summary(), game: gameText(live), today: new Date(now()).toDateString(), view: seen, at: now() });
           const content = seen?.length ? [...seen.map((v) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: v.jpeg.toString("base64") } })), { type: "text", text }] : text;
@@ -178,13 +190,17 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, sp
         return { say };
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
         stop(p);
         ready(); // the one for the next question
       }
     },
     close() {
       closed = true;
-      for (const p of [...running]) stop(p);
+      for (const p of [...running]) {
+        stop(p);
+        p.waiting?.reject(new Error("the recording is stopping"));
+      }
       next = null;
     },
   };

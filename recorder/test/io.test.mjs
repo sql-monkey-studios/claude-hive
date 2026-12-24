@@ -357,7 +357,7 @@ test("starting: a Ctrl+C delivered twice fails the start once; only a later one 
 
 // Answering out loud (#635): the wiring. All the words are invented.
 
-const SENTENCE = `Say "Listen up, Claude" and a question, and the bot answers out loud: the question, the last 5 minutes of the call's text and the state of any game that joined with the call code are then sent to Claude at once.`;
+const SENTENCE = `Say "Listen up, Claude" and a question, and the bot answers out loud: the question, the last 5 minutes of the call's text and the state of any game that joined with the call code are then sent to Claude at once, from `;
 
 test("hub client: ask() posts the question signed in, and gives up after its limit", async () => {
   const seen = [];

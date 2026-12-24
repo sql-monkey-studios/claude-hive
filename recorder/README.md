@@ -33,7 +33,8 @@ The bot can also **answer out loud** when someone on the call says "Listen up, C
    Your Discord user id: Discord > Settings > Advanced > turn on Developer Mode, then right-click yourself > Copy User ID.
    Optional: `"whisperBin"` if `whisper-cli` is not on the PATH. The environment can override `hubUrl` and `whisperModel`
    (`HIVE_HUB_URL`, `HIVE_WHISPER_MODEL`); `HIVE_RECORDER_DIR` moves the folder. `"answers": false` keeps the bot from
-   answering out loud (it is on by default).
+   answering out loud, `"screen": false` from seeing your game (both are on by default), and `"code"` adds checkouts
+   for it to read ("Ask the bot" below).
 
 There is **no secret to put in the file**: the studio bot's token comes from the hub at each start and stays in memory.
 
@@ -75,13 +76,14 @@ only when asked this way.
 - It knows the last 5 minutes of the call's text, the live state of games joined with the call code, and the code, docs, commits
   and open tickets of the hive's public repos. Your question, those lines and that state go to Claude **at once**, on your own Claude
   account, and everyone in the voice channel hears the answer. The start notice says so.
-- For that it needs a signed-in `claude` and the hive's checkouts on your computer (`~/.claude-hive/hives/*/projects/`). Checkouts kept
-  elsewhere: `"code": ["/path/to/checkout"]` in the config. Without them the hub answers, slower and from ticket titles only; the
+- For that it needs a signed-in `claude` and the hive's checkouts on your computer (`~/.claude-hive/hives/*/projects/`). It reads a copy of
+  what is on GitHub's main, never a file you have not pushed. Checkouts kept elsewhere: `"code": ["/path/to/checkout"]` in the config. Without them the hub answers, slower and from ticket titles only; the
   recorder's log says so.
 - **To cut it off:** "Listen up, Claude, shut up" (or "stop", "be quiet", "that's enough", "never mind"). Anyone can say it, while the
   bot speaks or is still thinking. It goes quiet a second or two after you finish saying it.
-- **It sees your game** (macOS): when you, the one who runs the recorder, ask, it gets a picture of the game's window from when you began to
-  speak and one from when it reads the question. Only a studio game's own window: its app, a run from Godot, or its page in a
+- **It sees your game** (macOS): a picture of the game's window is taken whenever you, the one who runs the recorder, begin to speak, and
+  stays in memory for a minute at most. When you ask something, the bot gets the picture from when you began and one from when it
+  reads the question; no other picture leaves your computer. Only a studio game's own window: its app, a run from Godot, or its page in a
   browser (then with the tab bar). Never the whole screen, another app, or a game someone shares in Discord. macOS asks once to let your terminal
   record the screen. `"screen": false` in the config turns it off.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
@@ -100,6 +102,8 @@ Every write the recorder makes on Discord is in `src/notices.mjs`, and all audio
 
 `node tools/local-answer-check.mjs` asks the bot real questions about the real code, tickets and an invented game state, and times them.
 Pass your own questions as arguments.
+
+`node tools/game-view-check.mjs` opens a small dummy game (macOS, Godot 4) and checks that the bot sees it.
 
 `node tools/answer-smoke.mjs` checks the answering through the hub end to end on a real computer, without Discord: a synthetic question through
 Whisper, a hub on 127.0.0.1, a real `claude -p` and the computer's voice, with timings. It needs `whisper-cli`, a model

@@ -67,7 +67,7 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
 | Wake phrase | **"Listen up, Claude"**, at the start of a sentence. Close mishearings such as "cloud" count, and so does a full stop between "up" and the name, but both only when a pause follows the name: "listen up, cloud saves are broken" does nothing. "Claude" or "hey Claude" alone do nothing. |
 | Whose voice | The recording computer's own: macOS `say`, Windows speech, `espeak-ng` on Linux. No account, and no audio leaves the computer. |
 | Filing tickets mid-call | **Not yet.** The bot says the request will be in the call notes, which are read for tickets when the recording ends. |
-| What it may know (widened by the owner, 2026-12-24) | The last 5 minutes of what people said (never its own earlier answers); the live state of the games joined with the call code; and the code, docs, latest commits and open tickets (with their text) of the hive's **public** repos. It can read and search those files and nothing else: no private repo, no commands, no writes. Anyone in the voice channel hears the answer. |
+| What it may know (widened by the owner, 2026-12-24) | The last 5 minutes of what people said (never its own earlier answers); the live state of the games joined with the call code; pictures of the recording member's own game window, with that member's questions; and the code, docs, latest commits and open tickets (with their text) of the hive's **public** repos. It can read and search those files and nothing else: no private repo, no commands, no writes. Anyone in the voice channel hears the answer. |
 | Default | **On**, and said in the start notice. `"answers": false` in a member's recorder config turns it off. |
 
 **Flow.**
@@ -88,8 +88,9 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
 hive's public repos (`~/.claude-hive/hives/*/projects/*`, kept on main by the hive, or `"code"` in the recorder's config), it answers
 itself, on the member's own Claude account:
 
-- `src/knowledge.mjs` keeps the repos GitHub reports as public, and reads their tickets and commits every 5 minutes.
-- `src/brain.mjs` runs one `claude -p` per question with only Read, Grep and Glob, limited to those checkouts and a temp folder. It loads
+- `src/knowledge.mjs` keeps the repos GitHub reports as public, copies what is committed on their main branch into a temp folder (a
+  checkout also has files that never were, such as export passwords), and reads their tickets and commits every 5 minutes.
+- `src/brain.mjs` runs one `claude -p` per question with only Read, Grep and Glob, limited to those copies and the tickets and commits beside them. It loads
   no settings, hooks, plugins or MCP servers, and keeps no session file. It is started before the question comes, because starting is most of a
   short answer's time. Each process answers one question, so nothing said is carried into a later answer (the opt-out rule).
 - The live game state comes from the hub (`GET /calls/live/:id/game`), at most 1.5 s; without it the answer goes on.
@@ -100,7 +101,8 @@ itself, on the member's own Claude account:
 - When it fails, the hub is asked and the log says that the answer had no code or live state. When it takes over 25 s the bot apologises.
 
 On macOS one speech synthesizer is kept running (`say` takes about 2 s to start), and every system plays an answer sentence by
-sentence, the first while the next is made. `node tools/local-answer-check.mjs` in `recorder/` tries all of this for real, without Discord.
+sentence, the first while the next is made. Two real checks without Discord, in `recorder/`: `node tools/local-answer-check.mjs` (code, tickets
+and voice, with an invented game state) and `node tools/game-view-check.mjs` (the pictures, of a dummy game).
 
 **What keeps it quiet and honest.** One question at a time; a question heard while the bot speaks, or within 2 seconds after,
 is ignored, but "Listen up, Claude, shut up" (or "stop", "never mind") from anyone ends the answer at once, also while it is being made; a question read more than 20 seconds late is dropped. What a microphone hears back of the bot is dropped from

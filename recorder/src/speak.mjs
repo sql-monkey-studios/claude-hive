@@ -70,8 +70,8 @@ function run() {
     }
   }
 }`;
-/** a sentence takes about a second; past this the synthesizer is stuck */
-const MAC_MS = 10_000;
+/** a sentence takes about a second; past this it is stuck. Half of what the start allows for the cue (begin.mjs), so that `say` can still make it */
+const MAC_MS = 5_000;
 
 /**
  * `speak` as makeSpeaker's, faster on macOS. Anything that goes wrong with the kept synthesizer is logged and that sentence, and
@@ -86,8 +86,13 @@ export function makeKeptSpeaker({ fallback, platform = process.platform, spawn =
   let queue = Promise.resolve();
 
   function open() {
-    child = spawn("osascript", ["-l", "JavaScript", "-e", MAC_SCRIPT], { stdio: ["pipe", "pipe", "ignore"] });
-    const gone = (e) => waiting?.reject(e instanceof Error ? e : new Error("the synthesizer ended"));
+    const mine = spawn("osascript", ["-l", "JavaScript", "-e", MAC_SCRIPT], { stdio: ["pipe", "pipe", "ignore"] });
+    child = mine;
+    const gone = (e) => {
+      if (child !== mine) return;
+      child = null; // when it died idle, the next sentence starts another
+      waiting?.reject(e instanceof Error ? e : new Error("the synthesizer ended"));
+    };
     child.on("error", gone);
     child.on("close", gone);
     child.stdin.on("error", gone);

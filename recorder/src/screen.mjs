@@ -32,6 +32,7 @@ function run() {
 
 const plain = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const BROWSERS = new Set(["googlechrome", "safari", "firefox", "arc", "microsoftedge", "bravebrowser"]);
+const BROWSER_END = / [-–—] (?:Google Chrome|Mozilla Firefox|Microsoft\W*Edge|Brave)(?: [-–—(].*)?$/;
 
 /** the front window that is one of `games` (names), or null: the game's own app, a run from Godot, or its page in a browser */
 export function gameWindow(windows, games) {
@@ -43,8 +44,9 @@ export function gameWindow(windows, games) {
       if (names.includes(owner)) return true;
       // not the editor, whose title has the scene and "Godot Engine" in it
       if (owner.startsWith("godot")) return names.some((n) => plain(title) === n || plain(title) === `${n}debug`);
-      // "Match 3 by somebody": a page about the game (a ticket, its code) has something else after the name
-      return BROWSERS.has(owner) && names.includes(plain(title.split(/ by | [-–—|] /)[0]));
+      // the game's own page is called "Match 3" or "Match 3 by somebody", then perhaps the browser's name; anything else after the
+      // name is a page about the game, or about something else with that name
+      return BROWSERS.has(owner) && names.includes(plain(title.replace(BROWSER_END, "").split(" by ")[0]));
     }) ?? null
   );
 }

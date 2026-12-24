@@ -185,7 +185,7 @@ export interface AppDeps {
   calls?: Pick<CallNotes, "enabled" | "authenticate" | "submit" | "optouts" | "setOptout" | "botFor">;
   /** a question asked in a recorded call (call-ask.ts, #635): POST /calls/ask; needs `calls` enabled; missing: 404 */
   callAsk?: Pick<CallAsk, "ask">;
-  /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
+  /** game state beside a call (call-game.ts, #536): POST /calls/live, /calls/live/:id/close and GET /calls/live/:id/game (the recorder) and the public POST /calls/game/:code; needs `calls` enabled */
   callGame?: Pick<CallGame, "open" | "close" | "ingest" | "current">;
   /** the tester's recorded game screen beside a call (call-screen.ts, #536 part II): the public POST /calls/screen/:code; needs `calls` enabled */
   callScreen?: Pick<CallScreen, "begin" | "finish" | "abort" | "find" | "file" | "manage" | "remove">;

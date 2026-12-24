@@ -653,14 +653,35 @@ describe("GET /calls/live/:id/game (#635: the bot answers from the live state)",
     expect((await setup({ callsOff: true }).app.request("/calls/live/call-1/game")).status).toBe(404);
   });
 
-  it("gives at most 30 older events, and reading leaves the code open and the events for the notes", async () => {
+  it("gives at most 10 older events of a player, and reading leaves the code open and the events for the notes", async () => {
     const s = setup();
     const code = await s.open();
     await s.send(code, s.batch(Array.from({ length: 40 }, (_, i) => ({ at: T0 - 40_000 + i * 1_000, kind: "snapshot", state: { gold: i } }))));
     const b = (await (await now(s, "call-1", "gho_a")).json()) as { players: { state: { gold: number } }[]; recent: { state: { gold: number } }[] };
     expect(b.players.map((p) => p.state.gold)).toEqual([39]);
-    expect(b.recent.map((p) => p.state.gold)).toEqual(Array.from({ length: 30 }, (_, i) => i + 9));
+    expect(b.recent.map((p) => p.state.gold)).toEqual(Array.from({ length: 10 }, (_, i) => i + 29));
     expect(s.rows()).toHaveLength(40);
     expect((await s.send(code, s.batch([{ at: s.clock.now, kind: "leave" }]), "3.3.3.3")).status).toBe(200);
+  });
+
+  it("a busy game does not hide another player's last snapshot", async () => {
+    const s = setup();
+    const code = await s.open();
+    await s.send(code, s.batch([{ at: T0 - 90_000, kind: "snapshot", state: { gold: 5 } }, ...Array.from({ length: 12 }, (_, i) => ({ at: T0 - 80_000 + i * 1_000, kind: "buy", state: { item: i } }))], { player: "Bob" }));
+    await s.send(code, s.batch(Array.from({ length: 40 }, (_, i) => ({ at: T0 - 40_000 + i * 1_000, kind: "snapshot", state: { gold: i } }))), "2.2.2.2");
+    const b = (await (await now(s, "call-1", "gho_a")).json()) as { recent: { player: string; state: unknown }[] };
+    expect(b.recent.filter((e) => e.player === "Bob")).toHaveLength(11);
+    expect(b.recent[0]).toMatchObject({ player: "Bob", state: { gold: 5 } });
+  });
+
+  it("is still the newest state once the call stores no more of that player", async () => {
+    const s = setup();
+    const code = await s.open();
+    const add = s.db.prepare("INSERT INTO call_game_events (call_id, player, hub_time, kind, state) VALUES ('call-1', 'Tester', ?, 'snapshot', ?)");
+    for (let i = 0; i < 1_000; i++) add.run(T0 - 10_000 + i, JSON.stringify({ gold: i }));
+    await s.send(code, s.batch([{ at: T0 - 1_000, kind: "snapshot", state: { gold: 7777 } }]));
+    expect(s.rows()).toHaveLength(1_000);
+    const b = (await (await now(s, "call-1", "gho_a")).json()) as { players: unknown[] };
+    expect(b.players).toEqual([{ player: "Tester", game: "match3", kind: "snapshot", ago: 1_000, state: { gold: 7777 } }]);
   });
 });

@@ -85,9 +85,10 @@ function kept({ reply = "ok\n" } = {}) {
   const jobs = [];
   const logs = [];
   let spawned = 0;
+  let last;
   const spawn = () => {
     spawned++;
-    const c = Object.assign(new EventEmitter(), { stdin: new EventEmitter(), stdout: new EventEmitter(), kill: () => (c.killed = true) });
+    const c = last = Object.assign(new EventEmitter(), { stdin: new EventEmitter(), stdout: new EventEmitter(), kill: () => (c.killed = true) });
     c.stdin.write = (line) => {
       jobs.push(JSON.parse(line));
       setImmediate(() => (reply === null ? c.emit("close", 1) : c.stdout.emit("data", reply)));
@@ -96,7 +97,7 @@ function kept({ reply = "ok\n" } = {}) {
   };
   const fs = { mkdtemp: async (p) => `${p}x`, readFile: async () => aiff([100, 100, 100, 100]), rm: async () => {} };
   const voice = makeKeptSpeaker({ fallback: async (t) => Buffer.from(`slow ${t}`), platform: "darwin", spawn, fs, log: (m) => logs.push(m) });
-  return { voice, jobs, logs, spawned: () => spawned };
+  return { voice, jobs, logs, spawned: () => spawned, die: () => last.emit("close", 1) };
 }
 
 test("macOS keeps one synthesizer for every sentence, and never lets it read [[...]] as a command", async () => {
@@ -121,4 +122,13 @@ test("a synthesizer that ends or refuses hands over to the slower voice for good
 test("other systems use the usual voice", async () => {
   const usual = async () => Buffer.from("usual");
   assert.equal(makeKeptSpeaker({ fallback: usual, platform: "win32" }).speak, usual);
+});
+
+test("a synthesizer that died between two answers is started again at once, and is not a failure", async () => {
+  const k = kept();
+  await k.voice.speak("One.");
+  k.die();
+  assert.equal((await k.voice.speak("Two.")).length, 8 * 4);
+  assert.equal(k.spawned(), 2);
+  assert.deepEqual(k.logs, []);
 });
