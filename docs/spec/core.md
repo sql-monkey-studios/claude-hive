@@ -260,7 +260,7 @@ Rules are not files in projects. A session for account `a` in hive `h` runs in t
 A pass ends when claude exits. A worker still running after the session's last turn is waited for, up to the pass's 2 h cap
 (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; print mode would stop it after 10 min, #687). A pass that ran the done command
 and whose log has not grown for 10 min since is ended by the runner, so a forgotten background command does not hold the
-account.
+account; that counts as a clean end, so unchanged standing work still waits its hour.
 
 The plugin carries what a session loads on demand and what guards it:
 

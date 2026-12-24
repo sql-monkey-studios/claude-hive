@@ -8,7 +8,7 @@ import type { FakeIo } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import { usageFile } from "../src/usage.js";
-import { clock } from "../src/wake.js";
+import { clock, RETRY_MS } from "../src/wake.js";
 import { TM_FRESH_MS, type Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { err, ok, type Result } from "../src/result.js";
@@ -191,6 +191,25 @@ describe("session runner", () => {
       if (t >= 60 * 60_000) end(0);
     });
     expect(readSession(io, files).last).toMatchObject({ code: 0, why: null, seconds: 3600 });
+  });
+
+  it("a pass ended silent after it said it is done ended cleanly: the same standing work waits its hour (#687)", async () => {
+    const io = world();
+    const starts: number[] = [];
+    await loop(io, 2, (n, t, end) => {
+      starts[n] ??= io.now() - t;
+      if (n === 0 && t === 5 * 60_000) markDone(io, P, HIVE, "alice");
+      if (n === 1) end(0);
+    });
+    expect(starts[1]! - (starts[0]! + 15 * 60_000)).toBeGreaterThanOrEqual(RETRY_MS);
+  });
+
+  it("does not end a pass on the done marker an earlier pass left (#687)", async () => {
+    const io = world();
+    markDone(io, P, HIVE, "alice");
+    await io.sleep(60_000);
+    await loop(io, 1, (_n, t, end) => t >= 30 * 60_000 && end(0));
+    expect(readSession(io, files).last).toMatchObject({ code: 0, why: null, seconds: 30 * 60 });
   });
 
   it("ends a pass at the 2 h cap and kills its whole group; that is not a crash", async () => {

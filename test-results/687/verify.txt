@@ -8,10 +8,14 @@
 
 ## with the fix: npx vitest run (core, whole suite)
  Test Files  51 passed (51)
-      Tests  1694 passed (1694)
+      Tests  1696 passed (1696)
 
 ## with the fix: npx tsc --noEmit: exit 0
 
 ## the real CLI (claude 2.1.357, haiku, print mode, one background worker sleeping 40 s then writing a file)
 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=8000: exit 0 after 17 s, no file. "Background tasks still running 8s after the last turn ...; stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely."
 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0: ended after 53 s, the worker's file written.
+
+## after the review: a quiet end counts as a clean end
+the rule taken out: npx vitest run test/session.test.ts -t "#687": 1 failed | 4 passed ("a pass ended silent after it said it is done ended cleanly: the same standing work waits its hour")
+with it: 5 passed; the whole suite and tsc as above
