@@ -7,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_SAY, TooSlow, claudeArgs, gameText, makeBrain, spoken } from "../src/brain.mjs";
-import { committedCopies, makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
+import { committedCopies, copyCode, makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
 import { gameReader, withFallback } from "../src/local.mjs";
 
 const REPOS = [{ dir: "/code/lantern", checkout: "/work/lantern", ref: "abc", repo: "inv/lantern", name: "lantern" }];
@@ -223,6 +223,16 @@ test("the bot gets what is on GitHub's main and nothing else of a checkout", asy
     assert.deepEqual(await readdir(copy.dir), ["door.gd"]);
     assert.equal(await readFile(join(copy.dir, "door.gd"), "utf8"), "open");
     assert.equal(copy.checkout, checkout);
+    // merged during the call: the next read has it, and what was deleted is gone
+    await git(origin, "mv", "door.gd", "gate.gd");
+    await git(origin, "commit", "-q", "-m", "door is a gate");
+    await git(checkout, "fetch", "-q");
+    const files = {};
+    const facts = makeProjectFacts({ repos: [copy], dir: "/t", recopy: copyCode, run: (bin, a) => (bin === "gh" ? Promise.resolve("[]") : run(bin, a)), writeFile: async (p, s) => void (files[p] = s) });
+    await facts.refresh();
+    assert.deepEqual(await readdir(copy.dir), ["gate.gd"]);
+    assert.match(files["/t/commits.md"], /door is a gate/);
+    assert.doesNotMatch(files["/t/commits.md"], /not pushed/);
   } finally {
     await rm(work, { recursive: true, force: true });
   }

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TooSlow, makeBrain } from "./brain.mjs";
 import { gameNames, makeScreen } from "./screen.mjs";
-import { committedCopies, hiveCheckouts, makeProjectFacts, publicRepos } from "./knowledge.mjs";
+import { committedCopies, copyCode, hiveCheckouts, makeProjectFacts, publicRepos } from "./knowledge.mjs";
 
 const messageOf = (e) => (e instanceof Error ? e.message : String(e));
 
@@ -70,7 +70,7 @@ async function open({ hub, callId, extra = [], viewer = null, platform = process
     dir = await mkdtemp(join(tmpdir(), "hive-answers-"));
     const repos = await committedCopies({ repos: found, dir, log });
     if (!repos.length) throw new Error("no repo could be copied");
-    const facts = makeProjectFacts({ repos, dir, log });
+    const facts = makeProjectFacts({ repos, dir, recopy: copyCode, log });
     facts.start(); // not waited for: it must not hold up the recording
     let screen = null;
     if (viewer && platform !== "darwin") log('"screen" works on macOS only for now, so the bot answers WITHOUT seeing the game');

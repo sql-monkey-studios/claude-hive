@@ -82,7 +82,7 @@ only when asked this way.
 - **To cut it off:** "Listen up, Claude, shut up" (or "stop", "be quiet", "that's enough", "never mind"). Anyone can say it, while the
   bot speaks or is still thinking. It goes quiet a second or two after you finish saying it.
 - **It sees your game** (macOS): a picture of the game's window is taken whenever you, the one who runs the recorder, begin to speak, and
-  stays in memory for a minute at most. When you ask something, the bot gets the picture from when you began and one from when it
+  stays in memory, the last six at most, until the recording ends. When you ask something, the bot gets the picture from when you began and one from when it
   reads the question; no other picture leaves your computer. Only a studio game's own window: its app, a run from Godot, or its page in a
   browser (then with the tab bar). Never the whole screen, another app, or a game someone shares in Discord. macOS asks once to let your terminal
   record the screen. `"screen": false` in the config turns it off.

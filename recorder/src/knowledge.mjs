@@ -3,7 +3,7 @@
 // report as public is left out, and so is one whose visibility cannot be read. Read-only: git and gh lookups, nothing written
 // but the bot's own temp folder.
 import { execFile as nodeExecFile } from "node:child_process";
-import { mkdir as nodeMkdir, readdir as nodeReaddir, rm as nodeRm, writeFile as nodeWriteFile } from "node:fs/promises";
+import { mkdir, readdir as nodeReaddir, rename, rm, writeFile as nodeWriteFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -51,24 +51,37 @@ export async function publicRepos({ dirs, run = makeRun(), log = () => {} }) {
   return seen.filter((s, i) => s.repo && seen.findIndex((o) => o.repo === s.repo) === i);
 }
 
+/** the commit GitHub's main was at when `checkout` last fetched */
+const mainOf = async (checkout, run) => {
+  const at = (ref) => run("git", ["-C", checkout, "rev-parse", "--verify", ref]);
+  return (await at("origin/HEAD").catch(() => at("origin/main"))).trim();
+};
+
+/** `copy.dir` becomes the files of `ref`; made beside it first, so that it is never half there */
+export async function copyCode(copy, ref, run = makeRun()) {
+  const next = `${copy.dir}.next`;
+  const tar = `${copy.dir}.tar`;
+  await rm(next, { recursive: true, force: true });
+  await mkdir(next, { recursive: true });
+  await run("git", ["-C", copy.checkout, "archive", "--format=tar", "-o", tar, ref]);
+  await run("tar", ["-xf", tar, "-C", next]);
+  await rm(tar, { force: true });
+  await rm(copy.dir, { recursive: true, force: true });
+  await rename(next, copy.dir);
+}
+
 /**
  * A copy of each repo's main branch as it is on GitHub, in `dir`: a checkout also has files that were never committed (Godot's
  * export passwords, notes, unpushed work), and the bot must not be able to read those out. Returns the repos with `dir` now the
  * copy, `checkout` the original and `ref` what was copied; one that cannot be copied is left out and logged.
  */
-export async function committedCopies({ repos, dir, run = makeRun(), fs = { mkdir: nodeMkdir, rm: nodeRm }, log = () => {} }) {
+export async function committedCopies({ repos, dir, run = makeRun(), log = () => {} }) {
   const copies = await Promise.all(
     repos.map(async (r) => {
       try {
-        const git = (...args) => run("git", ["-C", r.dir, ...args]);
-        const ref = (await git("rev-parse", "--verify", "origin/HEAD").catch(() => git("rev-parse", "--verify", "origin/main"))).trim();
-        const copy = join(dir, "code", r.name);
-        const tar = `${copy}.tar`;
-        await fs.mkdir(copy, { recursive: true });
-        await git("archive", "--format=tar", "-o", tar, ref);
-        await run("tar", ["-xf", tar, "-C", copy]);
-        await fs.rm(tar, { force: true });
-        return { ...r, dir: copy, checkout: r.dir, ref };
+        const copy = { ...r, dir: join(dir, "code", r.repo.replace("/", "__")), checkout: r.dir, ref: await mainOf(r.dir, run) };
+        await copyCode(copy, copy.ref, run);
+        return copy;
       } catch (e) {
         log(`the bot cannot read the code of ${r.name}: ${messageOf(e)}`);
         return null;
@@ -88,7 +101,7 @@ const isTicket = (labels) => !labels.includes("epic") && !labels.includes("needs
  * The tickets and commits of `repos`, kept for REFRESH_MS. `summary()` is the text every question carries (totals and titles);
  * the ticket texts and the commits are files in `dir`, for the bot to look in.
  */
-export function makeProjectFacts({ repos, dir, run = makeRun(), writeFile = nodeWriteFile, now = Date.now, log = () => {} }) {
+export function makeProjectFacts({ repos, dir, run = makeRun(), recopy = async () => {}, writeFile = nodeWriteFile, now = Date.now, log = () => {} }) {
   let text = "The ticket list is not available right now.";
   let readAt = -Infinity;
   let reading = null;
@@ -100,7 +113,8 @@ export function makeProjectFacts({ repos, dir, run = makeRun(), writeFile = node
   async function read() {
     const failed = [];
     await Promise.all(
-      repos.map(async ({ repo, name, checkout, ref }) => {
+      repos.map(async (r) => {
+        const { repo, name, checkout } = r;
         try {
           const list = JSON.parse(await run("gh", ["issue", "list", "-R", repo, "--state", "open", "--limit", String(MAX_TICKETS), "--json", "number,title,body,labels,assignees"]));
           const tickets = [];
@@ -114,9 +128,15 @@ export function makeProjectFacts({ repos, dir, run = makeRun(), writeFile = node
           log(`could not read the tickets of ${repo}: ${messageOf(e)}`);
         }
         try {
+          // the hive keeps the checkout up to date: what was merged during the call is seen too
+          const ref = await mainOf(checkout, run);
+          if (ref !== r.ref) {
+            await recopy(r, ref);
+            r.ref = ref;
+          }
           commitsOf.set(repo, `# ${name}\n${await run("git", ["-C", checkout, "log", ref, `-${COMMITS}`, "--date=short", "--format=%h %ad %an: %s"])}`);
         } catch (e) {
-          log(`could not read the commits of ${repo}: ${messageOf(e)}`);
+          log(`could not read the newest code and commits of ${repo}: ${messageOf(e)}`);
         }
       }),
     );

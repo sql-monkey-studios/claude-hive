@@ -46,7 +46,7 @@ export function gameWindow(windows, games) {
       if (owner.startsWith("godot")) return names.some((n) => plain(title) === n || plain(title) === `${n}debug`);
       // the game's own page is called "Match 3" or "Match 3 by somebody", then perhaps the browser's name; anything else after the
       // name is a page about the game, or about something else with that name
-      return BROWSERS.has(owner) && names.includes(plain(title.replace(BROWSER_END, "").split(" by ")[0]));
+      return BROWSERS.has(owner) && names.includes(plain(title.replace(BROWSER_END, "").replace(/ by (?:(?! [-–—|·] ).)+$/, "")));
     }) ?? null
   );
 }

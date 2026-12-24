@@ -9,10 +9,10 @@ const win = (app, title = "", id = 1) => ({ id, app, title, width: 800, height: 
 const GAMES = ["lantern", "Lantern 3"];
 
 test("only a studio game's window is ever chosen, the front one first", () => {
-  for (const w of [win("Lantern 3"), win("Godot", "Lantern 3 (DEBUG)"), win("Google Chrome", "Lantern 3 by somebody - Google Chrome"), win("Google Chrome", "Lantern 3 - Google Chrome – Ann"), win("Safari", "Lantern 3")]) {
+  for (const w of [win("Lantern 3"), win("Godot", "Lantern 3 (DEBUG)"), win("Google Chrome", "Lantern 3 by some-body - Google Chrome"), win("Google Chrome", "Lantern 3 - Google Chrome – Ann"), win("Safari", "Lantern 3")]) {
     assert.equal(gameWindow([win("Mail", "Lantern 3"), w], GAMES), w, w.app);
   }
-  for (const w of [win("Discord", "Lantern 3"), win("Terminal", "lantern"), win("Godot", "main.tscn - Lantern 3 - Godot Engine"), win("Google Chrome", "Lantern 3 crashes · Issue #4"), win("Google Chrome", "Inbox"), win("Google Chrome", "Lantern 3 - Wikipedia"), win("Google Chrome", "Lantern 3 - Google Search - Google Chrome"), win("Godot", ""), { ...win("Lantern 3"), width: 40 }]) {
+  for (const w of [win("Discord", "Lantern 3"), win("Terminal", "lantern"), win("Godot", "main.tscn - Lantern 3 - Godot Engine"), win("Google Chrome", "Lantern 3 crashes · Issue #4"), win("Google Chrome", "Inbox"), win("Google Chrome", "Lantern 3 - Wikipedia"), win("Google Chrome", "Lantern 3 by Ann - Google Docs - Google Chrome"), win("Google Chrome", "Lantern 3 by ann · Pull Request #4 · x/y - Google Chrome"), win("Google Chrome", "Lantern 3 - Google Search - Google Chrome"), win("Godot", ""), { ...win("Lantern 3"), width: 40 }]) {
     assert.equal(gameWindow([w], GAMES), null, `${w.app}: ${w.title}`);
   }
   assert.equal(gameWindow([win("Lantern 3", "", 7), win("Lantern 3", "", 8)], GAMES).id, 7);

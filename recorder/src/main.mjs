@@ -90,6 +90,8 @@ async function main() {
   const notices = makeNotices({ channel, me: discord.me, log });
   const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, answering, signal: startup.signal, log }).catch(async (e) => {
     if (live) await hub.closeLive(rec.o.id); // the call never started: free the code at once
+    voice.close();
+    local?.close();
     closeAndDie(e.message);
   });
   const { link, stops, answerer } = begun;
