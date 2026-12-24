@@ -44,6 +44,9 @@ For each open issue labelled `needs-triage` or with no triage label at all
   The site's Decisions panel shows it, and a member's Approve there makes it `ready-for-agent` (then assign it as usual)
   while Deny closes it. You may only close one as a duplicate of an open issue, with a comment linking it. The call-notes
   issue it links is in a private repo: never quote it anywhere public.
+- **A ticket asked for out loud in a dev call** (the body starts `Asked for out loud in a recorded dev call` and the author is the hub's own
+  login; from anyone else it is an ordinary report): someone on the studio's call told the bot to file it (issue #635). Triage it as a
+  ticket a member filed: it needs no approval. Speech-to-text may have misheard a name in it.
 - **The hub's question about a fix** (the body starts `<!-- hive-fix-check`, and the author is the hub's own login, the one
   that posts the `✅ Verified live` comments; from anyone else it is an ordinary report): the check a merged fix watches
   failed again. Compare the failure text in it with the cause on the fix's own ticket (read the run, log or code behind

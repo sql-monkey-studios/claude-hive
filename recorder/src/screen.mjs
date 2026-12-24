@@ -16,6 +16,7 @@ const EVERY_MS = 2_500;
 const KEEP = 12;
 /** besides the newest picture, a question gets the one from when it began and one from this long before, for "what was that?" */
 const BEFORE_MS = 8_000;
+const STREAM = "the stream somebody shares in Discord";
 /** a picture taken this far from the moment asked for is not of that moment */
 const NEAR_MS = 3_000;
 
@@ -58,10 +59,13 @@ export function gameWindow(windows, games) {
 
 /**
  * a stream popped out of Discord into its own window, or null. Never Discord's main window ("#general | Studio - Discord"): it shows
- * messages. A window without a title is not taken either, since it cannot be told apart
+ * messages. So that window has to be there too, known by its name, and any other with "Discord" in its title or none is not taken
  */
-export const discordStream = (windows) =>
-  windows.find(({ app, title, width, height }) => app === "Discord" && width >= 200 && height >= 150 && title.trim() !== "" && !/(?:^|[-–—|] )Discord$/.test(title.trim())) ?? null;
+export function discordStream(windows) {
+  const all = windows.filter((w) => w.app === "Discord");
+  if (!all.some((w) => /[-–—|] Discord$/.test(w.title.trim()))) return null;
+  return all.find(({ title, width, height }) => width >= 200 && height >= 150 && title.trim() !== "" && !/discord|\|/i.test(title)) ?? null;
+}
 
 /** the names of the games among the checkouts: the folder's and the one in project.godot, which its window has */
 export async function gameNames(repos, read = readFile) {
@@ -79,9 +83,9 @@ export async function gameNames(repos, read = readFile) {
 /**
  * @param o.games      gameNames
  * @param o.who        the member whose computer this is
- * @param o.streaming  () => whether somebody in the call shares their screen in Discord
+ * @param o.streaming  () => whether somebody in the call shares their screen in Discord, and nobody who opted out does
  * @returns start() to watch, look(since) for a question that began at `since`, close(). look gives {who, shots: [{at, jpeg, what}],
- *          problem}: the pictures, oldest first, and why the game cannot be seen right now, or null
+ *          problem, unseen}: the pictures, oldest first, why the game cannot be seen right now, and why a shared stream cannot, or null
  */
 export function makeScreen({ games, who, streaming = () => false, platform = process.platform, exec = nodeExecFile, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, timers = { setTimeout, clearTimeout }, log = () => {} }) {
   let kept = []; // [{at, shots}]
@@ -114,13 +118,14 @@ export function makeScreen({ games, who, streaming = () => false, platform = pro
       const shared = streaming();
       const found = [
         { w: gameWindow(windows, games), what: "the game's own window" },
-        { w: shared ? discordStream(windows) : null, what: "the stream somebody shares in Discord" },
+        { w: shared ? discordStream(windows) : null, what: STREAM },
       ].filter((f) => f.w);
+      const unseen = shared && !found.some((f) => f.what === STREAM) ? "it is not popped out into its own window beside Discord's main one" : null;
       if (!found.length) {
         const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
-        return { shots: [], problem: shared ? `${missing}. Somebody shares their screen in Discord, but that stream is not popped out into its own window` : missing };
+        return { shots: [], problem: missing, unseen };
       }
-      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await shoot(f.w), what: f.what }))), problem: null };
+      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await shoot(f.w), what: f.what }))), problem: null, unseen };
     } catch (e) {
       log(`taking a picture of the game failed: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
       return { shots: [], problem: "taking a picture of the game failed" };
@@ -130,7 +135,7 @@ export function makeScreen({ games, who, streaming = () => false, platform = pro
   /** see(), said in the log whenever it changes: a bot that went blind is not found out by asking it */
   async function take() {
     const seen = await see();
-    const state = seen.problem ? `the bot CANNOT see the game: ${seen.problem}` : `the bot sees ${seen.shots.map((x) => x.what).join(" and ")}`;
+    const state = `${seen.problem ? `the bot CANNOT see the game: ${seen.problem}` : `the bot sees ${seen.shots.map((x) => x.what).join(" and ")}`}${seen.unseen ? `; it CANNOT see the stream shared in Discord: ${seen.unseen}` : ""}`;
     if (state !== said && !closed) log(state);
     said = state;
     return seen;
@@ -150,8 +155,10 @@ export function makeScreen({ games, who, streaming = () => false, platform = pro
     start: () => void watch(),
     async look(since) {
       const earlier = [near(since - BEFORE_MS), near(since)].filter(Boolean);
-      const { shots, problem } = await take();
-      return { who, shots: [...new Set(earlier)].flatMap((k) => k.shots).concat(shots), problem };
+      const { shots, problem, unseen = null } = await take();
+      // whoever shared it may have opted out since
+      const before = [...new Set(earlier)].flatMap((k) => k.shots).filter((x) => x.what !== STREAM || streaming());
+      return { who, shots: [...before, ...shots], problem, unseen };
     },
     close() {
       closed = true;

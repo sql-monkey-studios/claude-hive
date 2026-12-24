@@ -1017,14 +1017,17 @@ describe("the join of screen recordings and speech (#536 part II, V-S2)", () => 
 });
 
 describe("tickets asked for out loud during the call (#635)", () => {
-  const ask = (extra: Record<string, unknown> = {}) => ({ id: "call-1", repo: GAME, title: "Shop freezes on a double reroll", body: "Rerolling twice freezes it. @everyone", speaker: "austin", ...extra });
+  const ask = (extra: Record<string, unknown> = {}) => ({ id: "call-1", repo: GAME, title: "Shop freezes on a double reroll", body: "Rerolling twice freezes it. @everyone", ...extra });
 
   it("files at once in the project, cleaned, and the notes list it without proposing it again", async () => {
     const s = setup();
     expect(await s.notes.fileTicket(ask(), "austin-gh")).toEqual({ status: 200, body: { repo: GAME, issue: 100, url: `https://github.com/${GAME}/issues/100` } });
     const [made] = s.created;
     expect(made).toMatchObject({ repo: GAME, title: "Shop freezes on a double reroll", labels: ["needs-triage"] });
-    expect(made!.body).toContain("Asked for out loud by austin");
+    expect(made!.body).toMatch(/^Asked for out loud in a recorded dev call/);
+    // asked for again, or a retry of one that seemed to fail
+    expect(await s.notes.fileTicket(ask({ title: "Shop freezes  on a double REROLL" }), "austin-gh")).toMatchObject({ body: { issue: 100 } });
+    expect(s.created).toHaveLength(1);
     expect(made!.body).toContain(`https://github.com/${GAME}/issues/7`);
     expect(made!.body).not.toContain("@everyone");
     await s.notes.submit(call(), "austin-gh");
@@ -1039,7 +1042,7 @@ describe("tickets asked for out loud during the call (#635)", () => {
     const s = setup();
     expect((await s.notes.fileTicket(ask({ repo: "newowner/Match3" }), "a")).status).toBe(200);
     expect(s.created[0]!.repo).toBe(GAME);
-    for (const bad of [{ repo: NOTES }, { repo: "x/other" }, { title: " " }, { title: 4 }, { id: "../x" }, { body: "x".repeat(4_001) }, { speaker: "" }]) expect((await s.notes.fileTicket(ask(bad), "a")).status).toBe(400);
+    for (const bad of [{ repo: NOTES }, { repo: "x/other" }, { title: " " }, { title: 4 }, { id: "../x" }, { body: "x".repeat(4_001) }]) expect((await s.notes.fileTicket(ask(bad), "a")).status).toBe(400);
     expect((await s.notes.fileTicket(null, "a")).status).toBe(400);
     expect(s.created).toHaveLength(1);
   });
@@ -1051,9 +1054,19 @@ describe("tickets asked for out loud during the call (#635)", () => {
     expect(decisionItems([issue])).toEqual([]);
   });
 
+  it("the list of filed tickets leaves the prompt as short as it was", async () => {
+    const s = setup();
+    for (let i = 0; i < 10; i++) await s.notes.fileTicket(ask({ title: `${i} ${"word ".repeat(40)}` }), "a");
+    const segments = Array.from({ length: 400 }, (_, i) => ({ speaker: "tommy", start: i * 1000, end: i * 1000 + 500, text: "y".repeat(150) }));
+    await s.notes.submit(call({ segments }), "austin-gh");
+    await s.notes.work("call-1");
+    expect(s.prompts.length).toBeGreaterThan(1);
+    for (const p of s.prompts) expect(p.length).toBeLessThan(30_500);
+  });
+
   it("stops at 10 a call and 20 an hour, and says so when GitHub refuses", async () => {
     const s = setup();
-    for (let i = 0; i < 20; i++) expect((await s.notes.fileTicket(ask({ id: `c${Math.floor(i / 10)}` }), "a")).status).toBe(200);
+    for (let i = 0; i < 20; i++) expect((await s.notes.fileTicket(ask({ id: `c${Math.floor(i / 10)}`, title: `t${i}` }), "a")).status).toBe(200);
     expect((await s.notes.fileTicket(ask({ id: "c0" }), "b")).status).toBe(429);
     expect((await s.notes.fileTicket(ask({ id: "c9" }), "a")).status).toBe(429);
     expect((await s.notes.fileTicket(ask({ id: "c9" }), "b")).status).toBe(200);

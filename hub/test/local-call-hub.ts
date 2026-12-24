@@ -32,7 +32,16 @@ const log = (line: string) => console.log(`hub: ${line}`);
 const game = new CallGame({ db, projects: () => [{ id: "match3" }], log });
 const screen = new CallScreen({ db, dir, game, log });
 game.attachScreen(screen);
-const notes = new CallNotes({ repo: "local/notes", tab: "studio", verify: async () => "local", isMember: async () => ({ ok: true, value: true }), projects: () => [], github: {} as never, summarize: async () => "", db, game, log });
+// a ticket asked for out loud (POST /calls/tickets) is only printed
+let filed = 0;
+const github = {
+  searchOpenIssues: async () => [],
+  createIssue: async (repo: string, title: string, body: string, labels: string[]) => {
+    log(`would file ${JSON.stringify({ repo, title, body, labels })}`);
+    return { number: ++filed, html_url: `https://github.com/${repo}/issues/${filed}` };
+  },
+};
+const notes = new CallNotes({ repo: "local/notes", tab: "studio", verify: async () => "local", isMember: async () => ({ ok: true, value: true }), projects: () => [{ repo: "invented/lantern-game" }], github: github as never, summarize: async () => "", db, game, log });
 /**
  * one summary ask as a machine runs it (core/src/ask.ts, with the summary job's default model, DEFAULT_MODELS.summary in
  * core/src/shared/config.ts). One flag more, --strict-mcp-config: a test must not start the person's MCP servers; and

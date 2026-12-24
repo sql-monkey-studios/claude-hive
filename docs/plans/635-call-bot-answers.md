@@ -222,12 +222,12 @@ default. The video testers record was not usable: it reaches the hub in one-minu
 
 **Always watching, and tickets on the spot (owner, 2026-12-24, second amendment).** "Anyone in call should be able to ask, and its assumed the
 bot is always watching the game. If for any reason the bot cant see the game, it should say so." and "if we [...] ask it to file something, it does it on
-the spot". This replaces OD3, and in V12 the limit to the recording member's own questions.
+the spot". This replaces OD3, and in V12 and the known limits above the restriction to the recording member's own questions and to no Discord stream.
 
 | ID | Criterion | Check |
 | --- | --- | --- |
 | V15 | Anyone's question gets the pictures; when the game cannot be seen, the answer says so | `node tools/game-view-check.mjs`; `node --test` (screen, brain) |
-| V16 | A ticket is filed only when the spoken words ask for one, in a project of the hive, and the notes do not propose it again | `node --test` (tickets, brain); `npm --prefix hub test`; `node tools/local-answer-check.mjs` (nothing is really filed) |
+| V16 | A ticket is filed only when the spoken words ask for one, in a project of the hive, and the notes do not propose it again | `node --test` (brain, answer); `npm --prefix hub test`; `node tools/local-answer-check.mjs` (nothing is really filed) |
 | V17 | A stream popped out of Discord is seen, and Discord's main window never | `node --test` (screen); a real call (**human**, with V9) |
 
 **Stop command (owner, 2026-12-24).** "Listen up, Claude, shut up" ends the answer. It is the one thing heard while the bot speaks that it acts

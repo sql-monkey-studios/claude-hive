@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { MAX_SAY, TooSlow, claudeArgs, gameText, makeBrain, spoken } from "../src/brain.mjs";
 import { committedCopies, copyCode, makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
 import { gameReader, withFallback } from "../src/local.mjs";
-import { readTicket, wantsTicket } from "../src/tickets.mjs";
+import { readTickets, wantsTicket } from "../src/tickets.mjs";
 
 const REPOS = [{ dir: "/code/lantern", checkout: "/work/lantern", ref: "abc", repo: "inv/lantern", name: "lantern" }];
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -168,8 +168,8 @@ const TICKET = 'Sure.\nTICKET: {"project": "Lantern", "title": "The door sticks"
 test("spoken words that ask for a ticket, and only those, file one; the bot says the number the hub gave", async () => {
   const filed = [];
   const s = setup({ file: async (t) => (filed.push(t), { repo: "inv/lantern", issue: 12 }) });
-  const ask = async (question, answer) => {
-    const got = s.brain.ask({ ...Q, question }, { userId: "1", startAt: 0 });
+  const ask = async (question, answer, userId = "1") => {
+    const got = s.brain.ask({ ...Q, question }, { userId, startAt: 0 });
     await tick();
     const child = s.children.at(-1);
     child.answer(answer);
@@ -178,7 +178,7 @@ test("spoken words that ask for a ticket, and only those, file one; the bot says
   const yes = await ask("file a ticket that the door sticks", TICKET);
   assert.equal(yes.say, "Filed in lantern, number 12: The door sticks.");
   assert.match(yes.prompt, /TICKET: /);
-  assert.deepEqual(filed, [{ repo: "inv/lantern", title: "The door sticks", body: "It does not open.", speaker: "Ann" }]);
+  assert.deepEqual(filed, [{ repo: "inv/lantern", title: "The door sticks", body: "It does not open." }]);
   // nobody asked: whatever the model was talked into, nothing is filed
   const no = await ask("how many doors are there?", TICKET);
   assert.equal(no.say, "Sure.");
@@ -186,7 +186,13 @@ test("spoken words that ask for a ticket, and only those, file one; the bot says
   assert.equal(filed.length, 1);
   // it asked back, so the next words may be the answer; once
   assert.equal((await ask("make a bug ticket for that", "Which project is that for?")).say, "Which project is that for?");
-  assert.match((await ask("the lantern one", TICKET)).say, /^Filed/);
+  const there = await ask("the lantern one", TICKET);
+  assert.match(there.say, /^Filed/);
+  assert.equal(there.filed, true);
+  assert.match(there.prompt, /Filed on this call already[\s\S]*lantern#12: The door sticks/);
+  // somebody else's next words are not the answer to what Ann was asked
+  await ask("file a ticket", "For which project?");
+  assert.equal((await ask("nice game", TICKET, "2")).say, "Sure.");
   assert.equal((await ask("thanks", TICKET)).say, "Sure.");
   assert.equal(filed.length, 2);
   // an open ticket covers it: nothing is filed, and what is said next is not taken for a ticket
@@ -194,11 +200,14 @@ test("spoken words that ask for a ticket, and only those, file one; the bot says
   assert.equal((await ask("okay", TICKET)).say, "Sure.");
   assert.match((await ask("file a ticket for the door", "TICKET: {oops")).say, /nothing is filed/);
   assert.equal(filed.length, 2);
+  const two = await ask("file two tickets", `${TICKET}\nTICKET: {"project": "lantern", "title": "The lamp is dim"}`);
+  assert.equal(two.say, "Filed in lantern, number 12: The door sticks. Filed in lantern, number 12: The lamp is dim.");
+  assert.equal(filed.length, 4);
   s.brain.close();
 });
 
 test("a ticket the hub refused is said to be not filed; one it did not answer about is not claimed either way", async () => {
-  for (const [error, want] of [[Object.assign(new Error("no"), { status: 502 }), /^I could not file/], [new Error("timed out"), /^I could not tell whether/]]) {
+  for (const [error, want] of [[Object.assign(new Error("no"), { status: 429 }), /^I could not file/], [Object.assign(new Error("no"), { status: 502 }), /^I could not tell whether/], [new Error("timed out"), /^I could not tell whether/]]) {
     const s = setup({ file: async () => { throw error; } });
     const got = s.brain.ask({ ...Q, question: "file a ticket about the door" }, { userId: "1", startAt: 0 });
     await tick();
@@ -209,10 +218,11 @@ test("a ticket the hub refused is said to be not filed; one it did not answer ab
 });
 
 test("which words ask for a ticket", () => {
-  for (const q of ["file a ticket that the music is loud", "can you make me a new bug ticket", "open an issue for this", "log a bug", "ticket that", "create a high priority ticket", "yes, file one", "put in a ticket"]) assert.ok(wantsTicket(q), q);
-  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop"]) assert.ok(!wantsTicket(q), q);
-  assert.deepEqual(readTicket("Two doors.", REPOS), { say: "Two doors.", ticket: null, broken: false });
-  assert.equal(readTicket('TICKET: {"project": "other", "title": "x"}', REPOS).broken, true);
+  for (const q of ["file a ticket that the music is loud", "can you make me a new bug ticket", "open an issue for this", "log a bug", "ticket that", "create a high priority ticket", "yes, file one", "put in a ticket", "file something about the shop", "file a feature request for doors", "report this bug", "log this bug", "turn that into a ticket", "file two tickets"]) assert.ok(wantsTicket(q), q);
+  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop", "do not file a ticket for this", "don't make that a ticket", "which file has the shop bug", "what does the file that loads the shop do", "which file this is in", "did anyone file a bug for the door"]) assert.ok(!wantsTicket(q), q);
+  assert.deepEqual(readTickets("Two doors.", REPOS), { say: "Two doors.", tickets: [], broken: 0 });
+  for (const mark of ["Okay. TICKET: ", "- TICKET: ", "**TICKET:** ", "\n  TICKET: "]) assert.equal(readTickets(`${mark}{"project": "lantern", "title": "x"}`, REPOS).tickets.length, 1, mark);
+  assert.equal(readTickets('TICKET: {"project": "other", "title": "x"}', REPOS).broken, 1);
 });
 
 test("a question cancelled while the game state is read is never sent, to claude or to the hub", async () => {

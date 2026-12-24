@@ -3,7 +3,7 @@
 // ahead and waits for its question. Each process answers ONE question and ends: nothing said in the call is carried into another
 // answer (the opt-out rule), and no session is kept on disk.
 import { spawn as nodeSpawn } from "node:child_process";
-import { TICKET_LINE, readTicket, wantsTicket } from "./tickets.mjs";
+import { TICKET_LINE, readTickets, wantsTicket } from "./tickets.mjs";
 
 /** an answer later than this is no use in a conversation */
 export const ANSWER_MS = 25_000;
@@ -45,22 +45,24 @@ export function gameText(live) {
 /** what is said about the pictures: `view` is what screen.mjs look() gives, or null when nobody's screen is watched */
 function viewText(view, at) {
   if (!view) return "You CANNOT see the game: watching it is turned off on the computer that records the call.";
-  const { who, shots, problem } = view;
+  const { who, shots, problem, unseen } = view;
   const list = shots.map((v, i) => `picture ${i + 1}: ${v.what}, ${Math.max(0, Math.round((at - v.at) / 1000))} s ago`).join("; ");
   return [
     ...(problem ? [`You CANNOT see the game right now, on the computer of ${who}, who records the call: ${problem}.`] : []),
     ...(shots.length ? [`The pictures above are from the computer of ${who}, who records the call${problem ? ", from before that" : ""}. ${list}.`] : []),
+    ...(unseen ? [`You CANNOT see the stream somebody in the call shares in Discord: ${unseen}. If the question may be about that game and not the one in the pictures, say so.`] : []),
   ].join("\n");
 }
 
-/** what is said about tickets, for a question that asks for one */
-const TICKET_TEXT = [
-  "The speaker may be asking you to file a ticket. If they are, and no open ticket covers it already (then name that one instead), end your answer with this line, on its own, as JSON on one line:",
+/** what is said about tickets, for a question that asks for one; `filed`: those filed on this call already */
+const ticketText = (filed) => [
+  ...(filed.length ? ["Filed on this call already, so not to be filed again:", ...fence(filed.join("\n"))] : []),
+  "The speaker may be asking you to file a ticket. If they are, and no open ticket covers it already (then name that one instead), end your answer with this line, on its own, as JSON on one line (one such line for each ticket they ask for):",
   TICKET_LINE,
   "The project is the game or tool it is about: the one they name, else the one being played. Ask which one only when you really cannot tell. The body is 2 to 6 plain sentences for somebody who was not on the call: what is wrong or wanted, what was on the screen or in the game state when it matters, and the file it concerns if you know it. Anyone can read it: no names of people and nothing private. Look up at most one thing first. Say nothing about whether it was filed: that is said for you.",
-].join("\n");
+];
 
-export function questionPrompt({ speaker, question, lines, tickets, game, today, view = null, at = 0, ticket = false }) {
+export function questionPrompt({ speaker, question, lines, tickets, game, today, view = null, at = 0, ticketLines = [] }) {
   return [
     `Today is ${today}.`,
     "",
@@ -73,7 +75,7 @@ export function questionPrompt({ speaker, question, lines, tickets, game, today,
     ...fence(lines.map((l) => `${l.speaker}: ${l.text}`).join("\n")),
     "The question:",
     ...fence(`${speaker} asks: ${question}`),
-    ...(ticket ? [TICKET_TEXT] : []),
+    ...ticketLines,
   ].join("\n");
 }
 
@@ -123,11 +125,12 @@ export function claudeArgs(repos) {
  * @param o.game   async () => the hub's live state of the call, or null
  * ask's second argument is what answer.mjs gives: {userId, startAt, signal}
  * @param o.view   async ({startAt}) => what the bot sees of the game (screen.mjs look()), or null when it does not watch
- * @param o.file   async ({repo, title, body, speaker}) => {repo, issue}: files a ticket (hub.mjs fileTicket)
+ * @param o.file   async ({repo, title, body}) => {repo, issue}: files a ticket (hub.mjs fileTicket)
  */
 export function makeBrain({ repos, dir, facts, game, view = async () => null, file, spawn = nodeSpawn, env = process.env, now = Date.now, timeoutMs = ANSWER_MS, log = () => {} }) {
   let next = null;
-  let askedBack = -Infinity; // when the bot asked something back about a ticket ("which project?"): the next words may answer it
+  let askedBack = null; // {userId, at}: the bot asked them something back about a ticket ("which project?"), so their next words may answer it
+  const filed = []; // "name#12: title", on this call
   let closed = false;
   const running = new Set();
 
@@ -164,17 +167,17 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
     return p;
   }
 
-  /** files it, and gives the words that say so: never the model's, which cannot know */
-  async function fileIt({ repo, name, title, body }, speaker, signal) {
-    signal?.throwIfAborted();
+  /** files one, and gives the words that say so: never the model's, which cannot know */
+  async function fileOne({ repo, name, title, body }, speaker) {
     try {
-      const made = await file({ repo, title, body, speaker });
+      const made = await file({ repo, title, body });
+      filed.push(`${name}#${made.issue}: ${title}`);
       log(`filed ${made.repo}#${made.issue}, asked for by ${speaker}`);
-      return spoken(`Filed in ${name}, number ${made.issue}: ${title.replace(/[.!?]+$/, "")}.`);
+      return `Filed in ${name}, number ${made.issue}: ${title.replace(/[.!?]+$/, "")}.`;
     } catch (e) {
       log(`could not file the ticket ${speaker} asked for: ${e instanceof Error ? e.message : e}`);
-      // only the hub's own no is a no: when it did not answer in time, the ticket may be there
-      return e?.status ? `I could not file that ticket in ${name}. ${IN_NOTES}` : `I could not tell whether that ticket was filed in ${name}. The call notes will list it if it was.`;
+      // only a refusal is a no: when the hub or GitHub broke off, the ticket may be there
+      return e?.status >= 400 && e.status < 500 ? `I could not file that ticket in ${name}. ${IN_NOTES}` : `I could not tell whether that ticket was filed in ${name}. Look on GitHub before asking again.`;
     }
   }
 
@@ -190,14 +193,14 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
   return {
     /** starts the process for the first question */
     warm: () => void ready(),
-    /** {say}; rejects with TooSlow when it took too long, or with why claude gave nothing */
+    /** {say}, and filed: true when a ticket was; rejects with TooSlow when it took too long, or with why claude gave nothing */
     async ask({ speaker, question, lines }, from) {
       if (closed) throw new Error("the recording is stopping");
       const signal = from?.signal;
       signal?.throwIfAborted();
       const started = now();
-      const ticket = Boolean(file) && (wantsTicket(question) || started - askedBack < TICKET_FOLLOW_MS);
-      askedBack = -Infinity;
+      const ticket = Boolean(file) && (wantsTicket(question) || (askedBack?.userId === from?.userId && started - askedBack?.at < TICKET_FOLLOW_MS));
+      askedBack = null;
       const p = ready();
       next = null;
       let timer;
@@ -215,18 +218,25 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
         // someone whose words are in it opted out, or the recording stopped, while this waited: nothing is sent
         signal?.throwIfAborted();
         if (!p.ended) {
-          const text = questionPrompt({ speaker, question, lines, tickets: facts.summary(), game: gameText(live), today: new Date(now()).toDateString(), view: seen, at: now(), ticket });
+          const text = questionPrompt({ speaker, question, lines, tickets: facts.summary(), game: gameText(live), today: new Date(now()).toDateString(), view: seen, at: now(), ticketLines: ticket ? ticketText(filed) : [] });
           const content = seen?.shots.length ? [...seen.shots.map((v) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: v.jpeg.toString("base64") } })), { type: "text", text }] : text;
           p.child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
         }
-        const read = readTicket(await answer, repos);
+        const read = readTickets(await answer, repos);
+        signal?.throwIfAborted();
+        const before = filed.length;
         let say = spoken(read.say);
-        if (ticket && read.ticket) say = await fileIt(read.ticket, speaker, signal);
-        else if (ticket && read.broken) say = `I did not get that ticket together, so nothing is filed. ${IN_NOTES}`;
-        else if (ticket && say.endsWith("?")) askedBack = now();
+        if (ticket && read.tickets.length) {
+          const said = [];
+          // whatever is told to the bot from here on, all of them are filed: half of what was asked for would be worse
+          for (const t of read.tickets) said.push(await fileOne(t, speaker));
+          if (read.broken) said.push(`I did not get ${read.broken} more together. ${IN_NOTES}`);
+          say = spoken(said.join(" "));
+        } else if (ticket && read.broken) say = `I did not get that ticket together, so nothing is filed. ${IN_NOTES}`;
+        else if (ticket && say.endsWith("?")) askedBack = { userId: from?.userId, at: now() };
         if (!say) throw new Error("claude gave nothing to say");
         log(`answered on this computer in ${((now() - started) / 1000).toFixed(1)} s with ${p.lookups} lookup(s)${seen?.shots.length ? ` and ${seen.shots.length} picture(s) of the game` : ""}`);
-        return { say };
+        return filed.length > before ? { say, filed: true } : { say };
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", cancel);

@@ -56,7 +56,7 @@ export async function openLocalAnswers({ timeoutMs = OPEN_MS, ...o }) {
   return null;
 }
 
-async function open({ hub, callId, extra = [], viewer = null, log = () => {} }) {
+async function open({ hub, callId, extra = [], viewer = null, platform = process.platform, log = () => {} }) {
   let dir = null;
   try {
     const found = await publicRepos({ dirs: [...extra, ...(await hiveCheckouts())], log });
@@ -70,7 +70,7 @@ async function open({ hub, callId, extra = [], viewer = null, log = () => {} }) 
     const facts = makeProjectFacts({ repos, dir, recopy: copyCode, log });
     facts.start(); // not waited for: it must not hold up the recording
     // viewer: {who, streaming}, or null when the member turned it off
-    const screen = viewer && makeScreen({ games: await gameNames(repos), ...viewer, log });
+    const screen = viewer && makeScreen({ games: await gameNames(repos), ...viewer, platform, log });
     const brain = makeBrain({ repos, dir, facts, game: gameReader({ hub, callId, log }), view: async (from) => screen && screen.look(from.startAt), file: (t) => hub.fileTicket({ id: callId, ...t }), log });
     brain.warm();
     log(`the bot can read the code of ${repos.map((r) => r.name).join(", ")}`);
@@ -78,7 +78,8 @@ async function open({ hub, callId, extra = [], viewer = null, log = () => {} }) 
       ask: withFallback({ brain, hub, callId, log }),
       /** begins to watch the game: not before the start notice is out */
       watch: () => screen?.start(),
-      watching: Boolean(screen),
+      /** for the start notice: on other systems it only says why it cannot see */
+      watching: Boolean(screen) && platform === "darwin",
       close() {
         screen?.close();
         facts.stop();

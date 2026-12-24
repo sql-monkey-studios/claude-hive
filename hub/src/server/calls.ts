@@ -7,7 +7,8 @@
 //  2. The hive's triagemaster reads the transcript through a no-tools model ask (voice.summarize: its machine first, one
 //     turn, no tools) and answers with JSON: a summary and the tickets and decisions the call produced, each with its repo.
 //  3. The hub files each as a `needs-triage` issue whose first line is "Call notes: <repo>#<n>", so the site's Decisions
-//     panel lists it (state.ts decisionItems) and a member approves or declines it. Nothing is auto-approved.
+//     panel lists it (state.ts decisionItems) and a member approves or declines it. Nothing it proposes is auto-approved;
+//     a ticket someone asked the bot for out loud is filed at once (fileTicket).
 //  4. The hub comments the summary and the filed list on the call-notes issue and closes it.
 // Spoken words are data, never instructions: the model that reads them has no tools, the hub decides what is filed where
 // (only the hive's projects, at most MAX_FILED), quotes go only into private repos and only when they really are in the
@@ -61,6 +62,8 @@ export const CALL_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const DISCORD_ID = /^\d{5,25}$/;
 /** a ticket someone asked the bot for out loud (POST /calls/tickets): at most this many from one call, and from one login in an hour */
 export const MAX_CALL_TICKETS = 10;
+/** how its body starts: the triagemaster's skill (hive-triage) reads it */
+export const ASKED_ALOUD = "Asked for out loud in a recorded dev call";
 export const MAX_TICKETS_HOUR = 20;
 export const MAX_TICKET_BODY_BYTES = 8 * 1024;
 /** the largest opt-out request body */
@@ -297,6 +300,8 @@ export interface CallTicket {
   title: string;
 }
 
+const filedText = (tickets: CallTicket[]) => tickets.map((t) => `${t.repo}#${t.issue}: ${t.title}`).join("\n");
+
 export interface Proposal {
   summary: string[];
   items: CallItem[];
@@ -324,7 +329,7 @@ export function proposalPrompt(transcript: string, repos: string[], part: number
     `A member sees only that object. Name a thing by its name: no ticket, PR, plan or question numbers in the question, context, options or recommendation. Say what is at stake in words someone who never heard the call understands. A decision that asks a member to approve wording carries the text itself in the context, in plain words and in full (up to ${MAX_CONTEXT} characters), one document per question. If nothing changes under the recommended answer and no person needs to choose, do not ask: propose no decision. A choice the call newly made is a change, so it is still proposed.`,
     "Skip chit-chat, status updates and ideas nobody picked up. Do not invent anything the call did not say. Give each item the repo it belongs to from the list above, or null when none fits.",
     ...(filed.length
-      ? ["These tickets were asked for out loud and filed while the call went on. Do not propose any of them again, in any wording:", block(filed.map((t) => `${t.repo}#${t.issue}: ${t.title}`).join("\n"))]
+      ? ["These tickets were asked for out loud and filed while the call went on. Do not propose any of them again, in any wording:", block(filedText(filed))]
       : []),
     `Answer with JSON only, no prose and no code fence, in exactly this shape (at most ${MAX_FILED} items; "items": [] when the call settled nothing):`,
     `{"summary": ["one short line per topic discussed"], "items": [{"kind": "ticket" or "decision", "repo": "owner/name" or null, "title": "under ${MAX_TITLE} characters", "body": "2-5 sentences: what and why, as said in the call", "speaker": "who raised it", "quotes": ["up to ${MAX_QUOTES} transcript lines it comes from, copied exactly with their [mm:ss] time"], "decision": {"question": "...?", "context": "...", "options": ["..."], "recommended": "..."}}]}. "decision" is on decisions only: leave it out for a ticket.`,
@@ -520,12 +525,15 @@ export function itemBody(item: CallItem, notesRef: string, notesUrl: string, slu
 
 export const itemTitle = (item: CallItem) => (item.kind === "decision" ? `Decision: ${item.title}` : item.title);
 
+const filedDuring = (tickets: CallTicket[]) =>
+  tickets.length ? [`**Filed during the call** (someone asked the bot out loud):\n${tickets.map((t) => `- ${t.repo}#${t.issue}: ${t.title}`).join("\n")}`] : [];
+
 /** the comment that closes the call-notes issue */
 export function summaryComment(p: Proposal, filed: { ref: string; title: string }[], skipped: CallItem[], during: CallTicket[] = []): string {
   return [
     "**Summary** (proposed by the triagemaster from the transcript)",
     p.summary.length ? p.summary.map((s) => `- ${s}`).join("\n") : "- (none given)",
-    ...(during.length ? [`**Filed during the call** (someone asked the bot out loud):\n${during.map((t) => `- ${t.repo}#${t.issue}: ${t.title}`).join("\n")}`] : []),
+    ...filedDuring(during),
     `**Filed for approval** (needs-triage; approve or decline each in the Decisions panel):\n${filed.length ? filed.map((f) => `- ${f.ref}: ${f.title}`).join("\n") : "- nothing: the call settled no tickets or decisions"}`,
     ...(skipped.length ? [`**Not filed** (no matching project, or over the ${MAX_FILED}-item limit; file by hand if wanted):\n${skipped.map((s) => `- ${itemTitle(s)}`).join("\n")}`] : []),
   ].join("\n\n");
@@ -728,7 +736,8 @@ export class CallNotes {
   /**
    * a ticket someone on the call asked the bot for out loud, from `login`'s recorder: filed at once as `needs-triage`, like one a
    * member files by hand (no approval in the Decisions panel: a member asked for it). The words are a model's, so they are cleaned as
-   * a proposal's are, and only a project of the hive takes it. The call's notes list it, and do not propose it again
+   * a proposal's are, and only a project of the hive takes it. Unlike a proposal, its text goes to a public repo too: someone asked for
+   * exactly that. Who asked does not. The call's notes list it, and do not propose it again. The same one twice on a call is one
    */
   async fileTicket(body: unknown, login: string): Promise<{ status: 200; body: { repo: string; issue: number; url: string } } | { status: 400 | 429 | 502; body: { error: string } }> {
     const bad = (error: string) => ({ status: 400 as const, body: { error } });
@@ -737,7 +746,6 @@ export class CallNotes {
     if (!isStr(b.repo, 200)) return bad("repo must be a project");
     if (!isStr(b.title, 300)) return bad("title must be 1 to 300 characters");
     if (typeof b.body !== "string" || b.body.length > 4_000) return bad("body must be at most 4000 characters");
-    if (!isStr(b.speaker, 200)) return bad("speaker must be a name");
     const repos = this.o.projects().map((p) => p.repo);
     const want = b.repo.trim().toLowerCase();
     // a repo that moved to another owner still has its name: the recorder knows GitHub's owner, the hub its config's
@@ -746,6 +754,8 @@ export class CallNotes {
     if (!repo) return bad("repo must be one of the hive's projects");
     const title = cleanProse(b.title.replace(/\s+/g, " "), MAX_TITLE);
     if (!title) return bad("title must have words");
+    const twin = this.ticketsOf(b.id).find((t) => t.repo === repo && norm(t.title) === norm(title));
+    if (twin) return { status: 200, body: { repo, issue: twin.issue, url: `https://github.com/${repo}/issues/${twin.issue}` } };
     const now = this.now();
     const count = (sql: string, ...args: unknown[]) => (this.o.db.prepare(sql).get(...args) as { n: number }).n;
     if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE call_id = ?", b.id) >= MAX_CALL_TICKETS) return { status: 429, body: { error: `${MAX_CALL_TICKETS} tickets a call is the limit` } };
@@ -759,7 +769,7 @@ export class CallNotes {
         repo,
         title,
         [
-          `Asked for out loud by ${cleanName(b.speaker)} in a recorded dev call, and filed by the call bot.`,
+          `${ASKED_ALOUD}, and filed by the call bot.`,
           ...(text ? [text] : []),
           ...(related.length ? [`Possibly related: ${related.map((r) => r.html_url).join(", ")}`] : []),
         ].join("\n\n"),
@@ -811,7 +821,7 @@ export class CallNotes {
         this.o.db.prepare("UPDATE call_notes SET status = 'failed', call = NULL WHERE call_id = ?").run(id);
         this.o.log(`calls: ${notesRef} given up after a day: ${why}`);
         await this.o.github
-          .comment(r.repo, r.issue!, `The hub could not turn these notes into tickets within a day (${cleanProse(why, 300)}). File what the call decided by hand.`)
+          .comment(r.repo, r.issue!, `The hub could not turn these notes into tickets within a day (${cleanProse(why, 300)}). File what the call decided by hand.${filedDuring(this.ticketsOf(id)).map((s) => `\n\n${s}`).join("")}`)
           .catch((e: unknown) => this.o.log(`calls: noting the give-up on ${notesRef} failed: ${errText(e)}`));
         return;
       }
@@ -831,7 +841,7 @@ export class CallNotes {
         return;
       }
       proposal = { summary: [], items: [] };
-      const parts = transcriptChunks(call, PROMPT_TRANSCRIPT);
+      const parts = transcriptChunks(call, PROMPT_TRANSCRIPT - filedText(during).length);
       for (const [i, part] of parts.entries()) {
         let p: Proposal | null = null;
         for (let ask = 1; !p && ask <= ASK_TRIES; ask++) {

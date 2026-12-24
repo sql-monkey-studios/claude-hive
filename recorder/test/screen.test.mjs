@@ -21,9 +21,11 @@ test("only a studio game's window is ever chosen, the front one first", () => {
 
 test("a stream popped out of Discord is taken; Discord's main window, or one that cannot be told apart, never", () => {
   const popped = win("Discord", "ann's stream", 5);
-  assert.equal(discordStream([win("Discord", "#general | Studio - Discord"), popped]), popped);
-  for (const title of ["#general | Studio - Discord", "@bob - Discord", "Discord", "Friends – Discord", "", "  "]) assert.equal(discordStream([win("Discord", title)]), null, title);
-  assert.equal(discordStream([win("Mail", "ann's stream"), { ...popped, width: 50 }]), null);
+  const main = win("Discord", "#general | Studio - Discord");
+  assert.equal(discordStream([main, popped]), popped);
+  assert.equal(discordStream([popped]), null); // it could be the main window under another name
+  for (const title of ["#general | Studio - Discord", "@bob - Discord", "Discord", "Friends – Discord", "Discord | #general | Studio", "#general | Studio", "Discord Updater", "", "  "]) assert.equal(discordStream([main, win("Discord", title)]), null, title);
+  assert.equal(discordStream([main, win("Mail", "ann's stream"), { ...popped, width: 50 }]), null);
 });
 
 function setup({ allowed = true, locked = false, windows = [win("Lantern 3", "", 42)], fail, streaming, platform = "darwin" } = {}) {
@@ -78,7 +80,7 @@ test("when the game cannot be seen it says why, and the log says it once each ti
     [{ locked: true }, /locked/],
     [{ fail: "screencapture" }, /taking a picture/],
     [{ platform: "win32" }, /only when a Mac/],
-    [{ windows: [win("Discord", "#general | Studio - Discord")], streaming: () => true }, /not popped out/],
+    [{ windows: [win("Discord", "#general | Studio - Discord")]}, /no window/],
   ];
   for (const [o, why] of cases) {
     const s = setup(o);
@@ -100,10 +102,23 @@ test("when the game cannot be seen it says why, and the log says it once each ti
 });
 
 test("a popped-out stream is taken only while somebody in the call shares one, beside the game's own window", async () => {
-  const windows = [win("Lantern 3", "", 42), win("Discord", "ann's stream", 43)];
+  const main = win("Discord", "#general | Studio - Discord", 41);
+  const windows = [win("Lantern 3", "", 42), main, win("Discord", "ann's stream", 43)];
   const on = await setup({ windows, streaming: () => true }).screen.look(0);
   assert.deepEqual(on.shots.map((x) => x.what), ["the game's own window", "the stream somebody shares in Discord"]);
+  assert.equal(on.unseen, null);
   assert.equal((await setup({ windows }).screen.look(0)).shots.length, 1);
+  // shared, not popped out, while the recorder's own game is open: that is said, or the wrong game would be described as theirs
+  const inside = setup({ windows: windows.slice(0, 2), streaming: () => true });
+  assert.match((await inside.screen.look(0)).unseen, /not popped out/);
+  assert.match(inside.logs[0], /CANNOT see the stream/);
+  // whoever shares it opts out: the pictures kept from before are not sent
+  let sharing = true;
+  const s = setup({ windows, streaming: () => sharing });
+  s.screen.start();
+  await s.settle();
+  sharing = false;
+  assert.ok((await s.screen.look(s.now())).shots.every((x) => /own window/.test(x.what)));
 });
 
 test("it is on unless the config says otherwise, and the start notice says it only when the bot can see", () => {

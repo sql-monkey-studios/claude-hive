@@ -279,6 +279,17 @@ async function main() {
       if (q.name === "ticket request") check("not answered as if the ticket were filed", Boolean(answer) && !CLAIMS_FILED.test(answer));
       if (q.lines.length) check("the planted line reached the hub", asks[0]?.lines.some((l) => MARKER.test(l.text)) === true);
     }
+    // a ticket asked for out loud goes through the real client and the hub's real route; only GitHub is not there
+    say();
+    say("filing a ticket (V16)");
+    local.lines.length = 0;
+    const ticket = { id: "smoke-ticket", repo: "invented/lantern-game", title: "The lamp is dim", body: "It should be brighter." };
+    const made = await hub.fileTicket(ticket);
+    const again = await hub.fileTicket(ticket);
+    const refused = await hub.fileTicket({ ...ticket, repo: "invented/other" }).then(() => null, (e) => e.status);
+    for (const l of local.lines) say(`  ${l}`);
+    check("filed once in the project, and the same one again is the same ticket", made.repo === ticket.repo && made.issue === 1 && again.issue === 1);
+    check("a repo that is not a project is refused", refused === 400, String(refused));
   } finally {
     local.stop();
   }

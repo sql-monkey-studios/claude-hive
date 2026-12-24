@@ -2,7 +2,7 @@
 // transcriber are faked, and the clock is driven by hand. All the words here are invented.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APOLOGY, CUE, makeAnswerer } from "../src/answer.mjs";
+import { APOLOGY, CUE, FILED, makeAnswerer } from "../src/answer.mjs";
 import { HubError } from "../src/hub.mjs";
 import { Recording } from "../src/session.mjs";
 
@@ -572,3 +572,19 @@ test("an opt-out, a stop and the end of the recording each cancel what was asked
     assert.equal(h.signals[0].aborted, true);
   }
 });
+
+for (const [how, act] of [["told to stop while the ticket was being filed", "stop"], ["whose voice failed", "voice"]]) {
+  test(`a ticket that was filed is in the transcript once, for an answer ${how}`, async () => {
+    const say = "Filed in lantern, number 12: The door sticks.";
+    const h = setup({ speak: (t) => (act === "voice" && t === say ? null : Buffer.from(t)) });
+    await h.say(ANN, "Listen up, Claude, file a ticket that the door sticks.");
+    await h.played();
+    if (act === "stop") await h.say(BOB, "Listen up, Claude, shut up.");
+    h.asks[0].answer.resolve({ say, filed: true });
+    await tick();
+    await tick();
+    assert.deepEqual(h.words(), act === "voice" ? [CUE, FILED] : [CUE]);
+    if (act === "voice") await h.played();
+    assert.equal((await h.transcript()).filter((l) => l === `Claude bot: ${say}`).length, 1);
+  });
+}

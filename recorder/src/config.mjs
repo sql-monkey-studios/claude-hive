@@ -22,7 +22,7 @@ export function checkConfig(raw, env = process.env) {
   if (need.length) throw new Error(`add to ${configPath(env)}:\n  ${need.join("\n  ")}`);
   // the bot answers out loud after the wake phrase (#635) unless the member says `"answers": false`; any other value
   // that is not true is off too, so that a mistyped "false" never sends the call's text
-  // pictures of the game's window go with that member's own questions unless they say `"screen": false` (screen.mjs)
+  // pictures of the game's window go with every question unless they say `"screen": false` (screen.mjs)
   return { whisperBin: "whisper-cli", ...c, answers: c.answers === undefined || c.answers === true, screen: c.screen === undefined || c.screen === true };
 }
 

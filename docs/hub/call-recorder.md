@@ -3,7 +3,7 @@
 The studio's Discord bot (ClaudeChat, the hub's `DISCORD_BOT_TOKEN`) records a dev voice call when a member on the call
 runs the recorder on their own machine. Each speaker is transcribed locally with Whisper, and the text goes to the hive.
 The triagemaster's machine proposes the tickets and decisions the call produced, the hub files them as `needs-triage`
-issues, and members approve or decline them in the site's Decisions panel. Nothing is auto-approved and nothing is hosted:
+issues, and members approve or decline them in the site's Decisions panel. Nothing it proposes is auto-approved and nothing is hosted:
 the recorder costs nothing to run. The bot also answers out loud when someone asks it with its wake phrase ("Answering
 out loud (#635)" below).
 
@@ -66,7 +66,7 @@ The bot speaks **only** when someone uses the wake phrase, never unprompted. Pla
 | --- | --- |
 | Wake phrase | **"Listen up, Claude"**, at the start of a sentence. Close mishearings such as "cloud" count, and so does a full stop between "up" and the name, but both only when a pause follows the name: "listen up, cloud saves are broken" does nothing. "Claude" or "hey Claude" alone do nothing. |
 | Whose voice | The recording computer's own: macOS `say`, Windows speech, `espeak-ng` on Linux. No account, and no audio leaves the computer. |
-| Filing tickets mid-call (owner, 2026-12-24) | **On the spot, when asked out loud.** Filed as `needs-triage` like one a member files by hand, with no approval in the Decisions panel. The recorder's code, not the model, decides that the spoken words ask for one. The notes list what was filed, and the triagemaster is told not to propose it again. An opt-out afterwards does not take a filed ticket back. |
+| Filing tickets mid-call (owner, 2026-12-24) | **On the spot, when asked out loud.** Filed as `needs-triage` like one a member files by hand, its text also in a public repo (someone asked for exactly that) but never who asked, with no approval in the Decisions panel. The recorder's code, not the model, decides that the spoken words ask for one. The notes list what was filed, and the triagemaster is told not to propose it again. An opt-out afterwards does not take a filed ticket back. |
 | What it may know (widened by the owner, 2026-12-24) | The last 5 minutes of what people said (never its own earlier answers); the live state of the games joined with the call code; pictures of the game's window on the recording computer, with anyone's question; and the code, docs, latest commits and open tickets (with their text) of the hive's **public** repos. It can read and search those files and nothing else: no private repo, no commands, no writes. Anyone in the voice channel hears the answer. |
 | Default | **On**, and said in the start notice. `"answers": false` in a member's recorder config turns it off. |
 

@@ -57,13 +57,13 @@ export function startInterrupt(controller, quit, now = Date.now) {
 
 /**
  * @param o.answering  null (no answers), or {cue, speak, ask} from prepareAnswers and the hub, and watching: the bot watches the
- *                     starter's game window (screen.mjs)
+ *                     starter's game window (screen.mjs), and files: it can file tickets (tickets.mjs)
  * @returns {Promise<{link, stops: Function[], answerer}>} the voice link, the watchers to stop when the recording ends, and
  * the answerer to close first (null without answers)
  */
 export async function beginRecording({ notices, discord, channel, rec, humans, starter, code = null, answering = null, signal, log = () => {} }) {
   if (signal?.aborted) throw new Error(`the call was not recorded: ${signal.reason?.message ?? signal.reason}`);
-  const noticeId = await notices.start(starter, code, Boolean(answering), Boolean(answering?.watching));
+  const noticeId = await notices.start(starter, code, Boolean(answering), Boolean(answering?.watching), Boolean(answering?.files));
   if (!noticeId) throw new Error(`the start notice could not be posted in #${channel.name} (does the bot have Send Messages there?), so the call was not recorded`);
   rec.start(humans);
   let link = null;
