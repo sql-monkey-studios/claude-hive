@@ -82,7 +82,7 @@ grep -v '^acme/hivetool$' "$HOME/.claude/hive/studio/projects.conf" > "$X/pc" &&
 has hive-chan-hivetool-zoe && bad "channel listener of a removed repo kept" || ok "channel listener of a repo removed from the stack stops"
 # Windows: Git Bash generation registers the scheduled tasks; the PowerShell files carry no game or handle
 printf '#!/bin/bash\necho "$*" >> "%s/ps.log"\n' "$X" > "$X/bin/powershell.exe"; chmod +x "$X/bin/powershell.exe"
-( cd "$G" && HIVE_WATCHDOG_OS=MINGW64_NT bash tools/agents/hive-install-watchdog.sh zoe >/dev/null )
+( cd "$G" && HIVE_WATCHDOG_OS=MINGW64_NT bash "$G/tools/agents/hive-install-watchdog.sh" zoe >/dev/null )
 grep -q 'hive-install-task.ps1.* -Account zoe' "$X/ps.log" 2>/dev/null && ok "Windows: generation runs hive-install-task.ps1 for the account" || bad "Windows generation did not register tasks"
 grep -q 'hive-watchdog.ps1' "$G/tools/agents/windows/hive-install-task.ps1" && grep -q 'hive-stack.sh' "$G/tools/agents/windows/hive-watchdog.ps1" \
   && grep -qi 'SYSTEM' "$G/tools/agents/windows/hive-install-task.ps1" && ok "Windows: task runs the stack watchdog, with keep-awake" || bad "Windows watchdog files incomplete"
@@ -112,10 +112,10 @@ esac
 STUB
 export GHLOG=$X/gh.log; : > "$GHLOG"
 echo yan > "$X/state/triagemaster"
-( cd "$G" && HIVE_AUTOMERGE_ONCE=1 HIVE_AUTOMERGE_LOG="$X/am.log" bash tools/agents/hive-automerge-stack.sh acme/hivetool )
+( cd "$G" && HIVE_AUTOMERGE_ONCE=1 HIVE_AUTOMERGE_LOG="$X/am.log" bash "$G/tools/agents/hive-automerge-stack.sh" acme/hivetool )
 [ "$(cat "$GHLOG")" = "merge 7" ] && ok "non-TM merger skips conflict-risk PRs" || bad "non-TM merged: $(cat "$GHLOG")"
 : > "$GHLOG"; echo zoe > "$X/state/triagemaster"
-( cd "$G" && HIVE_AUTOMERGE_ONCE=1 HIVE_AUTOMERGE_LOG="$X/am.log" bash tools/agents/hive-automerge-stack.sh acme/hivetool )
+( cd "$G" && HIVE_AUTOMERGE_ONCE=1 HIVE_AUTOMERGE_LOG="$X/am.log" bash "$G/tools/agents/hive-automerge-stack.sh" acme/hivetool )
 [ "$(cat "$GHLOG")" = "merge 7
 merge 8" ] && ok "triagemaster merger takes conflict-risk PRs too" || bad "TM merger: $(cat "$GHLOG")"
 [ $fail = 0 ] && echo "all watchdog tests passed" || { echo "watchdog tests failed"; exit 1; }
