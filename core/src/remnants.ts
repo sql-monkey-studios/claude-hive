@@ -1,6 +1,6 @@
 // Find what is left of the old system (spec section 11, check M03), and remove it (`hive cutover`, #336). A source
 // that cannot be read makes the scan an error, never an empty list: a clean bill must mean "looked everywhere".
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { SYSTEMD_UNIT, WIN_TASK } from "./boot.js";
 import { err, ok, type Result } from "./result.js";
 import type { Io, ProcessInfo } from "./io/types.js";
@@ -24,6 +24,53 @@ export function oldProcesses(procs: ProcessInfo[]): ProcessInfo[] {
   return procs.filter(
     (p) => OLD_PROCESS_RE.test(p.command.replace(TEST_FIXTURE_RE, "")) && !/\bgrep\b/.test(p.command) && !/template[\\/]tools[\\/]agents/.test(p.command) && !TEST_RUN_RE.test(p.command),
   );
+}
+
+const TOKEN_RE = /[^\s"']+/g;
+/** the `NAME=` or `--name=` before a path */
+const ASSIGN_RE = /^[\w-]+=/;
+/** a path that does not depend on the working folder: rooted, from `~` or a variable, or on a drive letter */
+const ROOTED_RE = /^([\\/~$]|[A-Za-z]:)/;
+
+/** the folder a process works in; null when this machine cannot say (Windows never can) */
+async function workingFolder(io: Io, pid: number): Promise<string | null> {
+  if (io.platform === "linux") {
+    const link = io.readLink(`/proc/${pid}/cwd`);
+    // Linux marks a folder removed under the process, which would hide a test's mktemp name from TEST_FIXTURE_RE
+    return link.ok ? link.value.replace(/ \(deleted\)$/, "") : null;
+  }
+  if (io.platform !== "darwin") return null;
+  // the full path: a launchd daemon's PATH may lack /usr/sbin
+  const r = await io.run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]);
+  return r.ok ? (/^n(\/.*)$/m.exec(r.value.stdout)?.[1] ?? null) : null;
+}
+
+/**
+ * `oldProcesses`, with a relative script path judged by where it really is (#693: a template test runs its copy of an old
+ * script as `bash tools/agents/hive-ship.sh` from its temp repo, and the command alone cannot tell that from the old
+ * system). One whose folder cannot be read is still reported, unless it has ended since the listing.
+ */
+export async function oldSystemProcesses(io: Io, procs: ProcessInfo[]): Promise<ProcessInfo[]> {
+  const found: ProcessInfo[] = [];
+  for (const p of oldProcesses(procs)) {
+    const scripts = (p.command.match(TOKEN_RE) ?? []).filter((t) => OLD_PROCESS_RE.test(t));
+    if (!scripts.length || scripts.some((t) => ROOTED_RE.test(t.replace(ASSIGN_RE, "")))) {
+      found.push(p);
+      continue;
+    }
+    const cwd = await workingFolder(io, p.pid);
+    if (cwd === null) {
+      if (io.alive(p.pid)) found.push(p);
+      continue;
+    }
+    const command = p.command.replace(TOKEN_RE, (t) => {
+      if (!OLD_PROCESS_RE.test(t)) return t;
+      const name = ASSIGN_RE.exec(t)?.[0] ?? "";
+      return name + posix.resolve(cwd, t.slice(name.length));
+    });
+    if (oldProcesses([{ ...p, command }]).length) found.push(p);
+  }
+  return found;
 }
 
 /** any launchd label or plist with "hive" in it, except the new daemon's own (the old system used several namings,
@@ -82,7 +129,7 @@ export async function findRemnants(io: Io): Promise<Result<Remnant[]>> {
 
   const procs = await io.processes();
   if (!procs.ok) return err(`process list: ${procs.error}`);
-  for (const p of oldProcesses(procs.value)) found.push({ kind: "process", pid: p.pid, command: p.command });
+  for (const p of await oldSystemProcesses(io, procs.value)) found.push({ kind: "process", pid: p.pid, command: p.command });
 
   if (io.platform !== "win32") {
     const screens = await io.run("screen", ["-ls"]);

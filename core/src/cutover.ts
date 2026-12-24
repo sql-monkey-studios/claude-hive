@@ -4,7 +4,7 @@
 // never read) and removed. Without --apply it only lists what it would do.
 import { basename, join } from "node:path";
 import { runOk, type Io, type ProcessInfo } from "./io/types.js";
-import { describe, findRemnants, oldProcesses, type Remnant } from "./remnants.js";
+import { describe, findRemnants, oldSystemProcesses, type Remnant } from "./remnants.js";
 import { err, ok, type Result } from "./result.js";
 
 export interface CutoverReport {
@@ -133,8 +133,8 @@ export async function cutover(io: Io, o: { apply: boolean; archiveDir: string })
   // the folder could not be removed). So every descendant counts, found while its parent is still alive, and an old
   // supervisor's new child (started between the scan and its own stop) is found by the rounds below.
   const tree = new Set<number>();
-  const widen = (procs: ProcessInfo[]) => {
-    for (const p of oldProcesses(procs)) tree.add(p.pid);
+  const widen = async (procs: ProcessInfo[]) => {
+    for (const p of await oldSystemProcesses(io, procs)) tree.add(p.pid);
     for (let grew = true; grew; ) {
       grew = false;
       for (const p of procs) if (!tree.has(p.pid) && tree.has(p.ppid)) grew = !!tree.add(p.pid);
@@ -142,14 +142,14 @@ export async function cutover(io: Io, o: { apply: boolean; archiveDir: string })
     return procs.filter((p) => tree.has(p.pid));
   };
   const first = await io.processes();
-  const firstTree = first.ok ? widen(first.value) : [];
+  const firstTree = first.ok ? await widen(first.value) : [];
   for (const r of items.filter((i) => i.kind !== "state-dir")) await run(r);
   const listed = new Set(items.flatMap((i) => (i.kind === "process" ? [i.pid] : [])));
   for (const p of firstTree) if (!listed.has(p.pid) && io.alive(p.pid)) await run({ kind: "process", pid: p.pid, command: p.command });
   for (let round = 0; round < 5; round++) {
     const procs = await io.processes();
     if (!procs.ok) break;
-    const more = widen(procs.value).filter((p) => io.alive(p.pid));
+    const more = (await widen(procs.value)).filter((p) => io.alive(p.pid));
     if (!more.length) break;
     for (const p of more) await run({ kind: "process", pid: p.pid, command: p.command });
   }
