@@ -1,6 +1,6 @@
 # Set up Claude Hive on a Windows machine (spec module 18):
 #   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/tkneeland/claude-hive/main/core/bootstrap/install.ps1))) [<owner/config-repo>] [hive install flags]
-# Needs git, Node 20+ and a gh login (`gh auth login`); nothing else is copied by hand. It builds the newest release
+# Needs git, Node 20+ and a gh login (`gh auth login -s workflow`); nothing else is copied by hand. It builds the newest release
 # in a scratch folder only to run `hive install`, which installs the release properly under %USERPROFILE%\.claude-hive.
 $ErrorActionPreference = "Stop"
 # CLAUDE_HIVE_GIT_URL replaces it only in tests (the Windows CI job installs a local tag)
@@ -15,7 +15,7 @@ foreach ($tool in "git", "node", "gh") {
 $major = [int]((node -v).TrimStart("v").Split(".")[0])
 if ($major -lt 20) { Fail "Node $(node -v) is too old: Claude Hive needs Node 20 or newer" }
 gh auth status *> $null
-if ($LASTEXITCODE -ne 0) { Fail "gh is not logged in: run ``gh auth login`` first" }
+if ($LASTEXITCODE -ne 0) { Fail "gh is not logged in: run ``gh auth login -s workflow`` first" }
 
 # the newest stable tag, or the newest pre-release when there is none yet (as `hive install` picks it)
 $pickJs = @'

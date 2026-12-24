@@ -1,4 +1,5 @@
 // The checks the foundation owns (spec section 8). Each is pure. Later modules add theirs to CHECKS.
+import { workflowScopeFix } from "../shared/scopes.js";
 import { bootTargetMatches } from "../boot.js";
 import type { Result } from "../result.js";
 import { usageCheck } from "../usage.js";
@@ -57,9 +58,12 @@ const M04: MachineCheck = (f) => {
   return f.machine.value.accounts.map((a) => {
     const scope = `account:${a.login}`;
     if (!f.ghLogins.ok) return unknown("M04", scope, f.ghLogins);
-    return f.ghLogins.value.some((l) => l.toLowerCase() === a.login.toLowerCase())
-      ? r("M04", scope, "PASS", "gh signed in")
-      : r("M04", scope, "FAIL", `gh is not signed in as ${a.login}: run \`gh auth login\` as that account`);
+    if (!f.ghLogins.value.some((l) => l.toLowerCase() === a.login.toLowerCase()))
+      return r("M04", scope, "FAIL", `gh is not signed in as ${a.login}: run \`gh auth login -s workflow\` as that account`);
+    // a PASS with a note: the account does all other work, and a check that is not PASS is a FIRE (#689)
+    return f.workflowScope[a.login.toLowerCase()] === false
+      ? r("M04", scope, "PASS", `gh signed in, but its token has no workflow scope, so GitHub refuses its pushes to .github/workflows/: ${workflowScopeFix(a.login)}`)
+      : r("M04", scope, "PASS", "gh signed in");
   });
 };
 

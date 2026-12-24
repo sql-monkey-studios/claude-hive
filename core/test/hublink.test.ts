@@ -123,6 +123,31 @@ describe("hub link", () => {
     expect(r.accounts[0]!.usage).toEqual({ at: 3, fiveHour: 41, weekly: 12, fiveHourResetsAt: 9, weeklyResetsAt: 9 });
   });
 
+  it("#689: the report says whether the account's token has the workflow scope, and leaves it out when there is no answer", async () => {
+    const { link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    const sentFor = (workflowScope?: TickStatus["workflowScope"]) => {
+      link.report({ ...status(), ...(workflowScope ? { workflowScope } : {}) });
+      return (hub.socks[0]!.sent.filter((x) => x.type === "report").at(-1) as { accounts: Record<string, unknown>[] }).accounts[0]!;
+    };
+    for (const has of [true, false, null]) expect(sentFor({ alice: has })).toMatchObject({ workflowScope: has });
+    expect(sentFor({ bob: false })).not.toHaveProperty("workflowScope");
+    expect(sentFor()).not.toHaveProperty("workflowScope");
+  });
+
+  it("#689: live state carries the logins without the workflow scope, when the hub sends the list", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    const frame = (h: LiveHive) => hub.socks[0]!.on.message(JSON.stringify({ type: "live", at: 9, hives: [h] }));
+    frame({ ...liveHive(HIVE), noWorkflowScope: ["bob"] });
+    expect(link.live(HIVE)?.noWorkflowScope).toEqual(["bob"]);
+    expect(JSON.parse(io.files.get(P.live(HIVE)) ?? "{}").noWorkflowScope).toEqual(["bob"]);
+    frame({ ...liveHive(HIVE), noWorkflowScope: [] });
+    expect(link.live(HIVE)?.noWorkflowScope).toEqual([]);
+    frame(liveHive(HIVE)); // a hub that predates the field
+    expect(link.live(HIVE)).not.toHaveProperty("noWorkflowScope");
+  });
+
   it("a refused claim: the account is reported not live and the report is an error naming the other machine", async () => {
     const { link, hub, configs, m } = setup(fakeHub({ claim: () => ({ ok: false, heldBy: "m-2" }) }));
     await link.sync(m, configs);

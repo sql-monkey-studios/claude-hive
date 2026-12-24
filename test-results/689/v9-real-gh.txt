@@ -1,0 +1,2 @@
+# V9: the built workflowScopes on real gh 2.x `gh auth status` output; answers only, logins replaced
+[{"account":"account-1","workflowScope":true},{"account":"account-2","workflowScope":false}]

@@ -718,3 +718,69 @@ describe("machine activity (#423)", () => {
     expect(store.activityRows(HIVE)).toEqual([]);
   });
 });
+
+// #689: which accounts cannot push workflow files, from each machine's report into `live` and the view
+describe("accounts without the workflow scope", () => {
+  const scoped = (machineId: string, accounts: { login: string; workflowScope?: boolean | null; live?: boolean }[]): ReportMsg => ({
+    ...report(machineId, accounts),
+    accounts: accounts.map((a) => ({ login: a.login, hives: [HIVE], live: a.live ?? true, usage: null, ...(a.workflowScope !== undefined ? { workflowScope: a.workflowScope } : {}) })),
+  });
+  const named = async () => {
+    const live = await protocol.live(HIVE);
+    expect((await protocol.view(HIVE)).noWorkflowScope).toEqual(live.noWorkflowScope);
+    return live.noWorkflowScope;
+  };
+  const send = async (login: string, msg: ReportMsg) => expect(errors(await protocol.handle(login, msg))).toEqual([]);
+
+  it("names each account reporting false, sorted and lower-cased; true and null clear it", async () => {
+    expect(await named()).toEqual([]);
+    await send("tk", scoped("m1", [{ login: "TK", workflowScope: false }]));
+    await send("sam", scoped("m2", [{ login: "sam", workflowScope: false, live: false }]));
+    expect(await named()).toEqual(["sam", "tk"]);
+    await send("tk", scoped("m1", [{ login: "tk", workflowScope: true }]));
+    await send("sam", scoped("m2", [{ login: "sam", workflowScope: null }]));
+    expect(await named()).toEqual([]);
+  });
+
+  it("keeps the last answer: a report without the field, a silent machine, the machine's other account, and a hub restart", async () => {
+    await send("tk", scoped("m1", [{ login: "tk", workflowScope: false }]));
+    await send("tk", report("m1", [{ login: "tk" }]));
+    expect(await named()).toEqual(["tk"]);
+    await send("sam", scoped("m1", [{ login: "sam", workflowScope: true }]));
+    expect(await named()).toEqual(["tk"]);
+    now += 2 * STALE_MS;
+    expect(await named()).toEqual(["tk"]);
+    make(true);
+    expect(await named()).toEqual(["tk"]);
+  });
+
+  it("takes no answer from a machine that does not hold the account's claim", async () => {
+    await protocol.handle("tk", { type: "claim", login: "tk", machineId: "m1" });
+    await send("tk", scoped("m1", [{ login: "tk", workflowScope: false }]));
+    await send("tk", scoped("m9", [{ login: "tk", workflowScope: true }]));
+    expect(await named()).toEqual(["tk"]);
+  });
+
+  it("takes no answer about an account from another member's report, with or without a claim", async () => {
+    await send("tk", scoped("m1", [{ login: "sam", workflowScope: false }]));
+    expect(await named()).toEqual([]);
+    await protocol.handle("sam", { type: "claim", login: "sam", machineId: "m2" });
+    await send("sam", scoped("m2", [{ login: "sam", workflowScope: false }]));
+    await send("tk", scoped("m2", [{ login: "sam", workflowScope: true }]));
+    expect(await named()).toEqual(["sam"]);
+  });
+
+  it("drops a login that left the hive, and keeps it while membership cannot be checked", async () => {
+    await send("sam", scoped("m2", [{ login: "sam", workflowScope: false }]));
+    membershipDown = true;
+    expect(await named()).toEqual(["sam"]);
+    membershipDown = false;
+    members.get(HIVE)!.delete("sam");
+    expect(await named()).toEqual([]);
+  });
+
+  it("keeps one hive's answer out of another's", async () => {
+    await send("tk", scoped("m1", [{ login: "tk", workflowScope: false }]));
+    expect((await protocol.live(OTHER)).noWorkflowScope).toEqual([]);
+  });
+});

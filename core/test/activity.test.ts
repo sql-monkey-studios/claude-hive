@@ -324,3 +324,19 @@ describe("the activity on the wire: parsed by the hub and the core alike", () =>
     expect(MACHINE_TYPES).toContain("activity");
   });
 });
+
+// #689: the account's `workflow` scope rides on its report
+describe("a report's workflowScope (#689)", () => {
+  const withScope = (workflowScope: unknown) =>
+    parseMachineMessage({ type: "report", machineId: "m-1", release: "v2.0.0", at: 1, accounts: [{ login: "alice", hives: [], live: true, usage: null, ...(workflowScope === undefined ? {} : { workflowScope }) }], children: [], checks: [] });
+
+  it("takes true, false, null or absent", () => {
+    for (const v of [true, false, null]) expect(withScope(v)).toMatchObject({ ok: true, value: { accounts: [{ workflowScope: v }] } });
+    const absent = withScope(undefined);
+    expect(absent.ok && absent.value.type === "report" && "workflowScope" in absent.value.accounts[0]!).toBe(false);
+  });
+
+  it("refuses anything else like any bad field", () => {
+    for (const v of ["false", 0, {}]) expect(withScope(v)).toMatchObject({ ok: false, error: expect.stringContaining("accounts[0].workflowScope") });
+  });
+});

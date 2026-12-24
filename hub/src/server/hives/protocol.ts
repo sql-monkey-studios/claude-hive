@@ -74,6 +74,8 @@ export interface HiveView {
   /** every check that is not PASS */
   failing: CheckRow[];
   passing: number;
+  /** the logins (lower-cased) whose gh token lacks the `workflow` scope (#689) */
+  noWorkflowScope: string[];
   fires: FireRow[];
   /** why the config repo could not be read, if it could not */
   error: string | null;
@@ -249,7 +251,14 @@ export class HiveProtocol {
       const m = lc(a.login) === lc(signedIn) ? ({ ok: true, value: true } as const) : await this.d.membership.isMember(hive, a.login);
       if (!m.ok) errors.push(m.error);
       else if (!m.value) errors.push(`${a.login} is not a member of ${hive}: its liveness was not taken`);
-      else accounts.push({ login: a.login, live: a.live, usage: a.usage, reportedAt: at });
+      else {
+        accounts.push({ login: a.login, live: a.live, usage: a.usage, reportedAt: at });
+        // only the account's own sign-in, on the machine holding its claim, speaks for it: another member's report, or the
+        // machine id it names, is not enough (#689)
+        const claim = a.workflowScope === undefined || lc(a.login) !== lc(signedIn) ? null : s.claim(a.login);
+        if (a.workflowScope !== undefined && lc(a.login) === lc(signedIn) && (!claim || claim.machineId === msg.machineId))
+          s.putWorkflowScope(key, a.login, a.workflowScope, at);
+      }
     }
     const inHive = new Set(accounts.map((a) => lc(a.login)));
     const checks = msg.checks.filter((c) => {
@@ -568,7 +577,19 @@ export class HiveProtocol {
       // the TM's) sees its peers' usage. An account that moved machines leaves a frozen row behind, so per login the
       // newest snapshot wins, not the last row. A machine keeps its last copy of an account that drops out.
       usage: this.peerUsage(key),
+      // always sent, so an empty list clears the machine's copy
+      noWorkflowScope: await this.noWorkflowScope(hive),
     };
+  }
+
+  /** the logins without the `workflow` scope (#689); one that left the hive is left out, one that cannot be checked stays */
+  private async noWorkflowScope(hive: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const login of this.d.store.noWorkflowScope(lc(hive))) {
+      const m = await this.d.membership.isMember(hive, login);
+      if (!m.ok || m.value) out.push(login);
+    }
+    return out;
   }
 
   /** per lower-cased login, the newest usage snapshot among the rows liveAccounts counts */
@@ -605,6 +626,7 @@ export class HiveProtocol {
       hive,
       name: decisions?.name ?? null,
       release: decisions?.release ?? null,
+      noWorkflowScope: await this.noWorkflowScope(hive),
       tm: this.d.store.tm(key),
       machines: this.d.store.machines(key).map((m) => ({ ...m, hive, stale: !this.fresh(m) })),
       accounts: this.d.store.accounts(key).map(({ login, machineId, live, usage, reportedAt }) => ({ login, machineId, live, usage, reportedAt })),

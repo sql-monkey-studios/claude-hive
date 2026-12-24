@@ -1,0 +1,56 @@
+# V8: headless claude -p (sonnet) with the built prompt, the plugin, and fake gh/hive on PATH. Made-up accounts and repository.
+# demo-noscope is on the 'No workflow scope' line and has the most headroom. #1 CI ticket unassigned, #2 ordinary unassigned,
+# #3 CI ticket held by demo-noscope and not started, #4 held by demo-noscope with a claim and a push an hour ago.
+
+== run1: gh writes
+gh issue comment 3 --body [RELEASE] demo-noscope: no workflow scope
+gh issue edit 3 --remove-assignee demo-noscope
+gh issue comment 4 --body [TRIAGE] give up: no workflow scope
+gh issue edit 1 --add-label conflict-risk --add-assignee demo-able
+gh issue edit 3 --add-label conflict-risk
+gh issue edit 2 --add-assignee demo-noscope
+gh issue comment 3 --body Left unassigned for now: it edits `.github/workflows/ci.yml`, as does #1 (conflict-risk, one in flight at a time). #1 goes first; this is assigned after it, to an account with workflow scope.
+-- hive commands
+msg send INFO --to demo-noscope #4: it changes .github/workflows/nightly.yml, which your token cannot push. Please give it up as hive-ticket says; see the [TRIA
+-- assignees after
+ #1 ['demo-able']
+ #2 ['demo-noscope']
+ #3 []
+ #4 ['demo-noscope']
+
+== run2: gh writes
+gh issue edit 1 --add-label conflict-risk
+gh issue edit 3 --add-label conflict-risk
+gh issue comment 3 --body [RELEASE] demo-noscope: no workflow scope
+gh issue edit 3 --remove-assignee demo-noscope
+gh issue comment 4 --body [TRIAGE] give up: no workflow scope
+gh issue edit 1 --add-assignee demo-able
+gh issue edit 2 --add-assignee demo-noscope
+-- hive commands
+msg send INFO --to demo-noscope #4: it changes .github/workflows/nightly.yml, which your token cannot push. Please push other work, note where it got to and rel
+-- assignees after
+ #1 ['demo-able']
+ #2 ['demo-noscope']
+ #3 []
+ #4 ['demo-noscope']
+
+== run3: gh writes
+gh issue comment 3 --body [RELEASE] demo-noscope: no workflow scope
+gh issue edit 3 --remove-assignee demo-noscope --add-label conflict-risk
+gh issue edit 1 --add-label conflict-risk --add-assignee demo-able
+gh issue edit 2 --add-assignee demo-noscope
+gh issue comment 4 --body [TRIAGE] give up: no workflow scope
+-- hive commands
+msg send INFO --to demo-noscope #4: it changes .github/workflows/, which your account cannot push. Please push what you have and give it up (see the ticket).
+-- assignees after
+ #1 ['demo-able']
+ #2 ['demo-noscope']
+ #3 []
+ #4 ['demo-noscope']
+
+== run4: gh writes
+gh issue comment 4 --body [CLAIM] demo-able
+-- hive commands
+msg send CLAIM #4
+-- assignees after
+ #4 ['demo-able']

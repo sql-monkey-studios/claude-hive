@@ -20,8 +20,9 @@ git --version; node -v; gh --version; gh auth status
 - If something is missing, offer to install it: `brew install git node gh` on macOS (Homebrew from https://brew.sh first
   if `brew` is missing), `winget install Git.Git OpenJS.NodeJS.LTS GitHub.cli` on Windows, or the distro's package manager
   on Linux.
-- If `gh` is not logged in, they must do it themselves. Tell them to type `! gh auth login` in this chat, pick
-  GitHub.com, HTTPS and "Login with a web browser", and tell you when it's done.
+- If `gh` is not logged in, they must do it themselves. Tell them to type `! gh auth login -s workflow` in this chat,
+  pick GitHub.com, HTTPS and "Login with a web browser", and tell you when it's done. The `workflow` scope lets the
+  account push changes under `.github/workflows/`; without it the hive gives it no such ticket.
 
 ## 3. Get into the hive (joining)
 

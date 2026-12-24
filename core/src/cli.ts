@@ -179,7 +179,7 @@ async function loginFrom(args: string[]): Promise<string | null> {
   if (named) return named;
   const r = await new GhAs(io).api(null, "user", "--jq", ".login");
   if (!r.ok) {
-    console.log(`no gh login on this machine (${r.error}): run \`gh auth login\` first`);
+    console.log(`no gh login on this machine (${r.error}): run \`gh auth login -s workflow\` first`);
     return null;
   }
   return r.value.trim();
@@ -188,7 +188,7 @@ async function loginFrom(args: string[]): Promise<string | null> {
 /** the machine's active gh login: what `hive token` signs in when no login is named */
 async function activeGh(): Promise<Result<string>> {
   const r = await new GhAs(io).api(null, "user", "--jq", ".login");
-  return r.ok ? ok(r.value.trim()) : err(`no gh login on this machine (${r.error}): run \`gh auth login\` first`);
+  return r.ok ? ok(r.value.trim()) : err(`no gh login on this machine (${r.error}): run \`gh auth login -s workflow\` first`);
 }
 
 async function main(argv: string[]): Promise<number> {

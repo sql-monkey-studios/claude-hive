@@ -95,6 +95,8 @@ export interface AccountState {
   machines?: string[];
   /** why its machine is overloaded and starts no new work (#605); null when it is fine or not reporting */
   overloaded?: string | null;
+  /** how to add the gh `workflow` scope its token lacks (#689); null when it has it or that is not known */
+  workflowFix?: string | null;
   /** what its session is doing now (#423); null or absent when no machine has reported a session for it */
   now?: AccountNow | null;
 }

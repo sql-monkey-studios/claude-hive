@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Set up Claude Hive on a macOS or Linux machine (spec module 18):
 #   curl -fsSL https://raw.githubusercontent.com/tkneeland/claude-hive/main/core/bootstrap/install.sh | bash -s -- [<owner/config-repo>] [hive install flags]
-# Needs git, Node 20+ and a gh login (`gh auth login`); nothing else is copied by hand. It builds the newest release
+# Needs git, Node 20+ and a gh login (`gh auth login -s workflow`); nothing else is copied by hand. It builds the newest release
 # in a scratch folder only to run `hive install`, which installs the release properly under ~/.claude-hive.
 set -euo pipefail
 
@@ -14,7 +14,7 @@ command -v node >/dev/null 2>&1 || fail "Node 20 or newer is not installed (http
 command -v gh >/dev/null 2>&1 || fail "the GitHub CLI is not installed (https://cli.github.com)"
 major=$(node -p 'process.versions.node.split(".")[0]')
 [ "$major" -ge 20 ] || fail "Node $(node -v) is too old: Claude Hive needs Node 20 or newer"
-gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run \`gh auth login\` first"
+gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run \`gh auth login -s workflow\` first"
 
 # the newest stable tag, or the newest pre-release when there is none yet (as `hive install` picks it)
 tag=$(git ls-remote --tags --refs "$REPO" | node -e '

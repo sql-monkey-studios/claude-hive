@@ -82,7 +82,7 @@ export function wsUrl(hubUrl: string): string {
 }
 
 export function toLive(h: LiveHive, receivedAt: number): Live {
-  return { tm: h.tm, receivedAt, assignments: h.assignments, pausedNow: h.pausedNow, upgradeTarget: h.upgradeTarget, error: h.error, ...(h.usage ? { usage: h.usage } : {}) };
+  return { tm: h.tm, receivedAt, assignments: h.assignments, pausedNow: h.pausedNow, upgradeTarget: h.upgradeTarget, error: h.error, ...(h.usage ? { usage: h.usage } : {}), ...(h.noWorkflowScope ? { noWorkflowScope: h.noWorkflowScope } : {}) };
 }
 
 export class HubLink {
@@ -300,12 +300,13 @@ export class HubLink {
         problems.push(`${c.hubUrl} as ${c.login}: ${c.down ?? "not connected"}`);
         continue;
       }
+      const workflowScope = status.workflowScope?.[c.login.toLowerCase()];
       const msg: ReportMsg = {
         type: "report",
         machineId: this.machineId,
         release: status.release,
         at: status.at,
-        accounts: [{ login: c.login, hives: c.hives, live: c.claim.state === "ok", usage: usageReport(readUsage(this.io, this.p, c.login)) }],
+        accounts: [{ login: c.login, hives: c.hives, live: c.claim.state === "ok", usage: usageReport(readUsage(this.io, this.p, c.login)), ...(workflowScope !== undefined ? { workflowScope } : {}) }],
         children: children.map((k) => ({ id: k.id, kind: k.kind, pid: k.pid, crashLoop: k.crashLoop })),
         checks: status.results.map((r) => ({ id: r.id, scope: r.scope, status: r.status, detail: r.detail })),
         asks: true,

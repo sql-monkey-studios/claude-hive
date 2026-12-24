@@ -18,6 +18,10 @@ export class GhAs {
     this.tokens.set(login, v);
     return v;
   }
+  /** drop the cached token (and a cached read error), so the next call asks gh again */
+  forget(login: string): void {
+    this.tokens.delete(login);
+  }
   /** the environment a child needs to act on GitHub as `login` (its own token from this machine's gh login) */
   async envFor(login: string): Promise<Result<Record<string, string>>> {
     const t = await this.token(login);
