@@ -246,8 +246,10 @@ export class HiveProtocol {
     const key = lc(hive);
     const s = this.d.store;
     const accounts: { login: string; live: boolean; usage: ReportMsg["accounts"][number]["usage"]; reportedAt: number }[] = [];
+    const speaksFor = new Set<string>();
     for (const a of msg.accounts) {
       if (!a.hives.some((h) => lc(h) === key)) continue;
+      speaksFor.add(lc(a.login));
       const m = lc(a.login) === lc(signedIn) ? ({ ok: true, value: true } as const) : await this.d.membership.isMember(hive, a.login);
       if (!m.ok) errors.push(m.error);
       else if (!m.value) errors.push(`${a.login} is not a member of ${hive}: its liveness was not taken`);
@@ -260,15 +262,16 @@ export class HiveProtocol {
           s.putWorkflowScope(key, a.login, a.workflowScope, at);
       }
     }
-    const inHive = new Set(accounts.map((a) => lc(a.login)));
+    s.putMachine({ hive: key, machineId: msg.machineId, signedIn, release: msg.release, reportedAt: at });
+    s.putAccounts(key, msg.machineId, accounts, speaksFor, (r) => !this.fresh(r));
+    // every account with a row for this machine, not only this report's: the others' checks are not this report's to drop (#696)
+    const inHive = new Set(s.accounts(key).filter((a) => a.machineId === msg.machineId).map((a) => lc(a.login)));
     const checks = msg.checks.filter((c) => {
       const h = scopeHive(c.scope);
       if (h !== null) return lc(h) === key;
       if (c.scope.startsWith("account:")) return inHive.has(lc(c.scope.slice(8)));
       return true;
     });
-    s.putMachine({ hive: key, machineId: msg.machineId, signedIn, release: msg.release, reportedAt: at });
-    s.putAccounts(key, msg.machineId, accounts);
     const gone = s.putChecks(key, msg.machineId, checks, at);
     for (const c of gone) if (s.clearFire(key, checkKey(c), at)) this.log(`${hive}: ${c.id} ${c.scope} on ${c.machineId} is no longer reported; its FIRE is cleared`);
     this.clearMachineFires(hive, signedIn, msg, at);
@@ -339,7 +342,7 @@ export class HiveProtocol {
   private mayBeFrom(key: string, f: { source: string; raisedAt: number }, machineId: string, signedIn: string, failing: (c: CheckRow) => boolean, at: number): boolean {
     const login = lc(f.source.slice("machine:".length));
     if (lc(signedIn) !== login) return false;
-    // a machine running several accounts reports once per account, so its rows name only the last one
+    // a machine running several accounts reports once per account, and has a row for each
     const theirs = new Set(this.d.store.accounts(key).filter((a) => lc(a.login) === login).map((a) => a.machineId));
     const checks = this.d.store.checks(key);
     return !this.d.store.machines(key).some(

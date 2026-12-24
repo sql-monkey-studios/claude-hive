@@ -144,10 +144,16 @@ export class LiveStore {
     return out;
   }
 
-  /** this machine's accounts in this hive, replacing what it reported before */
-  putAccounts(hive: string, machineId: string, accounts: Omit<AccountRow, "hive" | "machineId">[]): void {
+  /**
+   * this machine's accounts in this hive, as one report has them. Each account of a machine sends its own report (#696), so
+   * only the rows of the logins this one speaks for (`speaksFor`, lower-cased) are replaced, and those `stale` says the
+   * machine no longer reports are dropped
+   */
+  putAccounts(hive: string, machineId: string, accounts: Omit<AccountRow, "hive" | "machineId">[], speaksFor: Set<string>, stale: (row: { reportedAt: number }) => boolean): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare("DELETE FROM hive_account WHERE hive = ? AND machine_id = ?").run(hive, machineId);
+      const had = this.db.prepare("SELECT login, reported_at AS reportedAt FROM hive_account WHERE hive = ? AND machine_id = ?").all(hive, machineId) as Pick<AccountRow, "login" | "reportedAt">[];
+      const del = this.db.prepare("DELETE FROM hive_account WHERE hive = ? AND login = ? AND machine_id = ?");
+      for (const r of had) if (speaksFor.has(r.login.toLowerCase()) || stale(r)) del.run(hive, r.login, machineId);
       const ins = this.db.prepare("INSERT OR REPLACE INTO hive_account (hive, login, machine_id, live, usage, reported_at) VALUES (?, ?, ?, ?, ?, ?)");
       for (const a of accounts) ins.run(hive, a.login, machineId, a.live ? 1 : 0, a.usage ? JSON.stringify(a.usage) : null, a.reportedAt);
     });
@@ -155,8 +161,8 @@ export class LiveStore {
   }
 
   /**
-   * an account's newest answer on the gh `workflow` scope (#689). Kept apart from hive_account, whose rows a machine
-   * replaces on every report of any of its accounts, and an asleep account must stay named
+   * an account's newest answer on the gh `workflow` scope (#689). Kept apart from hive_account, whose rows are dropped
+   * when a machine stops reporting the account, and an asleep account must stay named
    */
   putWorkflowScope(hive: string, login: string, has: boolean | null, at: number): void {
     this.db
