@@ -307,6 +307,36 @@ describe("the plugin as shipped", () => {
     expect(md).toContain("A change of the PR's base branch voids it too");
   });
 
+  // #689: a ticket that changes a workflow file must not go to an account whose token GitHub would refuse
+  it("#689: both skills and the rules keep workflow tickets from accounts without the scope, with the [RELEASE] exception to the claim rule", () => {
+    const flat = (path: string) => readFileSync(join(plugin, path), "utf8").replace(/\s+/g, " ");
+    const triage = flat("skills/hive-triage/SKILL.md");
+    expect(triage.slice(0, triage.indexOf("## Decision blocks"))).toMatch(/\*\*Touches\*\* list, which names the `\.github\/workflows\/` file whenever the work changes one/);
+    const assigning = triage.slice(triage.indexOf("## Assigning"));
+    expect(assigning).toContain("never goes to an account on this prompt's \"No workflow scope\" line, yourself included");
+    expect(assigning).toContain("`ready-for-human` with a decision block asking a member to add the scope");
+    expect(assigning).toContain("**Not started** (no claim, branch or PR): take it back at once");
+    expect(assigning).toContain("no update for 2 hours");
+    expect(assigning).toContain("`[RELEASE] <login>: no workflow scope`");
+    expect(assigning).toMatch(/Never touch one labelled `claimed-by-human`, nor one whose open PR already changes the workflow file/);
+
+    const ticket = flat("skills/hive-ticket/SKILL.md");
+    expect(ticket).toContain("`[RELEASE] <your login>: no workflow scope`");
+    expect(ticket).toContain("Never open a PR that leaves the workflow change out");
+    // a ready PR of anyone's counts as the ticket's work, so a release drafts it (wake.ts)
+    expect(ticket).toContain("`gh pr ready --undo <pr> -R <owner>/<repo>`");
+    expect(assigning).toContain("`gh pr ready --undo <pr> -R <owner>/<repo>`");
+
+    const rules = flat("rules/hive.md");
+    const claims = rules.slice(rules.indexOf("- **Claims:**"), rules.indexOf("- **Human claim:**"));
+    for (const [where, text] of [["hive-ticket", ticket], ["rules section 3", claims]] as const) {
+      expect(text, where).toMatch(/newer comment(['’]s)? (whose )?first line starts `\[RELEASE\] <claimer's login>:`/);
+      expect(text, where).toMatch(/any account in (this|the) prompt's accounts list/);
+    }
+    const tm = rules.slice(rules.indexOf("## 5. As the triagemaster"), rules.indexOf("## 6. The agent channel"));
+    expect(tm).toContain("\"No workflow scope\"");
+  });
+
   it("every skill the rules name exists", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8");
     const named = [...rules.matchAll(/claude-hive:([a-z-]+)/g)].map((m) => m[1]!);

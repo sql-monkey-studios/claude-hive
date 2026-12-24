@@ -41,6 +41,8 @@ export interface AccountReport {
   /** the account's work is running on this machine now */
   live: boolean;
   usage: UsageSnapshot | null;
+  /** does this login's gh token have the `workflow` scope; null when gh lists no scopes; absent when the machine has no answer (#689) */
+  workflowScope?: boolean | null;
 }
 
 export interface ChildReport {
@@ -237,6 +239,8 @@ export interface LiveHive {
    * assigns by headroom (absent from hubs before v2.0.0-alpha.7)
    */
   usage?: Record<string, UsageSnapshot>;
+  /** the logins whose token lacks the `workflow` scope, so GitHub refuses their pushes of workflow files (#689); absent from hubs before it */
+  noWorkflowScope?: string[];
 }
 
 /** hub → machine, on change and every tick: the hives the signed-in login is a member of and the machine serves */
@@ -529,7 +533,12 @@ function parseReport(raw: Obj): Parsed<ReportMsg> {
         if (u.weeklyResetsAt !== undefined) usage.weeklyResetsAt = p.numOrNull(u, "weeklyResetsAt", up);
       }
     }
-    return { login, hives, live, usage };
+    let workflowScope: boolean | null | undefined;
+    if (a.workflowScope !== undefined) {
+      if (a.workflowScope === null || typeof a.workflowScope === "boolean") workflowScope = a.workflowScope;
+      else p.bad(`${path}workflowScope`, "true, false or null", a.workflowScope);
+    }
+    return { login, hives, live, usage, ...(workflowScope !== undefined ? { workflowScope } : {}) };
   });
   const children = p.items(raw, "children", "", (c, at_): ChildReport => {
     if (!isObj(c)) {

@@ -271,6 +271,9 @@ export function buildPrompt(i: PromptInput): string {
     ...(i.forFingerprint ? [] : [`Your max workers: ${i.usage?.[i.login]?.pace.maxWorkers ?? me?.maxWorkers ?? DEFAULT_MAX_WORKERS}.`]),
     `Projects, in priority order:\n${projects}`,
     `Accounts:\n${accounts || "- none listed in the config repo"}`,
+    // its own line, because an account without a file in the config repo is not in the list (#689). Left out of the
+    // fingerprint form: a member adding the scope must not end running passes
+    ...(!i.forFingerprint && i.live?.noWorkflowScope?.length ? [`${noWorkflowScopeLine(i.live.noWorkflowScope)} (hive-triage, Assigning).`] : []),
     `Each project's main checkout is ./projects/<owner>__<repo>. Make every worktree under ./work/${i.login}/.`,
     `The done command: end every pass, including one with nothing to do, by running \`${i.doneCmd}\`. It tells the runner the pass worked, so a short idle pass is never counted as a crash. Run it last, when no worker or background command of yours is still running: once it has run, a pass that prints nothing for ${DONE_QUIET_MS / 60_000} minutes is ended.`,
     `The runner ends a pass after ${PASS_MAX_MS / 3600_000} hours, or at once when the hive's rules, config, team memory or your role change, or your own account reaches its weekly or 5-hour stop (your max workers, other accounts' usage and stops, and the machine throttle moving do not end it); the next pass starts fresh from GitHub. Keep work resumable: push work in progress and say on the ticket or PR where it stands before you start the next long step.`,
@@ -286,6 +289,10 @@ export function buildPrompt(i: PromptInput): string {
       : []),
   ].join("\n\n");
 }
+
+/** which accounts cannot take a workflow ticket (#689); the pass prompt and the chat prompt each end the sentence */
+export const noWorkflowScopeLine = (logins: string[]) =>
+  `No workflow scope: ${logins.join(", ")}. GitHub refuses their pushes of any change under .github/workflows/, so no ticket that changes a file there goes to them`;
 
 /** the pass's build mode (#550): Atlas only when the hive turned it on */
 export function buildModeLine(settings: HiveSettings): string {
@@ -503,6 +510,8 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     }
     // before the prompt is rewritten and the log rotated: both are still the leftover pass's (#636)
     if (!(await noLeftover(st))) continue;
+    // the runner lives for days: a token cached from before a `gh auth refresh` would push without the new scope (#689)
+    o.gh.forget(o.login);
     // the pass's model and effort are the hive's choice for its job (#428); read now, so the next pass picks up a change made on the site
     const job = passJob(role, wake.why, wake.messagesOnly === true);
     const setting = passSetting(cur.hive.settings, job, (job === "review" || job === "tmPass") && (await reviewIsRisky(o.gh, o.login, cur.hive, tracker, job)));

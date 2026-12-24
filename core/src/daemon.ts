@@ -62,6 +62,8 @@ export interface TickStatus {
   results: CheckResult[];
   /** FIREs raised but not delivered yet (shown first by `hive status`) */
   undelivered: FireRecord[];
+  /** per gh login (lower-cased): has its token the `workflow` scope (#689); absent from a crashed tick, which read nothing */
+  workflowScope?: Record<string, boolean | null>;
   /** the release was switched: stop the children and restart on the new one */
   restart?: boolean;
 }
@@ -194,7 +196,7 @@ export async function tick(io: Io, p: Paths, o: TickOptions): Promise<TickStatus
 
   const facts = await gatherFacts(io, p, machine, o.release, o.bootTarget, configs.size ? configs : undefined, o.log);
   if (!machine.ok) extra.push({ id: "D04", scope: "machine", status: "FAIL", detail: machine.error });
-  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)], undelivered: [], restart };
+  const status: TickStatus = { at, release: o.release, actions, results: [...extra, ...runChecks(facts)], undelivered: [], workflowScope: facts.workflowScope, restart };
   let hubReachable = false;
   if (o.report) {
     const r = await o.report(status);

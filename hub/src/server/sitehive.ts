@@ -10,6 +10,7 @@ import { DEFAULT_ACCOUNT, type HiveDecisions } from "./hives/decisions.js";
 import { successionOrder } from "./hives/election.js";
 import type { FireRow } from "./hives/live-store.js";
 import { NO_MACHINES_KEY, type HiveView } from "./hives/protocol.js";
+import { workflowScopeFix } from "../shared/core/scopes.js";
 import type { Account } from "./github.js";
 import type { HealthReason } from "../shared/health.js";
 import { etStamp } from "../shared/pace.js";
@@ -271,6 +272,7 @@ export function siteAccounts(s: SiteSnapshot, roster: Account[] = [], activity: 
         maxWorkers: a.maxWorkers,
         machines: [...new Set(rows.map((r) => r.machineId))],
         overloaded: rows.filter((r) => r.live).map((r) => overloaded.get(r.machineId)).find((w) => w !== undefined) ?? null,
+        workflowFix: view.noWorkflowScope.includes(lc(a.login)) ? workflowScopeFix(a.login) : null,
         now: accountNow(s.hive, a.login, machines),
       } satisfies AccountState;
     });

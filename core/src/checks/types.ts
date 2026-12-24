@@ -74,6 +74,8 @@ export interface Facts {
   remnants: Result<string[]>;
   /** gh logins this machine is signed in to */
   ghLogins: Result<string[]>;
+  /** per gh login (lower-cased): has its token the `workflow` scope; null when gh lists no scopes (#689, M04) */
+  workflowScope: Record<string, boolean | null>;
   children: ChildRecord[];
   /** ids of recorded children whose process is alive right now */
   aliveChildren: string[];

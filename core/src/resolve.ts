@@ -16,6 +16,8 @@ export interface Live {
   error?: string | null;
   /** every account's last reported usage, by login (see LiveHive.usage) */
   usage?: Record<string, import("./shared/protocol.js").UsageSnapshot>;
+  /** the logins whose gh token lacks the `workflow` scope (see LiveHive.noWorkflowScope) */
+  noWorkflowScope?: string[];
 }
 
 /**

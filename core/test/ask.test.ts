@@ -96,6 +96,24 @@ describe("ask: running claude", () => {
     expect(sys).not.toContain("--dangerously");
   });
 
+  it("#689: the chat is told which accounts cannot take a workflow ticket, from the cached live state", async () => {
+    const line = "No workflow scope: sam. GitHub refuses their pushes of any change under .github/workflows/, so no ticket that changes a file there goes to them";
+    expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", undefined, undefined, {}, ["sam"])).toContain(line);
+    for (const none of [undefined, []]) expect(chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", undefined, undefined, {}, none)).not.toContain("No workflow scope");
+    const { io, asker, sent, send } = setup(true, {}, { [P.live(HIVE)]: JSON.stringify({ tm: null, receivedAt: 1, noWorkflowScope: ["sam"] }) });
+    let prompt = "";
+    drive(io, "a-1", [result("ok")]);
+    const start = io.start;
+    io.start = (cmd, args, opts) => {
+      prompt = io.files.get(`${P.cache}/ask.a-1.prompt.md`) ?? "";
+      return start(cmd, args, opts);
+    };
+    asker.handle(ask(), "alice", [HIVE], send);
+    await settle(sent);
+    expect(prompt).toContain(line);
+    expect(prompt).toContain("say so instead of making that assignment");
+  });
+
   it("#577: the chat prompt names a moved project's current name for reads and keeps writes on the listed name", () => {
     const sys = chatSystemPrompt(ask(), "Acme", [PROJ], "/c.json", undefined, undefined, { [PROJ]: "org/moved" });
     expect(sys).toContain(`${PROJ} is now org/moved`);

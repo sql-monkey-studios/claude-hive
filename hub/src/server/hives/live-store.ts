@@ -71,7 +71,8 @@ export class LiveStore {
       CREATE INDEX IF NOT EXISTS hive_fire_time ON hive_fire (hive, raised_at);
       DROP TABLE IF EXISTS hive_activity;
       CREATE TABLE IF NOT EXISTS hive_machine_activity (hive TEXT NOT NULL, machine_id TEXT NOT NULL, reported_at INTEGER NOT NULL, json TEXT NOT NULL,
-        PRIMARY KEY (hive, machine_id));`);
+        PRIMARY KEY (hive, machine_id));
+      CREATE TABLE IF NOT EXISTS hive_workflow_scope (hive TEXT NOT NULL, login TEXT NOT NULL, has INTEGER, at INTEGER NOT NULL, PRIMARY KEY (hive, login));`);
     if (!(db.prepare("PRAGMA table_info(hive_tm)").all() as { name: string }[]).some((c) => c.name === "why")) db.exec("ALTER TABLE hive_tm ADD COLUMN why TEXT");
     // the machine that raised a FIRE itself (#674); null for the hub's own, and for one raised without a machine named
     if (!(db.prepare("PRAGMA table_info(hive_fire)").all() as { name: string }[]).some((c) => c.name === "machine_id")) db.exec("ALTER TABLE hive_fire ADD COLUMN machine_id TEXT");
@@ -151,6 +152,21 @@ export class LiveStore {
       for (const a of accounts) ins.run(hive, a.login, machineId, a.live ? 1 : 0, a.usage ? JSON.stringify(a.usage) : null, a.reportedAt);
     });
     tx();
+  }
+
+  /**
+   * an account's newest answer on the gh `workflow` scope (#689). Kept apart from hive_account, whose rows a machine
+   * replaces on every report of any of its accounts, and an asleep account must stay named
+   */
+  putWorkflowScope(hive: string, login: string, has: boolean | null, at: number): void {
+    this.db
+      .prepare("INSERT INTO hive_workflow_scope (hive, login, has, at) VALUES (?, ?, ?, ?) ON CONFLICT(hive, login) DO UPDATE SET has = excluded.has, at = excluded.at")
+      .run(hive.toLowerCase(), login.toLowerCase(), has === null ? null : has ? 1 : 0, at);
+  }
+
+  /** the logins (lower-cased, sorted) whose newest answer is that the token lacks the `workflow` scope */
+  noWorkflowScope(hive: string): string[] {
+    return (this.db.prepare("SELECT login FROM hive_workflow_scope WHERE hive = ? AND has = 0 ORDER BY login").all(hive.toLowerCase()) as { login: string }[]).map((r) => r.login);
   }
 
   accounts(hive: string): AccountRow[] {

@@ -10,6 +10,7 @@ import type { Paths } from "../paths.js";
 import { scanRemnants } from "../remnants.js";
 import { awakeFact } from "../awake.js";
 import { servedHives, type Live } from "../resolve.js";
+import { workflowScopes } from "../shared/scopes.js";
 import { GhAs } from "../io/ghas.js";
 import { err, ok, type Result } from "../result.js";
 import { readChildren } from "../supervise.js";
@@ -76,6 +77,8 @@ export async function gatherFacts(
   const pidFile = readJson<number>(io, p.daemonPid);
   const ghLogins: Result<string[]> = auth.ok ? ok(ghLoginsFrom(auth.value.stdout + auth.value.stderr)) : auth;
 
+  const workflowScope = auth.ok ? workflowScopes(auth.value.stdout + auth.value.stderr) : {};
+
   const children = readChildren(io, p);
   const awake = await awakeFact(io, children);
   const hives: HiveFacts[] = [];
@@ -131,6 +134,7 @@ export async function gatherFacts(
     daemonPid: pidFile.ok && typeof pidFile.value === "number" ? pidFile.value : null,
     remnants,
     ghLogins,
+    workflowScope,
     children,
     aliveChildren: children.filter((c) => c.pid !== null && io.alive(c.pid)).map((c) => c.id),
     machineId: machine.ok ? machine.value.machineId : null,

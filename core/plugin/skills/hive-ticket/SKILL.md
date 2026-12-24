@@ -9,11 +9,14 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
 
 1. **Check it is yours and free.** `gh issue view <n> -R <owner>/<repo> --json assignees,labels,state,comments`.
    Stop if it is closed, not assigned to you, or carries a `[CLAIM]` comment from another account in the last 24
-   hours. Check its `Depends on:` line: stop if any of those issues is still open. A plain `#N` is in this repo;
+   hours. That claim no longer stops you when a newer comment's first line starts `[RELEASE] <claimer's login>:`, naming
+   the account that claimed, and that account or any account in this prompt's accounts list wrote it: continue from the
+   old branch's work on your own branch. A PR the claimer left there is a draft: once your own PR is open, close it with a
+   comment linking yours. Check its `Depends on:` line: stop if any of those issues is still open. A plain `#N` is in this repo;
    `owner/repo#N` is in another, so check it with `gh issue view <N> -R <owner>/<repo> --json state` (closed means done).
    If it cannot be read, treat it as still open.
 2. **Claim it.** `gh issue comment <n> -R <owner>/<repo> --body "[CLAIM] <your login>"`.
-   **Taking over from a member.** A `[CLAIM]` from another account stops you; a released human claim, or a ticket the TM
+   **Taking over from a member.** A `[CLAIM]` from another account stops you (but for the `[RELEASE]` in step 1); a released human claim, or a ticket the TM
    has given you after a member's work on it, does not (the TM's assignment is the hand-over). If a member already has a
    branch and PR for the ticket (named `<n>-<slug>` or `<type>/issue-<n>-<slug>`, in the project repo, never a fork), do
    not branch off and open a new PR (ADR 0005): check that branch out in the worktree (`git worktree add <path> <branch>`
@@ -23,6 +26,15 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
    **Handing over.** If the wake says a member took the ticket over (`claimed-by-human`, assigned to someone else), push
    your work-in-progress branch to your own branch, then comment on the ticket, first line exactly `[HANDOVER]`, with where it got
    to, and stop. The comment ends the wake; never touch the member's branch or PR.
+   **No workflow scope.** When your account is on this prompt's "No workflow scope" line and the work turns out to need a
+   change under `.github/workflows/`, or a push is refused for the `workflow` scope, or the triagemaster asks you to give
+   the ticket up for it, give it up at once: stop the ticket's worker and your own work on it. Push only commits that
+   change nothing under `.github/workflows/` (GitHub refuses a whole push holding one that does). Make an open PR of yours
+   for the ticket a draft (`gh pr ready --undo <pr> -R <owner>/<repo>`), or its new owner is never woken for it. Add the
+   workflow file to the ticket's **Touches**, comment on the ticket, first line exactly
+   `[RELEASE] <your login>: no workflow scope`, with where it got to and the workflow change still to make, remove
+   yourself as assignee (`gh issue edit <n> -R <owner>/<repo> --remove-assignee <your login>`) and send
+   `hive msg send RELEASE "#<n>"`. Never open a PR that leaves the workflow change out.
 3. **Make a worktree** from the project's checkout, never working in the checkout itself. From the session's folder
    (the hive folder, where `projects/` and `work/` are):
    `git -C projects/<owner>__<repo> fetch origin` then

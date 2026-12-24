@@ -300,6 +300,25 @@ describe("the site on the new hive", () => {
     expect(store.healthFor("studio")!.level).toBe("green");
   });
 
+  // #689: the card says which account cannot push workflow files, and how to fix it
+  it("names the fix on the account without the workflow scope only, whether or not its machine reports", async () => {
+    const scoped = (machineId: string, login: string, workflowScope: boolean) => {
+      const r = report(machineId, [{ login }]);
+      return { ...r, accounts: r.accounts.map((a) => ({ ...a, workflowScope })) };
+    };
+    await protocol.handle("tk", scoped("m1", "tk", false));
+    await protocol.handle("sam", scoped("m2", "sam", true));
+    await read();
+    const of = (login: string) => store.state("pickfight")!.accounts.find((a) => a.handle === login)!;
+    expect(of("tk").workflowFix).toContain("`gh auth switch -u tk`");
+    expect(of("tk").workflowFix).toContain("`gh auth refresh -h github.com -s workflow`");
+    expect(of("sam").workflowFix).toBeNull();
+    now += STALE_MS + 1;
+    await protocol.handle("sam", report("m2", [{ login: "sam" }]));
+    await read();
+    expect(of("tk")).toMatchObject({ online: false, workflowFix: expect.stringContaining("-s workflow") });
+  });
+
   it("puts an overload only on the accounts live on that machine, and keeps free text whole (#605)", async () => {
     const hot = [{ id: "M07", scope: "machine", status: "FAIL" as const, detail: "throttled: cpu=99% (last known; sampling now fails: pmset exited 1)" }];
     await protocol.handle("tk", report("m1", [{ login: "tk" }, { login: "sam", live: false }], hot));
