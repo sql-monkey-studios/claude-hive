@@ -11,7 +11,8 @@
 //  - inherited CLAUDE* variables are dropped, so a runner started from inside a Claude session never inherits its config;
 //  - the account's own gh login is the session's GitHub identity (no secret passing);
 //  - a paused account runs no work passes, but one hand-over pass (#458) that unassigns its own tickets, with a comment on
-//    each saying where it got to; nothing runs without the hub's live state (machines never decide on their own);
+//    each saying where it got to; nothing runs without the hub's live state (machines never decide on their own),
+//    and the account an old live state names triagemaster starts nothing until the hub is heard again (#683);
 //  - an account at its 5-hour or weekly stop starts no pass (claude -p exits at once when out of usage); a short pass
 //    while the latest usage is at a stop is a limit, not a crash, and clears the crash state (#374);
 //  - a session runs no pass without work (#373): every CHECK_MS it asks wake.ts whether the account has any, and starts a
@@ -25,7 +26,7 @@ import type { GhAs } from "./io/ghas.js";
 import { expandHome, readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
 import { slugDir } from "./paths.js";
-import type { Launcher, Live } from "./resolve.js";
+import { TM_FRESH_MS, cutOffTm, isCurrentTm, type Launcher, type Live } from "./resolve.js";
 import { DEFAULT_MAX_WORKERS, humanClaimed, promptStop, promptUsage, type Pace, type UsageRead } from "./pace.js";
 import { promptUsages } from "./usage.js";
 import { trackerFor } from "./tracker.js";
@@ -141,7 +142,7 @@ export interface PromptInput {
   /** a project's canonical GitHub name (`full_name`) where it differs from the configured one (#577): GitHub search finds nothing
    * under the old name of a moved repo, so the prompt names the one to search with. Left out of the fingerprint (it is looked up, and a failed lookup must not end a pass). */
   canonical?: Record<string, string>;
-  /** the clock, for the accounts that are absent (#458); without it no account is marked absent */
+  /** the clock, for how old `live` is (#683) and the accounts that are absent (#458); without it the prompt names no triagemaster and marks no account absent */
   now?: number;
   /** this pass is the account's hand-over (#458): it was turned off on the site and must give its work back */
   handover?: boolean;
@@ -218,7 +219,8 @@ export async function canonicalNames(gh: GhAs, login: string, repos: string[], c
 
 /** the appended system prompt for one pass: the hive rules from the plugin, then this pass's context (spec section 9) */
 export function buildPrompt(i: PromptInput): string {
-  const role = i.handover ? "hand-over" : i.live?.tm?.login === i.login ? "triagemaster" : "developer";
+  // an unknown age reads as old, never as current
+  const role = i.handover ? "hand-over" : isCurrentTm(i.live, i.login, i.now ?? Infinity) ? "triagemaster" : "developer";
   const me = i.hive.accounts[i.login];
   const projects = i.hive.projects
     .map((p, n) => {
@@ -385,15 +387,19 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const m = readTeamMemory(io, p, o.hive);
     return m.ok ? m.value : null;
   };
-  // false: a leftover pass survives, so this tick starts nothing (it has said why and waited)
-  const noLeftover = async (st: SessionState): Promise<boolean> => {
-    const why = await endLeftoverPasses(io, f.prompt, o.login, o.log);
-    if (!why) return true;
+  /** no pass this tick: record why, say it once, and wait */
+  const idle = async (st: SessionState, why: string) => {
     const changed = st.idleWhy !== why;
     st.idleWhy = why;
     writeJson(io, f.state, st);
     if (changed) o.log(`session ${o.login}: no pass: ${why}`);
     await io.sleep(CHECK_MS);
+  };
+  // false: a leftover pass survives, so this tick starts nothing (it has said why and waited)
+  const noLeftover = async (st: SessionState): Promise<boolean> => {
+    const why = await endLeftoverPasses(io, f.prompt, o.login, o.log);
+    if (!why) return true;
+    await idle(st, why);
     return false;
   };
   let passes = 0;
@@ -412,6 +418,14 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
       st.idleWhy = cur.why ?? "config unreadable";
       writeJson(io, f.state, st);
       await io.sleep(CHECK_MS);
+      continue;
+    }
+    // cut off while triagemaster (#683): start nothing until the hub is heard again. A hand-over is not the role's work
+    const me = cur.hive.accounts[o.login];
+    const cutOff = (live: Live | null) => !me?.paused && !!live && cutOffTm(live, o.login, io.now());
+    const waitForHub = `waiting for the hub: this account was the triagemaster when it was last heard from, over ${TM_FRESH_MS / 60_000} minutes ago`;
+    if (cutOff(cur.live)) {
+      await idle(st, waitForHub);
       continue;
     }
     // out of usage (#374): claude -p would exit at once, which is no crash. Start nothing, and forget old short passes.
@@ -442,8 +456,11 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     const usage = promptUsages(io, p, cur.hive, o.login);
     // the agent channel (#383): what reached this account since its last pass started; an addressed message is work
     const since = st.inboxSeen ?? io.now() - CHANNEL_LOOKBACK_MS;
-    const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: io.now() });
-    const role = cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase() ? "triagemaster" : "developer";
+    // the backoff sleep and the lookups above can outlast TM_FRESH_MS: judged on the reading taken at the top, the role would
+    // read as lost every time round, and after three short passes no pass would start again
+    const isTm = isCurrentTm(o.current().live, o.login, io.now());
+    const mail = forAccount(readInbox(io, p, o.hive), { login: o.login, isTm, since, until: io.now() });
+    const role = isTm ? "triagemaster" : "developer";
     // a paused account (#458) runs no work: one hand-over pass gives its tickets back, then it idles
     const handover = !!cur.hive.accounts[o.login]?.paused;
     const held = handover ? heldItems(tracker, o.login) : [];
@@ -487,11 +504,23 @@ export async function runSessionLoop(io: Io, p: Paths, o: LoopOptions): Promise<
     if (!memory.ok) o.log(`session ${o.login}: team memory unreadable, this pass runs without it: ${memory.error}`);
     // looked up again each pass, so a repo moved while the runner is up is noticed by the next one
     const canonical = await canonicalNames(o.gh, o.login, cur.hive.projects.map((x) => x.repo), new Map());
-    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), now: io.now(), handover, canonical });
-    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live: cur.live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: io.now(), handover }));
+    // the lookups above can take minutes: the prompt, its fingerprint and the start message go by one reading of the hub,
+    // taken now, and a role that moved meanwhile is decided again from the top
+    const live = o.current().live;
+    const at = io.now();
+    if (cutOff(live)) {
+      await idle(st, waitForHub);
+      continue;
+    }
+    if (!live || isCurrentTm(live, o.login, at) !== isTm) {
+      await idle(st, "the hub's live state moved while the pass was being prepared: deciding again");
+      continue;
+    }
+    const prompt = buildPrompt({ login: o.login, hive: cur.hive, live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), now: at, handover, canonical });
+    const fp0 = fingerprint(buildPrompt({ login: o.login, hive: cur.hive, live, doneCmd, msgCmd, settledCmd, memoryCmd, rules: plugin.value, usage, memory: memoryOf(), forFingerprint: true, now: at, handover }));
     // the messages go in the start message, not the prompt: one arriving mid-pass must not end the pass (#383)
     const passAt = io.now();
-    const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm: cur.live?.tm?.login.toLowerCase() === o.login.toLowerCase(), since, until: passAt }).shown)]
+    const startMsg = [handover ? handoverStart(o.login, held) : "Start your pass now.", channelBlock(forAccount(readInbox(io, p, o.hive), { login: o.login, isTm, since, until: passAt }).shown)]
       .filter(Boolean)
       .join("\n\n");
     const wrote = io.writeFile(f.prompt, prompt);

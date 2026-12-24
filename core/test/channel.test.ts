@@ -1,6 +1,7 @@
 // The agent channel (#383): the frames, who a message reaches, the inbox, the start message and `hive msg`.
 import { describe, expect, it } from "vitest";
-import { CHANNEL_LOOKBACK_MS, INBOX_MAX, SHOW_MAX, ackFile, appendInbox, channelBlock, forAccount, msgCommand, outboxFile, pruneAcks, readInbox, readOutbox, reaches, type InboxEntry } from "../src/channel.js";
+import { CHANNEL_LOOKBACK_MS, INBOX_MAX, SHOW_MAX, ackFile, appendInbox, channelBlock, forAccount, msgCommand, outboxFile, pruneAcks, readInbox, readOutbox, reaches, type InboxEntry, holdsTm } from "../src/channel.js";
+import { TM_FRESH_MS } from "../src/resolve.js";
 import { writeJson } from "../src/io/types.js";
 import { parseChannelDeliver, parseChannelMsg, parseMachineMessage } from "../src/shared/protocol.js";
 import { HIVE, P, world } from "./helpers.js";
@@ -231,5 +232,16 @@ describe("hive msg", () => {
     const said: string[] = [];
     expect(await msgCommand(io, P, ["inbox", "--hive", HIVE, "--as", "alice"], { env, say: (l) => said.push(l) })).toBe(0);
     expect(said[0]).toContain("hello");
+  });
+});
+
+describe("who holds the triagemaster role for the channel (#683)", () => {
+  it("an old live state names nobody", () => {
+    const io = world();
+    const put = (age: number) => writeJson(io, P.live(HIVE), { tm: { login: "alice", machineId: "m-1", since: 0 }, receivedAt: io.now() - age });
+    put(0);
+    expect(holdsTm(io, P, HIVE, "Alice")).toBe(true);
+    put(TM_FRESH_MS + 1);
+    expect(holdsTm(io, P, HIVE, "alice")).toBe(false);
   });
 });

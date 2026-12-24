@@ -134,7 +134,10 @@ is a status on its account's card, not a FIRE (#605). So is an overloaded machin
 minutes does not count. An M07 that is UNKNOWN is a FIRE after 5 minutes, like any other check. The TM is elected by the hub only, from the succession order in the
 config repo and liveness from reports. Machines never elect; with the hub unreachable they keep the last `live` they
 have, but after 3 minutes without one it names no triagemaster: the machine stops its merger, syncs no access and re-runs
-no red main, and the merger itself checks this before each pass and each merge (#679).
+no red main, and the merger itself checks this before each pass and each merge (#679). Its sessions go by the same rule (#683):
+a running triagemaster pass ends, and the account the old state names starts no pass until the hub is heard again (a paused
+account's hand-over still runs), so an outage ends a pass once at most. A connection that has sent a report and heard nothing for 2 minutes is closed and opened
+again.
 
 ## 6. Modules
 
