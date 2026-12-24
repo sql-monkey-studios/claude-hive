@@ -120,8 +120,8 @@ never stored):
 
 | message | direction | content |
 |---|---|---|
-| `report` | machine → hub, every tick | machineId, release, per-account liveness, usage snapshot, children, every check result (id, scope, status, detail) |
-| `live` | hub → machine, on change and every tick | per hive: current TM (login + machineId + since), assignments, paused-now, upgrade target |
+| `report` | machine → hub, every tick | machineId, release, per-account liveness, usage snapshot and whether its gh token has the `workflow` scope (true, false, or null when gh lists no scopes; only that answer, never the token), children, every check result (id, scope, status, detail) |
+| `live` | hub → machine, on change and every tick | per hive: current TM (login + machineId + since), assignments, paused-now, upgrade target, the accounts whose token lacks the `workflow` scope (#689; the pass prompt names them) |
 | `fire` | machine → hub | a FIRE the machine raises itself (section 7) |
 | `claim` | machine → hub | an account starting on this machine; the hub refuses if it is live on another machine (round 10 item 3) |
 | `channel` | machine → hub | one agent-channel message a session wrote (`hive msg`, #383): ASK, ANSWER, CLAIM, RELEASE or INFO, `to` a login, `tm` or everyone; sent on the writing account's own connection, answered by `channel-ack` on it |
@@ -195,7 +195,7 @@ scope) and drives the health light from them.
 | M01 | machine | exactly one boot entry exists for this machine and it points at the pinned release |
 | M02 | machine | exactly one daemon process, and it is the boot entry's |
 | M03 | machine | no old-system remnant (section 11 list), checked every tick for good |
-| M04 | machine | `gh auth status` ok for every account on the machine |
+| M04 | machine | `gh auth status` ok for every account on the machine; a token without the `workflow` scope still PASSes, and the detail says GitHub refuses its pushes of workflow files and how to add it (#689: no FIRE, and it stops no release) |
 | M05 | machine | the daemon's release equals every served hive's pin (or the trial it runs, #593), or the machine only waits, up to 2 h, for running passes to end before it moves; a FAIL says why the machine is behind: the last upgrade error, a wait past its cap, or that none was tried (#531) |
 | M06 | machine | no child restarted ≥ 5 times in 30 min |
 | M07 | machine | load, memory and disk under thresholds from the hive settings (round 7 item 1) |
