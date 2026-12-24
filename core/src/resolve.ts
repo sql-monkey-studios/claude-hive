@@ -18,6 +18,39 @@ export interface Live {
   usage?: Record<string, import("./shared/protocol.js").UsageSnapshot>;
 }
 
+/**
+ * how old the hub's last live state may be and still make this machine the triagemaster's. The hub sends one a tick, so a
+ * missed one or a hub restart fits inside it; and it is as long as the hub waits before it gives a silent machine's role to
+ * another (hub STALE_TICKS), so two machines overlap by about a tick at most
+ */
+export const TM_FRESH_MS = 3 * 60_000;
+
+/**
+ * whether the hub's live state is too old to act on as the triagemaster's machine: the hub unreachable, or a cache from before
+ * a restart. One dated well ahead of this clock (the clock was set back) is no newer for it
+ */
+export const liveStale = (live: Live, now: number): boolean => Math.abs(now - live.receivedAt) > TM_FRESH_MS;
+
+/**
+ * the triagemaster the hub names while this machine is still hearing from it. An old live state names nobody: the hub may have
+ * elected another machine since, and a machine never stays the triagemaster's on its own say-so (#679)
+ */
+export function currentTm(live: Live | null | undefined, now: number): Live["tm"] {
+  return live && !liveStale(live, now) ? live.tm : null;
+}
+
+const names = (tm: Live["tm"] | undefined, login: string): boolean => tm?.login.toLowerCase() === login.toLowerCase();
+
+/** whether the hub, heard from lately, names `login` the triagemaster: what a session, its prompt and its messages go by (#683) */
+export const isCurrentTm = (live: Live | null | undefined, login: string, now: number): boolean => names(currentTm(live, now), login);
+
+/**
+ * the last live state named `login` the triagemaster, and it is old: the hub may have named another since, or may not have.
+ * Such a session starts nothing until the hub is heard again, so an outage never starts a developer pass that the hub's
+ * return would only end again (#683)
+ */
+export const cutOffTm = (live: Live, login: string, now: number): boolean => liveStale(live, now) && names(live.tm, login);
+
 export interface ChildSpec {
   /** stable across ticks: the supervisor matches running children to desired ones by id */
   id: string;
@@ -35,6 +68,8 @@ export interface LauncherContext {
   machine: MachineConfig;
   hive: HiveConfig;
   live: Live | null;
+  /** epoch ms, to judge how old `live` is */
+  now: number;
   paths: Paths;
   /** the accounts on this machine that serve this hive */
   accounts: string[];
@@ -76,6 +111,7 @@ export function resolve(
   live: Map<string, Live | null>,
   launchers: Launcher[],
   paths: Paths,
+  now: number,
 ): Desired {
   const desired: Desired = { hives: [], children: [] };
   for (const [id, accounts] of servedHives(machine)) {
@@ -91,7 +127,7 @@ export function resolve(
       // paused projects keep their checkout: pausing stops work, not the machine's copy
       checkouts: cfg.value.projects.map((p) => ({ repo: p.repo, dir: paths.project(id, p.repo) })),
     });
-    const ctx: LauncherContext = { machine, hive: cfg.value, live: live.get(id) ?? null, paths, accounts };
+    const ctx: LauncherContext = { machine, hive: cfg.value, live: live.get(id) ?? null, now, paths, accounts };
     for (const l of launchers) desired.children.push(...l(ctx));
   }
   const seen = new Set<string>();

@@ -1,7 +1,7 @@
 // The daemon's link to the hub (#326 machine side): connections, claims, reports, live state and FIREs, against a
 // fake hub. Every way a report can fail to land must show as an error (check H02), never as silence.
 import { describe, expect, it } from "vitest";
-import { HubLink, wsUrl, type Connect, type SocketEvents } from "../src/hublink.js";
+import { HubLink, wsConnect, wsUrl, type Connect, type SocketEvents } from "../src/hublink.js";
 import { out } from "../src/io/fake.js";
 import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
@@ -11,6 +11,7 @@ import type { TickStatus } from "../src/daemon.js";
 import { ok, type Result } from "../src/result.js";
 import { usageFile } from "../src/usage.js";
 import { HIVE, P, world } from "./helpers.js";
+import { TM_FRESH_MS } from "../src/resolve.js";
 import { CHANNEL_RESEND_MS, OUTBOX_EXPIRE_MS, ackFile, outboxFile, readInbox } from "../src/channel.js";
 import { readJson } from "../src/io/types.js";
 
@@ -171,6 +172,8 @@ describe("hub link", () => {
     await link.sync(m, configs);
     hub.socks[0]!.on.message(JSON.stringify({ type: "live", at: 9, hives: [liveHive("Acme/Acme-Hive"), liveHive(OTHER)] }));
     expect(link.live(HIVE)).toMatchObject({ tm: { login: "alice", machineId: "m-1" }, assignments: [{ login: "alice", machineId: "m-1" }], upgradeTarget: "v2.0.0" });
+    // cached as it arrives: a merger reads its age from the file while the daemon's tick may still be running (#679)
+    expect(JSON.parse(io.files.get(P.live(HIVE)) ?? "{}")).toEqual(link.live(HIVE));
     // OTHER is not served by this connection, so its state is not taken from it
     expect(link.live(OTHER)).toBeNull();
   });
@@ -390,5 +393,76 @@ describe("the real websocket (ws)", () => {
     expect(refused).toMatch(/401/);
     wss.close();
     server.close();
+  });
+});
+
+// #683: after a sleep or a dropped NAT entry a socket can take reports without error while nothing ever comes back
+describe("a half-open connection (#683)", () => {
+  const liveFrame = JSON.stringify({ type: "live", at: 1, hives: [liveHive(HIVE)] });
+
+  it("is reopened before the live state goes stale, and the old socket's late events leave the new one alone", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    hub.socks[0]!.on.message(liveFrame);
+    for (let tick = 0; tick < 2; tick++) {
+      link.report(status());
+      await io.sleep(60_000);
+      await link.sync(m, configs);
+    }
+    expect(hub.socks).toHaveLength(2);
+    expect(hub.socks[0]!.closed).toBe(true);
+    expect(io.now() - link.live(HIVE)!.receivedAt).toBeLessThan(TM_FRESH_MS);
+    hub.socks[0]!.on.close("code 1006");
+    hub.socks[0]!.on.message("{}");
+    expect(link.claimed("alice")).toBe(true);
+    const r = link.report(status());
+    expect(r.ok ? "" : r.error).toMatch(/nothing from the hub/);
+    expect(hub.socks[1]!.sent.some((x) => x.type === "report")).toBe(true);
+    expect(link.report(status())).toEqual({ ok: true, value: undefined });
+  });
+
+  it("is left alone while the hub answers, and across a slow tick that sent no report", async () => {
+    const { io, link, hub, configs, m } = setup();
+    await link.sync(m, configs);
+    for (let tick = 0; tick < 5; tick++) {
+      link.report(status());
+      hub.socks[0]!.on.message(liveFrame);
+      await io.sleep(60_000);
+      await link.sync(m, configs);
+    }
+    await io.sleep(10 * 60_000);
+    await link.sync(m, configs);
+    expect(hub.socks).toHaveLength(1);
+  });
+
+  it("over a real websocket: a server that stops answering is connected to again", async () => {
+    const { WebSocketServer } = await import("ws");
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((res) => server.on("listening", () => res()));
+    let connections = 0;
+    server.on("connection", (ws) => {
+      connections++;
+      ws.on("message", (d) => {
+        const msg = JSON.parse(String(d));
+        if (msg.type === "claim") ws.send(JSON.stringify({ type: "claim-result", login: msg.login, machineId: msg.machineId, ok: true }));
+      });
+    });
+    const port = (server.address() as { port: number }).port;
+    const io = world();
+    const link = new HubLink(io, P, new GhAs(io), await wsConnect(), 2000);
+    const configs = new Map<string, Result<HiveConfig>>([[HIVE, ok(hiveCfg(HIVE, `http://127.0.0.1:${port}`))]]);
+    const m = machine([{ login: "alice", claudeConfigDir: "~", hives: [HIVE] }]);
+    try {
+      await link.sync(m, configs);
+      link.report(status());
+      await io.sleep(TM_FRESH_MS);
+      await link.sync(m, configs);
+      expect(connections).toBe(2);
+      expect(link.claimed("alice")).toBe(true);
+    } finally {
+      link.closeAll();
+      for (const c of server.clients) c.terminate();
+      await new Promise<void>((res) => server.close(() => res()));
+    }
   });
 });

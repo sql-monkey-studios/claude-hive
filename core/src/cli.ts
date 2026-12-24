@@ -42,7 +42,7 @@ import { readJson, runOk } from "./io/types.js";
 import { paths } from "./paths.js";
 import type { Live } from "./resolve.js";
 import { GhAs } from "./io/ghas.js";
-import { MERGE_PASS_MS, mergePass, mergerLauncher, passLogLine } from "./merge.js";
+import { MERGE_PASS_MS, mergePass, mergerLauncher, passLogLine, stillTriagemaster } from "./merge.js";
 import { keepAwakeLauncher, linuxInhibitError } from "./awake.js";
 import { loadHive as loadHiveConfig } from "./config/load.js";
 import { fetchProject } from "./tracker.js";
@@ -438,9 +438,14 @@ async function main(argv: string[]): Promise<number> {
             log(`merger ${repo}: no longer a project of ${hive}; exiting`);
             return 0;
           }
+          // silent otherwise: the daemon stops this merger, and check P02 says why when it cannot
+          if (!stillTriagemaster(io, p, hive, login)) {
+            await new Promise((res) => setTimeout(res, MERGE_PASS_MS));
+            continue;
+          }
           const gh = new GhAs(io);
           const snap = await fetchProject(gh, login, repo);
-          const r = await mergePass(io, p, gh, { hive, repo, account: login, method: entry.mergeMethod, prs: snap.ok ? { ok: true, value: snap.value.prs } : snap });
+          const r = await mergePass(io, p, gh, { hive, repo, account: login, method: entry.mergeMethod, prs: snap.ok ? { ok: true, value: snap.value.prs } : snap, still: () => stillTriagemaster(io, p, hive, login) });
           const line = passLogLine(repo, r);
           if (line) log(line);
         }

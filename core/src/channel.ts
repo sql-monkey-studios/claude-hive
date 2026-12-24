@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { parseChannelMsg, type ChannelDeliverMsg, type ChannelMsg } from "./shared/protocol.js";
 import { readJson, writeJson, type Io } from "./io/types.js";
 import type { Paths } from "./paths.js";
-import type { Live } from "./resolve.js";
+import { isCurrentTm, type Live } from "./resolve.js";
 import { err, ok, type Result } from "./result.js";
 
 /** a session that has never had a pass sees the channel this far back: the old channel's 2-hour replay */
@@ -91,10 +91,10 @@ export function reaches(e: { to: string | null }, login: string, isTm: boolean):
   return e.to === "tm" ? isTm : e.to.toLowerCase() === login.toLowerCase();
 }
 
-/** does this account hold the hive's triagemaster role on this machine's last live state */
+/** does this account hold the hive's triagemaster role, by a live state the hub sent lately (#683) */
 export function holdsTm(io: Io, p: Paths, hive: string, login: string): boolean {
   const live = readJson<Live>(io, p.live(hive));
-  return live.ok && live.value?.tm?.login.toLowerCase() === login.toLowerCase();
+  return live.ok && isCurrentTm(live.value, login, io.now());
 }
 
 export interface AccountView {

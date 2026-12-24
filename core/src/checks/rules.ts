@@ -11,6 +11,7 @@ import { upgradeWaiting, upgradeWhy } from "../release.js";
 import { rerunnable, unreviewedMerges } from "../tracker.js";
 export { UNREVIEWED_MERGE_MS } from "../tracker.js";
 import type { CheckResult, Facts, HiveFacts, ProjectFacts, Status } from "./types.js";
+import { liveStale } from "../resolve.js";
 
 export const CONFIG_STALE_MS = 5 * 60_000;
 export const GATE_LABELS = ["review-passed", "review-blocked", "conflict-risk", "verifying", "claimed-by-human"];
@@ -255,6 +256,11 @@ const P02: ProjectCheck = (f, h, p) => {
   // a paused project still merges what passed review (#367), so it gets a merger like any other
   if (tm.machineId !== f.machineId)
     return [running ? r("P02", scope, "FAIL", "a merger runs here but this machine is not the TM's") : r("P02", scope, "PASS", `merged on ${tm.login}'s machine`)];
+  // only the machine the old state names says so: elsewhere nothing changed, and a hub outage is already H02's to report
+  if (liveStale(h.live, f.now)) {
+    const age = `the hub's live state is ${Math.round((f.now - h.live.receivedAt) / 60_000)} min old`;
+    return [running ? r("P02", scope, "FAIL", `a merger runs here but ${age}`) : r("P02", scope, "UNKNOWN", `${age}, so no merger runs on it`)];
+  }
   return [running === 1 ? r("P02", scope, "PASS", `merger running as ${tm.login}`) : r("P02", scope, "FAIL", `this is the TM's machine but ${running} mergers run for it`)];
 };
 

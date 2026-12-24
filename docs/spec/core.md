@@ -133,7 +133,11 @@ is a status on its account's card, not a FIRE (#605). So is an overloaded machin
 `overloadHours` in hive.json (default 4, 1 to 48, set in the hub's Settings); time it was silent for more than 15
 minutes does not count. An M07 that is UNKNOWN is a FIRE after 5 minutes, like any other check. The TM is elected by the hub only, from the succession order in the
 config repo and liveness from reports. Machines never elect; with the hub unreachable they keep the last `live` they
-have and do not start a merger they were not already running.
+have, but after 3 minutes without one it names no triagemaster: the machine stops its merger, syncs no access and re-runs
+no red main, and the merger itself checks this before each pass and each merge (#679). Its sessions go by the same rule (#683):
+a running triagemaster pass ends, and the account the old state names starts no pass until the hub is heard again (a paused
+account's hand-over still runs), so an outage ends a pass once at most. A connection that has sent a report and heard nothing for 2 minutes is closed and opened
+again.
 
 ## 6. Modules
 
@@ -210,13 +214,13 @@ scope) and drives the health light from them.
 | A08 | account | the account's Claude Code can load Atlas (`atlas-implement` skill in an org-synced `plugins/synced/<org>/atlas*` folder, or an enabled `atlas@…` plugin in `installed_plugins.json`); an unreadable `installed_plugins.json` is UNKNOWN. Atlas is an org marketplace, so `hive install`/`upgrade` verify and print the fix rather than install (#397). Every pass names the folder A08 found with `--plugin-dir` (and `mattpocock-skills`, org-synced or installed), since `claude -p` does not load an org-synced plugin the account merely has available (#575) |
 | A09 | account | the account's Claude Code has the member plugin (`hive-member@hive-members` at user scope in `plugins/installed_plugins.json`) at the running release's version (any version on a development build); an unreadable file is UNKNOWN (#527) |
 | P01 | project | main checkout exists, on the default branch, clean, at the remote head (± 1 tick) |
-| P02 | project | (TM machine) exactly one merger child for it |
+| P02 | project | (TM machine) exactly one merger child for it; UNKNOWN there once the hub's `live` is over 3 minutes old |
 | P03 | project | the gate labels exist (`review-passed`, `review-blocked`, `conflict-risk`, `verifying`, `claimed-by-human`) |
 | P04 | project | Atlas settings match the hive standard: guardrails off, human-only `ready-for-human` and `closed` (round 11 item 1) |
 | P05 | project | no old-system files on the default branch (`tools/agents/hive-*.sh`, `hive.conf`, MANIFEST) after its cutover PR |
 | P06 | project | main is green: newest run of every workflow on the default branch is not failure or timed out. A red main whose every failed run died before any real step (a failed job has only "Set up job", "Initialize containers" or "Complete job" steps that ran, or the run never started; or no job failed and every job that did not pass was cancelled before a hosted runner took it, #651) and was not re-run yet is not a failure for 10 min: the TM's daemon re-runs those runs once (`gh run rerun <id> --failed`, `core/src/mainrerun.ts`; GitHub's `run_attempt` and `cache/main-reruns.json` keep it to once per run) and the check FAILs only if the re-run fails too, or the run was not re-run in time. A failure in any real step (build, tests, export, deploy), a run with more jobs than one page (100), or one whose runs cannot be read, FAILs at once with no re-run (#461) |
 | P07 | project | no open non-draft PR waiting on the gate > 2 h, counted from when it was opened or last marked ready |
-| P08 | project | collaborators equal the config repo's (access-sync) |
+| P08 | project | collaborators equal the config repo's (access-sync); UNKNOWN on the TM's machine once the hub's `live` is over 3 minutes old |
 | P09 | project | every PR merged into the default branch in the last 24 h has `review-passed` and not `review-blocked` (bots excepted); clears when the TM labels it `review-passed` after the fact (#417) |
 
 ### 8a. The recovery drill (module 20, `core/src/drill.ts`)

@@ -9,7 +9,7 @@ import { GhAs } from "../src/io/ghas.js";
 import { writeJson } from "../src/io/types.js";
 import { usageFile } from "../src/usage.js";
 import { clock } from "../src/wake.js";
-import type { Live } from "../src/resolve.js";
+import { TM_FRESH_MS, type Live } from "../src/resolve.js";
 import { pace, paceLimits, type UsageRead } from "../src/pace.js";
 import { err, ok, type Result } from "../src/result.js";
 import { BETWEEN_PASSES_MS, buildPrompt, canonicalNames, configDirEnv, fingerprint, markDone, memoryText, readSession, readTeamMemory, runSessionLoop, sessionCurrent, scrubLog, sessionFiles, sessionLauncher, isPassOf, CHECK_MS, HANDOVER_TRIES, heldItems, SHORT_PASS_MAX, TEAM_MEMORY_MAX_CHARS, type LoopOptions } from "../src/session.js";
@@ -180,7 +180,7 @@ describe("session runner", () => {
     let role = live;
     await loop(io, 1, (_n, t) => {
       if (t >= 10 * 60_000) role = { ...live, tm: { login: "alice", machineId: "m-1", since: 1 } };
-    }, { current: () => ({ hive, live: role, why: null }) });
+    }, { current: () => ({ hive, live: { ...role, receivedAt: io.now() }, why: null }) });
     expect(readSession(io, files).last?.why).toBe("the hive's rules, config or role changed");
   });
 
@@ -205,19 +205,19 @@ describe("session runner", () => {
       ...hive,
       accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} }, alice: { succession: 2, paused: true, maxWorkers: null, limits: {} } },
     };
-    const tm = buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "hive pass-done x bob", rules: RULES });
-    expect(tm.startsWith("# Claude Hive rules")).toBe(true);
-    expect(tm.indexOf("Never run gh pr merge")).toBeLessThan(tm.indexOf("# This pass"));
-    expect(tm).toContain("Your role this pass: triagemaster");
-    expect(tm).toContain(`config repo ${HIVE}`);
-    expect(tm).toContain(`1. ${PROJ}, ticket-maker mode suggestions`);
-    expect(tm).toContain("tests: run make check");
-    expect(tm).toContain("Your max workers: 2.");
-    expect(tm).toContain("- alice: paused (assign nothing)");
-    expect(tm).toContain("- bob: max workers 2; usage not reported yet (unknown)");
-    expect(tm).toContain("`hive pass-done x bob`");
-    expect(tm).toContain("never use AskUserQuestion");
-    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES })).toContain("Your role this pass: developer");
+    const text = buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "hive pass-done x bob", rules: RULES });
+    expect(text.startsWith("# Claude Hive rules")).toBe(true);
+    expect(text.indexOf("Never run gh pr merge")).toBeLessThan(text.indexOf("# This pass"));
+    expect(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, now: live.receivedAt })).toContain("Your role this pass: triagemaster");
+    expect(text).toContain(`config repo ${HIVE}`);
+    expect(text).toContain(`1. ${PROJ}, ticket-maker mode suggestions`);
+    expect(text).toContain("tests: run make check");
+    expect(text).toContain("Your max workers: 2.");
+    expect(text).toContain("- alice: paused (assign nothing)");
+    expect(text).toContain("- bob: max workers 2; usage not reported yet (unknown)");
+    expect(text).toContain("`hive pass-done x bob`");
+    expect(text).toContain("never use AskUserQuestion");
+    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, now: live.receivedAt })).toContain("Your role this pass: developer");
   });
 
   // #550: the pass names the hive's build mode; Atlas only when hive.json turns it on
@@ -334,13 +334,15 @@ describe("session runner", () => {
     it("changed when the rules, config, team memory, role or hand-over change", () => {
       const b = e(u(20, 33));
       const mk = (o: Partial<Parameters<typeof buildPrompt>[0]>) => fingerprint(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, usage: { bob: b }, forFingerprint: true, now, ...o }));
-      const ref = mk({});
-      expect(mk({ rules: `${RULES} more` })).not.toBe(ref);
-      expect(mk({ memory: "- a line" })).not.toBe(ref);
-      expect(mk({ hive: { ...withAccounts, accounts: { ...withAccounts.accounts, bob: { ...withAccounts.accounts.bob, maxWorkers: 1 } } } })).not.toBe(ref);
-      expect(mk({ hive: { ...withAccounts, accounts: { ...withAccounts.accounts, carol: { ...withAccounts.accounts.carol, paused: true } } } })).not.toBe(ref);
-      expect(mk({ live: { ...live, tm: { login: "carol", machineId: "m-3", since: 0 } } })).not.toBe(ref);
-      expect(mk({ handover: true })).not.toBe(ref);
+      // heard from just now, so the role is one the hub still names
+      const heard = { ...live, receivedAt: now };
+      const ref = mk({ live: heard });
+      expect(mk({ live: heard, rules: `${RULES} more` })).not.toBe(ref);
+      expect(mk({ live: heard, memory: "- a line" })).not.toBe(ref);
+      expect(mk({ live: heard, hive: { ...withAccounts, accounts: { ...withAccounts.accounts, bob: { ...withAccounts.accounts.bob, maxWorkers: 1 } } } })).not.toBe(ref);
+      expect(mk({ live: heard, hive: { ...withAccounts, accounts: { ...withAccounts.accounts, carol: { ...withAccounts.accounts.carol, paused: true } } } })).not.toBe(ref);
+      expect(mk({ live: { ...heard, tm: { login: "carol", machineId: "m-3", since: 0 } } })).not.toBe(ref);
+      expect(mk({ live: heard, handover: true })).not.toBe(ref);
     });
   });
 
@@ -812,7 +814,8 @@ describe("team memory in the prompt (#385)", () => {
 describe("the model per job (#428)", () => {
   beforeEach(clearPathsCache);
   const withModels = (models?: Partial<HiveModels>): HiveConfig => ({ ...hive, settings: { ...hive.settings, ...(models ? { models } : {}) } });
-  const tmLive: Live = { tm: { login: "alice", machineId: "m-1", since: 0 }, receivedAt: 0 };
+  /** heard from just now each time the runner asks: an old state names no triagemaster (#683) */
+  const tmLive = (io: FakeIo): Live => ({ tm: { login: "alice", machineId: "m-1", since: 0 }, receivedAt: io.now() });
   const flagArg = (io: FakeIo, n: number, flag: string) => {
     const a = io.spawned[n]!.args;
     return a[a.indexOf(flag) + 1];
@@ -852,7 +855,7 @@ describe("the model per job (#428)", () => {
   it("a triagemaster pass runs on the triagemaster model", async () => {
     const io = world();
     io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [{ number: 8, labels: [] }] }))));
-    await loop(io, 1, endAfterFive, { current: () => ({ hive: withModels({ tmPass: { model: "opus", effort: "xhigh" } }), live: tmLive, why: null }) });
+    await loop(io, 1, endAfterFive, { current: () => ({ hive: withModels({ tmPass: { model: "opus", effort: "xhigh" } }), live: tmLive(io), why: null }) });
     expect([modelArg(io, 0), effortArg(io, 0)]).toEqual(["opus", "xhigh"]);
   });
 
@@ -860,7 +863,7 @@ describe("the model per job (#428)", () => {
     const io = world();
     io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 3, author: "bob", labels: [] }] }))));
     io.on("gh pr view 3", out(JSON.stringify({ files: [{ path: "src/ui/menu.ts" }] })));
-    await loop(io, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    await loop(io, 1, endAfterFive, { current: () => ({ hive, live: tmLive(io), why: null }) });
     expect(modelArg(io, 0)).toBe("sonnet");
     expect(io.calls.some((c) => c.startsWith("gh pr view 3 -R acme/game --json files"))).toBe(true);
     const io2 = world();
@@ -868,19 +871,19 @@ describe("the model per job (#428)", () => {
     clearPathsCache();
     io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 3, author: "bob", labels: [] }] }))));
     io2.on("gh pr view 3", out(JSON.stringify({ files: [{ path: "src/save/slots.ts" }] })));
-    await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive(io2), why: null }) });
     expect(modelArg(io2, 0)).toBe("opus");
   });
 
   it("a PR with a networking label is risky without reading its paths, and a PR whose paths cannot be read is risky too", async () => {
     const io = world();
     io.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 4, author: "bob", labels: ["networking"] }] }))));
-    await loop(io, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    await loop(io, 1, endAfterFive, { current: () => ({ hive, live: tmLive(io), why: null }) });
     expect(modelArg(io, 0)).toBe("opus");
     expect(io.calls.some((c) => c.startsWith("gh pr view"))).toBe(false);
     const io2 = world();
     io2.on("gh api graphql -f", out(JSON.stringify(graphqlRepo({ issues: [], prs: [{ number: 5, author: "bob", labels: [] }] }))));
-    await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive, why: null }) });
+    await loop(io2, 1, endAfterFive, { current: () => ({ hive, live: tmLive(io2), why: null }) });
     expect(modelArg(io2, 0)).toBe("opus");
   });
 
@@ -1107,5 +1110,110 @@ describe("ending a pass (#636)", () => {
     });
     expect(readSession(io, files).last?.why).toBe("pass reached the 2 h cap");
     expect(io.procs.has(700)).toBe(false);
+  });
+});
+
+// #683: a machine cut off from the hub kept telling its session it was the triagemaster, on a live state the hub had moved on from
+describe("a stale live state names no triagemaster (#683)", () => {
+  const STALE = TM_FRESH_MS + 1;
+  const mine = (io: FakeIo, age = 0): Live => ({ tm: { login: "alice", machineId: "m-1", since: 0 }, receivedAt: io.now() - age });
+  const UNTAGGED = out(JSON.stringify(graphqlRepo({ issues: [{ number: 8, labels: [] }] })));
+  /** the loop until it has slept `ticks` times with no pass of its own running; `current` is asked as the runner asks it */
+  async function ticksOf(io: FakeIo, ticks: number, current: LoopOptions["current"]) {
+    installPlugin(io);
+    io.on("gh api graphql", UNTAGGED);
+    let n = 0;
+    io.onSleep = () => {
+      if (++n > ticks) throw new Error("stop");
+    };
+    await expect(
+      runSessionLoop(io, P, { hive: HIVE, login: "alice", cwd: "/", claudeConfigDir: "~", pluginDir: PLUGIN, cliCmd: ["hive"], gh: new GhAs(io), log: () => {}, current }),
+    ).rejects.toThrow("stop");
+  }
+
+  it("the prompt of a session whose live state is old, or whose age is unknown, says developer", () => {
+    const at = 100 * TM_FRESH_MS;
+    const say = (age: number | null) =>
+      buildPrompt({ login: "bob", hive, live: { ...live, receivedAt: at - (age ?? 0) }, doneCmd: "d", rules: RULES, ...(age === null ? {} : { now: at }) });
+    expect(say(0)).toContain("Your role this pass: triagemaster");
+    expect(say(TM_FRESH_MS)).toContain("Your role this pass: triagemaster");
+    expect(say(STALE)).toContain("Your role this pass: developer");
+    expect(say(null)).toContain("Your role this pass: developer");
+  });
+
+  it("starts no pass at all while the old state names this account, and says why", async () => {
+    const io = world();
+    const cached = mine(io, STALE);
+    await ticksOf(io, 3, () => ({ hive, live: cached, why: null }));
+    expect(io.spawned).toEqual([]);
+    expect(readSession(io, files).idleWhy).toMatch(/waiting for the hub/);
+  });
+
+  it("starts no pass when the state goes old between the first look and the prompt", async () => {
+    const io = world();
+    let asked = 0;
+    await ticksOf(io, 1, () => ({ hive, live: mine(io, asked++ === 0 ? 0 : STALE), why: null }));
+    expect(io.spawned).toEqual([]);
+  });
+
+  it("ends a running triagemaster pass once, starts nothing while cut off, and a triagemaster pass when the hub is heard again", async () => {
+    const io = world();
+    io.on("gh api graphql -f", UNTAGGED);
+    const start = io.now();
+    const heard = () => {
+      const t = io.now() - start;
+      // the hub is last heard 10 minutes in, and again 40 minutes in
+      return mine(io, t < 10 * 60_000 || t >= 40 * 60_000 ? 0 : t - 10 * 60_000);
+    };
+    const startedAt: number[] = [];
+    const prompts: string[] = [];
+    const before: ReturnType<typeof readSession>["last"][] = [];
+    await loop(
+      io,
+      2,
+      (n, t, end) => {
+        if (n === 1 && t >= 5 * 60_000) end(0);
+      },
+      { current: () => ({ hive, live: heard(), why: null }) },
+      () => {
+        startedAt.push(io.now() - start);
+        before.push(readSession(io, files).last);
+        const p = io.readFile(files.prompt);
+        prompts.push(p.ok ? p.value : "");
+      },
+    );
+    expect(io.killed.length).toBe(1);
+    // ended when the state went old, not at the runner's cap
+    expect(before[1]).toMatchObject({ why: "the hive's rules, config or role changed" });
+    expect(before[1]!.seconds).toBeLessThan(20 * 60);
+    expect(startedAt[1]).toBeGreaterThanOrEqual(40 * 60_000);
+    expect(prompts.map((p) => /Your role this pass: (\w+)/.exec(p)?.[1])).toEqual(["triagemaster", "triagemaster"]);
+  });
+
+  it("still starts passes after a crash backoff longer than the freshness window (review)", async () => {
+    const io = world();
+    io.on("gh api graphql -f", UNTAGGED);
+    let asked = 0;
+    const current = () => {
+      // the fake clock never ends a loop that starts nothing, so it is ended here
+      if (++asked > 200) throw new Error("no further pass");
+      return { hive, live: mine(io), why: null };
+    };
+    // claude exits the moment it starts, so the third short pass backs off for longer than TM_FRESH_MS
+    await loop(io, 4, () => {}, { current }, (end) => end(1));
+    expect(io.spawned.length).toBe(4);
+  });
+
+  it("a gap shorter than the freshness window ends nothing", async () => {
+    const io = world();
+    io.on("gh api graphql -f", UNTAGGED);
+    const start = io.now();
+    await loop(io, 1, (_n, t, end) => t >= 20 * 60_000 && end(0), {
+      current: () => {
+        const t = io.now() - start;
+        return { hive, live: mine(io, t < 10 * 60_000 ? 0 : Math.min(t - 10 * 60_000, TM_FRESH_MS)), why: null };
+      },
+    });
+    expect(io.killed).toEqual([]);
   });
 });

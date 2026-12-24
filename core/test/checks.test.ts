@@ -27,10 +27,10 @@ async function healthy() {
   io.procs.set(4242, { pid: 4242, ppid: 1, command: `${target.node} ${target.cli} daemon` });
   await syncConfig(io, P, HIVE);
   // the hub says another machine is the TM's, so no merger belongs here
-  io.writeFile(P.live(HIVE), JSON.stringify({ tm: { login: "bob", machineId: "m-2", since: 0 }, receivedAt: 0 }));
+  io.writeFile(P.live(HIVE), JSON.stringify({ tm: { login: "bob", machineId: "m-2", since: 0 }, receivedAt: io.now() }));
   const m = loadMachine(io, P);
   if (!m.ok) throw new Error(m.error);
-  await reconcileCheckouts(io, resolve(m.value, new Map([[HIVE, loadHive(io, P, HIVE)]]), new Map(), [], P));
+  await reconcileCheckouts(io, resolve(m.value, new Map([[HIVE, loadHive(io, P, HIVE)]]), new Map(), [], P, io.now()));
   // the account's session runner is up
   supervise(io, P, [
     { id: `session:${HIVE}:alice`, kind: "session", hive: HIVE, cmd: "node", args: [] },
