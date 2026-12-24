@@ -167,6 +167,32 @@ describe("session runner", () => {
     expect(readSession(io, files)).toMatchObject({ short: 0, crashLoop: false });
   });
 
+  // #687: `claude -p` stops its own background workers 10 minutes after the last turn unless this is 0
+  it("lets a worker outlive the session's last turn: the runner's cap is the only limit (#687)", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => t >= 90 * 60_000 && end(0));
+    expect(io.spawned[0]!.env).toMatchObject({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0" });
+    expect(readSession(io, files).last).toMatchObject({ code: 0, why: null, seconds: 90 * 60 });
+  });
+
+  it("ends a pass that said it is done and then printed nothing for 10 minutes, so a forgotten background command does not hold the account (#687)", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t) => {
+      if (t === 5 * 60_000) markDone(io, P, HIVE, "alice");
+    });
+    expect(readSession(io, files)).toMatchObject({ short: 0, last: { why: "pass said it is done and has been silent for 10 min", seconds: 15 * 60 } });
+  });
+
+  it("keeps a pass that said it is done while its log still grows (#687)", async () => {
+    const io = world();
+    await loop(io, 1, (_n, t, end) => {
+      if (t === 5 * 60_000) markDone(io, P, HIVE, "alice");
+      io.writeFile(files.log, `step at ${t}\n`);
+      if (t >= 60 * 60_000) end(0);
+    });
+    expect(readSession(io, files).last).toMatchObject({ code: 0, why: null, seconds: 3600 });
+  });
+
   it("ends a pass at the 2 h cap and kills its whole group; that is not a crash", async () => {
     const io = world();
     await loop(io, 1, () => {});
