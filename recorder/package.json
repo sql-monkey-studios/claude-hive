@@ -9,6 +9,9 @@
   },
   "scripts": {
     "record": "node src/main.mjs",
+    "helper": "node src/helper.mjs",
+    "helper:install": "node src/service.mjs install",
+    "helper:remove": "node src/service.mjs remove",
     "test": "node --test"
   },
   "dependencies": {

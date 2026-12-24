@@ -3,7 +3,7 @@
 // feeds is tested offline. It never writes to Discord (notices.mjs does, for the allowed notices).
 import { createRequire } from "node:module";
 import { MAX_UTTERANCE_MS, toMono16k } from "./audio.mjs";
-import { OPTOUT_EMOJI } from "./notices.mjs";
+import { OPTOUT_EMOJI, privateAnswer } from "./notices.mjs";
 import { makeDecoders } from "./opus.mjs";
 import { makePlayer } from "./play.mjs";
 import { gatherSpeech, openUtterances } from "./utterances.mjs";
@@ -13,18 +13,44 @@ const require = createRequire(import.meta.url);
 const SILENCE_MS = 800;
 const BYTES_PER_MS = 48 * 4; // 48 kHz stereo s16le
 
-export async function connectDiscord({ token, guildId, log }) {
-  const { Client, Events, GatewayIntentBits } = require("discord.js");
+/** the bot has 1000 logins a day for everyone's recorder and the hub: a helper, which can wait, leaves these */
+const SPARE_LOGINS = 300;
+const READY_MS = 60_000;
+
+/** `spareLogins`: do not log in when few are left today. `down` resolves with the reason when the connection is over for good */
+export async function connectDiscord({ token, guildId, log, spareLogins = false }) {
+  const { Client, Events, GatewayIntentBits, Routes } = require("discord.js");
   // no privileged intents: voice states and reactions only
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessageReactions] });
-  await client.login(token);
-  if (!client.isReady()) await new Promise((r) => client.once(Events.ClientReady, r));
-  const guild = await client.guilds.fetch(guildId);
-  const me = await guild.members.fetchMe();
+  // unheard, an error event would end the process
+  client.on(Events.Error, (e) => log(`Discord connection error: ${e instanceof Error ? e.message : e}`));
+  const down = new Promise((r) => {
+    client.once(Events.ShardDisconnect, (e) => r(`Discord closed it (${e?.code ?? "no code"})`));
+  });
+  let guild;
+  let me;
+  let timer;
+  try {
+    if (spareLogins) {
+      const { session_start_limit: left } = await client.rest.setToken(token).get(Routes.gatewayBot());
+      if (left.remaining < SPARE_LOGINS) throw new Error(`the bot has only ${left.remaining} logins left today`);
+    }
+    const ready = new Promise((r) => client.once(Events.ClientReady, r));
+    const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("Discord did not answer in time")), READY_MS)));
+    await Promise.race([client.login(token).then(() => ready), late]);
+    guild = await client.guilds.fetch(guildId);
+    me = await guild.members.fetchMe();
+  } catch (e) {
+    void client.destroy();
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   const nameOf = (m, id) => m?.displayName ?? m?.user?.username ?? `speaker ${String(id).slice(-4)}`;
 
   return {
     client,
+    down,
     me,
     guild,
     /** the voice channel `userId` is in right now, or null */
@@ -49,6 +75,15 @@ export async function connectDiscord({ token, guildId, log }) {
       };
       client.on(Events.VoiceStateUpdate, onState);
       return () => client.off(Events.VoiceStateUpdate, onState);
+    },
+
+    /** every use of one of the bot's commands or buttons, by anyone: cb({name, id, userId, channelId, answer}) (commands.mjs) */
+    onCommand(cb) {
+      client.on(Events.InteractionCreate, (i) => {
+        const name = i.isChatInputCommand() ? i.commandName : i.isButton() ? i.customId : null;
+        if (!name || i.guildId !== guildId) return;
+        cb({ name, id: i.id, userId: i.user.id, channelId: guild.voiceStates.cache.get(i.user.id)?.channelId ?? null, answer: privateAnswer(i, log) });
+      });
     },
 
     /** a 🚫 on the notice (never the bot's own): cb(userId); returns a function that stops watching */

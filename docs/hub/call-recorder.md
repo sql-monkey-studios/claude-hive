@@ -12,15 +12,35 @@ out loud (#635)" below).
 | Question | Decision |
 | --- | --- |
 | Which bot | ClaudeChat, the bot already in the server, same token. No new Discord application. |
-| Where it runs | **Locally, on the machine of a member who is on the call** ("one of us will always be on this call"). No server and no Fly app: the bot is online only while someone's recorder runs. Revised from an always-on Fly app once the ~$15/month machine came up. |
+| Where it runs | **Locally, on the machine of a member who is on the call** ("one of us will always be on this call"). No server and no Fly app: the bot is online only while someone's recorder or helper (#701) runs. Revised from an always-on Fly app once the ~$15/month machine came up. |
 | Speech-to-text | Local Whisper (whisper.cpp) on that machine. Free; audio never leaves it. |
-| Start, stop, opt out | The member runs a local command (it joins the voice channel they are in) and stops it with Ctrl+C. Auto-stop: nobody left for 2 minutes, or 3 hours. The bot's notice says to react 🚫 to be left out; the hub remembers that for every member's recorder. No slash commands (they only work while someone's recorder runs, and two recorders would both answer). |
+| Start, stop, opt out | `/record` on Discord starts it on the computer of the member who typed it, in the voice channel they are in; `/stop` or the start notice's **Stop** button ends it, for anyone in that channel (#701, "Start and stop from Discord" below). In a terminal: `npm run record` and Ctrl+C. Auto-stop: nobody left for 2 minutes, or 3 hours. The bot's notice says to react 🚫 to be left out; the hub remembers that for every member's recorder. Revised by #701 from "no slash commands" (they only worked while someone's recorder ran, and two recorders would both answer): each member's helper is there from login on, and answers its own member only. |
 | Who files tickets | The elected triagemaster's machine reads the transcript through a **no-tools** ask and proposes the items and their repos as JSON; the hub files them (revised after the red-team: a chat ask caps filing at two tickets, holds wide write powers and its reply is parsed for `@relay` commands, so spoken words could steer it). |
 | Transcript storage | One "Call notes" issue in a **private** repo (`sql-monkey-studios/sqlmonkey-hive` for this instance; revised after the red-team found `studio` and every game repo public). The hub refuses to file when the repo is public. Raw audio is deleted as soon as each utterance is transcribed. |
 | Hub sign-in | The recorder signs in to the hub with the member's own GitHub token (`gh auth token`), checked as a member of the site's hive, the way hive machines sign in. No shared secret to hand around. |
 | Bot token | Fetched from the hub (`GET /calls/bot`, members only) and kept in memory by the recorder; it stays a Fly secret, never committed (not even to the private config repo) and never on a member's disk. |
-| Posting on Discord (#273) | A narrow, documented exception for ClaudeChat while a member's recorder runs: the start notice, the stop notice, and one link to the call-notes issue. Hive agents and hive scripts still never post. #635 widens it to speaking in the voice channel when spoken to. |
+| Posting on Discord (#273) | A narrow, documented exception for ClaudeChat while a member's recorder runs: the start notice, the stop notice, and one link to the call-notes issue. Hive agents and hive scripts still never post. #635 widens it to speaking in the voice channel when spoken to. #701 adds the Stop button on the start notice, the commands `/record` and `/stop` themselves, and answers to them that only the person who used them sees; these also while only a helper runs. |
 | Delivery | Two PRs under #483: PR 1 the hub side (testable offline), PR 2 the recorder. |
+
+## Start and stop from Discord (#701)
+
+Two processes on the member's computer, both logged in with the bot's token from `GET /calls/bot`, in memory only:
+
+- **The helper** (`recorder/src/helper.mjs`), in the background from login on; `npm run helper:install` sets it up and `npm run helper:remove`
+  removes it (`service.mjs`: launchd, systemd, Task Scheduler). It never records and reads no messages. Every helper gets every
+  `/record`; only the one of the member who typed it acts, and starts `main.mjs` as a process of its own, which goes on when the
+  helper ends. If that helper is off, another member's helper says so.
+- **The recorder** (`main.mjs`) answers `/stop` and its own Stop button, so a recording started in a terminal can be stopped from
+  Discord too. Only people in the recorded channel can.
+
+What must stay true:
+
+- The service's names have no "hive" in them: check M01 wants exactly one `dev.claude-hive.*` agent, and the M03 scan removes other
+  things called hive.
+- Discord allows the bot 1000 logins a day, for everyone together, and changes the token when they are used up. So a helper counts its
+  logins on disk, waits 30 s to 10 min after failures, and does not log in when fewer than 300 are left.
+- On macOS the helper has its own Screen Recording permission, listed as `node`. Without it the call is recorded, but the bot cannot see
+  the game; `/record` answers that, and the bot says it in the call.
 
 ## Flow
 
