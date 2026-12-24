@@ -79,8 +79,8 @@ async function main() {
   const speak = voice.speak;
   const ready = await prepareAnswers({ enabled: cfg.answers, canSpeak: discord.canSpeak(channel), speak, encode: encodeOpus, log });
   // on this computer with the games' code, or, when it cannot, through the hub, which knows only ticket titles
-  const local = ready && (await openLocalAnswers({ hub, callId: rec.o.id, extra: cfg.code, viewer: cfg.screen ? cfg.discordUserId : null, log }));
-  const answering = ready && { ...ready, speak, ask: local ? local.ask : (q) => hub.ask({ id: rec.o.id, ...q }), onSpeech: local?.onSpeech ?? null };
+  const local = ready && (await openLocalAnswers({ hub, callId: rec.o.id, extra: cfg.code, viewer: cfg.screen ? { who: starter, streaming: () => discord.streaming(channel) } : null, log }));
+  const answering = ready && { ...ready, speak, ask: local ? local.ask : (q) => hub.ask({ id: rec.o.id, ...q }), watching: local?.watching ?? false };
 
   // game state (#536): register the call only now, so a refused start opens no code. It never throws and answers within 5 s;
   // without a code the recording goes ahead and the notice just has no code line.
@@ -96,6 +96,7 @@ async function main() {
   });
   const { link, stops, answerer } = begun;
   stops.push(() => voice.close(), () => local?.close());
+  local?.watch();
   link.onLost(() => void finish("error"));
   log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
 

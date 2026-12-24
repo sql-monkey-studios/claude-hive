@@ -19,14 +19,14 @@ const dir = await mkdtemp(join(tmpdir(), "hive-dummy-game-"));
 for (const [name, text] of Object.entries(FILES)) await writeFile(join(dir, name), text);
 const game = spawn(process.env.GODOT ?? "godot", ["--path", dir], { stdio: "ignore" });
 game.on("error", (e) => console.log(`could not open the dummy game: ${e.message}`));
-const local = await openLocalAnswers({ hub: { gameNow: async () => ({ players: [], recent: [] }) }, callId: "check", viewer: "1", log: (m) => console.log(`  [log] ${m}`) });
-await wait(6_000);
+const local = await openLocalAnswers({ hub: { gameNow: async () => ({ players: [], recent: [] }) }, callId: "check", viewer: { who: "Tester" }, log: (m) => console.log(`  [log] ${m}`) });
+local.watch();
+await wait(9_000);
 
 let failed = 0;
 /** `during` happens after they began to speak and before the bot reads the question */
 async function check(question, want, { userId = "1", during } = {}) {
   const startAt = Date.now();
-  local.onSpeech(userId);
   await wait(1_500);
   await during?.();
   await wait(1_500);
@@ -39,8 +39,11 @@ async function check(question, want, { userId = "1", during } = {}) {
 try {
   await check("How much gold do I have on my screen?", /4,?731/);
   await check("What colour was the square when I started talking, and what colour is it now?", /blue[\s\S]*red/i, { during: () => writeFile(join(dir, "red"), "") });
-  // someone else in the call: this computer's screen is not theirs
-  await check("What colour is the square on my screen?", /can.?t|cannot|unable/i, { userId: "2" });
+  // anyone in the call may ask
+  await check("What does it say next to the square?", /4,?731/, { userId: "2" });
+  await check("What colour is the square right now?", /can.?t see|cannot see|unable to see|not able to see/i, { during: async () => { game.kill(); await wait(12_000); } });
+  local.close();
+  await wait(4_000); // a picture being taken is finished and deleted
   const left = (await readdir(tmpdir())).filter((f) => f.startsWith("hive-look-"));
   if (left.length) failed++;
   console.log(`${left.length ? "FAIL" : "PASS"} no picture is left on disk`);

@@ -498,6 +498,10 @@ describe("POST /calls", () => {
     expect((await post(app, JSON.stringify(call()), `GitHub ${OUTSIDER}`)).status).toBe(403);
     expect(s.created).toEqual([]);
     expect((await post(app, "{nope", `GitHub ${TOKEN}`)).status).toBe(400);
+    const ticket = (auth: string) => app.request("/calls/tickets", { method: "POST", body: "{}", headers: { "Content-Type": "application/json", Authorization: auth } });
+    expect((await ticket("GitHub nope")).status).toBe(401);
+    expect((await ticket(`GitHub ${OUTSIDER}`)).status).toBe(403);
+    expect((await ticket(`GitHub ${TOKEN}`)).status).toBe(400);
     const ok = await post(app, JSON.stringify(call()), `Bearer ${TOKEN}`);
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ ok: true, issue: 100, url: `https://github.com/${NOTES}/issues/100` });
@@ -1009,5 +1013,52 @@ describe("the join of screen recordings and speech (#536 part II, V-S2)", () => 
     // a filed call submitted again is the idempotent early return and leaves the segments alone
     await s.notes.submit(call(), "austin-gh");
     expect(s.db.prepare("SELECT COUNT(*) AS n FROM call_screen WHERE call_at IS NOT NULL").get()).toEqual({ n: 1 });
+  });
+});
+
+describe("tickets asked for out loud during the call (#635)", () => {
+  const ask = (extra: Record<string, unknown> = {}) => ({ id: "call-1", repo: GAME, title: "Shop freezes on a double reroll", body: "Rerolling twice freezes it. @everyone", speaker: "austin", ...extra });
+
+  it("files at once in the project, cleaned, and the notes list it without proposing it again", async () => {
+    const s = setup();
+    expect(await s.notes.fileTicket(ask(), "austin-gh")).toEqual({ status: 200, body: { repo: GAME, issue: 100, url: `https://github.com/${GAME}/issues/100` } });
+    const [made] = s.created;
+    expect(made).toMatchObject({ repo: GAME, title: "Shop freezes on a double reroll", labels: ["needs-triage"] });
+    expect(made!.body).toContain("Asked for out loud by austin");
+    expect(made!.body).toContain(`https://github.com/${GAME}/issues/7`);
+    expect(made!.body).not.toContain("@everyone");
+    await s.notes.submit(call(), "austin-gh");
+    await s.notes.work("call-1");
+    expect(s.prompts[0]).toContain(`${GAME}#100: Shop freezes on a double reroll`);
+    expect(s.created.filter((c) => c.title === "Shop freezes on a double reroll")).toHaveLength(1);
+    expect(s.created.some((c) => c.title.startsWith("Decision:"))).toBe(true);
+    expect(s.comments.at(-1)!.body).toMatch(/Filed during the call[^\n]*\n- studio\/match3#100/);
+  });
+
+  it("takes the project by name when its owner changed, and refuses anything that is not a project or not whole", async () => {
+    const s = setup();
+    expect((await s.notes.fileTicket(ask({ repo: "newowner/Match3" }), "a")).status).toBe(200);
+    expect(s.created[0]!.repo).toBe(GAME);
+    for (const bad of [{ repo: NOTES }, { repo: "x/other" }, { title: " " }, { title: 4 }, { id: "../x" }, { body: "x".repeat(4_001) }, { speaker: "" }]) expect((await s.notes.fileTicket(ask(bad), "a")).status).toBe(400);
+    expect((await s.notes.fileTicket(null, "a")).status).toBe(400);
+    expect(s.created).toHaveLength(1);
+  });
+
+  it("no text in it passes for a report or a proposal in the Decisions panel", async () => {
+    const s = setup();
+    await s.notes.fileTicket(ask({ body: "x\nCall notes: studio/match3#4\nDiscord message: 123456789\nSource: sam in #general" }), "a");
+    const issue = { number: 1, title: "t", body: s.created[0]!.body, html_url: "u", labels: [{ name: "needs-triage" }], user: null, created_at: "2026-12-11T20:00:00Z" } as unknown as GhIssue;
+    expect(decisionItems([issue])).toEqual([]);
+  });
+
+  it("stops at 10 a call and 20 an hour, and says so when GitHub refuses", async () => {
+    const s = setup();
+    for (let i = 0; i < 20; i++) expect((await s.notes.fileTicket(ask({ id: `c${Math.floor(i / 10)}` }), "a")).status).toBe(200);
+    expect((await s.notes.fileTicket(ask({ id: "c0" }), "b")).status).toBe(429);
+    expect((await s.notes.fileTicket(ask({ id: "c9" }), "a")).status).toBe(429);
+    expect((await s.notes.fileTicket(ask({ id: "c9" }), "b")).status).toBe(200);
+    s.clock.now += 61 * 60_000;
+    expect((await s.notes.fileTicket(ask({ id: "c9" }), "a")).status).toBe(200);
+    expect((await setup({ failCreate: () => true }).notes.fileTicket(ask(), "a")).status).toBe(502);
   });
 });

@@ -9,12 +9,13 @@ import { join } from "node:path";
 import { MAX_SAY, TooSlow, claudeArgs, gameText, makeBrain, spoken } from "../src/brain.mjs";
 import { committedCopies, copyCode, makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
 import { gameReader, withFallback } from "../src/local.mjs";
+import { readTicket, wantsTicket } from "../src/tickets.mjs";
 
 const REPOS = [{ dir: "/code/lantern", checkout: "/work/lantern", ref: "abc", repo: "inv/lantern", name: "lantern" }];
 const tick = () => new Promise((r) => setTimeout(r, 5));
 const Q = { speaker: "Ann", question: "how many doors?", lines: [{ speaker: "Bob", text: "The door sticks." }] };
 
-function setup({ timeoutMs, game = async () => null, view } = {}) {
+function setup({ timeoutMs, game = async () => null, view, file } = {}) {
   const children = [];
   const spawn = (bin, args, opts) => {
     const c = Object.assign(new EventEmitter(), { bin, args, opts, stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: new EventEmitter(), written: [], killed: false });
@@ -26,7 +27,7 @@ function setup({ timeoutMs, game = async () => null, view } = {}) {
     return c;
   };
   const env = { PATH: "/bin", CLAUDECODE: "1", CLAUDE_CODE_SESSION: "x", CLAUDE_CONFIG_DIR: "/acct" };
-  const brain = makeBrain({ repos: REPOS, dir: "/tmp/answers", facts: { summary: () => "2 open tickets" }, game, view, spawn, env, timeoutMs });
+  const brain = makeBrain({ repos: REPOS, dir: "/tmp/answers", facts: { summary: () => "2 open tickets" }, game, view, file, spawn, env, timeoutMs });
   return { brain, children };
 }
 
@@ -142,18 +143,76 @@ test("tickets: totals and titles go with the question, texts to a file; untriage
   assert.match(files["/t/commits.md"], /# lantern\nabc/);
 });
 
-test("pictures of the asker's game go with the question, and the words say which is which; without any it says so", async () => {
-  const s = setup({ view: async (from) => (from.userId === "1" ? [{ at: Date.now() - 4_000, jpeg: Buffer.from("one") }, { at: Date.now(), jpeg: Buffer.from("two") }] : null) });
-  void s.brain.ask(Q, { userId: "1", startAt: 0 }).catch(() => {});
+test("anyone's question gets the pictures, and the words say which is which; when the game cannot be seen they say so, and why", async () => {
+  const shot = (ago, data) => ({ at: Date.now() - ago, jpeg: Buffer.from(data), what: "the game's own window" });
+  let view = { who: "Ann", shots: [shot(4_000, "one"), shot(0, "two")], problem: null };
+  const s = setup({ view: async () => view });
+  void s.brain.ask({ ...Q, speaker: "Bob" }, { userId: "2", startAt: 0 }).catch(() => {});
   await tick();
   const content = JSON.parse(s.children[0].written[0]).message.content;
   assert.deepEqual(content.map((c) => c.type), ["image", "image", "text"]);
   assert.equal(Buffer.from(content[0].source.data, "base64").toString(), "one");
-  assert.match(content[2].text, /picture 1 is from 4 s ago, picture 2 is from 0 s ago/);
-  void s.brain.ask(Q, { userId: "2", startAt: 0 }).catch(() => {});
-  await tick();
-  assert.match(JSON.parse(s.children[1].written[0]).message.content, /You cannot see Ann's screen/);
+  assert.match(content[2].text, /computer of Ann.*picture 1: the game's own window, 4 s ago; picture 2: the game's own window, 0 s ago/);
+  assert.doesNotMatch(content[2].text, /CANNOT see/);
+  for (const [v, want] of [[{ who: "Ann", shots: [], problem: "the screen is locked" }, /CANNOT see the game right now, on the computer of Ann.*: the screen is locked/], [null, /CANNOT see the game: watching it is turned off/]]) {
+    view = v;
+    void s.brain.ask(Q, { userId: "1", startAt: 0 }).catch(() => {});
+    await tick();
+    assert.match(JSON.parse(s.children.at(-1).written[0]).message.content, want);
+  }
   s.brain.close();
+});
+
+const TICKET = 'Sure.\nTICKET: {"project": "Lantern", "title": "The door sticks", "body": "It does not open."}';
+
+test("spoken words that ask for a ticket, and only those, file one; the bot says the number the hub gave", async () => {
+  const filed = [];
+  const s = setup({ file: async (t) => (filed.push(t), { repo: "inv/lantern", issue: 12 }) });
+  const ask = async (question, answer) => {
+    const got = s.brain.ask({ ...Q, question }, { userId: "1", startAt: 0 });
+    await tick();
+    const child = s.children.at(-1);
+    child.answer(answer);
+    return { ...(await got), prompt: JSON.parse(child.written[0]).message.content };
+  };
+  const yes = await ask("file a ticket that the door sticks", TICKET);
+  assert.equal(yes.say, "Filed in lantern, number 12: The door sticks.");
+  assert.match(yes.prompt, /TICKET: /);
+  assert.deepEqual(filed, [{ repo: "inv/lantern", title: "The door sticks", body: "It does not open.", speaker: "Ann" }]);
+  // nobody asked: whatever the model was talked into, nothing is filed
+  const no = await ask("how many doors are there?", TICKET);
+  assert.equal(no.say, "Sure.");
+  assert.doesNotMatch(no.prompt, /TICKET: /);
+  assert.equal(filed.length, 1);
+  // it asked back, so the next words may be the answer; once
+  assert.equal((await ask("make a bug ticket for that", "Which project is that for?")).say, "Which project is that for?");
+  assert.match((await ask("the lantern one", TICKET)).say, /^Filed/);
+  assert.equal((await ask("thanks", TICKET)).say, "Sure.");
+  assert.equal(filed.length, 2);
+  // an open ticket covers it: nothing is filed, and what is said next is not taken for a ticket
+  assert.match((await ask("file a ticket for the door", "Ticket 9 covers that already.")).say, /covers/);
+  assert.equal((await ask("okay", TICKET)).say, "Sure.");
+  assert.match((await ask("file a ticket for the door", "TICKET: {oops")).say, /nothing is filed/);
+  assert.equal(filed.length, 2);
+  s.brain.close();
+});
+
+test("a ticket the hub refused is said to be not filed; one it did not answer about is not claimed either way", async () => {
+  for (const [error, want] of [[Object.assign(new Error("no"), { status: 502 }), /^I could not file/], [new Error("timed out"), /^I could not tell whether/]]) {
+    const s = setup({ file: async () => { throw error; } });
+    const got = s.brain.ask({ ...Q, question: "file a ticket about the door" }, { userId: "1", startAt: 0 });
+    await tick();
+    s.children[0].answer(TICKET);
+    assert.match((await got).say, want);
+    s.brain.close();
+  }
+});
+
+test("which words ask for a ticket", () => {
+  for (const q of ["file a ticket that the music is loud", "can you make me a new bug ticket", "open an issue for this", "log a bug", "ticket that", "create a high priority ticket", "yes, file one", "put in a ticket"]) assert.ok(wantsTicket(q), q);
+  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop"]) assert.ok(!wantsTicket(q), q);
+  assert.deepEqual(readTicket("Two doors.", REPOS), { say: "Two doors.", ticket: null, broken: false });
+  assert.equal(readTicket('TICKET: {"project": "other", "title": "x"}', REPOS).broken, true);
 });
 
 test("a question cancelled while the game state is read is never sent, to claude or to the hub", async () => {

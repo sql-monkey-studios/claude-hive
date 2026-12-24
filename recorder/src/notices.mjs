@@ -7,10 +7,10 @@ export const RECORDING_NICK = "🔴 Recording";
 export const OPTOUT_EMOJI = "🚫";
 
 /** in the start notice only when the bot will answer out loud (#635) */
-const ANSWERS = (who) => ` Say "Listen up, Claude" and a question, and the bot answers out loud: the question, the last 5 minutes of the call's text and the state of any game that joined with the call code are then sent to Claude at once, from ${who}'s computer or through the hive.`;
+const ANSWERS = (who) => ` Say "Listen up, Claude" and a question, and the bot answers out loud: the question, the last 5 minutes of the call's text and the state of any game that joined with the call code are then sent to Claude at once, from ${who}'s computer or through the hive. Asked to, it files a ticket on GitHub.`;
 
 /** only when the bot can see the game window of the member who records (screen.mjs) */
-const SCREEN = (who) => ` When ${who} asks, pictures of the game window on ${who}'s screen are sent too.`;
+const SCREEN = (who) => ` It watches the game's window, or a popped-out stream, on ${who}'s screen; the latest pictures go with each question.`;
 
 export const startText = (who, code = null, answers = false, screen = false) =>
   `🔴 ${who} started recording this call. Each person's voice is turned into text on ${who}'s computer and the notes go to the studio's hive; the audio is deleted as soon as it is transcribed and never leaves that computer. React ${OPTOUT_EMOJI} to this message to be left out (it holds for every call from now on).${answers ? ANSWERS(who) : ""}${answers && screen ? SCREEN(who) : ""}${code ? ` Testing a game? Enter call code \`${code}\` in the game's Feedback panel to add its game state, and tick the box to add a recording of the game screen (never your voice or other windows) to these notes. Members can watch it for 30 days.` : ""}`;

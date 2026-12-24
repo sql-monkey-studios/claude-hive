@@ -84,6 +84,8 @@ export function makeHub({ url, token, fetchFn = fetch, log = () => {}, liveTimeo
      * with status 404 on an older hub
      */
     gameNow: (id) => within(gameTimeoutMs, (signal) => call("GET", `/calls/live/${encodeURIComponent(id)}/game`, undefined, signal)),
+    /** files a ticket somebody asked for out loud: {repo, issue, url}; rejects with status 404 on an older hub */
+    fileTicket: (t) => within(askTimeoutMs, (signal) => call("POST", "/calls/tickets", t, signal)),
     /** closes the call's code (best effort: the hub also closes it after 4 hours) */
     closeLive: async (id) => {
       try {

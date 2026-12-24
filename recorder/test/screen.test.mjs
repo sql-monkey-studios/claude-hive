@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkConfig } from "../src/config.mjs";
 import { startText } from "../src/notices.mjs";
-import { gameWindow, makeScreen } from "../src/screen.mjs";
+import { discordStream, gameWindow, makeScreen } from "../src/screen.mjs";
 
 const win = (app, title = "", id = 1) => ({ id, app, title, width: 800, height: 600 });
 const GAMES = ["lantern", "Lantern 3"];
@@ -19,55 +19,97 @@ test("only a studio game's window is ever chosen, the front one first", () => {
   assert.equal(gameWindow([win("", "")], []), null);
 });
 
-function setup({ allowed = true, windows = [win("Lantern 3", "", 42)], fail } = {}) {
+test("a stream popped out of Discord is taken; Discord's main window, or one that cannot be told apart, never", () => {
+  const popped = win("Discord", "ann's stream", 5);
+  assert.equal(discordStream([win("Discord", "#general | Studio - Discord"), popped]), popped);
+  for (const title of ["#general | Studio - Discord", "@bob - Discord", "Discord", "Friends – Discord", "", "  "]) assert.equal(discordStream([win("Discord", title)]), null, title);
+  assert.equal(discordStream([win("Mail", "ann's stream"), { ...popped, width: 50 }]), null);
+});
+
+function setup({ allowed = true, locked = false, windows = [win("Lantern 3", "", 42)], fail, streaming, platform = "darwin" } = {}) {
   let now = 100_000;
   let shots = 0;
   const calls = [];
   const logs = [];
   const removed = [];
+  const timers = [];
+  const state = { windows };
   const exec = (bin, args, _o, cb) => {
     calls.push([bin, ...args]);
     if (bin === fail) return cb(new Error("it broke"));
-    cb(null, bin === "osascript" ? JSON.stringify({ allowed, windows }) : "");
+    cb(null, bin === "osascript" ? JSON.stringify({ allowed, locked, windows: state.windows }) : "");
   };
   const fs = { mkdtemp: async (p) => `${p}x`, readFile: async () => Buffer.from(`shot ${++shots}`), rm: async (d) => void removed.push(d) };
-  const screen = makeScreen({ games: GAMES, exec, fs, dir: "/t", now: () => now, log: (m) => logs.push(m) });
-  return { screen, calls, logs, removed, pass: (ms) => (now += ms), now: () => now };
+  const screen = makeScreen({ games: GAMES, who: "Ann", streaming, platform, exec, fs, dir: "/t", now: () => now, timers: { setTimeout: (fn) => (timers.push(fn), {}), clearTimeout: () => {} }, log: (m) => logs.push(m) });
+  const settle = () => new Promise((r) => setTimeout(r, 2));
+  /** the watch's next picture, `ms` later */
+  const later = async (ms) => {
+    now += ms;
+    timers.shift()();
+    await settle();
+  };
+  return { screen, calls, logs, removed, state, timers, settle, later, now: () => now };
 }
 
-test("a question gets the picture from when it began and one from now; files are deleted, and only that window is taken", async () => {
+test("it watches all the time; a question gets the picture from before it, from when it began, and one from now", async () => {
   const s = setup();
-  s.screen.glance();
-  const since = s.now();
-  s.pass(4_000);
-  s.screen.glance(); // they went on speaking: not the moment of the question
-  s.pass(500);
-  const seen = await s.screen.look(since);
-  assert.deepEqual(seen.map((v) => v.at), [100_000, 104_500]);
+  s.screen.start();
+  await s.settle();
+  for (let i = 0; i < 6; i++) await s.later(2_500);
+  const seen = await s.screen.look(s.now() - 2_000);
+  assert.equal(seen.who, "Ann");
+  assert.equal(seen.problem, null);
+  assert.deepEqual(seen.shots.map((v) => v.at), [105_000, 112_500, 115_000]);
   const shots = s.calls.filter((c) => c[0] === "screencapture");
-  assert.ok(shots.length === 3 && shots.every((c) => c.includes("-l42")));
-  assert.equal(s.removed.length, 3);
+  assert.ok(shots.length === 8 && shots.every((c) => c.includes("-l42")));
+  assert.equal(s.removed.length, 8);
+  assert.equal(s.logs.length, 1);
+  // closed: nothing is kept and no further picture is planned
+  const planned = s.timers.length;
+  s.screen.close();
+  await s.later(2_500);
+  assert.equal(s.timers.length, planned - 1);
 });
 
-test("no game window, no permission or a failure: no picture is taken or sent, and a fault is logged once", async () => {
-  const none = setup({ windows: [win("Mail", "Inbox")] });
-  assert.deepEqual(await none.screen.look(0), []);
-  assert.equal(none.logs.length, 0);
-  const denied = setup({ allowed: false });
-  const broken = setup({ fail: "screencapture" });
-  for (const s of [denied, broken]) {
-    assert.deepEqual(await s.screen.look(0), []);
-    assert.deepEqual(await s.screen.look(0), []);
-    assert.equal(s.logs.length, 1);
-    assert.match(s.logs[0], /WITHOUT seeing/);
+test("when the game cannot be seen it says why, and the log says it once each time it changes", async () => {
+  const cases = [
+    [{ windows: [win("Mail", "Inbox")] }, /no window of a studio game/],
+    [{ allowed: false }, /Screen Recording/],
+    [{ locked: true }, /locked/],
+    [{ fail: "screencapture" }, /taking a picture/],
+    [{ platform: "win32" }, /only when a Mac/],
+    [{ windows: [win("Discord", "#general | Studio - Discord")], streaming: () => true }, /not popped out/],
+  ];
+  for (const [o, why] of cases) {
+    const s = setup(o);
+    for (let i = 0; i < 2; i++) {
+      const seen = await s.screen.look(0);
+      assert.deepEqual(seen.shots, []);
+      assert.match(seen.problem, why);
+    }
+    assert.equal(s.logs.filter((l) => /CANNOT see/.test(l)).length, 1);
+    if (!o.fail) assert.ok(!s.calls.some((c) => c[0] === "screencapture"));
   }
-  for (const s of [none, denied]) assert.ok(!s.calls.some((c) => c[0] === "screencapture"));
+  const s = setup();
+  await s.screen.look(0);
+  s.state.windows = [];
+  await s.screen.look(0);
+  s.state.windows = [win("Lantern 3")];
+  await s.screen.look(0);
+  assert.deepEqual(s.logs.map((l) => /CANNOT/.test(l)), [false, true, false]);
+});
+
+test("a popped-out stream is taken only while somebody in the call shares one, beside the game's own window", async () => {
+  const windows = [win("Lantern 3", "", 42), win("Discord", "ann's stream", 43)];
+  const on = await setup({ windows, streaming: () => true }).screen.look(0);
+  assert.deepEqual(on.shots.map((x) => x.what), ["the game's own window", "the stream somebody shares in Discord"]);
+  assert.equal((await setup({ windows }).screen.look(0)).shots.length, 1);
 });
 
 test("it is on unless the config says otherwise, and the start notice says it only when the bot can see", () => {
   const base = { hubUrl: "https://x.y", discordUserId: "12345", whisperModel: "m" };
   assert.equal(checkConfig(base, {}).screen, true);
   for (const v of [false, "false", 0]) assert.equal(checkConfig({ ...base, screen: v }, {}).screen, false);
-  assert.match(startText("Ann", null, true, true), /pictures of the game window on Ann's screen/);
+  assert.match(startText("Ann", null, true, true), /watches the game's window.*on Ann's screen; the latest pictures/);
   for (const args of [[true, false], [false, true]]) assert.doesNotMatch(startText("Ann", null, ...args), /pictures/);
 });

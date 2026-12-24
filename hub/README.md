@@ -129,6 +129,11 @@ in flight and 30 an hour per login); 502 no machine or no usable answer; 504 non
 has only the login, the time taken and the outcome. A recorder on a computer with the games' checkouts answers there instead
 and calls this route only when that fails; this route knows neither the code nor the live game state.
 
+`POST /calls/tickets` (same sign-in; at most 8 KB) is a ticket someone asked the bot for out loud: `{id, repo, title, body, speaker}`.
+The hub files it at once in that project of the hive as `needs-triage`, cleaned like a proposal, and answers `{repo, issue, url}`.
+400 a bad body or a repo that is not a project; 429 over 10 a call or 20 an hour per login; 502 GitHub refused. The call's notes
+list these tickets, and the triagemaster is told not to propose them again.
+
 ### Game state beside the call (#536)
 
 A tester's game can add its state to the call notes. Plan: `docs/plans/536-call-telemetry.md`; design:

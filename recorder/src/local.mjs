@@ -40,13 +40,10 @@ export function gameReader({ hub, callId, log = () => {} }) {
   };
 }
 
-/** for a question from the `viewer`, pictures of the game on their screen (screen.mjs); null for anyone else's */
-const viewOf = (screen, viewer) => async (from) => (screen && from?.userId === viewer ? screen.look(from.startAt) : null);
-
 /** the call is going on while this starts: past this the hub answers */
 const OPEN_MS = 12_000;
 
-/** {ask, onSpeech, close}, or null when this computer cannot answer; never throws, and never takes longer than `timeoutMs` */
+/** {ask, watch, watching, close}, or null when this computer cannot answer; never throws, and never takes longer than `timeoutMs` */
 export async function openLocalAnswers({ timeoutMs = OPEN_MS, ...o }) {
   const opening = open(o);
   let timer;
@@ -59,7 +56,7 @@ export async function openLocalAnswers({ timeoutMs = OPEN_MS, ...o }) {
   return null;
 }
 
-async function open({ hub, callId, extra = [], viewer = null, platform = process.platform, log = () => {} }) {
+async function open({ hub, callId, extra = [], viewer = null, log = () => {} }) {
   let dir = null;
   try {
     const found = await publicRepos({ dirs: [...extra, ...(await hiveCheckouts())], log });
@@ -72,15 +69,16 @@ async function open({ hub, callId, extra = [], viewer = null, platform = process
     if (!repos.length) throw new Error("no repo could be copied");
     const facts = makeProjectFacts({ repos, dir, recopy: copyCode, log });
     facts.start(); // not waited for: it must not hold up the recording
-    let screen = null;
-    if (viewer && platform !== "darwin") log('"screen" works on macOS only for now, so the bot answers WITHOUT seeing the game');
-    else if (viewer) screen = makeScreen({ games: await gameNames(repos), log });
-    const brain = makeBrain({ repos, dir, facts, game: gameReader({ hub, callId, log }), view: viewOf(screen, viewer), log });
+    // viewer: {who, streaming}, or null when the member turned it off
+    const screen = viewer && makeScreen({ games: await gameNames(repos), ...viewer, log });
+    const brain = makeBrain({ repos, dir, facts, game: gameReader({ hub, callId, log }), view: async (from) => screen && screen.look(from.startAt), file: (t) => hub.fileTicket({ id: callId, ...t }), log });
     brain.warm();
-    log(`the bot can read the code of ${repos.map((r) => r.name).join(", ")}${screen ? ", and sees the game window on your screen when you ask" : ""}`);
+    log(`the bot can read the code of ${repos.map((r) => r.name).join(", ")}`);
     return {
       ask: withFallback({ brain, hub, callId, log }),
-      onSpeech: screen && ((userId) => void (userId === viewer && screen.glance())),
+      /** begins to watch the game: not before the start notice is out */
+      watch: () => screen?.start(),
+      watching: Boolean(screen),
       close() {
         screen?.close();
         facts.stop();

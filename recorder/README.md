@@ -81,13 +81,17 @@ only when asked this way.
   recorder's log says so.
 - **To cut it off:** "Listen up, Claude, shut up" (or "stop", "be quiet", "that's enough", "never mind"). Anyone can say it, while the
   bot speaks or is still thinking. It goes quiet a second or two after you finish saying it.
-- **It sees your game** (macOS): a picture of the game's window is taken whenever you, the one who runs the recorder, begin to speak, and
-  stays in memory, the last six at most, until the recording ends. When you ask something, the bot gets the picture from when you began and one from when it
-  reads the question; no other picture leaves your computer. Only a studio game's own window: its app, a run from Godot, or its page in a
-  browser (then with the tab bar). Never the whole screen, another app, or a game someone shares in Discord. macOS asks once to let your terminal
+- **It watches the game** (macOS): a picture of the game's window on the computer that records, every 2.5 seconds, half a minute of them
+  kept in memory. Whoever asks something, the bot gets the newest, the one from when the question began and one from 8 seconds
+  before that; no other picture leaves the computer. When it cannot see the game it says so, and why; the recorder's log says it too. Only a studio game's own window: its app, a run from Godot, or its page in a
+  browser (then with the tab bar). A game someone shares in Discord
+  counts when you **pop the stream out into its own window**; Discord's main window is never taken, since it shows your messages. Never the
+  whole screen or another app. macOS asks once to let your terminal
   record the screen. `"screen": false` in the config turns it off.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
-- It cannot file or change anything. A request for a ticket is in the call notes, read for tickets when the recording ends.
+- **It files a ticket when you ask**: "Listen up, Claude, file a ticket that the shop music is too loud." It goes on GitHub at once as
+  `needs-triage`, and the bot says its number. Only words said in the call can ask for one. The call notes list it and do not propose it
+  again. It can change nothing else.
 - The answer is in the notes as `Claude bot`. A 🚫 from anyone whose words went into it stops it and removes it.
 - It is off, and the notice does not mention it, when `"answers": false`, the bot lacks Speak, or your computer cannot make
   its voice (the recorder's log says which). The recording goes ahead either way.
