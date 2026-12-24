@@ -1,4 +1,4 @@
-# #693: an old script run by a relative path is judged by the process's folder; code at 816dbd1
+# #693: an old script run by a relative path is judged by the process's folder; code at 54cabaf
 
 ## the new tests against the old remnants.ts and cutover.ts (9c6a8e9): npx vitest run test/cutover.test.ts
    x an old script run by a relative path > is not the old system when it runs in a test's mktemp folder (macOS)
@@ -14,7 +14,7 @@
 ## with the fix: npm --prefix core run typecheck: exit 0
 ## with the fix: bash tests/install-label.sh: install-label: all passed
 
-## with the fix, real lsof on macOS: two real processes; the old-script command line is only in the list
+## with the fix (at 816dbd1), real lsof on macOS: two real processes; the old-script command line is only in the list
 ## handed to the check, so the machine's daemon never sees it
 mktemp folder (with a space in a folder name): oldProcesses true, oldSystemProcesses false
 home folder:                                  oldProcesses true, oldSystemProcesses true
