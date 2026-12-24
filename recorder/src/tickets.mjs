@@ -5,7 +5,7 @@
 const WORDS = (n) => `(?:\\s+[\\p{L}\\p{N}'’-]+){0,${n}}?`;
 const THING = "(?:tickets?|issues?|bugs?|tasks?|(?:feature|change) requests?)";
 const FILE = "(?<!\\b(?:which|what|the|a) )\\bfile"; // the verb: not "which file has the bug", "the file that loads the shop"
-const MAKE = "(?:create|make|write|raise|submit|add|put in|turn)";
+const MAKE = "(?:create|make|write|raise|submit|(?<!\\b(?:which|what|the|a) )(?:add|turn)|put in)"; // not "the turn timer bug"
 const ASKS = [
   // "file a ticket", "make me a new bug ticket", "turn that into a ticket"
   new RegExp(`(?:${FILE}|\\b${MAKE})\\b${WORDS(4)}\\s+${THING}\\b`, "iu"),

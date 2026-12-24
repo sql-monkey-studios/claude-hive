@@ -122,6 +122,11 @@ test("a popped-out stream is taken only while somebody in the call shares one, b
   const barred = await s.screen.look(s.now());
   assert.ok(barred.shots.length === 2 && barred.shots.every((x) => /own window/.test(x.what)));
   assert.match(barred.unseen, /opted out/);
+  // the only thing to see was their stream, and they opted out while the picture was being taken
+  let asked = 0;
+  const alone = await setup({ windows: windows.slice(1), streaming: () => ["3"], mayKeep: () => ++asked === 1 }).screen.look(0);
+  assert.deepEqual(alone.shots, []);
+  assert.match(alone.problem, /opted out/);
   sharers = ["2"];
   assert.deepEqual((await s.screen.look(s.now())).shots.map((x) => /stream/.test(x.what)), [false, false, true]);
 });

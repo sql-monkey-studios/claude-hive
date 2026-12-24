@@ -201,7 +201,7 @@ test("spoken words that ask for a ticket, and only those, file one; the bot says
   assert.match((await ask("file a ticket for the door", "TICKET: {oops")).say, /nothing is filed/);
   assert.equal(filed.length, 2);
   const two = await ask("file two tickets", `${TICKET}\nTICKET: {"project": "lantern", "title": "The lamp is dim"}`);
-  assert.equal(two.say, "Filed 2: lantern number 12, lantern number 12.");
+  assert.equal(two.say, "Filed 1: lantern number 12.");
   assert.equal(two.note, "Filed in lantern, number 12: The door sticks. Filed in lantern, number 12: The lamp is dim.");
   // asked back, and then told not to
   await ask("file a ticket", "For which project?");
@@ -216,7 +216,9 @@ test("a ticket the hub refused is said to be not filed; one it did not answer ab
     const got = s.brain.ask({ ...Q, question: "file a ticket about the door" }, { userId: "1", startAt: 0 });
     await tick();
     s.children[0].answer(TICKET);
-    assert.match((await got).say, want);
+    const { say, note } = await got;
+    assert.match(say, want);
+    assert.equal(note, say); // in the transcript even when it is not spoken
     s.brain.close();
   }
 });
@@ -231,14 +233,14 @@ test("when one of several could not be filed, that is said first; an existing on
   await tick();
   s.children[0].answer(["a", "b", "c"].map((title) => `TICKET: {"project": "lantern", "title": "${title}"}`).join("\n"));
   const { say, note } = await got;
-  assert.match(say, /^I could not file that ticket.*Filed 2: lantern number 7, lantern number 7\.$/);
-  assert.match(note, /^I could not file.*Filed in lantern, number 7: a\. That was filed on this call already, in lantern, number 7: c\.$/);
+  assert.equal(say, "1 of 3 did not go through; the call notes say which. Filed 1: lantern number 7. Filed before: lantern number 7.");
+  assert.match(note, /^I could not file this in lantern: b\..*Filed in lantern, number 7: a\. That was filed on this call already, in lantern, number 7: c\.$/);
   s.brain.close();
 });
 
 test("which words ask for a ticket", () => {
   for (const q of ["file a ticket that the music is loud", "can you make me a new bug ticket", "open an issue for this", "log a bug", "ticket that", "create a high priority ticket", "yes, file one", "put in a ticket", "file something about the shop", "file a feature request for doors", "report this bug", "log this bug", "turn that into a ticket", "file two tickets", "the doors don't open, file a ticket", "the doors don't open file a ticket", "don't forget to file a ticket", "file a ticket that the lamps don't turn on", "I don't know why, file a ticket", "for this create a ticket", "after that make a ticket", "about that file a ticket"]) assert.ok(wantsTicket(q), q);
-  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop", "do not file a ticket for this", "don't make that a ticket", "please don't file that", "don't open an issue for it", "which file has the shop bug", "what does the file that loads the shop do", "which file this is in", "did anyone file a bug for the door"]) assert.ok(!wantsTicket(q), q);
+  for (const q of ["how many open tickets are there", "what does ticket twelve say", "which file has the shop code", "what is the most important issue", "open the shop", "do not file a ticket for this", "don't make that a ticket", "please don't file that", "don't open an issue for it", "which file has the shop bug", "is the turn timer bug fixed", "is the add button bug fixed", "what does the file that loads the shop do", "which file this is in", "did anyone file a bug for the door"]) assert.ok(!wantsTicket(q), q);
   assert.deepEqual(readTickets("Two doors.", REPOS), { say: "Two doors.", tickets: [], broken: 0 });
   for (const mark of ["Okay. TICKET: ", "- TICKET: ", "**TICKET:** ", "\n  TICKET: "]) assert.equal(readTickets(`${mark}{"project": "lantern", "title": "x"}`, REPOS).tickets.length, 1, mark);
   assert.equal(readTickets('TICKET: {"project": "other", "title": "x"}', REPOS).broken, 1);

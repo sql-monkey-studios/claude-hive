@@ -16,6 +16,7 @@ const EVERY_MS = 2_500;
 const KEEP = 12;
 /** besides the newest picture, a question gets the one from when it began and one from this long before, for "what was that?" */
 const BEFORE_MS = 8_000;
+const BARRED = "streams are not looked at when somebody who opted out shares";
 const STREAM = "the stream somebody shares in Discord";
 /** a picture taken this far from the moment asked for is not of that moment */
 const NEAR_MS = 3_000;
@@ -123,7 +124,7 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
         { w: gameWindow(windows, games), what: "the game's own window" },
         { w: shared && !barred ? discordStream(windows) : null, what: STREAM, sharers },
       ].filter((f) => f.w);
-      const unseen = shared && !found.some((f) => f.what === STREAM) ? (barred ? "streams are not looked at while somebody who opted out shares" : "it is not popped out into its own window beside Discord's main one") : null;
+      const unseen = shared && !found.some((f) => f.what === STREAM) ? (barred ? BARRED : "it is not popped out into its own window beside Discord's main one") : null;
       if (!found.length) {
         const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
         return { shots: [], problem: missing, unseen };
@@ -161,7 +162,9 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
       const { shots, problem, unseen = null } = await take();
       // somebody who shared when a picture was taken may have opted out since, also while the newest was
       const all = [...new Set(earlier)].flatMap((k) => k.shots).concat(shots);
-      return { who, shots: all.filter((x) => x.sharers.every(mayKeep)), problem, unseen };
+      const may = all.filter((x) => x.sharers.every(mayKeep));
+      const nothing = !may.length && all.length > 0;
+      return { who, shots: may, problem: nothing ? BARRED : problem, unseen: may.length < all.length ? BARRED : unseen };
     },
     close() {
       closed = true;

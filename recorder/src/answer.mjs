@@ -38,7 +38,7 @@ function trim(lines) {
 }
 
 /**
- * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say, note?}, note being what the transcript gets when a ticket was filed; sending nothing more once the signal aborts; a rejection with status 404 turns answers off
+ * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say, note?}, note being what the transcript gets when filing a ticket was tried; sending nothing more once the signal aborts; a rejection with status 404 turns answers off
  * @param o.speak     async (text) => 48 kHz stereo s16le PCM
  * @param o.player    { play(pcm): Promise that resolves when the sound is over or stopped, and rejects when it cannot be played;
  *                    stop() }

@@ -302,8 +302,8 @@ export interface CallTicket {
 
 const filedText = (tickets: CallTicket[]) => tickets.map((t) => `${t.repo}#${t.issue}: ${t.title}`).join("\n");
 
-/** existing: it was filed on this call before, and what was said this time is a comment on it */
-type TicketResult = { status: 200; body: { repo: string; issue: number; url: string; existing?: true } } | { status: 400 | 429 | 502; body: { error: string } };
+/** existing: it was filed on this call before, and what was said this time is a comment on it, unless added is false */
+type TicketResult = { status: 200; body: { repo: string; issue: number; url: string; existing?: true; added?: boolean } } | { status: 400 | 429 | 502; body: { error: string } };
 
 export interface Proposal {
   summary: string[];
@@ -591,6 +591,8 @@ export class CallNotes {
   private caller: CallerAuth | null;
   /** tickets asked for out loud that are on their way to GitHub, by call, repo and title */
   private filing = new Map<string, Promise<TicketResult>>();
+  /** the same, for the limits: they have no row yet */
+  private underWay = new Set<{ callId: string; login: string }>();
   private privacy = new Map<string, { at: number; private: boolean | null }>();
 
   constructor(private o: CallNotesOptions) {
@@ -777,15 +779,29 @@ export class CallNotes {
 
   /** a ticket asked for a second time: what was said then may be something else under the same title, so it is not lost */
   private async sayAgain(t: { repo: string; issue: number; url: string }, text: string): Promise<TicketResult> {
-    if (text) await this.o.github.comment(t.repo, t.issue, `Asked for again in the same call:\n\n${text}`).catch((e: unknown) => this.o.log(`calls: adding to ${t.repo}#${t.issue} failed: ${errText(e)}`));
-    return { status: 200, body: { ...t, existing: true } };
+    let added = true;
+    if (text) await this.o.github.comment(t.repo, t.issue, `Asked for again in the same call:\n\n${text}`).catch((e: unknown) => {
+      added = false;
+      this.o.log(`calls: adding to ${t.repo}#${t.issue} failed: ${errText(e)}`);
+    });
+    return { status: 200, body: { ...t, existing: true, added } };
   }
 
   private async createTicket(callId: string, repo: string, title: string, text: string, login: string): Promise<TicketResult> {
     const now = this.now();
     const count = (sql: string, ...args: unknown[]) => (this.o.db.prepare(sql).get(...args) as { n: number }).n;
-    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE call_id = ?", callId) >= MAX_CALL_TICKETS) return { status: 429, body: { error: `${MAX_CALL_TICKETS} tickets a call is the limit` } };
-    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE login = ? AND at > ?", login, now - 60 * 60_000) >= MAX_TICKETS_HOUR) return { status: 429, body: { error: `${MAX_TICKETS_HOUR} tickets an hour is the limit` } };
+    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE call_id = ?", callId) + [...this.underWay].filter((w) => w.callId === callId).length >= MAX_CALL_TICKETS) return { status: 429, body: { error: `${MAX_CALL_TICKETS} tickets a call is the limit` } };
+    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE login = ? AND at > ?", login, now - 60 * 60_000) + [...this.underWay].filter((w) => w.login === login).length >= MAX_TICKETS_HOUR) return { status: 429, body: { error: `${MAX_TICKETS_HOUR} tickets an hour is the limit` } };
+    const mine = { callId, login };
+    this.underWay.add(mine); // before anything is awaited: several come at once
+    try {
+      return await this.putTicket(callId, repo, title, text, login, now);
+    } finally {
+      this.underWay.delete(mine);
+    }
+  }
+
+  private async putTicket(callId: string, repo: string, title: string, text: string, login: string, now: number): Promise<TicketResult> {
     const related = await this.o.github.searchOpenIssues(repo, title).catch(() => []);
     let made: { number: number; html_url: string };
     try {

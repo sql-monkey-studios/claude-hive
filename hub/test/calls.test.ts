@@ -1072,6 +1072,13 @@ describe("tickets asked for out loud during the call (#635)", () => {
     expect(s.created).toHaveLength(1);
   });
 
+  it("the limit holds for several at once", async () => {
+    const s = setup();
+    const all = await Promise.all(Array.from({ length: 12 }, (_, i) => s.notes.fileTicket(ask({ title: `t${i}` }), "a")));
+    expect(all.filter((r) => r.status === 200)).toHaveLength(10);
+    expect(s.created).toHaveLength(10);
+  });
+
   it("stops at 10 a call and 20 an hour, and says so when GitHub refuses", async () => {
     const s = setup();
     for (let i = 0; i < 20; i++) expect((await s.notes.fileTicket(ask({ id: `c${Math.floor(i / 10)}`, title: `t${i}` }), "a")).status).toBe(200);

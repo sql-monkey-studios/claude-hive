@@ -167,31 +167,41 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
     return p;
   }
 
-  /** files one; {name, issue, words}, issue null when it is not known to be filed. The words are never the model's, which cannot know */
+  /** files one; {name, issue, existing, words, failed}. The words are never the model's, which cannot know */
   async function fileOne({ repo, name, title, body }, speaker) {
+    const called = title.replace(/[.!?]+$/, "");
     try {
-      const made = await file({ repo, title, body });
-      filed.push(`${name}#${made.issue}: ${title}`);
-      log(`filed ${made.repo}#${made.issue}, asked for by ${speaker}`);
-      const what = `number ${made.issue}: ${title.replace(/[.!?]+$/, "")}.`;
-      return { name, issue: made.issue, words: made.existing ? `That was filed on this call already, in ${name}, ${what}` : `Filed in ${name}, ${what}` };
+      const { issue, existing = false, added = true, repo: at } = await file({ repo, title, body });
+      const entry = `${name}#${issue}: ${title}`;
+      if (!filed.includes(entry)) filed.push(entry);
+      log(`${existing ? "was filed already" : "filed"}: ${at}#${issue}, asked for by ${speaker}`);
+      const lost = existing && !added ? " What was said about it now could not be added to it." : "";
+      return { name, issue, existing, failed: Boolean(lost), words: `${existing ? "That was filed on this call already," : "Filed"} in ${name}, number ${issue}: ${called}.${lost}` };
     } catch (e) {
       log(`could not file the ticket ${speaker} asked for: ${e instanceof Error ? e.message : e}`);
       // only a refusal is a no: when the hub or GitHub broke off, the ticket may be there
-      const words = e?.status >= 400 && e.status < 500 ? `I could not file that ticket in ${name}. ${IN_NOTES}` : `I could not tell whether that ticket was filed in ${name}. Look on GitHub before asking again.`;
-      return { name, issue: null, words };
+      const no = e?.status >= 400 && e.status < 500;
+      return { name, issue: null, failed: true, words: no ? `I could not file this in ${name}: ${called}. ${IN_NOTES}` : `I could not tell whether this was filed in ${name}: ${called}. Look on GitHub before asking again.` };
     }
   }
 
   /** files them all at once, so that an opt-out or the end of the recording never leaves some behind; {say, note}: the whole of it is for the transcript */
   async function fileAll({ tickets, broken }, speaker) {
     const done = await Promise.all(tickets.map((t) => fileOne(t, speaker)));
-    const there = done.filter((d) => d.issue !== null);
-    const failed = [...new Set([...done.filter((d) => d.issue === null).map((d) => d.words), ...(broken ? [`I did not get ${broken} of them together. ${IN_NOTES}`] : [])])];
-    const note = [...failed, ...there.map((d) => d.words)].join(" ");
+    const lost = broken ? [`I did not get ${broken} of them together. ${IN_NOTES}`] : [];
+    const failed = done.filter((d) => d.failed);
+    const note = [...lost, ...failed.map((d) => d.words), ...done.filter((d) => !d.failed).map((d) => d.words)].join(" ");
+    if (done.length === 1) return { say: spoken(note), note };
     // what went wrong first, and only the numbers of the others: a list of titles is long to listen to
-    const say = there.length > 1 ? [...failed, `Filed ${there.length}: ${there.map((d) => `${d.name} number ${d.issue}`).join(", ")}.`].join(" ") : note;
-    return { say: spoken(say), ...(there.length ? { note } : {}) };
+    const numbers = (existing) => [...new Set(done.filter((d) => d.issue !== null && d.existing === existing).map((d) => `${d.name} number ${d.issue}`))];
+    const [fresh, old] = [numbers(false), numbers(true)];
+    const say = [
+      ...lost,
+      ...(failed.length ? [`${failed.length} of ${done.length} did not go through; the call notes say which.`] : []),
+      ...(fresh.length ? [`Filed ${fresh.length}: ${fresh.join(", ")}.`] : []),
+      ...(old.length ? [`Filed before: ${old.join(", ")}.`] : []),
+    ].join(" ");
+    return { say: spoken(say), note };
   }
 
   const stop = (p) => {
@@ -206,7 +216,7 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
   return {
     /** starts the process for the first question */
     warm: () => void ready(),
-    /** {say}, and note, the words for the transcript, when a ticket was filed; rejects with TooSlow when it took too long, or with why claude gave nothing */
+    /** {say}, and note, the words for the transcript, when filing was tried; rejects with TooSlow when it took too long, or with why claude gave nothing */
     async ask({ speaker, question, lines }, from) {
       if (closed) throw new Error("the recording is stopping");
       const signal = from?.signal;
