@@ -21,6 +21,7 @@ function setup({ speak, playError, cue } = {}) {
   let now = Date.parse("2026-12-23T20:00:00Z");
   const logs = [];
   const asks = [];
+  const signals = [];
   const plays = []; // {words, done: {resolve, reject}}
   const spoken = [];
   const texts = [];
@@ -55,8 +56,9 @@ function setup({ speak, playError, cue } = {}) {
     },
   };
   const answerer = makeAnswerer({
-    ask: (q) => {
+    ask: (q, from) => {
       const answer = later();
+      signals.push(from.signal);
       asks.push({ ...q, answer });
       return answer.promise;
     },
@@ -77,6 +79,7 @@ function setup({ speak, playError, cue } = {}) {
     rec,
     answerer,
     asks,
+    signals,
     plays,
     spoken,
     logs,
@@ -475,4 +478,97 @@ test("a player that fails on the cue: nothing else is played and the recording g
   h.pass(4_000);
   await h.say(BOB, "Still recording.");
   assert.ok((await h.transcript()).includes("Bob: Still recording."));
+});
+
+test("a longer answer is played sentence by sentence as one answer, and an opt-out in the middle ends it", async () => {
+  const h = setup();
+  await h.say(ANN, "Listen up, Claude, what about the doors?");
+  await h.played();
+  await h.answered("Two doors are open. The third one sticks. Nobody has the key.");
+  assert.deepEqual(h.words(), [CUE, "Two doors are open."]);
+  await h.played();
+  assert.deepEqual(h.words(), [CUE, "Two doors are open.", "The third one sticks."]);
+  h.answerer.optedOut("1");
+  await tick();
+  assert.equal(h.words().length, 3);
+  assert.equal(h.stops(), 1);
+});
+
+test("a voice that fails after the first sentence ends the answer there, and the bot can be asked again", async () => {
+  const h = setup({ speak: async (t) => { if (t.startsWith("The third")) throw new Error("no voice"); return Buffer.from(t); } });
+  await h.say(ANN, "Listen up, Claude, what about the doors?");
+  await h.played();
+  await h.answered("Two doors are open. The third one sticks. Nobody has the key.");
+  await h.played();
+  assert.deepEqual(h.words(), [CUE, "Two doors are open."]);
+  assert.ok(h.logs.some((l) => /middle of an answer/.test(l)));
+  h.pass(5_000);
+  await h.say(BOB, "Listen up, Claude, and the windows?");
+  assert.equal(h.asks.length, 2);
+});
+
+test("told to shut up while it speaks, by anyone: quiet at once, nothing more is said, and it can be asked again", async () => {
+  const h = setup();
+  await h.say(ANN, "Listen up, Claude, what about the doors?");
+  await h.played();
+  await h.answered("Two doors are open. The third one sticks.");
+  await h.say(BOB, "Listen up, Claude, shut up.");
+  await h.runs[0];
+  assert.equal(h.stops(), 1);
+  assert.deepEqual(h.words(), [CUE, "Two doors are open."]);
+  assert.equal(h.asks.length, 1);
+  h.pass(4_000);
+  await h.say(BOB, "Listen up, Claude, and the windows?");
+  assert.equal(h.asks.length, 2);
+});
+
+test("told to stop while it is still thinking: the answer that arrives is never spoken", async () => {
+  const h = setup();
+  await h.say(ANN, "Listen up, Claude, what is first?");
+  await h.played();
+  h.pass(3_000);
+  await h.say(ANN, "Listen up, Claude, never mind.");
+  await h.answered("The first thing.");
+  assert.deepEqual(h.words(), [CUE]);
+  assert.ok(!(await h.transcript()).some((l) => l.startsWith("Claude bot")));
+});
+
+test("the phrase, a pause, then shut up: it stops; the same words without the phrase, or from someone else, do not", async () => {
+  const h = setup();
+  await h.say(ANN, "Listen up, Claude, what is first?");
+  await h.played();
+  await h.answered("The first thing.");
+  await h.say(CY, "Oh shut up.");
+  await h.say(CY, "Shut up.");
+  await h.say(BOB, "Listen up, Claude.");
+  await h.say(CY, "Shut up.");
+  assert.equal(h.stops(), 0);
+  await h.say(BOB, "Shut up.");
+  assert.equal(h.stops(), 1);
+});
+
+test("a stop with nothing to stop is not a question, and one read late does not end a newer answer", async () => {
+  const h = setup();
+  await h.say(ANN, "Listen up, Claude, shut up.");
+  await h.say(ANN, "Listen up, Claude.");
+  await h.say(ANN, "Never mind.");
+  assert.equal(h.asks.length, 0);
+  h.pass(5_000);
+  await h.say(BOB, "Listen up, Claude, what is first?");
+  await h.say(CY, "Listen up, Claude, stop.", { ended: 3_000 });
+  await h.played();
+  await h.answered("The first thing.");
+  assert.deepEqual(h.words(), [CUE, "The first thing."]);
+});
+
+test("an opt-out, a stop and the end of the recording each cancel what was asked, not only what is said", async () => {
+  for (const end of [(h) => h.answerer.optedOut("1"), (h) => h.say(BOB, "Listen up cloud shut up"), (h) => h.answerer.close()]) {
+    const h = setup();
+    await h.say(ANN, "Listen up, Claude, what is first?");
+    await h.played();
+    h.pass(3_000);
+    assert.equal(h.signals[0].aborted, false);
+    await end(h);
+    assert.equal(h.signals[0].aborted, true);
+  }
 });

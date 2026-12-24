@@ -57,6 +57,9 @@ const MISS_BLOCK_MS = 10 * 60_000;
 /** client addresses remembered at once; past this the one untouched longest is forgotten */
 const MAX_TRACKED_CLIENTS = 10_000;
 
+/** current() gives this many events of each player besides their newest, and their newest snapshot when it is older */
+export const NOW_RECENT = 10;
+
 const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`);
 const KIND_RE = /^[a-z_]{1,24}$/;
 const KEY_RE = /^[a-z][a-z0-9_]{0,23}$/;
@@ -261,8 +264,25 @@ function renderGame(events: { player: string; start: number; kind: string; state
 
 // ---- the service -----------------------------------------------------------------------------------------------------
 
+interface GameEvent {
+  at: number;
+  kind: string;
+  state: State;
+}
+
+interface Playing {
+  game: string;
+  newest: GameEvent;
+  snapshot: GameEvent | null;
+}
+
 export class CallGame {
   private clients = new Map<string, Client>();
+  /**
+   * call id -> player -> the project id their game named, their newest event and newest snapshot, also past the caps on what is
+   * stored; only for `current()`, so a hub restart may forget it
+   */
+  private playing = new Map<string, Map<string, Playing>>();
   private refused = new Map<string, number>();
   private screen: ScreenJoiner | null = null;
 
@@ -341,6 +361,46 @@ export class CallGame {
     const open = rows.find((r) => r.closed === null && r.opened > now - MAX_CALL_MS);
     if (open) return { row: open, open: true };
     return rows[0] ? { row: rows[0], open: false } : null;
+  }
+
+  /**
+   * the state of the games joined to a call that is being recorded, for the recorder that asks (#635: the bot answers from it):
+   * each player's newest event, and up to NOW_RECENT + 1 older ones of each, oldest first. `ago` is ms before now
+   */
+  current(callId: string, login: string): GameResult {
+    const row = this.o.db.prepare("SELECT * FROM call_live WHERE call_id = ?").get(callId) as LiveRow | undefined;
+    if (!row) return fail(404, "no such call");
+    if (row.login !== login) return fail(403, "this call is registered by another member");
+    const now = this.now();
+    const games = this.playing.get(callId);
+    const events = (this.o.db.prepare("SELECT player, hub_time, kind, state FROM call_game_events WHERE call_id = ? ORDER BY hub_time DESC, id DESC").all(callId) as { player: string; hub_time: number; kind: string; state: string }[])
+      .map((e) => ({ player: e.player, at: e.hub_time, kind: e.kind, state: JSON.parse(e.state) as State }));
+    for (const [player, p] of games ?? []) {
+      for (const e of [p.newest, p.snapshot]) if (e && !events.some((o) => o.player === player && o.at === e.at && o.kind === e.kind)) events.push({ player, ...e });
+    }
+    events.sort((a, b) => b.at - a.at); // stable: of two at the same moment, the later stored stays first
+    const show = (e: (typeof events)[number]) => ({ player: e.player, game: games?.get(e.player)?.game ?? null, kind: e.kind, ago: Math.max(0, now - e.at), state: e.state });
+    const players: typeof events = [];
+    const recent: typeof events = [];
+    for (const player of new Set(events.map((e) => e.player))) {
+      const [newest, ...older] = events.filter((e) => e.player === player);
+      players.push(newest!);
+      const some = older.slice(0, NOW_RECENT);
+      // a `buy` or `join` says little: the whole state is in the snapshot
+      const snapshot = [newest!, ...some].some((e) => e.kind === "snapshot") ? undefined : older.find((e) => e.kind === "snapshot");
+      recent.push(...some, ...(snapshot ? [snapshot] : []));
+    }
+    return { status: 200, body: { players: players.map(show), recent: recent.sort((a, b) => a.at - b.at).map(show) } };
+  }
+
+  private remember(callId: string, player: string, game: string, events: GameEvent[]): void {
+    if (!events.length) return;
+    const players = this.playing.get(callId) ?? new Map<string, Playing>();
+    const before = players.get(player);
+    if (!before && players.size >= MAX_PLAYERS) return;
+    const latest = (list: (GameEvent | null | undefined)[]) => list.reduce<GameEvent | null>((a, e) => (e && (!a || e.at >= a.at) ? e : a), null);
+    players.set(player, { game, newest: latest([before?.newest, ...events])!, snapshot: latest([before?.snapshot, ...events.filter((e) => e.kind === "snapshot")]) });
+    this.playing.set(callId, players);
   }
 
   private refuse(reason: string, r: GameResult): GameResult {
@@ -431,10 +491,12 @@ export class CallGame {
     // within the grace after a close, only what started before the close is taken; a batch with nothing like that is told the call ended
     const events = a.closedAt === null ? parsed.events : parsed.events.filter((e) => e.at < a.closedAt!);
     if (a.closedAt !== null && !events.length) return this.refuse("closed code", fail(410, "this call has ended"));
-    return { status: 200, body: { ok: true, accepted: this.store(a.callId, parsed.player, events) } };
+    const accepted = this.store(a.callId, parsed.player, events);
+    this.remember(a.callId, parsed.player, parsed.game, events);
+    return { status: 200, body: { ok: true, accepted } };
   }
 
-  private parse(body: unknown, now: number): string | { player: string; events: { at: number; kind: string; state: State }[] } {
+  private parse(body: unknown, now: number): string | { game: string; player: string; events: { at: number; kind: string; state: State }[] } {
     if (typeof body !== "object" || body === null || Array.isArray(body)) return "the body must be a JSON object";
     const b = body as Record<string, unknown>;
     if (typeof b.game !== "string" || !this.o.projects().some((p) => p.id === b.game)) return "game must be one of the hive's projects";
@@ -454,7 +516,7 @@ export class CallGame {
       if (!state) continue;
       events.push({ at: Math.round(e.at + shift), kind: e.kind, state });
     }
-    return { player, events };
+    return { game: b.game, player, events };
   }
 
   /** one transaction: the batch's events (the same state twice in a row stored once), up to the call's player and event caps and the player's own */
@@ -536,6 +598,7 @@ export class CallGame {
       db.prepare("DELETE FROM call_live WHERE call_id = ?").run(id);
     }
     if (old.length) this.o.log(`calls: swept the game state of ${old.length} call${old.length === 1 ? "" : "s"} that never arrived`);
+    for (const id of this.playing.keys()) if (!db.prepare("SELECT 1 FROM call_live WHERE call_id = ? AND closed IS NULL").get(id)) this.playing.delete(id);
     this.pruneClients();
     if (this.refused.size) {
       this.o.log(`calls: refused game batches: ${[...this.refused].map(([r, n]) => `${r} ${n}`).join(", ")}`);

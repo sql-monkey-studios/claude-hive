@@ -61,12 +61,12 @@ export async function connectDiscord({ token, guildId, log }) {
 
     /**
      * join the channel and call onUtterance({userId, name, startAt, endAt, samples}) for each stretch of speech (800 ms of
-     * silence ends one; a very long one is flushed every 30 s). `allowed(userId)` is asked before any audio is decoded.
+     * silence ends one; a very long one is flushed every 30 s), and onSpeech(userId) when one begins. `allowed(userId)` is asked before any audio is decoded.
      * Throws before joining when the voice decoder cannot be loaded. `signal` aborting while this runs means the start failed:
      * the bot never joins, or leaves at once. `speak` joins unmuted, to answer out loud (#635). Returns { flush(), leave(),
      * free(), onLost(cb), player }: player is play.mjs's {play, stop}, or null (not speaking, or it could not be made).
      */
-    async join(channel, { allowed, onUtterance, signal, speak = false }) {
+    async join(channel, { allowed, onUtterance, onSpeech = () => {}, signal, speak = false }) {
       const { joinVoiceChannel, entersState, VoiceConnectionStatus, EndBehaviorType } = require("@discordjs/voice");
       const decoders = makeDecoders({ log });
       await decoders.check();
@@ -84,6 +84,7 @@ export async function connectDiscord({ token, guildId, log }) {
         const member = channel.members.get(userId) ?? guild.members.cache.get(userId);
         if (member?.user?.bot) return;
         active.add(userId);
+        onSpeech(userId);
         const name = nameOf(member, userId);
         const stream = connection.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS } });
         const heard = gatherSpeech({
