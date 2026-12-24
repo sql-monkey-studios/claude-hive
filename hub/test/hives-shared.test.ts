@@ -133,6 +133,81 @@ describe("reading a hive's decisions from its config repo", () => {
     expect(n).toBe(2);
   });
 
+  describe("a read already in flight when the hub commits to the config repo (#677)", () => {
+    /** reads that answer only when told to, in the order they started */
+    const held = () => {
+      const reads: { answer: (r: unknown) => void }[] = [];
+      const d = new Decisions(() => new Promise((answer) => reads.push({ answer: answer as (r: unknown) => void })));
+      return { d, reads };
+    };
+    const ok = (name: string) => ({ ok: true, value: { name } });
+    const tick = () => new Promise((r) => setImmediate(r));
+
+    it("never answers a get made after the commit", async () => {
+      const { d, reads } = held();
+      void d.get("acme/hive");
+      d.invalidate("Acme/Hive");
+      const after = d.get("acme/hive");
+      expect(reads).toHaveLength(2);
+      reads[0]!.answer(ok("old"));
+      reads[1]!.answer(ok("new"));
+      expect(await after).toEqual({ decisions: { name: "new" }, error: null });
+    });
+
+    it("is not cached as fresh when nobody has asked since the commit", async () => {
+      const { d, reads } = held();
+      void d.get("acme/hive");
+      d.invalidate("acme/hive");
+      reads[0]!.answer(ok("old"));
+      await tick();
+      const after = d.get("acme/hive");
+      reads[1]!.answer(ok("new"));
+      expect(await after).toEqual({ decisions: { name: "new" }, error: null });
+      expect(reads).toHaveLength(2);
+    });
+
+    it("does not replace the newer read when it finishes last, and its own caller gets the newer one", async () => {
+      const { d, reads } = held();
+      const before = d.get("acme/hive");
+      d.invalidate("acme/hive");
+      const after = d.get("acme/hive");
+      reads[1]!.answer(ok("new"));
+      expect(await after).toEqual({ decisions: { name: "new" }, error: null });
+      reads[0]!.answer(ok("old"));
+      expect(await before).toEqual({ decisions: { name: "new" }, error: null });
+      expect(await d.get("acme/hive")).toEqual({ decisions: { name: "new" }, error: null });
+      expect(reads).toHaveLength(2);
+    });
+
+    it("follows a caller through several commits in a row (an account move commits once per account)", async () => {
+      const { d, reads } = held();
+      const before = d.get("acme/hive");
+      d.invalidate("acme/hive");
+      void d.get("acme/hive");
+      d.invalidate("acme/hive");
+      const last = d.get("acme/hive");
+      reads[0]!.answer(ok("first"));
+      reads[1]!.answer(ok("second"));
+      await tick();
+      reads[2]!.answer(ok("third"));
+      expect([(await before).decisions, (await last).decisions]).toEqual([{ name: "third" }, { name: "third" }]);
+      expect(reads).toHaveLength(3);
+    });
+
+    it("leaves the newer read shared when it finishes first", async () => {
+      const { d, reads } = held();
+      void d.get("acme/hive");
+      d.invalidate("acme/hive");
+      const a = d.get("acme/hive");
+      reads[0]!.answer(ok("old"));
+      await tick();
+      const b = d.get("acme/hive");
+      expect(reads).toHaveLength(2);
+      reads[1]!.answer(ok("new"));
+      expect([(await a).decisions, (await b).decisions]).toEqual([{ name: "new" }, { name: "new" }]);
+    });
+  });
+
   it("checks collaborators: 204 yes, 404 no, anything else an error", async () => {
     const gh = (status: number | Error) =>
       new HiveGitHub("t", (async () => {

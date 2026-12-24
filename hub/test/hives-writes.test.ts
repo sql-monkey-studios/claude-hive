@@ -244,6 +244,15 @@ describe("config-repo writes", () => {
     expect((await writer.updateProject(HIVE, "ann", "acme/web", { paused: false })).ok).toBe(true);
     expect(gh.commits).toEqual([]);
   });
+
+  it("#677: a save the file already holds still drops the cached read (a commit whose answer was lost)", async () => {
+    const web = async () => (await decisions.get(HIVE)).decisions?.projects.find((p) => p.repo === "acme/web");
+    expect((await web())?.paused).toBe(false);
+    gh.set("projects.json", [{ repo: "acme/game", paused: false, ticketMaker: "suggestions", rules: { style: "terse" } }, { repo: "acme/web", paused: true }]);
+    expect((await writer.updateProject(HIVE, "ann", "acme/web", { paused: true })).ok).toBe(true);
+    expect(gh.commits).toEqual([]);
+    expect((await web())?.paused).toBe(true);
+  });
 });
 
 describe("the changes, pure", () => {

@@ -42,7 +42,7 @@ export interface RecorderDeps {
   members(): ReadonlySet<string>;
   /** the FIRE for a file the recorder cannot write, and its clearing (the health light) */
   fire: { raise(hive: string, path: string, login: string, error: string): Promise<void>; clear(hive: string, path: string): void };
-  /** a commit landed in the config repo (the settled-file cache, TD10) */
+  /** the config repo holds what was written, committed now or already there (the settled-file cache, TD10) */
   written?(hive: string): void;
   now?: () => Date;
   log?: (line: string) => void;

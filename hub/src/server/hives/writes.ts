@@ -27,7 +27,7 @@ export interface ConfigWriterDeps {
   failed(hive: string, path: string, login: string, error: string): Promise<void>;
   /** a write landed: clear this file's FIRE */
   succeeded(hive: string, path: string): void;
-  /** a commit landed: re-read the decisions, re-elect, tell the machines */
+  /** the file holds what was saved (a commit landed, or it already did): re-read the decisions, re-elect, tell the machines */
   written(hive: string): void;
 }
 
@@ -279,6 +279,8 @@ export class ConfigWriter {
       if (!next.ok) return next;
       if (f.value && next.value === f.value.text) {
         this.d.succeeded(hive, path);
+        // the hub's cached read may predate what the file holds (a commit whose answer was lost, one made in git)
+        this.d.written(hive);
         return { ok: true, value: undefined };
       }
       const message = `hub: ${login} ${typeof what === "string" ? what : what()}`;
