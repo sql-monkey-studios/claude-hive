@@ -761,6 +761,15 @@ describe("accounts without the workflow scope", () => {
     expect(await named()).toEqual(["tk"]);
   });
 
+  it("takes no answer about an account from another member's report, with or without a claim", async () => {
+    await send("tk", scoped("m1", [{ login: "sam", workflowScope: false }]));
+    expect(await named()).toEqual([]);
+    await protocol.handle("sam", { type: "claim", login: "sam", machineId: "m2" });
+    await send("sam", scoped("m2", [{ login: "sam", workflowScope: false }]));
+    await send("tk", scoped("m2", [{ login: "sam", workflowScope: true }]));
+    expect(await named()).toEqual(["sam"]);
+  });
+
   it("drops a login that left the hive, and keeps it while membership cannot be checked", async () => {
     await send("sam", scoped("m2", [{ login: "sam", workflowScope: false }]));
     membershipDown = true;

@@ -371,7 +371,7 @@ export function AccountCard({ a, rank, now, tmGames, locked, busy, canEdit, onTo
           {c.machines && c.machines.length > 0 && ` · on ${c.machines.join(", ")}`}
           {stale && u?.at && ` · usage ${ago(now - u.at)}`}
           {c.overloaded && ` · overloaded: ${c.overloaded}`}
-          {c.workflowFix && ` · no workflow scope: ${c.workflowFix}`}
+          {c.workflowFix && <> · no workflow scope: {c.workflowFix.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</>}
         </div>
       )}
     </li>

@@ -322,13 +322,16 @@ describe("the plugin as shipped", () => {
 
     const ticket = flat("skills/hive-ticket/SKILL.md");
     expect(ticket).toContain("`[RELEASE] <your login>: no workflow scope`");
-    expect(ticket).toContain("Never work around it by leaving the workflow change out unsaid");
+    expect(ticket).toContain("Never open a PR that leaves the workflow change out");
+    // a ready PR of anyone's counts as the ticket's work, so a release drafts it (wake.ts)
+    expect(ticket).toContain("`gh pr ready --undo <pr> -R <owner>/<repo>`");
+    expect(assigning).toContain("`gh pr ready --undo <pr> -R <owner>/<repo>`");
 
     const rules = flat("rules/hive.md");
     const claims = rules.slice(rules.indexOf("- **Claims:**"), rules.indexOf("- **Human claim:**"));
     for (const [where, text] of [["hive-ticket", ticket], ["rules section 3", claims]] as const) {
-      expect(text, where).toMatch(/newer `\[RELEASE\]` comment names that account/);
-      expect(text, where).toMatch(/written by that account or by any account in (this|the) prompt's accounts list/);
+      expect(text, where).toMatch(/newer comment(['’]s)? (whose )?first line starts `\[RELEASE\] <claimer's login>:`/);
+      expect(text, where).toMatch(/any account in (this|the) prompt's accounts list/);
     }
     const tm = rules.slice(rules.indexOf("## 5. As the triagemaster"), rules.indexOf("## 6. The agent channel"));
     expect(tm).toContain("\"No workflow scope\"");

@@ -27,7 +27,7 @@ describe("AccountCard: an account without the workflow scope (#689)", () => {
     const html = cardHtml(null, "on that account's machine, run `gh auth refresh -h github.com -s workflow`");
     expect(html).toContain(">No workflow scope</span>");
     expect(html).toContain('title="It is given no tickets that change GitHub workflows"');
-    expect(html).toContain("gh auth refresh -h github.com -s workflow");
+    expect(html).toContain("<code>gh auth refresh -h github.com -s workflow</code>");
     expect(cardHtml(null).toLowerCase()).not.toContain("workflow");
   });
 });

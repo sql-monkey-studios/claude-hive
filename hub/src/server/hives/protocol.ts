@@ -253,9 +253,11 @@ export class HiveProtocol {
       else if (!m.value) errors.push(`${a.login} is not a member of ${hive}: its liveness was not taken`);
       else {
         accounts.push({ login: a.login, live: a.live, usage: a.usage, reportedAt: at });
-        // only the machine holding the account's claim speaks for it: the report's `live` is the machine's own word (#689)
-        const claim = a.workflowScope === undefined ? null : s.claim(a.login);
-        if (a.workflowScope !== undefined && (!claim || claim.machineId === msg.machineId)) s.putWorkflowScope(key, a.login, a.workflowScope, at);
+        // only the account's own sign-in, on the machine holding its claim, speaks for it: another member's report, or the
+        // machine id it names, is not enough (#689)
+        const claim = a.workflowScope === undefined || lc(a.login) !== lc(signedIn) ? null : s.claim(a.login);
+        if (a.workflowScope !== undefined && lc(a.login) === lc(signedIn) && (!claim || claim.machineId === msg.machineId))
+          s.putWorkflowScope(key, a.login, a.workflowScope, at);
       }
     }
     const inHive = new Set(accounts.map((a) => lc(a.login)));

@@ -1,6 +1,6 @@
 # Accounts that cannot push workflow files are named: technical plan (issue #689)
 
-Status: **draft, not approved**, planned at `9c6a8e9` (main). Red team (required): PASS WITH NOTES on the
+Status: **built**, planned at `9c6a8e9` (main). Red team (required): PASS WITH NOTES on the
 second round; every finding of both rounds is folded in. The stable contract is issue #689; this plan does not restate it. It says how the missing scope is found, how it reaches the triagemaster, and how each part is proved.
 
 ## 1. Design

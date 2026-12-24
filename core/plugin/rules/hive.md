@@ -155,8 +155,9 @@ owner merges"): in a hive, the merger merges.
 - **Conflict-risk:** a ticket that edits (not just appends to) a file another open ticket lists under Touches is
   labelled `conflict-risk`. Only the TM files, assigns and orders them, one in flight per project at a time.
 - **Claims:** before starting a ticket, comment `[CLAIM]` on it. Never start a ticket another account claimed in the
-  last 24 hours. The one exception, for the ticket's assignee: a newer `[RELEASE]` comment names that account
-  (`[RELEASE] <its login>: …`), written by that account or by any account in this prompt's accounts list.
+  last 24 hours. The one exception, for the ticket's assignee: a newer comment whose first line
+  starts `[RELEASE] <claimer's login>:`, written by the account that claimed or by any account in this prompt's accounts
+  list.
 - **Human claim:** a ticket labelled `claimed-by-human` is a member building it themselves. It keeps `ready-for-agent`,
   but no account is given it, builds it, counts it as ready, chases it as a stall or takes it back, even when it is
   assigned to an account's own login. Skip it everywhere this section's other labels would send you to it.

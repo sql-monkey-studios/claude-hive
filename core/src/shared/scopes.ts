@@ -28,4 +28,4 @@ export function workflowScopes(text: string): Record<string, WorkflowScope> {
 
 /** how a member adds the scope; separate commands, because `&&` does not work in Windows PowerShell 5 */
 export const workflowScopeFix = (login: string) =>
-  `on that account's machine, run \`gh auth switch -u ${login}\`, then \`gh auth refresh -h github.com -s workflow\`, then switch back with \`gh auth switch -u <the other login>\` if another account was active`;
+  `on that account's machine, run \`gh auth switch -u ${login}\`, then \`gh auth refresh -h github.com -s workflow\`, then switch back to whichever account was active before`;
