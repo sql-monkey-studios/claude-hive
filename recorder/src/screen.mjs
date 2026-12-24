@@ -37,6 +37,16 @@ function run() {
   });
 }`;
 
+/** whether macOS lets this program take pictures of windows; `ask` shows its question, once. null: it could not be found out */
+export function screenAllowed({ ask = false, exec = nodeExecFile } = {}) {
+  const script = `
+ObjC.import("CoreGraphics");
+ObjC.bindFunction("CGPreflightScreenCaptureAccess", ["bool", []]);
+ObjC.bindFunction("CGRequestScreenCaptureAccess", ["bool", []]);
+function run() { return String(Boolean($.CGPreflightScreenCaptureAccess()${ask ? " || $.CGRequestScreenCaptureAccess()" : ""})); }`;
+  return new Promise((r) => exec("osascript", ["-l", "JavaScript", "-e", script], { timeout: TIMEOUT_MS }, (e, out) => r(e ? null : String(out).trim() === "true")));
+}
+
 const plain = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const BROWSERS = new Set(["googlechrome", "safari", "firefox", "arc", "microsoftedge", "bravebrowser"]);
 const BROWSER_END = / [-–—] (?:Google Chrome|Mozilla Firefox|Microsoft\W*Edge|Brave)(?: [-–—(].*)?$/;

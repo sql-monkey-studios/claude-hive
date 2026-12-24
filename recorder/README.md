@@ -40,7 +40,20 @@ There is **no secret to put in the file**: the studio bot's token comes from the
 
 ## Record a call
 
-Join the voice channel, then in `recorder/`:
+Join the voice channel and type **`/record`** on Discord. Your own computer records. To stop, press **Stop recording** on the
+bot's notice or type **`/stop`**; anyone in the channel can.
+
+`/record` needs the helper, a small program in the background that starts at login. Set it up once, in `recorder/`:
+
+```
+npm run helper:install
+```
+
+On a Mac, allow `node` when macOS asks about screen recording (or in System Settings > Privacy & Security > Screen Recording);
+otherwise the bot cannot see your game. After a Homebrew upgrade of node, macOS may ask again. `npm run helper:remove` takes the helper
+away. Its log is `helper.log` in the recorder's folder, and the log of the recordings it starts is `recorder.log`.
+
+Without the helper, in a terminal:
 
 ```
 npm run record
@@ -50,7 +63,7 @@ The bot (ClaudeChat) joins your channel, posts a notice in its chat ("react 🚫
 itself "🔴 Recording". When the hub supports game state, the notice also carries a **call code** (a tester can enter it in the
 game's Feedback panel to add the game's state to the notes; no voice or screen); an older hub, or no answer within 5 seconds,
 means no code and no extra line. If the call ends without notes being filed (nothing transcribed, the hub refused it, or it is
-saved to send later), the recorder closes the code. Press **Ctrl+C** to stop. It also stops by itself when nobody but bots has been in the channel for 2
+saved to send later), the recorder closes the code. In a terminal, **Ctrl+C** stops it too. It also stops by itself when nobody but bots has been in the channel for 2
 minutes, or after 3 hours. On stop it ends what is being said, then the bot at once posts a stop notice, takes its old name
 back and leaves the voice channel. Your computer may need some minutes more to read what is left: **keep the recorder running**
 until it exits. It then sends the call to the hub and posts one link to the call-notes issue in the channel (or says why there

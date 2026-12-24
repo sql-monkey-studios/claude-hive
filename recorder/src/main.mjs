@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // `npm run record` in recorder/: a member on a dev voice call brings the studio bot into their channel, transcribes everyone
-// with Whisper on this machine, and sends the text to the hive when they press Ctrl+C (or when the call empties). See
-// docs/hub/call-recorder.md.
+// with Whisper on this machine, and sends the text to the hive when they press Ctrl+C or Stop on Discord (or when the call empties).
+// The helper (helper.mjs) starts it too, for /record. See docs/hub/call-recorder.md.
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { dataDir, loadConfig } from "./config.mjs";
+import { makeStopper } from "./commands.mjs";
 import { connectDiscord } from "./discord.mjs";
 import { ghToken, makeHub, retryable } from "./hub.mjs";
 import { beginRecording, prepareAnswers, startInterrupt } from "./begin.mjs";
@@ -18,10 +19,26 @@ import { openLocalAnswers } from "./local.mjs";
 import { makeTranscriber } from "./whisper.mjs";
 
 const log = (m) => console.log(`[recorder] ${m}`);
-const die = (m) => {
+/** how the start went, to the helper when it started this; then neither needs the other */
+const tell = (m) =>
+  new Promise((done) => {
+    if (!process.connected) return done();
+    process.send(m, () => {
+      if (process.connected) process.disconnect();
+      done();
+    });
+  });
+/** ends the process; never resolves, so that nothing after it runs */
+const die = async (m) => {
   console.error(`[recorder] ${m}`);
+  await Promise.race([tell({ failed: m }), new Promise((r) => setTimeout(r, 2_000))]);
   process.exit(1);
 };
+/** a stop asked for on Discord */
+let onStop = () => void die("stopped before the recording started");
+process.on("message", (m) => m?.stop && onStop());
+/** the helper passes the voice channel /record was typed in */
+const wanted = process.argv[2] === "--channel" ? process.argv[3] : null;
 
 async function main() {
   const cfg = await loadConfig().catch((e) => die(e.message));
@@ -40,12 +57,13 @@ async function main() {
   const discord = await connectDiscord({ token: bot.token, guildId: bot.guildId, log }).catch((e) => die(`Discord login failed: ${e.message}`));
   const closeAndDie = (m) => {
     discord.close();
-    die(m);
+    return die(m);
   };
 
   const channel = discord.channelOf(cfg.discordUserId);
   const problem = startProblem({ channel, busy: discord.botChannel() });
-  if (problem) closeAndDie(problem);
+  if (problem) await closeAndDie(problem);
+  if (wanted && channel.id !== wanted) await closeAndDie("you changed the voice channel meanwhile: type /record again");
 
   const humans = discord.humans(channel);
   const starter = humans.find((h) => h.id === cfg.discordUserId)?.name ?? "A member";
@@ -67,6 +85,9 @@ async function main() {
   const startup = new AbortController();
   let onError = (e) => startup.abort(e);
   let onSignal = startInterrupt(startup, () => process.exit(1));
+  let finishing = null;
+  onStop = () => startup.abort(new Error("stopped before the recording started"));
+  discord.onCommand(makeStopper({ callId: rec.o.id, channel, over: () => finishing !== null && discord.botChannel()?.id !== channel.id, stop: () => onStop(), log }));
   process.on("SIGINT", () => onSignal());
   process.on("SIGTERM", () => onSignal());
   process.on("uncaughtException", (e) => {
@@ -87,21 +108,21 @@ async function main() {
   const live = await hub.live(rec.o.id, Date.now());
   if (live) log(`call code ${live.code}`);
 
-  const notices = makeNotices({ channel, me: discord.me, log });
+  const notices = makeNotices({ channel, me: discord.me, callId: rec.o.id, log });
   const begun = await beginRecording({ notices, discord, channel, rec, humans, starter, code: live?.code ?? null, answering, signal: startup.signal, log }).catch(async (e) => {
     if (live) await hub.closeLive(rec.o.id); // the call never started: free the code at once
     voice.close();
     local?.close();
-    closeAndDie(e.message);
+    return closeAndDie(e.message);
   });
   const { link, stops, answerer } = begun;
   stops.push(() => voice.close(), () => local?.close());
   local?.watch();
   link.onLost(() => void finish("error"));
-  log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C to stop and send the notes.`);
+  log(`recording #${channel.name} as ${rec.o.id}. Press Ctrl+C, or Stop on Discord, to stop and send the notes.`);
+  void tell({ recording: channel.name });
 
   const end = makeFinish({ rec, hub, registered: Boolean(live), link, answerer, notices, stops, log });
-  let finishing = null;
   function finish(reason) {
     finishing ??= end(reason)
       .then((outcome) => {
@@ -117,6 +138,7 @@ async function main() {
   }
   onError = () => void finish("error");
   onSignal = () => void finish("command");
+  onStop = onSignal;
 }
 
 main().catch((e) => die(e instanceof Error ? e.message : String(e)));

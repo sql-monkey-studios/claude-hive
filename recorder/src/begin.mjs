@@ -63,6 +63,9 @@ export function startInterrupt(controller, quit, now = Date.now) {
  */
 export async function beginRecording({ notices, discord, channel, rec, humans, starter, code = null, answering = null, signal, log = () => {} }) {
   if (signal?.aborted) throw new Error(`the call was not recorded: ${signal.reason?.message ?? signal.reason}`);
+  // making the voice and copying the code took a while: somebody else's recorder may have joined a call meanwhile
+  const busy = discord.botChannel?.();
+  if (busy) throw new Error(`the bot has just joined #${busy.name} for another recorder, so the call was not recorded`);
   const noticeId = await notices.start(starter, code, Boolean(answering), Boolean(answering?.watching), Boolean(answering?.files));
   if (!noticeId) throw new Error(`the start notice could not be posted in #${channel.name} (does the bot have Send Messages there?), so the call was not recorded`);
   rec.start(humans);

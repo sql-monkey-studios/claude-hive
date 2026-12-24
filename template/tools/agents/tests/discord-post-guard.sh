@@ -25,17 +25,19 @@ for f in $(cd "$ROOT" && find template install.sh tests hub/src .github -type f 
 done
 check "no script reaches Discord outside $ALLOWED (found:$hits)" "$hits" ""
 # the call recorder (#483, recorder/src, only in claude-hive's own repo) is the ONE documented exception to "never posts": its Discord writes
-# (a message, a reaction, its own nickname) live in notices.mjs, which only posts the start notice, the stop notice and one call-notes
-# link. No other recorder file may write, and none may talk to the Discord API or a webhook by hand.
+# (a message, a reaction, its own nickname, and for /record and /stop (#701) the commands and private answers) live in notices.mjs, which
+# only posts the start notice, the stop notice and one call-notes link. No other recorder file may write, and none may talk to the Discord API or a webhook by hand.
 REPO=$ROOT; [ -d "$REPO/recorder/src" ] || REPO=$(cd "$ROOT/.." && pwd)
 if [ -d "$REPO/recorder/src" ]; then
   rw=""
+  # child.send and process.send are messages between the recorder's own processes (#701)
   for f in $(cd "$REPO" && find recorder/src -type f -name '*.mjs' ! -name notices.mjs); do
-    if grep -vE '^\s*(//|\*)' "$REPO/$f" | grep -nE '\.(send|react|reply|edit|setNickname|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|(message|msg|channel|guild|member|reaction|client)\.delete\(|discord(app)?\.com|/api/webhooks' >/dev/null; then rw="$rw $f"; fi
+    if grep -vE '^\s*(//|\*)' "$REPO/$f" | sed -E 's/(^|[^A-Za-z0-9_$.])(child|process)\.send\(//g' | grep -nE '\.(send|react|reply|edit|deferReply|editReply|followUp|deferUpdate|showModal|setNickname|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|(commands|rest)\.(create|set|post|put|patch|delete)\(|(message|msg|channel|guild|member|reaction|client)\.delete\(|discord(app)?\.com|/api/webhooks' >/dev/null; then rw="$rw $f"; fi
   done
   check "no recorder file but notices.mjs writes to Discord or calls its API (found:$rw)" "$rw" ""
   N=$REPO/recorder/src/notices.mjs
-  check "notices.mjs makes exactly the allowed writes (send x3, react x1, setNickname x2)" "$(grep -cE '\.send\(' "$N") $(grep -cE '\.react\(' "$N") $(grep -cE '\.setNickname\(' "$N")" "3 1 2"
+  check "notices.mjs makes exactly the allowed writes (send x3, react x1, setNickname x2, edit x1: the Stop button off)" "$(grep -cE '\.send\(' "$N") $(grep -cE '\.react\(' "$N") $(grep -cE '\.setNickname\(' "$N") $(grep -cE '\.edit\(' "$N")" "3 1 2 1"
+  check "notices.mjs answers a command privately and adds commands, once each" "$(grep -cE '\.deferReply\(\{ flags: PRIVATE \}\)' "$N") $(grep -cE '\.(deferReply|editReply)\(' "$N") $(grep -cE 'commands\.create\(' "$N") $(grep -cE 'commands\.(set|edit|delete)\(' "$N")" "1 2 1 0"
   # the bot's voice (#635: it answers in a recorded call when asked): only play.mjs may make an audio player or send audio
   # (`.subscribe(` is not in the list: receiving uses it)
   pa=""
@@ -43,7 +45,7 @@ if [ -d "$REPO/recorder/src" ]; then
     if grep -vE '^\s*(//|\*)' "$REPO/$f" | grep -nE 'createAudioPlayer|createAudioResource|playOpusPacket' >/dev/null; then pa="$pa $f"; fi
   done
   check "no recorder file but play.mjs plays audio (found:$pa)" "$pa" ""
-  check "notices.mjs has no other Discord write or API call" "$(grep -vE '^\s*(//|\*)' "$N" | grep -cE '\.(reply|edit|delete|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|discord(app)?\.com|/api/webhooks|fetch\(')" 0
+  check "notices.mjs has no other Discord write or API call" "$(grep -vE '^\s*(//|\*)' "$N" | grep -cE '\.(reply|followUp|deferUpdate|showModal|delete|setName|setTopic|pin|createWebhook|startThread|crosspost|bulkDelete)\(|discord(app)?\.com|/api/webhooks|(^|[^.])fetch\(|globalThis\.fetch')" 0
 fi
 # the only curl in the Discord scripts is dcurl: no bare curl in the other Discord scripts
 bare=""
