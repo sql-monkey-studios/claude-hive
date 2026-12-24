@@ -302,6 +302,9 @@ export interface CallTicket {
 
 const filedText = (tickets: CallTicket[]) => tickets.map((t) => `${t.repo}#${t.issue}: ${t.title}`).join("\n");
 
+/** existing: it was filed on this call before, and what was said this time is a comment on it */
+type TicketResult = { status: 200; body: { repo: string; issue: number; url: string; existing?: true } } | { status: 400 | 429 | 502; body: { error: string } };
+
 export interface Proposal {
   summary: string[];
   items: CallItem[];
@@ -586,6 +589,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export class CallNotes {
   private busy = new Map<string, Promise<void>>();
   private caller: CallerAuth | null;
+  /** tickets asked for out loud that are on their way to GitHub, by call, repo and title */
+  private filing = new Map<string, Promise<TicketResult>>();
   private privacy = new Map<string, { at: number; private: boolean | null }>();
 
   constructor(private o: CallNotesOptions) {
@@ -739,7 +744,7 @@ export class CallNotes {
    * a proposal's are, and only a project of the hive takes it. Unlike a proposal, its text goes to a public repo too: someone asked for
    * exactly that. Who asked does not. The call's notes list it, and do not propose it again. The same one twice on a call is one
    */
-  async fileTicket(body: unknown, login: string): Promise<{ status: 200; body: { repo: string; issue: number; url: string } } | { status: 400 | 429 | 502; body: { error: string } }> {
+  async fileTicket(body: unknown, login: string): Promise<TicketResult> {
     const bad = (error: string) => ({ status: 400 as const, body: { error } });
     const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
     if (typeof b.id !== "string" || !CALL_ID.test(b.id)) return bad("id must be 1-64 letters, digits, _ or -");
@@ -754,14 +759,33 @@ export class CallNotes {
     if (!repo) return bad("repo must be one of the hive's projects");
     const title = cleanProse(b.title.replace(/\s+/g, " "), MAX_TITLE);
     if (!title) return bad("title must have words");
-    const twin = this.ticketsOf(b.id).find((t) => t.repo === repo && norm(t.title) === norm(title));
-    if (twin) return { status: 200, body: { repo, issue: twin.issue, url: `https://github.com/${repo}/issues/${twin.issue}` } };
-    const now = this.now();
-    const count = (sql: string, ...args: unknown[]) => (this.o.db.prepare(sql).get(...args) as { n: number }).n;
-    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE call_id = ?", b.id) >= MAX_CALL_TICKETS) return { status: 429, body: { error: `${MAX_CALL_TICKETS} tickets a call is the limit` } };
-    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE login = ? AND at > ?", login, now - 60 * 60_000) >= MAX_TICKETS_HOUR) return { status: 429, body: { error: `${MAX_TICKETS_HOUR} tickets an hour is the limit` } };
     // no line of it may pass for a marker the Decisions panel reads (state.ts), nor open a decision block
     const text = cleanProse(b.body, MAX_ITEM_BODY).split(DECISION_MARK).join("").replace(/\b(discord message|call notes|source)\s*:/gi, "$1 -");
+    const key = JSON.stringify([b.id, repo, norm(title)]);
+    // the same one again while the first is still on its way (the recorder gave up waiting) waits for that one
+    // (nothing may be awaited between this look and the set below, or two at once would both file)
+    for (let going = this.filing.get(key); going; going = this.filing.get(key)) {
+      const first = await going;
+      if (first.status === 200) return this.sayAgain(first.body, text);
+    }
+    const twin = this.ticketsOf(b.id).find((t) => t.repo === repo && norm(t.title) === norm(title));
+    if (twin) return this.sayAgain({ repo, issue: twin.issue, url: `https://github.com/${repo}/issues/${twin.issue}` }, text);
+    const run = this.createTicket(b.id, repo, title, text, login).finally(() => this.filing.delete(key));
+    this.filing.set(key, run);
+    return run;
+  }
+
+  /** a ticket asked for a second time: what was said then may be something else under the same title, so it is not lost */
+  private async sayAgain(t: { repo: string; issue: number; url: string }, text: string): Promise<TicketResult> {
+    if (text) await this.o.github.comment(t.repo, t.issue, `Asked for again in the same call:\n\n${text}`).catch((e: unknown) => this.o.log(`calls: adding to ${t.repo}#${t.issue} failed: ${errText(e)}`));
+    return { status: 200, body: { ...t, existing: true } };
+  }
+
+  private async createTicket(callId: string, repo: string, title: string, text: string, login: string): Promise<TicketResult> {
+    const now = this.now();
+    const count = (sql: string, ...args: unknown[]) => (this.o.db.prepare(sql).get(...args) as { n: number }).n;
+    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE call_id = ?", callId) >= MAX_CALL_TICKETS) return { status: 429, body: { error: `${MAX_CALL_TICKETS} tickets a call is the limit` } };
+    if (count("SELECT COUNT(*) AS n FROM call_tickets WHERE login = ? AND at > ?", login, now - 60 * 60_000) >= MAX_TICKETS_HOUR) return { status: 429, body: { error: `${MAX_TICKETS_HOUR} tickets an hour is the limit` } };
     const related = await this.o.github.searchOpenIssues(repo, title).catch(() => []);
     let made: { number: number; html_url: string };
     try {
@@ -776,11 +800,11 @@ export class CallNotes {
         ["needs-triage"],
       );
     } catch (e) {
-      this.o.log(`calls: filing a ticket asked for in call ${b.id} in ${repo} failed: ${errText(e)}`);
+      this.o.log(`calls: filing a ticket asked for in call ${callId} in ${repo} failed: ${errText(e)}`);
       return { status: 502, body: { error: "GitHub did not take the ticket" } };
     }
-    this.o.db.prepare("INSERT OR IGNORE INTO call_tickets (call_id, repo, issue, title, login, at) VALUES (?, ?, ?, ?, ?, ?)").run(b.id, repo, made.number, title, login, now);
-    this.o.log(`calls: ${login}'s recorder filed ${repo}#${made.number}, asked for in call ${b.id}`);
+    this.o.db.prepare("INSERT OR IGNORE INTO call_tickets (call_id, repo, issue, title, login, at) VALUES (?, ?, ?, ?, ?, ?)").run(callId, repo, made.number, title, login, now);
+    this.o.log(`calls: ${login}'s recorder filed ${repo}#${made.number}, asked for in call ${callId}`);
     return { status: 200, body: { repo, issue: made.number, url: made.html_url } };
   }
 

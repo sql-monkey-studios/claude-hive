@@ -4,18 +4,24 @@
 
 const WORDS = (n) => `(?:\\s+[\\p{L}\\p{N}'’-]+){0,${n}}?`;
 const THING = "(?:tickets?|issues?|bugs?|tasks?|(?:feature|change) requests?)";
-const NOUN = "(?<!\\b(?:which|what|the|a|this|that) )"; // "which file has the bug", "the file that loads the shop"
+const FILE = "(?<!\\b(?:which|what|the|a) )\\bfile"; // the verb: not "which file has the bug", "the file that loads the shop"
+const MAKE = "(?:create|make|write|raise|submit|add|put in|turn)";
 const ASKS = [
   // "file a ticket", "make me a new bug ticket", "turn that into a ticket"
-  new RegExp(`${NOUN}\\b(?:file|create|make|write|raise|submit|add|put in|turn)\\b${WORDS(4)}\\s+${THING}\\b`, "iu"),
+  new RegExp(`(?:${FILE}|\\b${MAKE})\\b${WORDS(4)}\\s+${THING}\\b`, "iu"),
   // only with "a" or "this": "how many open tickets" and "what do the logs say about bugs" ask for none
   new RegExp(`\\b(?:open|log|report)\\s+(?:(?:me|us|up)\\s+)?(?:an?|another|this|that)\\b${WORDS(3)}\\s+${THING}\\b`, "iu"),
-  new RegExp(`${NOUN}\\b(?:(?:file|ticket)\\s+(?:that|this|it)|file\\s+(?:one|another|something))\\b`, "i"),
+  new RegExp(`(?:${FILE}|\\bticket)\\s+(?:that|this|it)\\b|${FILE}\\s+(?:one|another|something)\\b`, "i"),
 ];
-/** told not to, or asked whether somebody did */
-const NOT = /\b(?:don['’]?t|do not|never|no need to|did)\s+(?:\S+\s+){0,2}?(?:file|create|make|write|raise|submit|add|put|turn|open|log|report|ticket)\b/i;
+// told not to, or asked whether somebody did. The "not" has to be about the filing: "the doors don't open, file a ticket" and
+// "don't forget to file a ticket" ask for one
+const NOT = [
+  /\b(?:don['’]?t|do not|never|no need to|did \S+)\s+(?:(?:please|just|actually|ever)\s+)?(?:file|ticket)\s+(?:an?|any|another|that|this|it|one|something|tickets?|bugs?|issues?)\b/i,
+  new RegExp(`\\b(?:don['’]?t|do not|never|no need to|did \\S+)\\s+(?:(?:please|just|actually|ever)\\s+)?(?:${MAKE}|open|log|report)\\s+(?:(?!file\\b)[\\p{L}\\p{N}'’-]+\\s+){0,4}?${THING}\\b`, "iu"),
+];
 
-export const wantsTicket = (question) => !NOT.test(question) && ASKS.some((r) => r.test(question));
+export const refusesTicket = (words) => NOT.some((r) => r.test(words));
+export const wantsTicket = (question) => !refusesTicket(question) && ASKS.some((r) => r.test(question));
 
 /** how the model hands a ticket over: a line at the end of its answer, one for each */
 export const TICKET_LINE = 'TICKET: {"project": "one of the project names above", "title": "under 90 characters", "body": "..."}';

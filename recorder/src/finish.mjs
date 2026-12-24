@@ -5,6 +5,8 @@ import { closeThenStop } from "./hub.mjs";
 
 /** the longest the bot stays in the channel for its stop notice and nickname to be written */
 const GOODBYE_MS = 5_000;
+/** the longest the notes wait for a ticket that is being filed */
+const FILING_MS = 10_000;
 
 const messageOf = (e) => (e instanceof Error ? e.message : String(e));
 
@@ -12,7 +14,7 @@ const messageOf = (e) => (e instanceof Error ? e.message : String(e));
  * @returns {(reason: string) => Promise<object>} ends the recording once, whoever asks and however often (leaving the channel can
  * itself look like a lost connection); resolves the outcome of rec.stop, or {error} when that failed
  */
-export function makeFinish({ rec, hub, registered, link, answerer = null, notices, stops, log = () => {}, goodbyeMs = GOODBYE_MS }) {
+export function makeFinish({ rec, hub, registered, link, answerer = null, notices, stops, log = () => {}, goodbyeMs = GOODBYE_MS, filingMs = FILING_MS }) {
   const tryTo = async (what, f) => {
     try {
       await f();
@@ -40,6 +42,10 @@ export function makeFinish({ rec, hub, registered, link, answerer = null, notice
     // the code closes before whisper starts, so a tester's game stops sending state and video while the notes are made
     const outcome = await closeThenStop(hub, rec.o.id, registered, async () => {
       await flushed;
+      let timer;
+      const late = new Promise((r) => (timer = setTimeout(r, filingMs)));
+      await Promise.race([tryTo("wait for a ticket being filed", () => answerer?.settled?.()), late]);
+      clearTimeout(timer);
       return rec.stop(reason);
     }).catch((e) => ({ error: messageOf(e) }));
     for (const s of stops) s(); // only now: a 🚫 while Whisper was still reading counted

@@ -1026,7 +1026,8 @@ describe("tickets asked for out loud during the call (#635)", () => {
     expect(made).toMatchObject({ repo: GAME, title: "Shop freezes on a double reroll", labels: ["needs-triage"] });
     expect(made!.body).toMatch(/^Asked for out loud in a recorded dev call/);
     // asked for again, or a retry of one that seemed to fail
-    expect(await s.notes.fileTicket(ask({ title: "Shop freezes  on a double REROLL" }), "austin-gh")).toMatchObject({ body: { issue: 100 } });
+    expect(await s.notes.fileTicket(ask({ title: "Shop freezes  on a double REROLL" }), "austin-gh")).toMatchObject({ body: { issue: 100, existing: true } });
+    expect(s.comments[0]).toMatchObject({ repo: GAME, n: 100, body: expect.stringContaining("Rerolling twice") });
     expect(s.created).toHaveLength(1);
     expect(made!.body).toContain(`https://github.com/${GAME}/issues/7`);
     expect(made!.body).not.toContain("@everyone");
@@ -1062,6 +1063,13 @@ describe("tickets asked for out loud during the call (#635)", () => {
     await s.notes.work("call-1");
     expect(s.prompts.length).toBeGreaterThan(1);
     for (const p of s.prompts) expect(p.length).toBeLessThan(30_500);
+  });
+
+  it("asked for again while the first is still on its way: one issue", async () => {
+    const s = setup();
+    const [a, b] = await Promise.all([s.notes.fileTicket(ask(), "a"), s.notes.fileTicket(ask(), "a")]);
+    expect([a, b]).toMatchObject([{ body: { issue: 100 } }, { body: { issue: 100, existing: true } }]);
+    expect(s.created).toHaveLength(1);
   });
 
   it("stops at 10 a call and 20 an hour, and says so when GitHub refuses", async () => {

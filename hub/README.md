@@ -131,7 +131,8 @@ and calls this route only when that fails; this route knows neither the code nor
 
 `POST /calls/tickets` (same sign-in; at most 8 KB) is a ticket someone asked the bot for out loud: `{id, repo, title, body}`.
 The hub files it at once in that project of the hive as `needs-triage`, cleaned like a proposal, and answers `{repo, issue, url}`.
-The text goes to a public repo too, never who asked. The same title twice on a call answers the first one.
+The text goes to a public repo too, never who asked. The same title twice on a call answers the first one with
+`existing: true`, and the new text becomes a comment on it.
 400 a bad body or a repo that is not a project; 429 over 10 a call or 20 an hour per login; 502 GitHub refused. The call's notes
 list these tickets, and the triagemaster is told not to propose them again.
 

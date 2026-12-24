@@ -36,6 +36,7 @@ game.attachScreen(screen);
 let filed = 0;
 const github = {
   searchOpenIssues: async () => [],
+  comment: async (repo: string, n: number, body: string) => log(`would comment on ${repo}#${n}: ${JSON.stringify(body)}`),
   createIssue: async (repo: string, title: string, body: string, labels: string[]) => {
     log(`would file ${JSON.stringify({ repo, title, body, labels })}`);
     return { number: ++filed, html_url: `https://github.com/${repo}/issues/${filed}` };

@@ -170,3 +170,15 @@ test("the answerer is closed first, so the bot goes quiet at once; one that cann
   assert.ok(broken.logged.some((m) => m.includes("close broke")));
   assert.ok(broken.events.includes("left"));
 });
+
+test("the notes wait for a ticket that is being filed", { timeout: 5_000 }, async () => {
+  let filed;
+  const s = await setup({ answerer: () => ({ close() {}, settled: () => new Promise((r) => (filed = r)) }) });
+  const done = s.finish("command");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!s.rec.stopping);
+  s.whisper.open();
+  filed();
+  await done;
+  assert.ok(s.rec.stopping);
+});

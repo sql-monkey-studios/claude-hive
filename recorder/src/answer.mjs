@@ -6,7 +6,7 @@ import { findStop, findWake, isStop, stripWake } from "./wake.mjs";
 export const CUE = "One sec.";
 export const APOLOGY = "Sorry, I could not get an answer.";
 /** when the voice fails for an answer that filed a ticket: the apology would have it asked for again */
-export const FILED = "That is filed. The number is in the call notes.";
+export const FILED = "My voice failed. The call notes say what was filed.";
 /** after the phrase alone, the same person's next words are the question when they start within this */
 const FOLLOW_MS = 10_000;
 /** a wake that ended longer ago than this when Whisper reads it is not answered */
@@ -38,7 +38,7 @@ function trim(lines) {
 }
 
 /**
- * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say, filed?}, sending nothing more once the signal aborts; a rejection with status 404 turns answers off
+ * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say, note?}, note being what the transcript gets when a ticket was filed; sending nothing more once the signal aborts; a rejection with status 404 turns answers off
  * @param o.speak     async (text) => 48 kHz stereo s16le PCM
  * @param o.player    { play(pcm): Promise that resolves when the sound is over or stopped, and rejects when it cannot be played;
  *                    stop() }
@@ -52,6 +52,7 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
   let closed = false;
   let job = null; // the wake being answered: {people, askedAt, cancelled, end, abort}
   let waiting = null; // the phrase alone, waiting for its question: {userId, endAt}
+  const asking = new Set(); // questions not answered yet, cancelled ones too
   let hushing = null; // the phrase alone, said while the bot was busy: only a "stop" may follow it: {userId, endAt}
   let freeAt = -Infinity; // when the last answer was over
 
@@ -106,11 +107,13 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
         .then(
           (reply) => {
             // a ticket is filed: that is in the transcript even when the bot is told to stop before it can say so
-            if (reply?.filed) addLine({ text: stripWake(reply.say), tiedIds });
+            if (reply?.note) addLine({ text: stripWake(reply.note), tiedIds });
             return { reply, at: now() };
           },
           (error) => ({ error, at: now() }),
         );
+      asking.add(asked);
+      void asked.then(() => asking.delete(asked));
 
       const one = await cueSound;
       if (mine.cancelled) return;
@@ -143,14 +146,14 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
           off = true;
           log("this hub cannot answer questions, so answers are off for the rest of the call");
         }
-        const text = reply?.filed ? FILED : APOLOGY;
-        const sorry = await (reply?.filed ? filedSound : apologySound);
+        const text = reply?.note ? FILED : APOLOGY;
+        const sorry = await (reply?.note ? filedSound : apologySound);
         if (sorry && !mine.cancelled) await sound(mine, text, [sorry], []);
         return;
       }
       if (mine.cancelled) return;
       // in the notes from the moment it starts, even when it is then cut off
-      if (!reply.filed) addLine({ text: say, tiedIds });
+      if (!reply.note) addLine({ text: say, tiedIds });
       await sound(mine, say, pieces, tiedIds);
       if (!mine.cancelled) outcome = off ? "could not be played" : "answered";
     } catch (e) {
@@ -233,6 +236,9 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
       if (hushing?.userId === userId) hushing = null;
       if (job?.people.has(userId)) cancel();
     },
+
+    /** over when no question is being worked on: after close, only a ticket on its way to GitHub is, and its line belongs in the notes */
+    settled: () => Promise.all(asking),
 
     /** the recording is stopping: quiet at once, and the backlog wakes nothing */
     close() {

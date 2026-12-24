@@ -32,11 +32,8 @@ export async function connectDiscord({ token, guildId, log }) {
     /** the channel the bot is already in on this server (another recorder), or null: a bot is in only one per server */
     botChannel: () => guild.voiceStates.cache.get(client.user.id)?.channel ?? null,
     humans: (channel) => [...channel.members.values()].filter((m) => !m.user.bot).map((m) => ({ id: m.id, name: nameOf(m, m.id) })),
-    /** whether somebody in the channel is sharing their screen, and nobody who is not `allowed` (opted out): whose window it is cannot be told */
-    streaming(channel, allowed) {
-      const who = [...channel.members.values()].filter((m) => !m.user.bot && m.voice?.streaming);
-      return who.length > 0 && who.every((m) => allowed(m.id));
-    },
+    /** the user ids of the people in the channel who are sharing their screen */
+    streaming: (channel) => [...channel.members.values()].filter((m) => !m.user.bot && m.voice?.streaming).map((m) => m.id),
     /** whether the bot may be heard in `channel` (the Speak permission) */
     canSpeak: (channel) => Boolean(channel.permissionsFor(me)?.has("Speak")),
 
