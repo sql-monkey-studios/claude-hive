@@ -265,6 +265,28 @@ describe("session runner", () => {
     expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, now: live.receivedAt })).toContain("Your role this pass: developer");
   });
 
+  // #689: the triagemaster must not hand a workflow ticket to an account GitHub would refuse
+  it("#689: names the logins without the workflow scope after the accounts, and leaves the fingerprint form alone", () => {
+    const base = { login: "bob", hive, doneCmd: "d", rules: RULES };
+    const text = buildPrompt({ ...base, live: { ...live, noWorkflowScope: ["alice", "carol"] } });
+    const line = "No workflow scope: alice, carol. GitHub refuses their pushes of any change under .github/workflows/, so no ticket that changes a file there goes to them (hive-triage, Assigning).";
+    expect(text).toContain(`\n\n${line}\n\n`);
+    expect(text.indexOf("Accounts:")).toBeLessThan(text.indexOf(line));
+    for (const without of [live, { ...live, noWorkflowScope: [] }, null]) expect(buildPrompt({ ...base, live: without })).not.toContain("No workflow scope");
+    const fp = (l: Live) => buildPrompt({ ...base, live: l, forFingerprint: true });
+    expect(fp({ ...live, noWorkflowScope: ["alice"] })).toBe(fp(live));
+    expect(fp({ ...live, noWorkflowScope: [] })).toBe(fp(live));
+  });
+
+  it("#689: each pass asks gh for the account's token again, so a refreshed one is used", async () => {
+    const io = world();
+    await loop(io, 2, (_n, t, end) => {
+      io.on("gh auth token --user alice", out("tok-refreshed\n"));
+      if (t >= 5 * 60_000) end(0);
+    });
+    expect(io.spawned.map((s) => s.env?.GH_TOKEN)).toEqual(["tok-alice", "tok-refreshed"]);
+  });
+
   // #550: the pass names the hive's build mode; Atlas only when hive.json turns it on
   it("#550: says the build mode, plain unless the hive turned Atlas on", () => {
     const plain = { ...hive, settings: { ...hive.settings, atlas: undefined } };
