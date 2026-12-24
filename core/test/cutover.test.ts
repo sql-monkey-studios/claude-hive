@@ -144,6 +144,9 @@ describe("an old script run by a relative path", () => {
   it("is not the old system when it runs in a test's mktemp folder (macOS)", async () => {
     for (const cwd of [FIXTURE, "/private/var/folders/xx/yy/T/hive-label.AbC123/repo/My Game"])
       expect(await scanRemnants(running(SHIP, cwd))).toEqual({ ok: true, value: [] });
+    // a full path into a test's folder among the arguments says nothing about where the script is
+    const withArg = `${SHIP} /tmp/t.AbC123/home/.claude/hive/x`;
+    expect(await scanRemnants(running(withArg, FIXTURE))).toEqual({ ok: true, value: [] });
   });
 
   it("nor on Linux, even after the test has removed the folder", async () => {

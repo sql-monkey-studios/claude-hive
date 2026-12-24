@@ -58,7 +58,7 @@ async function workingFolder(io: Io, pid: number): Promise<string | null> {
 export async function oldSystemProcesses(io: Io, procs: ProcessInfo[]): Promise<ProcessInfo[]> {
   const found: ProcessInfo[] = [];
   for (const p of oldProcesses(procs)) {
-    const scripts = (p.command.match(TOKEN_RE) ?? []).filter((t) => OLD_PROCESS_RE.test(t));
+    const scripts = (p.command.match(TOKEN_RE) ?? []).filter((t) => OLD_PROCESS_RE.test(t.replace(TEST_FIXTURE_RE, "")));
     if (!scripts.length || scripts.some((t) => ROOTED_RE.test(t.replace(ASSIGN_RE, "")))) {
       found.push(p);
       continue;
