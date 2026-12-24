@@ -18,12 +18,17 @@ const TEST_RUN_RE = /[\\/]hive-allrun\.[A-Za-z0-9]+[\\/]/;
  */
 const TEST_FIXTURE_RE = /((?<![^\s"'=])(\/private)?(\/tmp|\/var\/folders\/[^\s"'\\/]+\/[^\s"'\\/]+\/T)|[\\/]AppData[\\/]Local[\\/]Temp)[\\/]+([^\s"'\\/]+[\\/]+)*[\w-]+\.[A-Za-z0-9]{6,}[\\/][^\s"']*/g;
 
+/**
+ * Whether the scripts a command names are the old system's, by where they are. claude-hive's own source
+ * (template/tools/agents) being read or tested is not the old system running, and neither is a test's copy of the old
+ * scripts in a temp repo (#518, #617: a test run on a hive machine stopped its daemon).
+ */
+function namesOldScript(command: string): boolean {
+  return OLD_PROCESS_RE.test(command.replace(TEST_FIXTURE_RE, "")) && !/template[\\/]tools[\\/]agents/.test(command) && !TEST_RUN_RE.test(command);
+}
+
 export function oldProcesses(procs: ProcessInfo[]): ProcessInfo[] {
-  // claude-hive's own source (template/tools/agents) being read or tested is not the old system running, and neither is
-  // a test's copy of the old scripts in a temp repo (#518, #617: a test run on a hive machine stopped its daemon)
-  return procs.filter(
-    (p) => OLD_PROCESS_RE.test(p.command.replace(TEST_FIXTURE_RE, "")) && !/\bgrep\b/.test(p.command) && !/template[\\/]tools[\\/]agents/.test(p.command) && !TEST_RUN_RE.test(p.command),
-  );
+  return procs.filter((p) => !/\bgrep\b/.test(p.command) && namesOldScript(p.command));
 }
 
 const TOKEN_RE = /[^\s"']+/g;
@@ -66,9 +71,11 @@ export async function oldSystemProcesses(io: Io, procs: ProcessInfo[]): Promise<
     const command = p.command.replace(TOKEN_RE, (t) => {
       if (!OLD_PROCESS_RE.test(t)) return t;
       const name = ASSIGN_RE.exec(t)?.[0] ?? "";
-      return name + posix.resolve(cwd, t.slice(name.length));
+      // the rules read a command line, where a space or a quote ends a path, so a folder's name must hold neither
+      return name + posix.resolve(cwd, t.slice(name.length)).replace(/[\s"']/g, "_");
     });
-    if (oldProcesses([{ ...p, command }]).length) found.push(p);
+    // not `oldProcesses` again: a `grep` in the folder's name is not a grep command
+    if (namesOldScript(command)) found.push(p);
   }
   return found;
 }

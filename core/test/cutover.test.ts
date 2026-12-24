@@ -142,7 +142,8 @@ describe("an old script run by a relative path", () => {
   }
 
   it("is not the old system when it runs in a test's mktemp folder (macOS)", async () => {
-    expect(await scanRemnants(running(SHIP, FIXTURE))).toEqual({ ok: true, value: [] });
+    for (const cwd of [FIXTURE, "/private/var/folders/xx/yy/T/hive-label.AbC123/repo/My Game"])
+      expect(await scanRemnants(running(SHIP, cwd))).toEqual({ ok: true, value: [] });
   });
 
   it("nor on Linux, even after the test has removed the folder", async () => {
@@ -150,10 +151,12 @@ describe("an old script run by a relative path", () => {
       expect(await scanRemnants(running(SHIP, cwd, "linux"))).toEqual({ ok: true, value: [] });
   });
 
-  it("is still the old system when it runs in a game checkout or a home folder", async () => {
+  it("is still the old system when it runs in a project checkout or a home folder", async () => {
     for (const platform of ["darwin", "linux"] as const)
       for (const [command, cwd] of [
         [SHIP, "/Users/me/code/game"],
+        // the folder's name is not a `grep` in the command
+        [SHIP, "/Users/me/code/grep-quest"],
         ["bash .claude/hive/watchdog.sh", "/Users/me"],
         ["bash ./hive-supervise.sh automerge", "/Users/me/code/game/tools/agents"],
         ["bash ../../Users/me/game/tools/agents/hive-msg.sh listen", "/tmp/x.AbC123"],
