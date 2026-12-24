@@ -94,7 +94,7 @@ export class Decisions {
   ) {}
 
   /**
-   * forget the cached read so the next get reads GitHub (after the hub commits to the config repo). A read already in
+   * forget the cached read so the next get reads GitHub (after the hub writes to the config repo). A read already in
    * flight may have missed the commit, so it is dropped too (#677).
    */
   invalidate(hive: string): void {
@@ -107,8 +107,11 @@ export class Decisions {
   async get(hive: string): Promise<{ decisions: HiveDecisions | null; error: string | null }> {
     const key = hive.toLowerCase();
     const hit = this.cache.get(key);
-    // a dropped read answers nobody, not even those who asked before the commit: they take the read that replaced it
-    if ((!hit || this.now() - hit.at >= this.ttlMs) && !(await (this.inflight.get(key) ?? this.start(hive, key)))) return this.get(hive);
+    if (!hit || this.now() - hit.at >= this.ttlMs) {
+      const counted = await (this.inflight.get(key) ?? this.start(hive, key));
+      // a dropped read answers nobody, not even those who asked before the commit: they take the read that replaced it
+      if (!counted) return this.get(hive);
+    }
     const c = this.cache.get(key)!;
     return { decisions: c.good, error: c.error };
   }

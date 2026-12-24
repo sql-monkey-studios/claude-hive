@@ -179,6 +179,21 @@ describe("reading a hive's decisions from its config repo", () => {
       expect(reads).toHaveLength(2);
     });
 
+    it("follows a caller through several commits in a row (an account move commits once per account)", async () => {
+      const { d, reads } = held();
+      const before = d.get("acme/hive");
+      d.invalidate("acme/hive");
+      void d.get("acme/hive");
+      d.invalidate("acme/hive");
+      const last = d.get("acme/hive");
+      reads[0]!.answer(ok("first"));
+      reads[1]!.answer(ok("second"));
+      await tick();
+      reads[2]!.answer(ok("third"));
+      expect([(await before).decisions, (await last).decisions]).toEqual([{ name: "third" }, { name: "third" }]);
+      expect(reads).toHaveLength(3);
+    });
+
     it("leaves the newer read shared when it finishes first", async () => {
       const { d, reads } = held();
       void d.get("acme/hive");
