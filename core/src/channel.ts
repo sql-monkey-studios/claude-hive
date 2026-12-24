@@ -91,7 +91,7 @@ export function reaches(e: { to: string | null }, login: string, isTm: boolean):
   return e.to === "tm" ? isTm : e.to.toLowerCase() === login.toLowerCase();
 }
 
-/** does this account hold the hive's triagemaster role on this machine's last live state */
+/** does this account hold the hive's triagemaster role, by a live state the hub sent lately (#683) */
 export function holdsTm(io: Io, p: Paths, hive: string, login: string): boolean {
   const live = readJson<Live>(io, p.live(hive));
   return live.ok && isCurrentTm(live.value, login, io.now());

@@ -5,7 +5,7 @@
 // On connecting, the connection claims its account for this machine; an account runs on one machine at a time, so a
 // refused claim means it runs nothing here. Each tick every connection reports the account (live once its claim is
 // accepted), this machine's children and every check; the hub answers with `live` per hive. A connection that is down
-// is reopened on the next tick. Nothing degrades silently: a connection that is not open, a refused claim and any
+// is reopened on the next tick, and one that has stopped answering is closed and reopened (SILENT_MS). Nothing degrades silently: a connection that is not open, a refused claim and any
 // protocol-error the hub sends all make the next report an error (check H02).
 import { readChildren } from "./supervise.js";
 import type { HiveConfig, MachineConfig } from "./shared/config.js";
@@ -27,7 +27,8 @@ export const CONNECT_WAIT_MS = 10_000;
 /**
  * a connection that has sent a report and heard nothing for this long is closed and opened again (#683): after a sleep or a
  * dropped NAT entry a socket takes sends without error while nothing comes back. The hub answers every report, and this is
- * under TM_FRESH_MS, so the new connection is up before the live state counts as old
+ * under TM_FRESH_MS, so with ticks of about a minute the new connection is up before the live state counts as old (a slow
+ * tick can miss that, and a running triagemaster pass then ends once)
  */
 export const SILENT_MS = 2 * 60_000;
 /** how often the daemon looks at its activity (#423) to send it when it changed; a hub gets it at most every ACTIVITY_MIN_MS */

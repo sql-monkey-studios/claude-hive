@@ -205,19 +205,19 @@ describe("session runner", () => {
       ...hive,
       accounts: { bob: { succession: 1, paused: false, maxWorkers: 2, limits: {} }, alice: { succession: 2, paused: true, maxWorkers: null, limits: {} } },
     };
-    const tm = buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "hive pass-done x bob", rules: RULES });
-    expect(tm.startsWith("# Claude Hive rules")).toBe(true);
-    expect(tm.indexOf("Never run gh pr merge")).toBeLessThan(tm.indexOf("# This pass"));
+    const text = buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "hive pass-done x bob", rules: RULES });
+    expect(text.startsWith("# Claude Hive rules")).toBe(true);
+    expect(text.indexOf("Never run gh pr merge")).toBeLessThan(text.indexOf("# This pass"));
     expect(buildPrompt({ login: "bob", hive: withAccounts, live, doneCmd: "d", rules: RULES, now: live.receivedAt })).toContain("Your role this pass: triagemaster");
-    expect(tm).toContain(`config repo ${HIVE}`);
-    expect(tm).toContain(`1. ${PROJ}, ticket-maker mode suggestions`);
-    expect(tm).toContain("tests: run make check");
-    expect(tm).toContain("Your max workers: 2.");
-    expect(tm).toContain("- alice: paused (assign nothing)");
-    expect(tm).toContain("- bob: max workers 2; usage not reported yet (unknown)");
-    expect(tm).toContain("`hive pass-done x bob`");
-    expect(tm).toContain("never use AskUserQuestion");
-    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES })).toContain("Your role this pass: developer");
+    expect(text).toContain(`config repo ${HIVE}`);
+    expect(text).toContain(`1. ${PROJ}, ticket-maker mode suggestions`);
+    expect(text).toContain("tests: run make check");
+    expect(text).toContain("Your max workers: 2.");
+    expect(text).toContain("- alice: paused (assign nothing)");
+    expect(text).toContain("- bob: max workers 2; usage not reported yet (unknown)");
+    expect(text).toContain("`hive pass-done x bob`");
+    expect(text).toContain("never use AskUserQuestion");
+    expect(buildPrompt({ login: "alice", hive, live, doneCmd: "d", rules: RULES, now: live.receivedAt })).toContain("Your role this pass: developer");
   });
 
   // #550: the pass names the hive's build mode; Atlas only when hive.json turns it on
@@ -1188,6 +1188,20 @@ describe("a stale live state names no triagemaster (#683)", () => {
     expect(before[1]!.seconds).toBeLessThan(20 * 60);
     expect(startedAt[1]).toBeGreaterThanOrEqual(40 * 60_000);
     expect(prompts.map((p) => /Your role this pass: (\w+)/.exec(p)?.[1])).toEqual(["triagemaster", "triagemaster"]);
+  });
+
+  it("still starts passes after a crash backoff longer than the freshness window (review)", async () => {
+    const io = world();
+    io.on("gh api graphql -f", UNTAGGED);
+    let asked = 0;
+    const current = () => {
+      // the fake clock never ends a loop that starts nothing, so it is ended here
+      if (++asked > 200) throw new Error("no further pass");
+      return { hive, live: mine(io), why: null };
+    };
+    // claude exits the moment it starts, so the third short pass backs off for longer than TM_FRESH_MS
+    await loop(io, 4, () => {}, { current }, (end) => end(1));
+    expect(io.spawned.length).toBe(4);
   });
 
   it("a gap shorter than the freshness window ends nothing", async () => {
