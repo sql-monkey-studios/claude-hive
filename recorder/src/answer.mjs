@@ -38,7 +38,7 @@ function trim(lines) {
 }
 
 /**
- * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal}) => {say, note?}, note being what the transcript gets when filing a ticket was tried; sending nothing more once the signal aborts; a rejection with status 404 turns answers off
+ * @param o.ask       async ({speaker, question, lines: [{speaker, text}]}, {userId, startAt, signal, filing}) => {say, note?}, note being what the transcript gets when filing a ticket was tried; sending nothing more once the signal aborts; a rejection with status 404 turns answers off
  * @param o.speak     async (text) => 48 kHz stereo s16le PCM
  * @param o.player    { play(pcm): Promise that resolves when the sound is over or stopped, and rejects when it cannot be played;
  *                    stop() }
@@ -52,7 +52,7 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
   let closed = false;
   let job = null; // the wake being answered: {people, askedAt, cancelled, end, abort}
   let waiting = null; // the phrase alone, waiting for its question: {userId, endAt}
-  const asking = new Set(); // questions not answered yet, cancelled ones too
+  const asking = new Set(); // questions whose tickets are being filed, cancelled ones too
   let hushing = null; // the phrase alone, said while the bot was busy: only a "stop" may follow it: {userId, endAt}
   let freeAt = -Infinity; // when the last answer was over
 
@@ -103,7 +103,7 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
       // an opt-out by any of them cancels the answer, or drops it from the transcript
       const tiedIds = [...mine.people];
       const asked = Promise.resolve()
-        .then(() => ask({ speaker, question: question.slice(0, MAX_QUESTION), lines: sent.map((s) => s.line) }, { userId, startAt, signal: mine.abort.signal }))
+        .then(() => ask({ speaker, question: question.slice(0, MAX_QUESTION), lines: sent.map((s) => s.line) }, { userId, startAt, signal: mine.abort.signal, filing: () => asking.add(asked) }))
         .then(
           (reply) => {
             // a ticket is filed: that is in the transcript even when the bot is told to stop before it can say so
@@ -112,7 +112,6 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
           },
           (error) => ({ error, at: now() }),
         );
-      asking.add(asked);
       void asked.then(() => asking.delete(asked));
 
       const one = await cueSound;
@@ -237,7 +236,7 @@ export function makeAnswerer({ ask, speak, player, lines, addLine, playback, cue
       if (job?.people.has(userId)) cancel();
     },
 
-    /** over when no question is being worked on: after close, only a ticket on its way to GitHub is, and its line belongs in the notes */
+    /** over when no ticket is on its way to GitHub: its line belongs in the notes */
     settled: () => Promise.all(asking),
 
     /** the recording is stopping: quiet at once, and the backlog wakes nothing */

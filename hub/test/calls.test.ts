@@ -1072,6 +1072,13 @@ describe("tickets asked for out loud during the call (#635)", () => {
     expect(s.created).toHaveLength(1);
   });
 
+  it("adding to a ticket again and again stops at 20 an hour, and says that it was not added", async () => {
+    const s = setup();
+    for (let i = 0; i < 21; i++) expect((await s.notes.fileTicket(ask(), "a")).status).toBe(200);
+    expect(await s.notes.fileTicket(ask(), "a")).toMatchObject({ body: { existing: true, added: false } });
+    expect(s.comments).toHaveLength(20);
+  });
+
   it("the limit holds for several at once", async () => {
     const s = setup();
     const all = await Promise.all(Array.from({ length: 12 }, (_, i) => s.notes.fileTicket(ask({ title: `t${i}` }), "a")));

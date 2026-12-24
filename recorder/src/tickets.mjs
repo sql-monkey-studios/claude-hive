@@ -11,16 +11,18 @@ const ASKS = [
   new RegExp(`(?:${FILE}|\\b${MAKE})\\b${WORDS(4)}\\s+${THING}\\b`, "iu"),
   // only with "a" or "this": "how many open tickets" and "what do the logs say about bugs" ask for none
   new RegExp(`\\b(?:open|log|report)\\s+(?:(?:me|us|up)\\s+)?(?:an?|another|this|that)\\b${WORDS(3)}\\s+${THING}\\b`, "iu"),
-  new RegExp(`(?:${FILE}|\\bticket)\\s+(?:that|this|it)\\b|${FILE}\\s+(?:one|another|something)\\b`, "i"),
+  // "why is this file that big" is not one
+  new RegExp(`(?:(?<!\\b(?:this|that) )${FILE}|\\bticket)\\s+(?:that|this|it)\\b|${FILE}\\s+(?:one|another|something)\\b`, "i"),
 ];
-// told not to, or asked whether somebody did. The "not" has to be about the filing: "the doors don't open, file a ticket" and
-// "don't forget to file a ticket" ask for one
-const NOT = [
-  /\b(?:don['’]?t|do not|never|no need to|did \S+)\s+(?:(?:please|just|actually|ever)\s+)?(?:file|ticket)\s+(?:an?|any|another|that|this|it|one|something|tickets?|bugs?|issues?)\b/i,
-  new RegExp(`\\b(?:don['’]?t|do not|never|no need to|did \\S+)\\s+(?:(?:please|just|actually|ever)\\s+)?(?:${MAKE}|open|log|report)\\s+(?:(?!file\\b)[\\p{L}\\p{N}'’-]+\\s+){0,4}?${THING}\\b`, "iu"),
-];
+// told not to, or asked whether somebody did. Between the "not" and the filing only small words may stand, so that "the doors don't
+// open, file a ticket" and "don't forget to file a ticket" still ask for one
+const SMALL = "(?:(?:please|just|actually|ever|even|you|we|me|us|bother|go|and|to|need|have|want|think|should|yet) ){0,5}";
+const NOT = new RegExp(
+  `\\b(?:don['’]?t|do not|never|no need to|did(?: \\S+){1,3}?) ${SMALL}(?:file|ticket|open|log|report|${MAKE}) (?:(?!file\\b)[\\p{L}\\p{N}'’-]+ ){0,4}?(?:${THING}|it|this|that|these|those|them|one|any|something)\\b`,
+  "iu",
+);
 
-export const refusesTicket = (words) => NOT.some((r) => r.test(words));
+export const refusesTicket = (words) => NOT.test(words.replace(/\s+/g, " "));
 export const wantsTicket = (question) => !refusesTicket(question) && ASKS.some((r) => r.test(question));
 
 /** how the model hands a ticket over: a line at the end of its answer, one for each */

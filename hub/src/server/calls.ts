@@ -591,6 +591,8 @@ export class CallNotes {
   private caller: CallerAuth | null;
   /** tickets asked for out loud that are on their way to GitHub, by call, repo and title */
   private filing = new Map<string, Promise<TicketResult>>();
+  /** when each login's recorder last added to a ticket that was there already: MAX_TICKETS_HOUR of those an hour too */
+  private again = new Map<string, number[]>();
   /** the same, for the limits: they have no row yet */
   private underWay = new Set<{ callId: string; login: string }>();
   private privacy = new Map<string, { at: number; private: boolean | null }>();
@@ -768,19 +770,21 @@ export class CallNotes {
     // (nothing may be awaited between this look and the set below, or two at once would both file)
     for (let going = this.filing.get(key); going; going = this.filing.get(key)) {
       const first = await going;
-      if (first.status === 200) return this.sayAgain(first.body, text);
+      if (first.status === 200) return this.sayAgain(first.body, text, login);
     }
     const twin = this.ticketsOf(b.id).find((t) => t.repo === repo && norm(t.title) === norm(title));
-    if (twin) return this.sayAgain({ repo, issue: twin.issue, url: `https://github.com/${repo}/issues/${twin.issue}` }, text);
+    if (twin) return this.sayAgain({ repo, issue: twin.issue, url: `https://github.com/${repo}/issues/${twin.issue}` }, text, login);
     const run = this.createTicket(b.id, repo, title, text, login).finally(() => this.filing.delete(key));
     this.filing.set(key, run);
     return run;
   }
 
   /** a ticket asked for a second time: what was said then may be something else under the same title, so it is not lost */
-  private async sayAgain(t: { repo: string; issue: number; url: string }, text: string): Promise<TicketResult> {
-    let added = true;
-    if (text) await this.o.github.comment(t.repo, t.issue, `Asked for again in the same call:\n\n${text}`).catch((e: unknown) => {
+  private async sayAgain(t: { repo: string; issue: number; url: string }, text: string, login: string): Promise<TicketResult> {
+    const lately = (this.again.get(login) ?? []).filter((at) => this.now() - at < 60 * 60_000);
+    let added = lately.length < MAX_TICKETS_HOUR;
+    if (added) this.again.set(login, [...lately, this.now()]);
+    if (text && added) await this.o.github.comment(t.repo, t.issue, `Asked for again in the same call:\n\n${text}`).catch((e: unknown) => {
       added = false;
       this.o.log(`calls: adding to ${t.repo}#${t.issue} failed: ${errText(e)}`);
     });

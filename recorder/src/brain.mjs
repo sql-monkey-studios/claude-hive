@@ -123,7 +123,7 @@ export function claudeArgs(repos) {
  * @param o.dir    the bot's temp folder, with tickets.md and commits.md
  * @param o.facts  { summary(): string } (knowledge.mjs makeProjectFacts)
  * @param o.game   async () => the hub's live state of the call, or null
- * ask's second argument is what answer.mjs gives: {userId, startAt, signal}
+ * ask's second argument is what answer.mjs gives: {userId, startAt, signal, filing}; filing() is called when tickets are about to be filed
  * @param o.view   async ({startAt}) => what the bot sees of the game (screen.mjs look()), or null when it does not watch
  * @param o.file   async ({repo, title, body}) => {repo, issue}: files a ticket (hub.mjs fileTicket)
  */
@@ -193,7 +193,7 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
     const note = [...lost, ...failed.map((d) => d.words), ...done.filter((d) => !d.failed).map((d) => d.words)].join(" ");
     if (done.length === 1) return { say: spoken(note), note };
     // what went wrong first, and only the numbers of the others: a list of titles is long to listen to
-    const numbers = (existing) => [...new Set(done.filter((d) => d.issue !== null && d.existing === existing).map((d) => `${d.name} number ${d.issue}`))];
+    const numbers = (existing) => [...new Set(done.filter((d) => !d.failed && d.existing === existing).map((d) => `${d.name} number ${d.issue}`))];
     const [fresh, old] = [numbers(false), numbers(true)];
     const say = [
       ...lost,
@@ -250,6 +250,7 @@ export function makeBrain({ repos, dir, facts, game, view = async () => null, fi
         let note;
         let say = spoken(read.say);
         if (ticket && read.tickets.length) {
+          from?.filing?.();
           ({ say, note } = await fileAll(read, speaker));
         } else if (ticket && read.broken) say = `I did not get that ticket together, so nothing is filed. ${IN_NOTES}`;
         else if (ticket && say.endsWith("?")) askedBack = { userId: from?.userId, at: now() };

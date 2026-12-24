@@ -85,7 +85,7 @@ only when asked this way.
   kept in memory. Whoever asks something, the bot gets the newest, the one from when the question began and one from 8 seconds
   before that; no other picture leaves the computer. When it cannot see the game it says so, and why; the recorder's log says it too. Only a studio game's own window: its app, a run from Godot, or its page in a
   browser (then with the tab bar). A game someone shares in Discord
-  counts when you **pop the stream out into its own window**; Discord's main window is never taken, since it shows your messages. Never the
+  counts when you **pop the stream out into its own window**; Discord's main window is never taken, since it shows your messages, and no stream is while somebody who opted out (🚫) shares. Never the
   whole screen or another app. macOS asks once to let your terminal
   record the screen. `"screen": false` in the config turns it off.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
