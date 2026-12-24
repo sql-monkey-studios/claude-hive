@@ -18,7 +18,7 @@ const ASKS = [
 // open, file a ticket" and "don't forget to file a ticket" still ask for one
 const SMALL = "(?:(?:please|just|actually|ever|even|you|we|me|us|bother|go|and|to|need|have|want|think|should|yet) ){0,5}";
 const NOT = new RegExp(
-  `\\b(?:don['’]?t|do not|never|no need to|did(?: \\S+){1,3}?) ${SMALL}(?:file|ticket|open|log|report|${MAKE}) (?:(?!file\\b)[\\p{L}\\p{N}'’-]+ ){0,4}?(?:${THING}|it|this|that|these|those|them|one|any|something)\\b`,
+  `\\b(?:don['’]?t|do not|never|no need to|did(?: [^\\s.?!,;]+){1,3}?) ${SMALL}(?:file|ticket|open|log|report|${MAKE}) (?:(?!file\\b)[\\p{L}\\p{N}'’-]+ ){0,4}?(?:${THING}|it|this|that|these|those|them|one|any|something)\\b`,
   "iu",
 );
 
