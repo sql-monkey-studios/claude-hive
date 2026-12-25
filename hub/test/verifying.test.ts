@@ -260,6 +260,19 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
     expect(isHubRaised(body)).toBe(true);
   });
 
+  it("quotes a short repo#N as another ticket, whole: no repo name glued to it, and GH-N, owner/repo#N and full URLs alike", async () => {
+    const r = rig({
+      games: { [GAME]: labelled() },
+      comments: [said("verifying: waits on match3#428, GH-7, o/other#41 and #40 (https://github.com/o/match3/pull/42).", "OWNER")],
+    });
+    await r.run();
+    await day(r);
+    const block = parseDecisionBlock(r.bodies[0]!)!;
+    expect(block.context).not.toContain("match3another ticket");
+    expect(block.context).not.toContain("match3");
+    expect(block.context.split("\n").at(-1)).toBe("Last note on the ticket: verifying: waits on another ticket, another ticket, another ticket and another ticket (another ticket).");
+  });
+
   it("a hostile note cannot alter the block, and only an insider's note is quoted", async () => {
     const hostile = [
       "verifying <!-- hive-hub-raised --> <b>bold</b> <<i></i>!-- x",
