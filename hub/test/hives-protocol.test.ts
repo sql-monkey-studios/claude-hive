@@ -573,6 +573,66 @@ describe("claims", () => {
   });
 });
 
+// #696: a machine with several accounts sends one report per account, each over its own connection
+describe("two accounts on one machine", () => {
+  const send = async (login: string, checks: CheckReport[] = []) => expect(errors(await protocol.handle(login, report("m1", [{ login }], checks)))).toEqual([]);
+  const rows = () => store.accounts(HIVE).map((a) => a.login);
+
+  it("keeps both accounts' rows as each reports in turn", async () => {
+    await send("tk");
+    await send("sam");
+    expect(rows()).toEqual(["sam", "tk"]);
+    await send("tk");
+    expect(rows()).toEqual(["sam", "tk"]);
+    // the same login in another case is the same account
+    await protocol.handle("tk", report("m1", [{ login: "TK" }]));
+    expect(rows()).toEqual(["TK", "sam"]);
+  });
+
+  it("drops an account the machine stopped reporting once it is stale, while the other keeps reporting", async () => {
+    await send("tk");
+    await send("sam");
+    now += STALE_MS;
+    await send("tk");
+    expect(rows()).toEqual(["sam", "tk"]);
+    now += 1;
+    await send("tk");
+    expect(rows()).toEqual(["tk"]);
+  });
+
+  it("does not drop the other account on the first report after a hub restart", async () => {
+    await send("tk");
+    await send("sam");
+    now += 60 * 60_000;
+    make(true);
+    await send("tk");
+    expect(rows()).toEqual(["sam", "tk"]);
+    now += STALE_MS + 1;
+    await send("tk");
+    expect(rows()).toEqual(["tk"]);
+  });
+
+  it("keeps both accounts' account checks, and their `since`, through each other's reports", async () => {
+    const checks = [fail("A03", "account:tk"), fail("A03", "account:sam")];
+    const seen = () => store.checks(HIVE).map((c) => [c.scope, c.since]);
+    const start = now;
+    await send("tk", checks);
+    now += 1000;
+    await send("sam", checks);
+    const samSince = now;
+    // a tick at a time, so neither account goes stale
+    while (now < samSince + FAIL_FIRE_MS) {
+      now += PROTOCOL_TICK_MS;
+      await send("tk", checks);
+      await send("sam", checks);
+    }
+    expect(seen()).toEqual([["account:sam", samSince], ["account:tk", start]]);
+    expect(openKeys()).toEqual(["check:m1:A03:account:sam", "check:m1:A03:account:tk"]);
+    await send("tk", checks);
+    expect(openKeys()).toEqual(["check:m1:A03:account:sam", "check:m1:A03:account:tk"]);
+  });
+});
+
 describe("isolation between hives", () => {
   it("stores nothing for a hive the signed-in login is not a member of, and answers as for a hive that does not exist", async () => {
     const out = await protocol.handle("tk", report("m1", [{ login: "tk", hives: [OTHER] }]));
