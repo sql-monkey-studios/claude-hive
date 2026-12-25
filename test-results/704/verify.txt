@@ -1,0 +1,41 @@
+# new test against the source of 11877b6 (before the fix), test/verifying.test.ts
+   × ClosureWatcher: verifying tickets of the other projects > quotes a short repo#N as another ticket, whole: no repo name glued to it, and GH-N, owner/repo#N and full URLs alike 9ms
+     → expected 'The code merged and the ticket waits …' not to contain 'match3another ticket'
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+AssertionError: expected 'The code merged and the ticket waits …' not to contain 'match3another ticket'
+- match3another ticket
++ Last note on the ticket: verifying: waits on match3another ticket, another ticket, another ticket and another ticket (another ticket).
+    271|     expect(block.context).not.toContain("match3another ticket");
+ Test Files  1 failed (1)
+      Tests  1 failed | 22 passed (23)
+
+# with the fix: full hub suite (Node 22)
+   × the dev fixture (HUB_SETTLED_FIXTURE) > serves the fixture instead of GitHub, read-only, with both synthetic scopes 29ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  test/settled.test.ts > the dev fixture (HUB_SETTLED_FIXTURE) > serves the fixture instead of GitHub, read-only, with both synthetic scopes
+AssertionError: expected 502 to be 200 // Object.is equality
+- Expected
++ Received
+ Test Files  1 failed | 73 passed (74)
+      Tests  1 failed | 1318 passed (1319)
+exit 1
+
+# typecheck
+
+sync-core: config.ts, decisions.ts, deps.ts, memory.ts, protocol.ts, scopes.ts, scrub.ts, settled.ts, stops.ts from core/src/shared
+
+> hive-hub@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit
+
+exit 0
+
+# build
+transforming...
+✓ 452 modules transformed.
+rendering chunks...
+computing gzip size...
+../../dist/web/index.html                   0.77 kB │ gzip:   0.45 kB
+../../dist/web/assets/index-CCCp7bqd.css   38.68 kB │ gzip:   8.48 kB
+../../dist/web/assets/index-gt-wVfcV.js   372.09 kB │ gzip: 120.08 kB
+✓ built in 1.35s
+exit 0

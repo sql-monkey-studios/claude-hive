@@ -82,7 +82,7 @@ function quotable(text: string): string {
     .replace(/^\s*(?:```|~~~).*$/gm, " ")
     .replace(/</g, "‹")
     .replace(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+(?:#[\w-]+)?/gi, "another ticket")
-    .replace(/(?:(?:[\w.-]+\/)?[\w.-]+)?#\d+|\bGH-\d+/gi, "another ticket")
+    .replace(/(?:(?<![\w.-])(?:[\w.-]+\/)?[\w.-]+)?#\d+|\bGH-\d+/gi, "another ticket") // the lookbehind keeps a long word linear
     .replace(/\s+/g, " ")
     .replace(/@/g, "@\u200b") // quoting a name must not notify it again
     .trim();
