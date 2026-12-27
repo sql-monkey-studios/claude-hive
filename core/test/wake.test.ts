@@ -195,6 +195,71 @@ describe("wake gate (#373)", () => {
     });
   });
 
+  describe("#708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS", () => {
+    // ticket 484 is closed: it is not among the snapshot's (open) issues
+    const left = (o: Partial<Pr> = {}) => pr({ number: 541, headRef: "feat/issue-484-glass", labels: ["review-blocked"], mergeable: "CONFLICTING", ...o });
+    const KEY = `closedpr:${REPO}#541:review-blocked:sha541`;
+    const WHY = `PR ${REPO}#541 needs action: review-blocked (its ticket is closed)`;
+    const stuck = snap({ prs: [left()] });
+    const retried = (keys: string[], over: Partial<NonNullable<WakeInput["last"]>> = {}) => lastPass(keys, { endedAt: NOW - RETRY_MS, ...over });
+
+    it("wakes the author the first time, and not again on the retry timer however long it stays open", () => {
+      expect(wake({ tracker: stuck })).toEqual({ work: true, why: WHY, keys: [KEY] });
+      for (const now of [NOW, NOW + 30 * 24 * 3600_000])
+        expect(wake({ tracker: snap({ prs: [left()] }, now - 30_000), last: retried([KEY]), now })).toEqual({ work: false, why: "idle: no assigned ticket or own PR needing action", keys: [KEY] });
+    });
+
+    it("wakes again for a new head or a new bad state, and after a pass that did not end cleanly or never ran", () => {
+      expect(wake({ tracker: snap({ prs: [left({ headSha: "new" })] }), last: retried([KEY]) })).toMatchObject({ work: true, why: WHY });
+      expect(wake({ tracker: snap({ prs: [left({ labels: [] })] }), last: retried([KEY]) })).toMatchObject({ work: true, keys: [`closedpr:${REPO}#541:conflicting:sha541`] });
+      expect(wake({ tracker: stuck, last: retried([KEY], { clean: false }) })).toMatchObject({ work: true, why: `${WHY} (the last pass did not end cleanly)` });
+      for (const last of [null, lastPass(null)]) expect(wake({ tracker: stuck, last }).work).toBe(true);
+    });
+
+    it("a spent key never justifies a pass beside other work: not when another key goes, and the other work gives the reason", () => {
+      expect(wake({ tracker: stuck, last: lastPass([KEY, `ticket:${REPO}#5`]) })).toMatchObject({ work: false, keys: [KEY] });
+      const both = snap({ prs: [left()], issues: [issue({ number: 5, labels: [READY], assignees: ["alice"] })] });
+      const last = [KEY, `ticket:${REPO}#5`];
+      expect(wake({ tracker: both, last: lastPass(last) })).toMatchObject({ work: false, why: `waiting: the last pass left the same work (assigned ticket ${REPO}#5); trying again in 1 min` });
+      expect(wake({ tracker: both, last: retried(last) })).toMatchObject({ work: true, why: `assigned ticket ${REPO}#5 (trying again)`, keys: last });
+      expect(wake({ tracker: stuck, last: lastPass([KEY]), messages: 1 })).toMatchObject({ work: true, messagesOnly: true, keys: [KEY] });
+    });
+
+    it("a PR tied to an open ticket, to no ticket, or from a fork is tried again after RETRY_MS as before", () => {
+      for (const [p, issues] of [
+        [left(), [issue({ number: 484, labels: ["ready-for-human"], assignees: ["alice"] })]],
+        [left({ headRef: "b541" }), []],
+        [left({ fork: true }), []],
+      ] as const) {
+        const tracker = snap({ prs: [p], issues: [...issues] });
+        const key = `pr:${REPO}#541:review-blocked:sha541`;
+        expect(wake({ tracker, last: retried([key]) })).toMatchObject({ work: true, why: `PR ${REPO}#541 needs action: review-blocked (trying again)`, keys: [key] });
+      }
+    });
+
+    it("the triagemaster is told once of one it does not hold, to have a member asked about closing it", () => {
+      const tm = (o: Partial<WakeInput>) => wake({ login: "tm", role: "triagemaster", tracker: stuck, ...o });
+      const why = `PR ${REPO}#541 is review-blocked and left open on a closed ticket: ask a member whether to close it`;
+      expect(tm({ last: lastPass([]) })).toEqual({ work: true, why, keys: [KEY] });
+      expect(tm({ last: retried([KEY]) })).toEqual({ work: false, why: "idle: nothing to triage, review, assign or chase", keys: [KEY] });
+      // a triagemaster that holds it gets the holder's key, and only that one
+      expect(tm({ login: "alice", last: lastPass([]) })).toEqual({ work: true, why: WHY, keys: [KEY] });
+      // a developer that does not hold it gets nothing; a stuck PR on an open ticket is not the triagemaster's
+      expect(wake({ login: "bob", tracker: stuck }).keys).toEqual([]);
+      expect(tm({ tracker: snap({ prs: [left()], issues: [issue({ number: 484, labels: ["ready-for-human"] })] }) }).keys).toEqual([]);
+    });
+
+    it("a project that could not be read keeps what is spent, and it starts no pass", () => {
+      const failed = (since: number): TrackerSnapshot => ({ hive: hive.id, fetchedAt: NOW, projects: { [REPO]: err("HTTP 502") }, failedSince: { [REPO]: since } });
+      expect(wake({ tracker: failed(NOW - 10_000), last: retried([KEY]) })).toMatchObject({ work: false, keys: [KEY] });
+      const lasting = failed(NOW - UNREADABLE_GRACE_MS);
+      expect(wake({ tracker: lasting, last: retried([KEY]) })).toMatchObject({ work: true, why: `the tracker snapshot of ${REPO} is unreadable`, keys: [KEY, `unreadable:${REPO}`] });
+      expect(wake({ tracker: lasting, last: lastPass([KEY, `unreadable:${REPO}`]) }).work).toBe(false);
+      // nothing is spent after an unclean pass, so nothing is carried: the PR wakes again once it can be read
+      expect(wake({ tracker: failed(NOW - 10_000), last: retried([KEY], { clean: false }) }).keys).toEqual([]);
+    });
+  });
+
   describe("#415: no hourly pass for work that only waits on live verification", () => {
     it("an assigned ready ticket labelled verifying gives no key, so the developer is idle, not trying again", () => {
       const t = issue({ number: 336, labels: [READY, VERIFYING_LABEL], assignees: ["alice"] });

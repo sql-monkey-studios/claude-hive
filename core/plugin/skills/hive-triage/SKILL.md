@@ -135,6 +135,21 @@ closed issues so nothing duplicates. Skip an epic whose open sub-issues already 
 epic's work is done: comment that it looks complete, with its decision block, and label it `ready-for-human` to close.
 Filing nothing is fine.
 
+## Open PRs on closed tickets
+
+A PR that is `review-blocked`, conflicting or failing checks while every ticket it is tied to (its branch name, its closing
+link) is closed wakes its author and you only once, so look for these yourself on each pass, in every project
+(`gh pr list -R <owner>/<repo> --state open --json number,title,headRefName,labels,mergeable,statusCheckRollup,closingIssuesReferences,url`).
+A fork's PR, or one tied to no ticket, is not one of them.
+
+- **Search for the question first**, open and closed issues (`gh issue list -R <owner>/<repo> --state all --search "<keywords>"`)
+  and the settled log (`hive settled search`). Never ask twice about one PR, whatever the answer was.
+- **The work landed elsewhere or was replaced,** and nothing already decides that the PR is closed: put "close it?" to a
+  member as a decision block (below) on a ticket. If no ticket carries it, file one `ready-for-human` ticket that links the
+  PR, one per PR, in any ticket-maker mode: it asks a question and adds no work.
+- **The work is still wanted:** reopen its ticket, so it is assigned.
+- **A member has answered:** do what the answer says, then close the question's ticket.
+
 ## Absence sweep
 
 Each pass, before assigning, take back the work of every account the accounts list calls **absent** (no machine
