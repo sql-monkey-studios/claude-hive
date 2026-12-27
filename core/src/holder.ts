@@ -28,6 +28,14 @@ export function prTickets(pr: Pick<Pr, "headRef" | "closes" | "fork">, issues: I
 }
 
 /**
+ * True when a PR is tied to a ticket and none of its tickets is open: `issues` are exactly the open ones, read in full.
+ * A fork PR, or one tied to nothing, is false.
+ */
+export function ticketClosed(pr: Pick<Pr, "headRef" | "closes" | "fork">, issues: Issue[]): boolean {
+  return prTicketNumbers(pr).length > 0 && prTickets(pr, issues).length === 0;
+}
+
+/**
  * The logins (lower case) that hold a PR and are woken for it. The assignees of the open tickets it is tied to; the PR's
  * author when it is tied to no open assigned ticket. None when a tied ticket is under a human claim: a member builds it
  * (ADR 0004), so no account is woken for its PR, and an account that had it gets a hand-over wake instead.
