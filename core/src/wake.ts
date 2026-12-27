@@ -10,8 +10,8 @@
 //    ticket to assign). Its keys are kept at each pass start. It wakes at once when the set of keys differs from the last pass's (the last pass finished a ticket, so start the next), when
 //    the last pass did not end cleanly (cut at the cap, crashed), or RETRY_MS after the last pass; otherwise work a pass
 //    could not move (a ticket waiting on a dependency, a red check it could not fix) would start a pass every tick.
-//    The exception (#708): a blocked, conflicting or red PR whose ticket is closed is once-only, for its holder and the TM.
-//    After a clean pass has had its key, the key is kept but starts no pass until the head or the bad state changes.
+//    The exception (#708): a blocked, conflicting or red PR whose ticket is closed is once per head, for its holder and the
+//    TM. After a clean pass has had its key, the key is kept but starts no pass until the head changes (or a pass ends unclean).
 //
 // Not work (#415): a ticket labelled `verifying` (its code merged; it waits only on the hub's live verification), a ticket labelled
 // `claimed-by-human` (a member builds it; no build, assign, stall or take-back wake, ADR 0004), an
@@ -91,7 +91,9 @@ function prTrouble(pr: Pr): string | null {
   return checksDoneAndGreen(pr).failed.length > 0 ? "failing checks" : null;
 }
 
-const closedPrKey = (repo: string, pr: Pr, bad: string) => `closedpr:${repo}#${pr.number}:${bad}:${pr.headSha}`;
+/** #708: the key of a stuck PR on a closed ticket. No bad state in it: conflicting and failing checks can trade places */
+const closedPrPrefix = (repo: string) => `closedpr:${repo}#`;
+const closedPrKey = (repo: string, pr: Pr) => `${closedPrPrefix(repo)}${pr.number}:${pr.headSha}`;
 
 /**
  * #556: the first issue a ticket waits on that is still open, or null. Open means an open issue of one of the hive's
@@ -160,7 +162,7 @@ export function workFor(i: WakeInput): Wake {
     const s = t.projects[p.repo];
     if (!s || !s.ok) {
       // an unread project must not forget what is spent: its once-only keys are carried over, and start no pass
-      for (const key of had.filter((k) => k.startsWith(`closedpr:${p.repo}#`))) keys.push({ key, why: "", once: true });
+      for (const key of had.filter((k) => k.startsWith(closedPrPrefix(p.repo)))) keys.push({ key, why: "", once: true });
       continue;
     }
     const { prs, issues } = s.value;
@@ -168,13 +170,22 @@ export function workFor(i: WakeInput): Wake {
     const ownPrs = prs.filter((pr) => prHolders(pr, issues).some(mine));
     for (const pr of ownPrs) {
       const bad = prTrouble(pr);
-      if (bad) {
-        const why = `PR ${p.repo}#${pr.number} needs action: ${bad}`;
-        // #708: with its ticket closed there may be nothing the holder can do (closing can be a member's call): once
-        if (ticketClosed(pr, issues)) keys.push({ key: closedPrKey(p.repo, pr, bad), why: `${why} (its ticket is closed)`, once: true });
-        else keys.push({ key: `pr:${p.repo}#${pr.number}:${bad}:${pr.headSha}`, why });
-      }
+      if (bad && !ticketClosed(pr, issues)) keys.push({ key: `pr:${p.repo}#${pr.number}:${bad}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs action: ${bad}` });
       if (activity(pr)) events.push(`activity on ${p.repo}#${pr.number} since the last pass`);
+    }
+    // #708: a stuck PR on a closed ticket may leave nothing to do (closing it can be a member's call), so its holder, and
+    // the TM (not in a paused project, where it files nothing), get it once per head
+    for (const pr of prs) {
+      const held = ownPrs.includes(pr);
+      if (!ticketClosed(pr, issues) || (!held && (!tm || p.paused))) continue;
+      const key = closedPrKey(p.repo, pr);
+      const bad = prTrouble(pr);
+      const why = held
+        ? `PR ${p.repo}#${pr.number} needs action: ${bad} (its ticket is closed)`
+        : `PR ${p.repo}#${pr.number} is ${bad} and left open on a closed ticket: ask a member whether to close it`;
+      // spent stays spent while the trouble reads as gone (GitHub still computing mergeability, checks running again)
+      if (bad) keys.push({ key, why, once: true });
+      else if (had.includes(key)) keys.push({ key, why: "", once: true });
     }
     for (const is of issues) {
       // a member took over a ticket the account held (ADR 0005): the account hands its work over, once; its `[HANDOVER]` comment ends it
@@ -229,14 +240,11 @@ export function workFor(i: WakeInput): Wake {
         keys.push({ key: `review:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} needs review` });
         if (since(pr.updatedAt)) events.push(`PR ${p.repo}#${pr.number} needs review`);
       }
-      // #708: a stuck PR left on a closed ticket is the TM's to see too, once; one it holds it already has
-      const bad = prTrouble(pr);
-      if (bad && ticketClosed(pr, issues) && !ownPrs.includes(pr))
-        keys.push({ key: closedPrKey(p.repo, pr, bad), why: `PR ${p.repo}#${pr.number} is ${bad} and left open on a closed ticket: ask a member whether to close it`, once: true });
       // a push after the verdict (#610): the head sha in the key wakes the TM once per head, with no event needed
       if (pushedSinceBlock(pr))
         keys.push({ key: `recheck:${p.repo}#${pr.number}:${pr.headSha}`, why: `PR ${p.repo}#${pr.number} was pushed to after it was review-blocked: re-check it` });
-      if (pr.labels.includes("review-blocked") && stalled(pr.updatedAt)) events.push(`stall on ${p.repo}#${pr.number}`);
+      // no stall on a closed ticket (#708): there is no fix to chase, and chasing it would be activity that wakes its author
+      if (pr.labels.includes("review-blocked") && !ticketClosed(pr, issues) && stalled(pr.updatedAt)) events.push(`stall on ${p.repo}#${pr.number}`);
     }
     // a merge that skipped review (check P09, #519): the TM reviews it after the fact, so it is work until it is labelled
     for (const m of unreviewedMerges(s.value, i.now)) {
@@ -245,9 +253,9 @@ export function workFor(i: WakeInput): Wake {
     }
   }
   const now = keys.map((k) => k.key).sort();
-  // the messages are the whole reason only when nothing else is events or standing work (#428: the cheap wake model)
   // a spent key stays in `now`, so it stays remembered, but it never justifies a pass or gives the reason
   const live = keys.filter((k) => !(k.once && had.includes(k.key)));
+  // the messages are the whole reason only when nothing else is events or standing work (#428: the cheap wake model)
   if (events.length) return yes(events[0]!, now, !!i.messages && events.length === 1 && live.length === 0);
   if (live.length) {
     const first = live[0]!.why;

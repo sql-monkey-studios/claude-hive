@@ -1,0 +1,25 @@
+# 708 verification
+
+## npm --prefix core test -- wake -t '#708' (names)
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > wakes the author the first time, and not again on the retry timer however long it stays open
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > wakes again for a new head, and after a pass that did not end cleanly or never ran
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > once per head, however the trouble reads: GitHub still computing mergeability, or checks failing, running, then conflicting
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > failing checks alone, and a PR tied only by its closing link, are once per head too
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > a spent key never justifies a pass beside other work: not when another key goes, and the other work gives the reason
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > a PR tied to an open ticket, to no ticket, or from a fork is tried again after RETRY_MS as before
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > the triagemaster is told once of one it does not hold, to have a member asked about closing it
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > no stall is chased on it, and a paused project's is not the triagemaster's
+ ✓ test/wake.test.ts > wake gate (#373) > #708: a stuck PR whose ticket is closed wakes once, not every RETRY_MS > a project that could not be read keeps what is spent, and it starts no pass
+ Test Files  1 passed (1)
+      Tests  9 passed | 46 skipped (55)
+
+## npm --prefix core test
+ Test Files  51 passed (51)
+      Tests  1727 passed (1727)
+
+## npm --prefix core run typecheck
+exit 0
+
+## Live read of match3 (read only), built dist, PR 541 on closed ticket 484
+author, as developer: first pass gets closedpr:tkneeland/match3#541:<head>; after RETRY_MS the retry is for its assigned ticket, not for 541
+triagemaster: first pass gets the same key; after RETRY_MS: work=false, idle
