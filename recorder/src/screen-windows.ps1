@@ -25,6 +25,7 @@ public static class HiveScreen
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr l);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint message, IntPtr w, IntPtr l, uint flags, uint milliseconds, out IntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
@@ -99,10 +100,39 @@ public static class HiveScreen
         return r;
     }
 
+    // whether the windows in front leave nothing of this one to be seen
+    static bool Covered(RECT r, List<Rectangle> front)
+    {
+        var left = new List<Rectangle> { Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) };
+        foreach (Rectangle over in front)
+        {
+            var rest = new List<Rectangle>();
+            foreach (Rectangle a in left)
+            {
+                Rectangle i = Rectangle.Intersect(a, over);
+                if (i.Width <= 0 || i.Height <= 0) { rest.Add(a); continue; }
+                if (a.Top < i.Top) rest.Add(Rectangle.FromLTRB(a.Left, a.Top, a.Right, i.Top));
+                if (i.Bottom < a.Bottom) rest.Add(Rectangle.FromLTRB(a.Left, i.Bottom, a.Right, a.Bottom));
+                if (a.Left < i.Left) rest.Add(Rectangle.FromLTRB(a.Left, i.Top, i.Left, i.Bottom));
+                if (i.Right < a.Right) rest.Add(Rectangle.FromLTRB(i.Right, i.Top, a.Right, i.Bottom));
+            }
+            left = rest;
+            if (left.Count == 0) return true;
+        }
+        return false;
+    }
+
+    static bool Browser(string app)
+    {
+        switch (app.ToLowerInvariant()) { case "chrome": case "msedge": case "firefox": case "brave": return true; }
+        return false;
+    }
+
     public static string List()
     {
         Aware();
         var windows = new List<object>();
+        var front = new List<Rectangle>(); // the solid windows listed so far, which are the ones in front
         EnumWindows(delegate(IntPtr h, IntPtr l)
         {
             if (!IsWindowVisible(h) || Cloaked(h)) return true;
@@ -116,7 +146,11 @@ public static class HiveScreen
                 r = placement.Normal;
             }
             else r = Frame(h);
-            windows.Add(new { id = h.ToInt64(), app = App(h), title = Title(h), width = r.Right - r.Left, height = r.Bottom - r.Top, minimized = minimized });
+            string app = App(h);
+            bool covered = !minimized && Covered(r, front);
+            // not the see-through ones (layered or click-through, such as a graphics card's overlay): those hide nothing
+            if (!minimized && (GetWindowLong(h, -20) & 0x80020) == 0) front.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+            windows.Add(new { id = h.ToInt64(), app = app, title = Title(h), width = r.Right - r.Left, height = r.Bottom - r.Top, minimized = minimized, covered = covered && Browser(app) });
             return true;
         }, IntPtr.Zero);
         return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(new { locked = Locked(), windows = windows });

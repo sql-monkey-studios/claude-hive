@@ -292,3 +292,42 @@ test("Edge writes the profile's name into the title: a name the member gave is r
   screen.close();
   assert.deepEqual(windows.map((w) => Boolean(gameWindow([w], GAMES))), [true, true, false]);
 });
+
+test("one picture that fails does not take the other with it, and the log says it once", async () => {
+  const main = listed("Discord", "#general | Studio - Discord", 41);
+  const windows = [listed("Lantern 3", "", 42), main, listed("Discord", "ann's stream", 43)];
+  for (const broken of [42, 43]) {
+    const s = pc({ windows, streaming: () => ["2"], shot: (q) => (q.id === broken ? { ok: false, error: "the picture came out black" } : { jpeg: Buffer.from(`window ${q.id}`).toString("base64") }) });
+    let seen;
+    for (let i = 0; i < 2; i++) seen = await s.screen.look(0);
+    assert.deepEqual(pictured(seen), [`window ${85 - broken}`]);
+    if (broken === 42) assert.deepEqual([seen.problem, seen.partial], ["taking a picture of the game failed", true]);
+    else assert.deepEqual([seen.problem, seen.unseen, seen.partial], [null, "taking a picture of it failed", undefined]);
+    assert.equal(s.logs.filter((l) => /came out black/.test(l)).length, 1);
+    s.screen.close();
+  }
+});
+
+test("a browser page that another window wholly covers is not drawn, so it is not pictured and the bot says why", async () => {
+  const page = { ...listed("chrome", "Lantern 3 - Google Chrome", 7), covered: true };
+  const s = pc({ windows: [page] });
+  const seen = await s.screen.look(0);
+  assert.deepEqual(seen.shots, []);
+  assert.match(seen.problem, /completely covered/);
+  assert.deepEqual(s.shots(), []);
+  s.screen.close();
+});
+
+test("a helper that never answered is not started again for half a minute", async () => {
+  const helper = fakeHelper(() => undefined);
+  let now = 1_000;
+  const windows = makeWindowsScreen({ spawn: helper.spawn, startMs: 10, now: () => now });
+  await assert.rejects(windows.list(), /in time/);
+  now += 29_000;
+  await assert.rejects(windows.list(), /in time/);
+  assert.equal(helper.spawned.length, 1);
+  now += 2_000;
+  await assert.rejects(windows.list(), /in time/);
+  assert.equal(helper.spawned.length, 2);
+  windows.close();
+});

@@ -45,11 +45,11 @@ export function gameText(live) {
 /** what is said about the pictures: `view` is what screen.mjs look() gives, or null when nobody's screen is watched */
 function viewText(view, at) {
   if (!view) return "You CANNOT see the game: watching it is turned off on the computer that records the call.";
-  const { who, shots, problem, unseen } = view;
+  const { who, shots, problem, unseen, partial } = view;
   const list = shots.map((v, i) => `picture ${i + 1}: ${v.what}, ${Math.max(0, Math.round((at - v.at) / 1000))} s ago`).join("; ");
   return [
     ...(problem ? [`You CANNOT see the game right now, on the computer of ${who}, who records the call: ${problem}.`] : []),
-    ...(shots.length ? [`The pictures above are from the computer of ${who}, who records the call${problem ? ", from before that" : ""}. ${list}.`] : []),
+    ...(shots.length ? [`The pictures above are from the computer of ${who}, who records the call${problem && !partial ? ", from before that" : ""}. ${list}.`] : []),
     ...(unseen ? [`You CANNOT see the stream somebody in the call shares in Discord: ${unseen}. If the question may be about that game and not the one in the pictures, say so.`] : []),
   ].join("\n");
 }

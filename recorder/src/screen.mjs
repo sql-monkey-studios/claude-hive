@@ -20,6 +20,8 @@ const KEEP = 12;
 const BEFORE_MS = 8_000;
 const BARRED = "streams are not looked at when somebody who opted out shares";
 const STREAM = "the stream somebody shares in Discord";
+const FAILED = "taking a picture of the game failed";
+const COVERED = "the game's page in the browser is completely covered by another window there, so the browser is not drawing it";
 /** a picture taken this far from the moment asked for is not of that moment */
 const NEAR_MS = 3_000;
 
@@ -127,6 +129,7 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
   let timer = null;
   let closed = false;
   let said = null;
+  let failures = new Set(); // what failed in the last look, so that the log says each once
   const system = platform === "darwin" ? macScreen({ exec, fs, dir }) : platform === "win32" ? makeWindowsScreen({ width: WIDTH, spawn }) : null;
 
   /** {shots, problem}; never throws */
@@ -141,23 +144,37 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
       const sharers = streaming();
       const shared = sharers.length > 0;
       const barred = !sharers.every(mayKeep);
-      // a minimized window has nothing to picture
-      const open = windows.filter((w) => !w.minimized);
+      // a minimized window has nothing to picture, and a browser does not draw a page that is wholly covered: what it gave would be old
+      const open = windows.filter((w) => !w.minimized && !w.covered);
       const found = [
         { w: gameWindow(open, games), what: "the game's own window" },
         { w: shared && !barred ? discordStream(windows) : null, what: STREAM, sharers },
       ].filter((f) => f.w);
       const poppedDown = () => discordStream(windows.map((w) => ({ ...w, minimized: false })));
       const unseen = shared && !found.some((f) => f.what === STREAM) ? (barred ? BARRED : poppedDown() ? "the window it is popped out into is minimized" : "it is not popped out into its own window beside Discord's main one") : null;
-      if (!found.length) {
+      // one picture that fails does not take the other with it
+      const taken = await Promise.allSettled(found.map(async (f) => ({ at, jpeg: await system.shoot(f.w), what: f.what, sharers: f.sharers ?? [] })));
+      const shots = taken.filter((t) => t.status === "fulfilled").map((t) => t.value);
+      const failed = taken.flatMap((t, i) => (t.status === "rejected" ? [{ what: found[i].what, why: reason(t.reason) }] : []));
+      say(failed.map((f) => `taking a picture of ${f.what} failed: ${f.why}`));
+      const streamFailed = failed.some((f) => f.what === STREAM);
+      let problem = null;
+      if (!found.some((f) => f.what !== STREAM) && !shots.length) {
         const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
-        return { shots: [], problem: gameWindow(windows, games) ? "the game's window is minimized there" : missing, unseen };
-      }
-      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await system.shoot(f.w), what: f.what, sharers: f.sharers ?? [] }))), problem: null, unseen };
+        const drawn = windows.filter((w) => !w.minimized);
+        problem = found.length ? FAILED : gameWindow(drawn, games) ? COVERED : gameWindow(windows, games) ? "the game's window is minimized there" : missing;
+      } else if (failed.some((f) => f.what !== STREAM)) problem = FAILED;
+      return { shots, problem, unseen: streamFailed ? "taking a picture of it failed" : unseen };
     } catch (e) {
-      if (!closed) log(`taking a picture of the game failed: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
-      return { shots: [], problem: "taking a picture of the game failed" };
+      say([`${FAILED}: ${reason(e)}`]);
+      return { shots: [], problem: FAILED };
     }
+  }
+
+  const reason = (e) => (e instanceof Error ? e.message.trim().split("\n").at(-1) : String(e));
+  function say(now) {
+    for (const line of now) if (!failures.has(line) && !closed) log(line);
+    failures = new Set(now);
   }
 
   /** see(), said in the log whenever it changes: a bot that went blind is not found out by asking it */
@@ -188,7 +205,9 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
       const all = [...new Set(earlier)].flatMap((k) => k.shots).concat(shots);
       const may = all.filter((x) => x.sharers.every(mayKeep));
       const nothing = !may.length && all.length > 0;
-      return { who, shots: may, problem: nothing ? BARRED : problem, unseen: may.length < all.length ? BARRED : unseen };
+      // `partial`: the problem is with one picture only, and another one is of right now
+      const partial = !nothing && problem && shots.length ? { partial: true } : {};
+      return { who, shots: may, problem: nothing ? BARRED : problem, unseen: may.length < all.length ? BARRED : unseen, ...partial };
     },
     close() {
       closed = true;

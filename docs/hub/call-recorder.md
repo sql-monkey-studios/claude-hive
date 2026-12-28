@@ -124,7 +124,7 @@ itself, on the member's own Claude account:
   started again when it does not answer. It pictures a window with `PrintWindow` (`PW_RENDERFULLCONTENT`), never a copy of the screen, so
   a window over the game is not in the picture; it checks the window's process and title before and after, so a changed tab is dropped. A
   minimized window is not pictured. A black picture, or one where the window's content is all one colour, is a failure: Chrome and Edge do
-  not draw a page while they think it is hidden, so a covered page shows as it was last drawn, or not at all. Edge writes the
+  not draw a page while they think it is hidden, so a browser window that others wholly cover is not pictured and the bot says so. Edge writes the
   profile's name into the window's title, so the recorder reads those names from Edge's own `Local State`; no other text there is taken.
 - `src/tickets.mjs`: when the spoken words ask for a ticket, the model words it and the hub files it (`POST /calls/tickets`). The bot then says
   the number the hub gave, never the model's own claim.

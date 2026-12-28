@@ -11,6 +11,8 @@ const SCRIPT = fileURLToPath(new URL("./screen-windows.ps1", import.meta.url));
 const TIMEOUT_MS = 3_000;
 /** a helper's first answer: it compiles its code before it gives one */
 const START_MS = 20_000;
+/** a helper that never answered is not started again sooner: starting one compiles its code, again and again it would be felt */
+const RESTART_MS = 30_000;
 
 // Windows names a window's program by its process; these become the names the shared matching knows. Any other keeps its own
 const APPS = { chrome: "Google Chrome", msedge: "Microsoft Edge", firefox: "Firefox", brave: "Brave Browser", discord: "Discord", discordptb: "Discord", discordcanary: "Discord" };
@@ -31,17 +33,21 @@ export function edgeProfiles({ env = process.env, read = readFileSync } = {}) {
 }
 
 /** {list(), shoot(window), close()}: list gives {locked, windows}, front to back; shoot a JPEG of a listed window, `width` wide */
-export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpawn, timeoutMs = TIMEOUT_MS, startMs = START_MS, profiles = edgeProfiles } = {}) {
+export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpawn, timeoutMs = TIMEOUT_MS, startMs = START_MS, restartMs = RESTART_MS, profiles = edgeProfiles, now = Date.now } = {}) {
   let helper = null; // {child, waiting: Map(request number to {resolve, reject}), ready, noise, stop(why)}
   let closed = false;
   let asked = 0;
+  let broken = null; // {until, error}: the last helper ended before it ever answered
   let edge = null; // read once, with the first list
 
   function start() {
     const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCRIPT], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const mine = { child, waiting: new Map(), ready: false, noise: "" };
     const end = (e) => {
+      if (mine.ended) return; // killing it says it ended once more
+      mine.ended = true;
       if (helper === mine) helper = null; // the next request starts another
+      if (!mine.ready) broken = { until: now() + restartMs, error: e };
       for (const w of mine.waiting.values()) w.reject(e);
       mine.waiting.clear();
     };
@@ -73,6 +79,7 @@ export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpaw
 
   function ask(request) {
     if (closed) return Promise.reject(new Error("the window helper is closed"));
+    if (!helper && broken && now() < broken.until) return Promise.reject(broken.error);
     const mine = (helper ??= start());
     const n = ++asked;
     return new Promise((resolve, reject) => {

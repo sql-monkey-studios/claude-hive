@@ -74,9 +74,12 @@ try {
   await check("What colour is the square right now?", /can.?t see|cannot see|unable to see|not able to see/i, { during: async () => { closeGame(); await wait(12_000); } });
   local.close();
   await wait(4_000); // a picture being taken is finished and deleted
-  const left = (await readdir(tmpdir())).filter((f) => f.startsWith("hive-look-"));
-  if (left.length) failed++;
-  console.log(`${left.length ? "FAIL" : "PASS"} no picture is left on disk`);
+  // only macOS' tools write a picture to a file; on Windows it comes back from the helper and there is nothing to look for
+  if (process.platform === "darwin") {
+    const left = (await readdir(tmpdir())).filter((f) => f.startsWith("hive-look-"));
+    if (left.length) failed++;
+    console.log(`${left.length ? "FAIL" : "PASS"} no picture is left on disk`);
+  }
 } finally {
   local?.close();
   closeGame();

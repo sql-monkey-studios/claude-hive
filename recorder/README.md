@@ -101,8 +101,9 @@ only when asked this way.
   counts when you **pop the stream out into its own window**; Discord's main window is never taken, since it shows your messages, and no stream is while somebody who opted out (🚫) shares. Never the
   whole screen or another app, also when another window covers the game. A minimized game is not seen. macOS asks once to let your terminal
   record the screen; Windows asks for nothing. `"screen": false` in the config turns it off.
-  - **On Windows, a game in Chrome or Edge:** the browser stops drawing a page that another window covers completely, so the bot sees it as
-    it was last drawn, or says it cannot see it when it never was. Keep a part of it uncovered.
+  - **On Windows, a game in Chrome or Edge:** the browser stops drawing a page that another window covers completely, so while it is
+    wholly covered the bot says it cannot see the game. Keep a part of it uncovered.
+    The picture is of the whole browser window: a sidebar or a second page split beside the game is in it too.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
 - **It files a ticket when you ask**: "Listen up, Claude, file a ticket that the shop music is too loud." It goes on GitHub at once as
   `needs-triage`, and the bot says its number. Only words said in the call can ask for one. The call notes list it and do not propose it

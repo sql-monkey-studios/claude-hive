@@ -47,3 +47,17 @@ closed window: refused (the window is gone)
 - The bot's answers (`game-view-check.mjs` with a signed-in `claude`).
 - A real `/record` call, and a stream popped out of Discord (needs a person; what Windows titles that window is not known).
 - A locked screen, another virtual desktop, display scaling above 100%, several monitors, Firefox, Brave, macOS.
+
+## Wholly covered browser page (after review)
+
+A Chrome page titled "Match 3" in a temporary profile, on the final window list code. A wholly covered page is now not pictured.
+
+```
+[log] taking a picture of the game's own window failed: the picture came out empty: all one colour
+in-front: covered=false pictures=0 problem=taking a picture of the game failed      (2 s after being raised, never drawn yet)
+wholly-covered: covered=true pictures=0 problem=the game's page in the browser is completely covered by another window there, ...
+uncovered-again: covered=false pictures=1 problem=null
+```
+
+The last picture showed only the test page. The Match 3 pictures above were taken before this change; a Godot game is pictured when
+covered as before (the rule is for browsers only).
