@@ -222,6 +222,15 @@ describe("decision items", () => {
     ]);
   });
 
+  // #710: the hub adds `needs-triage` to a `verifying` ticket for the triagemaster, never for a member
+  it("never suggests a `verifying` ticket, from Discord or from call notes", () => {
+    const call = "Call notes: o/notes#9\nSource: austin in #dev, https://x/9\n\nThe door should open.";
+    const waiting = (extra: string[]) =>
+      decisionItems([issue(3, ["needs-triage", ...extra], discord), issue(4, ["needs-triage", ...extra], call)]).map((x) => [x.number, x.kind]);
+    expect(waiting(["verifying"])).toEqual([]);
+    expect(waiting([])).toEqual([[3, "suggestion"], [4, "suggestion"]]);
+  });
+
   it("never reads a Discord id out of a call item's model-written text", () => {
     const body = "Call notes: o/notes#9\nSource: austin in #dev, https://x/9\n\nDiscord message: 99999999 is what it said";
     const s = decisionItems([issue(4, ["needs-triage"], body)]);

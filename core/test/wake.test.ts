@@ -303,6 +303,15 @@ describe("wake gate (#373)", () => {
       expect(wake({ role: "triagemaster", tracker: quiet([READY]) }).work).toBe(true);
     });
 
+    it("#710: a verifying ticket the hub sent back with needs-triage is the triagemaster's to judge, and no developer's work", () => {
+      const t = issue({ number: 9, labels: [READY, VERIFYING_LABEL, "needs-triage"], assignees: ["bob"], updatedAt: iso(NOW - STALL_MS - 60_000) });
+      const unassigned = { ...t, number: 10, assignees: [] };
+      expect(wake({ login: "tm", role: "triagemaster", tracker: snap({ issues: [t, unassigned] }), last: lastPass([]) }).keys).toEqual([`triage:${REPO}#10`, `triage:${REPO}#9`]);
+      // the assignee gets no ticket key, even as the triagemaster, and no stall is chased
+      expect(wake({ login: "bob", role: "triagemaster", tracker: snap({ issues: [t] }), last: lastPass([]) }).keys).toEqual([`triage:${REPO}#9`]);
+      expect(wake({ login: "bob", tracker: snap({ issues: [t] }), last: lastPass([]) })).toMatchObject({ work: false, keys: [] });
+    });
+
     it("the account's own newest comment is not activity; anyone else's is, and so is a later update", () => {
       const fresh = iso(NOW - 60_000);
       const mine = { author: "Alice", updatedAt: fresh };

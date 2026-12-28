@@ -379,7 +379,8 @@ const verifier = new FixVerifier({
 });
 store.extraReasons = () => verifier.reasons();
 // closing what nothing else closes (#457): in the hive's repo, `verifying` tickets once they are seen working live and epics once
-// every sub-issue is closed; in every other project, `verifying` tickets go to a person (#661)
+// every sub-issue is closed; in every other project (#661), and in the hive's when it cannot judge one, `verifying` tickets go to
+// the triagemaster (#710)
 const closer = new ClosureWatcher({
   db: db.raw,
   hiveRepo: () => hiveProject()?.repo ?? null,
