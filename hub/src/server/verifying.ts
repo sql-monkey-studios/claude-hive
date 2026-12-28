@@ -9,11 +9,14 @@
 //              report runs a release containing the merge; otherwise (hub, docs) the hub has redeployed since the merge.
 //              A failing check keeps it open (it was not verified before, so it is not `fix-failed`).
 //              A ticket the hub cannot judge (no merged PR names it; nothing reports its check) or whose check has failed for
-//              ESCALATE_SEC is handed to a person after ESCALATE_SEC: a decision block, `ready-for-human`, no longer `verifying`.
+//              ESCALATE_SEC goes to the triagemaster (below); the hub goes on closing it if its condition is met later.
 //   epic       an open `epic` closes once every one of its sub-issues is closed.
 // In every other project (#661) only `verifying` tickets are watched, and none is ever closed: the hub cannot check another project's fix
-// live, so it reads no `Live check:` line. After ESCALATE_SEC the ticket is handed to a person the same way, quoting the last
-// note an insider of its repo wrote about it; one the hub has asked about before is asked about again only after REASK_SEC.
+// live, so it reads no `Live check:` line. After ESCALATE_SEC the ticket goes to the triagemaster.
+// The triagemaster (#710): a member is never asked whether a ticket is done or what work is left. The hub comments once and adds
+// `needs-triage`, leaving `verifying` and `ready-for-agent` on, and the triagemaster judges it (hive-triage). While the ticket
+// carries `needs-triage` or `ready-for-human` its clock does not run. One the hub has asked about before, in any repo, is asked
+// about again only after REASK_SEC.
 // In every repo the clock of a ticket ends when it is no longer open and `verifying`, so labelling it again starts a new one.
 // Comments name the evidence. Everything is retried by the next check; a GitHub error never stops the rest.
 import type Database from "better-sqlite3";
@@ -22,15 +25,16 @@ import { HUB_RAISED_MARK } from "../shared/core/settled.js";
 import type { GhComment, GhIssue, GhMergedPull } from "./github.js";
 import { type CheckResult, HUB_DEPLOY_SEC, INSIDERS, type MachineReport, MACHINE_FRESH_SEC, WATCH_SEC, isMachineCode, liveKeyOf, versionOf } from "./verify.js";
 
-/** the question of the escalation block; core's `isHubRaised` knows it by the marker line (its wording patterns are only for blocks posted before the marker, which numbered the ticket) */
+/** the question the hub asked members before #710; kept only to recognise those old blocks (`askedBefore`) */
 export const VERIFYING_QUESTION = (title: string): string => `Is "${title}" done: can it be closed, or what work is left?`;
 export const ESCALATE_SEC = 24 * 3600;
-/** how long after it was labelled again a ticket of another project is asked about a second time */
+/** how long after its clock started again a ticket the hub has asked about before is asked about a second time */
 export const REASK_SEC = 7 * 24 * 3600;
 export const CLOSE_EVERY_SEC = 600;
 /** how far back the merged PRs that name a `verifying` ticket are read */
 export const TICKET_PR_DAYS = 30;
-const NOTE_MAX = 500;
+/** the first line of the hub's comment to the triagemaster starts with this, then the start of the ticket's clock */
+const CHECK_MARK = "<!-- hive-verifying-check ";
 
 export interface ClosureDeps {
   db: Database.Database;
@@ -48,7 +52,6 @@ export interface ClosureDeps {
     subIssues(repo: string, n: number): Promise<GhIssue[]>;
     comment(repo: string, n: number, body: string): Promise<void>;
     addLabel(repo: string, n: number, name: string, color?: string, description?: string): Promise<void>;
-    setLabels(repo: string, n: number, labels: string[]): Promise<void>;
     close(repo: string, n: number): Promise<void>;
   };
   machines: () => MachineReport[];
@@ -60,34 +63,46 @@ interface WatchRow {
   first_seen: number;
   quiet_since: number | null;
   bad_since: number | null;
+  /** the comment is posted and `needs-triage` is not yet on */
   escalated: number;
 }
 
 const names = (i: GhIssue) => i.labels.map((l) => l.name);
 const mentions = (text: string | null, n: number) => new RegExp(`(?<![\\w/])#${n}(?!\\d)`).test(text ?? "");
 
-/** a verifying block the hub raised earlier, for any title the ticket had then */
+/** with the triagemaster or a person: nothing to ask, and the clock does not run */
+const parked = (i: GhIssue) => names(i).some((l) => l === "needs-triage" || l === "ready-for-human");
+
+/** the hub asked about the ticket in this comment: its comment to the triagemaster, or a decision block it raised before #710 */
 function askedBefore(c: GhComment): boolean {
   const body = c.body ?? "";
+  if (body.startsWith(CHECK_MARK)) return true;
   if (!body.includes(DECISION_MARK) || !body.includes(HUB_RAISED_MARK)) return false;
   const [head, tail] = VERIFYING_QUESTION("\0").split("\0") as [string, string];
   const question = parseDecisionBlock(body)?.question ?? "";
   return question.startsWith(head) && question.endsWith(tail);
 }
 
-/** a comment made safe to quote inside a decision block: one line, no HTML, no code fence, no ticket numbers */
-function quotable(text: string): string {
-  const line = text
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
-    .replace(/^\s*(?:```|~~~).*$/gm, " ")
-    .replace(/</g, "‹")
-    .replace(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+(?:#[\w-]+)?/gi, "another ticket")
-    .replace(/(?:(?<![\w.-])(?:[\w.-]+\/)?[\w.-]+)?#\d+|\bGH-\d+/gi, "another ticket") // the lookbehind keeps a long word linear
-    .replace(/\s+/g, " ")
-    .replace(/@/g, "@\u200b") // quoting a name must not notify it again
-    .trim();
-  const chars = [...line];
-  return chars.length > NOTE_MAX ? `${chars.slice(0, NOTE_MAX - 1).join("").trimEnd()}…` : line;
+/**
+ * The options and recommendation of a check question. Every one-click answer must name a result: the panel adds its own
+ * "Yes" button to a block whose recommendation names no option, and that click would say nothing about what was seen
+ */
+export const CHECK_OPTIONS = ["It works", "It does not", "Not tried yet"] as const;
+export const CHECK_RECOMMENDED = "Not tried yet. Try it first, then answer with what happened.";
+
+/** the comment that hands a ticket to the triagemaster. Complete by itself: a machine on an older release has the old skill */
+function triageComment(mark: string, why: string): string {
+  return [
+    mark,
+    `**For the triagemaster: judge this \`verifying\` ticket.** Its code merged and it waits to be seen working. ${why} It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours.`,
+    "",
+    "No member is asked whether it is done or what work is left: find that out from the ticket, its PRs and what is running. Then do one of these four, and comment why. This comment, not the usual Discord report or call-notes triage step, says what to do with this ticket:",
+    "",
+    "- **There is evidence that it works:** close the ticket, naming the evidence.",
+    `- **It waits on an event that has not happened yet** (the next dev call, say): take off \`needs-triage\` only and ask nothing. The hub asks you again after ${REASK_SEC / 86400} days.`,
+    `- **A person can do or see something now:** comment a decision block (hive rules section 2, item 9) whose question names that check in plain words, with the options ${CHECK_OPTIONS.map((o) => `"${o}"`).join(", ")} and the recommendation "${CHECK_RECOMMENDED}"; add \`ready-for-human\`; take off \`verifying\`, \`needs-triage\`, \`ready-for-agent\` and the assignee (a \`claimed-by-human\` ticket keeps its assignee). When the answer comes back, never assign a ticket that works: close it. "Not tried yet" is no result: add \`verifying\` back.`,
+    "- **Code work is left:** take off `verifying` and `needs-triage`, and keep or add `ready-for-agent`.",
+  ].join("\n");
 }
 
 export class ClosureWatcher {
@@ -137,8 +152,14 @@ export class ClosureWatcher {
     this.deps.db.prepare("UPDATE verifying_watch SET quiet_since = ?, bad_since = ? WHERE repo = ? AND issue = ?").run(quiet, bad, repo, n);
   }
 
-  private noteEscalated(repo: string, n: number): void {
-    this.deps.db.prepare("UPDATE verifying_watch SET escalated = 1 WHERE repo = ? AND issue = ?").run(repo, n);
+  /** the ticket's clock. A parked ticket's starts when the triagemaster or the person is done with it */
+  private clock(repo: string, issue: GhIssue): WatchRow {
+    const w = this.row(repo, issue.number);
+    if (!parked(issue)) return w;
+    const now = this.now();
+    const bad = w.bad_since === null ? null : now;
+    this.deps.db.prepare("UPDATE verifying_watch SET first_seen = ?, bad_since = ?, escalated = 0 WHERE repo = ? AND issue = ?").run(now, bad, repo, issue.number);
+    return { ...w, first_seen: now, bad_since: bad, escalated: 0 };
   }
 
   private forget(repo: string, n: number): void {
@@ -167,17 +188,11 @@ export class ClosureWatcher {
   private async judge(repo: string, issue: GhIssue, pulls: GhMergedPull[]): Promise<void> {
     const n = issue.number;
     const now = this.now();
-    const w = this.row(repo, n);
-    if (w.escalated) return await this.finishEscalation(repo, issue);
+    const w = this.clock(repo, issue);
+    if (w.escalated) return await this.addTriage(repo, n);
     const hold = (why: string) => void this.waiting.set(`${repo}#${n}`, why);
     const stuck = (why: string, since: number) =>
-      now - since >= ESCALATE_SEC
-        ? this.escalate(repo, issue, [
-            "All the code for this ticket merged, and it was labelled `verifying` so the hub would close it once the fix is seen working live.",
-            `The hub cannot do that: ${why}.`,
-            `It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours, so it is handed to a person.`,
-          ])
-        : hold(why);
+      now - since >= ESCALATE_SEC ? this.askTriage(repo, issue, w, `The hub cannot tell that the fix works: ${why}.`) : hold(why);
 
     const last = pulls.filter((p) => mentions(p.body, n) || mentions(p.title, n)).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0];
     if (!last) return stuck(`no merged PR in the last ${TICKET_PR_DAYS} days names this ticket, so the hub cannot tell what has to run`, w.first_seen);
@@ -267,56 +282,34 @@ export class ClosureWatcher {
     for (const issue of await this.watched(repo)) await this.handOver(repo, issue).catch(() => undefined);
   }
 
-  /** a ticket the hub has no way to check: after ESCALATE_SEC (REASK_SEC if it asked before), a person */
+  /** a ticket the hub has no way to check: after ESCALATE_SEC, the triagemaster */
   private async handOver(repo: string, issue: GhIssue): Promise<void> {
-    const key = `${repo}#${issue.number}`;
-    const w = this.row(repo, issue.number);
-    if (w.escalated) return await this.finishEscalation(repo, issue);
-    const waited = this.now() - w.first_seen;
-    if (waited < ESCALATE_SEC) return void this.waiting.set(key, "waits on a check a person makes");
-    const said = (await this.deps.github.issueComments(repo, issue.number)).filter((c) => INSIDERS.has(c.author_association ?? ""));
-    // a block posted since this clock started landed although its call failed, or the hub stopped before noting it
-    // one already answered on the site is not that: the ticket was labelled `verifying` again after the answer
-    const landed = said.map((c) => askedBefore(c) && Date.parse(c.created_at ?? "") >= w.first_seen * 1000).lastIndexOf(true);
-    if (landed >= 0 && !said.slice(landed + 1).some((c) => /^Decision \(via site,/.test(c.body ?? ""))) {
-      this.noteEscalated(repo, issue.number);
-      return await this.finishEscalation(repo, issue);
-    }
-    if (waited < REASK_SEC && said.some(askedBefore)) return void this.waiting.set(key, "a person was asked before: asked again later");
-    const last = said.filter((c) => /\bverifying\b/i.test(c.body ?? "") && !c.body!.includes(DECISION_MARK)).at(-1);
-    const note = quotable(last?.body ?? "");
-    await this.escalate(repo, issue, [
-      "The code merged and the ticket waits on a check a person makes.",
-      "The hub cannot check this project's fix live, so a person has to.",
-      `It has waited more than ${Math.floor(ESCALATE_SEC / 3600)} hours.`,
-      ...(note ? [`Last note on the ticket: ${note}`] : []),
-    ]);
+    const w = this.clock(repo, issue);
+    if (w.escalated) return await this.addTriage(repo, issue.number);
+    if (this.now() - w.first_seen < ESCALATE_SEC) return void this.waiting.set(`${repo}#${issue.number}`, "waits on a live check the hub cannot make");
+    await this.askTriage(repo, issue, w, "The hub cannot check this project's fix live.");
   }
 
-  /** hand a ticket the hub cannot judge to a person: one decision block, then `ready-for-human` instead of `verifying` */
-  private async escalate(repo: string, issue: GhIssue, context: string[]): Promise<void> {
+  // ---------- the triagemaster ----------
+
+  /** comment once, then `needs-triage`; a ticket asked about before waits REASK_SEC */
+  private async askTriage(repo: string, issue: GhIssue, w: WatchRow, why: string): Promise<void> {
     const n = issue.number;
-    const body = [
-      DECISION_MARK,
-      HUB_RAISED_MARK,
-      `**Question:** ${VERIFYING_QUESTION(quotable(issue.title))}`,
-      "**Context:**",
-      ...context,
-      "**Options:**",
-      "- Close it: the fix works (or the remaining step is done)",
-      "- Keep it open and say what is left to do or check",
-      "**Recommended:** Close it if you have seen the fix working; otherwise answer with what is left, and the hive will turn it back into work.",
-    ].join("\n");
-    await this.deps.github.comment(repo, n, body);
-    this.noteEscalated(repo, n);
-    await this.finishEscalation(repo, issue);
+    const said = (await this.deps.github.issueComments(repo, n)).filter((c) => INSIDERS.has(c.author_association ?? ""));
+    const mark = `${CHECK_MARK}${w.first_seen} -->`;
+    // this clock's comment landed although its call failed, or the hub stopped before noting it: only the label is missing
+    if (!said.some((c) => c.body?.startsWith(mark))) {
+      if (this.now() - w.first_seen < REASK_SEC && said.some(askedBefore)) return void this.waiting.set(`${repo}#${n}`, "asked about before: asked again later");
+      await this.deps.github.comment(repo, n, triageComment(mark, why));
+    }
+    this.deps.db.prepare("UPDATE verifying_watch SET escalated = 1 WHERE repo = ? AND issue = ?").run(repo, n);
+    await this.addTriage(repo, n);
   }
 
-  private async finishEscalation(repo: string, issue: GhIssue): Promise<void> {
-    const labels = names(issue).filter((l) => l !== "verifying" && l !== "ready-for-agent");
-    if (!labels.includes("ready-for-human")) labels.push("ready-for-human");
-    await this.deps.github.setLabels(repo, issue.number, labels);
-    this.forget(repo, issue.number);
+  /** added, not set, so a label changed meanwhile is not overwritten; then the clock starts again */
+  private async addTriage(repo: string, n: number): Promise<void> {
+    await this.deps.github.addLabel(repo, n, "needs-triage", "d4c5f9", "waits for the triagemaster");
+    this.deps.db.prepare("UPDATE verifying_watch SET first_seen = ?, escalated = 0 WHERE repo = ? AND issue = ?").run(this.now(), repo, n);
   }
 
   // ---------- epics ----------

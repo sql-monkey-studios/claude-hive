@@ -512,7 +512,7 @@ export class Recorder {
         ...comments.map((c) => ({ text: c.body ?? "", at: isoToEpoch(c.created_at), by: c.user?.login ?? null })),
       ];
       const source = pairSource(sources, this.d.members(), Math.floor(Date.parse(row.answeredAt) / 1000));
-      // a block the hub itself raised (the quiet clock, the verifying escalation) is an operational question, whoever posted it
+      // a block the hub itself raised (the quiet clock; older releases also the verifying escalation) is an operational question, whoever posted it
       if (source && isHubRaised(source.text)) {
         this.log(`${row.repo}#${row.n}: the block answered was raised by the hub itself; not recorded`);
         return { step: { kind: "done" } };

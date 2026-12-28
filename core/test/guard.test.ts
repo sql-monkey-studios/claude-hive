@@ -337,6 +337,44 @@ describe("the plugin as shipped", () => {
     expect(tm).toContain("\"No workflow scope\"");
   });
 
+  // #710: a member was asked whether a ticket was done and what work was left, which the hive knows better
+  it("#710: a verifying ticket the hub cannot judge goes to the triagemaster, who asks a member only about a check to make now", () => {
+    const flat = (path: string) => readFileSync(join(plugin, path), "utf8").replace(/\s+/g, " ");
+    const rules = flat("rules/hive.md");
+    const item = rules.slice(rules.indexOf("6. **Waiting on live verification:**"), rules.indexOf("7. **Hand-over.**"));
+    const ticket = flat("skills/hive-ticket/SKILL.md");
+    const step = ticket.slice(ticket.indexOf("7. **Waiting on live verification.**"), ticket.indexOf("8. **Clean up**"));
+    for (const [where, text] of [["rules section 4 item 6", item], ["hive-ticket step 7", step]] as const) {
+      expect(text, where).toContain("`needs-triage`");
+      expect(text, where).toMatch(/what it waits for/);
+      expect(text, where).toMatch(/never (asks|asked)/);
+      expect(text, where).not.toMatch(/hands (it|the ticket) to a person|handed to a person|to a person as a|into a `ready-for-human`/);
+    }
+    const skill = flat("skills/hive-triage/SKILL.md");
+    const triage = skill.slice(skill.indexOf("## Triage"), skill.indexOf("## Decision blocks"));
+    const at = triage.indexOf("- **A `verifying` ticket the hub sent back**");
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(triage.indexOf("- **Duplicate, already fixed or stale:**"));
+    const bullet = triage.slice(at, triage.indexOf("- **Duplicate, already fixed or stale:**"));
+    for (const w of [
+      "wins over the Discord report and call-notes bullets",
+      "close it, naming the evidence",
+      "take off `needs-triage` only",
+      "7 days",
+      "names that check in plain words",
+      "Does the door in the new build open when you walk up to it?",
+      "\"It works\", \"It does not\" and \"Not tried yet\"",
+      "Not tried yet. Try it first, then answer with what happened.",
+      "so add `verifying` back and do not assign it",
+      "never asks \"is it done\" or \"what work is left\"",
+      "take off `verifying`, `needs-triage`, `ready-for-agent` and the assignee",
+      "close it, do not assign it",
+      "a `claimed-by-human` ticket keeps its assignee",
+      "take off `verifying` and `needs-triage`, and keep or add `ready-for-agent`",
+    ]) expect(bullet, w).toContain(w);
+    expect(skill.slice(skill.indexOf("## Assigning"))).toContain("Never assign a `verifying` ticket");
+  });
+
   it("every skill the rules name exists", () => {
     const rules = readFileSync(join(plugin, "rules/hive.md"), "utf8");
     const named = [...rules.matchAll(/claude-hive:([a-z-]+)/g)].map((m) => m[1]!);

@@ -723,7 +723,7 @@ export interface SettledBlock {
 
 const MARK = "<!-- hive-decision -->";
 
-/** the line the hub puts directly under the decision marker of the blocks it raises itself (the quiet clock, the verifying escalation), so recording them is skipped (F1) */
+/** the line the hub puts directly under the decision marker of the blocks it raises itself (the quiet clock; older releases also the verifying escalation), so recording them is skipped (F1) */
 export const HUB_RAISED_MARK = "<!-- hive-hub-raised -->";
 const HEAD = /^\*\*(Question|Context|Options|Recommended):\*\*(.*)$/i;
 const BULLET = /^(?:[-*]|\d+[.)])\s+(.*)$/;

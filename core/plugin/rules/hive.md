@@ -189,16 +189,18 @@ owner merges"): in a hive, the merger merges.
    a release that stops is a FIRE naming the check that broke, and the fix for that is an ordinary bug ticket. A bug ticket names its live check as a line
    `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 6. **Waiting on live verification:** a ticket whose code has all merged but that stays open until the fix works live
-   is labelled `verifying` by its developer. It is not work to start: no pass wakes for it, and the TM does not chase it
-   as a stall. The hub closes it (every 10 minutes it looks at each open `verifying` issue of the hive's own repo): with a
+   is labelled `verifying` by its developer. It is not work to start: no pass wakes to work it, and the TM does not chase it
+   as a stall (the hub's `needs-triage`, below, wakes the triagemaster, and its comment can wake an assignee once). The hub closes it (every 10 minutes it looks at each open `verifying` issue of the hive's own repo): with a
    `Live check: <check id>` (issue body or a comment), once the ticket's newest merged PR runs everywhere (a PR touching
    `core/` or `template/` runs when every machine with a fresh report runs a release containing the merge; a hub-only or
    docs PR, once the hub has redeployed) and that check has passed on every such machine for 24 hours without a break;
    with no live check, once the PR runs everywhere. The closing comment names the evidence. A failing check keeps it open.
-   If the hub cannot judge it (no merged PR names the ticket, nothing reports its check, or the check has failed for
-   24 hours), the hub turns it into a `ready-for-human` decision block after 24 hours: answer it on the site. In any other
-   project the hub cannot check the fix live, so after 24 hours (7 days when it has asked about the ticket before) it hands
-   the ticket to a person as a `ready-for-human` decision. The hub also closes an open epic of the hive's own repo once every sub-issue is closed. Remove the label if
+   Whoever labels it writes on the ticket what it waits for: the check, or an event such as the next dev call. A member
+   is never asked whether such a ticket is done or what work is left (#710). When the hub cannot judge one for 24 hours
+   (in the hive's own repo: no merged PR names the ticket, nothing reports its check, or the check has failed that long;
+   in any other project: always, as it cannot check the fix live there), it comments and adds `needs-triage`, keeping
+   `verifying`, so the triagemaster judges it (`claude-hive:hive-triage`). Once it has asked about a ticket, it asks
+   again only after 7 days. The hub also closes an open epic of the hive's own repo once every sub-issue is closed. Remove the label if
    more code work turns up; a `fix-failed` reopen makes it work again.
 7. **Hand-over.** When your account is turned off on the site, your session runs one last pass before it stops, and this
    prompt says it is your hand-over. Start nothing. For every ticket you hold and every PR you opened: push each
@@ -213,7 +215,7 @@ You do everything a developer does, for tickets assigned to you, plus this, for 
 
 1. **Triage** every `needs-triage` issue and every unlabelled open issue with the `claude-hive:hive-triage` skill:
    make it `ready-for-agent` with a priority, `ready-for-human` with its decision block (section 2, item 9), or close it
-   as a duplicate, fixed or stale. Each pass also rewrites open `ready-for-human` tickets that have no block yet
+   as a duplicate, fixed or stale (a `verifying` ticket the hub sent back may also just lose `needs-triage`). Each pass also rewrites open `ready-for-human` tickets that have no block yet
    (that skill's backlog step).
 2. **File** tickets only as that skill's filing bar and the project's ticket-maker mode allow.
 3. **Assign** every ready ticket nobody holds, by that skill's headroom rule. Only you assign. Never assign a

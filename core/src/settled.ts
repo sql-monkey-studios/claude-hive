@@ -420,7 +420,7 @@ interface BackfillCounts {
   forged: number;
   /** an `Approve? …` ticket: its answer binds that one ticket */
   approve: number;
-  /** a block the hub raised itself (the quiet clock, the verifying escalation) */
+  /** a block the hub raised itself (the quiet clock; older releases also the verifying escalation) */
   hubRaised: number;
   /** an answer with no decision block before it */
   unpaired: number;
