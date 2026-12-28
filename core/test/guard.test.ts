@@ -363,10 +363,11 @@ describe("the plugin as shipped", () => {
       "7 days",
       "names that check in plain words",
       "Does the door in the new build open when you walk up to it?",
-      "It does not, and what you saw",
+      "Try it, and write what you saw.",
       "never asks \"is it done\" or \"what work is left\"",
       "take off `verifying`, `needs-triage`, `ready-for-agent` and the assignee",
       "close it, do not assign it",
+      "a `claimed-by-human` ticket keeps its assignee",
       "take off `verifying` and `needs-triage`, and keep or add `ready-for-agent`",
     ]) expect(bullet, w).toContain(w);
     expect(skill.slice(skill.indexOf("## Assigning"))).toContain("Never assign a `verifying` ticket");

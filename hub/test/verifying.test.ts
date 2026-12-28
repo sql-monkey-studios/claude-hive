@@ -340,6 +340,34 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
     expect(r.calls).toEqual(asked);
   });
 
+  it("a failing check in the hive's repo gets its full ESCALATE_SEC after a parked ticket comes back, then REASK_SEC", async () => {
+    const issue = (...more: string[]) => gh(8, ["verifying", ...more], { body: "Live check: H02" });
+    const issues = [issue("ready-for-human")];
+    const r = rig({ issues, pulls: [pull(80, "Refs #8")] });
+    r.setChecks([chk("m1", "H02", "FAIL")]);
+    await r.run();
+    r.at(START + 3 * REASK_SEC);
+    await r.w.check();
+    const parked = r.now;
+    issues[0] = issue();
+    r.at(parked + ESCALATE_SEC - 1);
+    await r.w.check();
+    expect(r.calls).toEqual([]);
+    r.at(parked + ESCALATE_SEC + CLOSE_EVERY_SEC);
+    await r.w.check();
+    expect(r.calls).toEqual(["comment #8", "label #8 needs-triage"]);
+    issues[0] = issue("needs-triage");
+    await r.run();
+    const done = r.now;
+    issues[0] = issue();
+    r.at(done + REASK_SEC - 1);
+    await r.w.check();
+    expect(r.calls).toHaveLength(2);
+    r.at(done + REASK_SEC + CLOSE_EVERY_SEC);
+    await r.w.check();
+    expect(r.calls).toHaveLength(4);
+  });
+
   it("one the hub asked a member about before counts as asked; an outsider's look-alike does not", async () => {
     for (const before of [oldBlock, "<!-- hive-verifying-check 1 -->\nAn earlier ask."]) {
       const r = rig({ games: { [GAME]: labelled() }, comments: [said(before)] });
@@ -408,8 +436,8 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
   // Done when 2: the triagemaster's own question, about a check a person can make now, is what reaches a member
   it("adds nothing to a ticket carrying the triagemaster's block, and the panel shows that question", async () => {
     const question = "Does the door in the new build open when you walk up to it?";
-    const block = [DECISION_MARK, `**Question:** ${question}`, "**Context:**", "The new build is out.", "**Options:**", "- It works", "- It does not, and what you saw", "**Recommended:** try it once."].join("\n");
-    const issue = gh(12, ["ready-for-human"], { title: "Keep the loot" });
+    const block = [DECISION_MARK, `**Question:** ${question}`, "**Context:**", "The new build is out.", "**Options:**", "**Recommended:** Try it, and write what you saw."].join("\n");
+    const issue = gh(12, ["ready-for-human", "verifying"], { title: "Keep the loot" });
     const r = rig({ games: { [GAME]: [issue] }, comments: [said(block, "OWNER")] });
     await r.run();
     r.at(START + 2 * REASK_SEC);

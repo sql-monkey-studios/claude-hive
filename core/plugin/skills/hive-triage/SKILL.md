@@ -26,10 +26,11 @@ For each open issue labelled `needs-triage` or with no triage label at all
   - **It waits on an event that has not happened yet** (the next dev call): take off `needs-triage` only. No question.
     The hub asks you again after 7 days.
   - **A person can do or see something now:** comment a decision block (hive.md section 2, item 9) whose question names
-    that check in plain words, such as "Does the door in the new build open when you walk up to it?" with the options
-    "It works" and "It does not, and what you saw". A block never asks "is it done" or "what work is left". Add
-    `ready-for-human`; take off `verifying`, `needs-triage`, `ready-for-agent` and the assignee. When the answer comes
-    back `ready-for-agent`: "it works" means close it, do not assign it; "it does not" is work.
+    that check in plain words, such as "Does the door in the new build open when you walk up to it?". Leave out
+    **Options**, so that nobody answers without looking, and recommend "Try it, and write what you saw." A block never
+    asks "is it done" or "what work is left". Add `ready-for-human`; take off `verifying`, `needs-triage`,
+    `ready-for-agent` and the assignee (a `claimed-by-human` ticket keeps its assignee). When the answer comes back
+    `ready-for-agent`: if it works, close it, do not assign it; if it does not, that is work.
   - **Code work is left:** take off `verifying` and `needs-triage`, and keep or add `ready-for-agent` (with one priority).
 - **Duplicate, already fixed or stale:** close it with a comment that says which (and links the original).
 - **Needs a person's call** (product, design, priority, money, a secret or an account): label `ready-for-human` and
@@ -199,7 +200,7 @@ in every project (a paused project too), and the account's open PRs (`gh pr list
 ## Assigning
 
 Assign every `ready-for-agent` ticket nobody holds (never one labelled `claimed-by-human`: a member builds it), in the order of the session rules (priority, then project, then
-oldest). Never assign a `verifying` ticket (its code merged; one the hub reopened as `fix-failed` is work again). Never assign an epic itself, a ticket whose `Depends on:` issues are still open (including `owner/repo#N` ones in another repo: check each with
+oldest). Never assign a `verifying` ticket (its code merged; one the hub reopened as `fix-failed` is work again). A ticket whose newest answer says a check you asked for works is closed, naming that answer, never assigned. Never assign an epic itself, a ticket whose `Depends on:` issues are still open (including `owner/repo#N` ones in another repo: check each with
 `gh issue view <N> -R <owner>/<repo> --json state`; one you cannot read counts as open), or a second
 `conflict-risk` ticket in a project that already has one in flight.
 

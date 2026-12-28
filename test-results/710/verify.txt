@@ -1,0 +1,78 @@
+# #710 verification (agage-JG, Windows; hub tests on Node 22)
+npm --prefix core run typecheck: exit 0
+npm --prefix core run build: exit 0
+npm --prefix hub run typecheck: exit 0
+npm --prefix hub run build: exit 0
+
+## V1-V6: hub verifying.test + state.test
+ ✓ test/state.test.ts > tickets > leaves epics and verifying tickets out of the lanes (#457); a fix-failed one is work again
+ ✓ test/state.test.ts > decision items > never suggests a `verifying` ticket, from Discord or from call notes
+ ✓ test/verifying.test.ts > isMachineCode > counts core/ and template/ (not their tests); the hub and docs are not machine code
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > with no live check, closes once every machine runs a release containing the last merged PR, with the evidence
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > a core/ PR waits for the machines' release, not the hub redeploy; a hub-only PR closes after the redeploy
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > with a live check (in a comment too): closes only after it passed on every machine for WATCH_SEC
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > a failing check keeps it open and restarts the quiet time (never fix-failed)
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > sends a ticket the hub cannot judge to the triagemaster after ESCALATE_SEC: one comment, needs-triage, verifying stays
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > does the same for a live check no machine reports, and for one that has failed for ESCALATE_SEC
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > goes on closing while the triagemaster has the ticket, and does not ask again
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > leaves tickets that are not verifying, or were reopened as fix-failed, alone
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > matches the PR by whole issue number, not a prefix
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets > is throttled, and one ticket the hub cannot judge does not stop the next
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > is never closed by the hub, whatever it would take in the hive's repo, and nothing is posted before ESCALATE_SEC
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > asks no member about 'o/pickfight' 1412, which waits on the next dev call: the triagemaster gets it
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > asks no member about 'o/derelict' 790, which waits on the next dev call: the triagemaster gets it
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > asks no member about 'o/match3' 409, which waits on the next dev call: the triagemaster gets it
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > is silent while the triagemaster or a person has it, and asks once more 7 days after the triagemaster is done
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > the clock does not run while the ticket is `ready-for-human`: it starts when that is over
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a failing check in the hive's repo gets its full ESCALATE_SEC after a parked ticket comes back, then REASK_SEC
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > one the hub asked a member about before counts as asked; an outsider's look-alike does not
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > an outsider who posts this clock's own marker does not stop the comment
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a ticket labelled verifying again starts a fresh clock, in the hive's repo too
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a failed label write is retried without a second comment
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a comment that landed although its call failed gets the label, not a second comment or a week's silence
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > adds nothing to a ticket carrying the triagemaster's block, and the panel shows that question
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > one repo failing does not stop another, and equal ticket numbers stay apart
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a hub with no hive project still watches the other projects
+ ✓ test/verifying.test.ts > ClosureWatcher: epics > closes an epic once every sub-issue is closed, with a comment; leaves one with an open child, none, or already closed
+ Test Files  2 passed (2)
+      Tests  53 passed (53)
+
+## V7-V8: core wake.test + guard.test
+ ✓ test/wake.test.ts > wake gate (#373) > #415: no hourly pass for work that only waits on live verification > #710: a verifying ticket the hub sent back with needs-triage is the triagemaster's to judge, and no developer's work
+ ✓ test/guard.test.ts > the plugin as shipped > #710: a verifying ticket the hub cannot judge goes to the triagemaster, who asks a member only about a check to make now
+ Test Files  2 passed (2)
+      Tests  151 passed (151)
+
+## V9: full suites
+core:
+      Tests  11 failed | 1707 passed | 11 skipped (1729)
+   × hive decisions > lists the panel's items with options numbered from 1, says a blockless question is being rewritten, and saves a snapshot under the login 26ms
+   × hive settled backfill > a forged comment from the decider's own login or a member's is forged too: only the hub's login counts 2ms
+   × hive settled backfill > a project GitHub will not read is named, the others still count, and the exit is 1 2ms
+   × hive settled backfill > clips a long question at a word and a long answer with a pointer to the issue, never failing 8ms
+   × hive settled backfill > ignores a forged `Decision (via site, …)` comment by any login but the hub's own, and counts it (W6) 3ms
+   × hive settled backfill > lists the answers `import` will skip as sameAnswer: the log already holds that answer from that issue 3ms
+   × hive settled backfill > looks back --days days (90 by default) and writes nothing but --out: no hub write, no other file 8ms
+   × hive settled backfill > skips what the recorder skips: an Approve? ticket, a block the hub raised itself, an answer with no block before it, and a pull request 6ms
+   × hive settled backfill > writes the hub's recorded answers as import entries: the block's question, the answer, the decider, via backfill, the issue and the comment as sources 15ms
+   × registering the member plugin > copies the release's plugin into a local marketplace with the release's version, and registers it for the account 22ms
+   × registering the member plugin > registers once per Claude config dir, with that account's CLAUDE_CONFIG_DIR 7ms
+ FAIL  test/decide.test.ts > hive decisions > lists the panel's items with options numbered from 1, says a blockless question is being rewritten, and saves a snapshot under the login
+ FAIL  test/memberplugin.test.ts > registering the member plugin > copies the release's plugin into a local marketplace with the release's version, and registers it for the account
+ FAIL  test/memberplugin.test.ts > registering the member plugin > registers once per Claude config dir, with that account's CLAUDE_CONFIG_DIR
+ FAIL  test/settled-cli.test.ts > hive settled backfill > a forged comment from the decider's own login or a member's is forged too: only the hub's login counts
+ FAIL  test/settled-cli.test.ts > hive settled backfill > a project GitHub will not read is named, the others still count, and the exit is 1
+ FAIL  test/settled-cli.test.ts > hive settled backfill > clips a long question at a word and a long answer with a pointer to the issue, never failing
+ FAIL  test/settled-cli.test.ts > hive settled backfill > ignores a forged `Decision (via site, …)` comment by any login but the hub's own, and counts it (W6)
+ FAIL  test/settled-cli.test.ts > hive settled backfill > lists the answers `import` will skip as sameAnswer: the log already holds that answer from that issue
+ FAIL  test/settled-cli.test.ts > hive settled backfill > looks back --days days (90 by default) and writes nothing but --out: no hub write, no other file
+ FAIL  test/settled-cli.test.ts > hive settled backfill > skips what the recorder skips: an Approve? ticket, a block the hub raised itself, an answer with no block before it, and a pull request
+ FAIL  test/settled-cli.test.ts > hive settled backfill > writes the hub's recorded answers as import entries: the block's question, the answer, the decider, via backfill, the issue and the comment as sources
+ Test Files  3 failed | 46 passed | 2 skipped (51)
+⎯⎯⎯⎯⎯⎯ Failed Tests 11 ⎯⎯⎯⎯⎯⎯⎯
+hub:
+      Tests  1 failed | 1323 passed (1324)
+   × the dev fixture (HUB_SETTLED_FIXTURE) > serves the fixture instead of GitHub, read-only, with both synthetic scopes 32ms
+ FAIL  test/settled.test.ts > the dev fixture (HUB_SETTLED_FIXTURE) > serves the fixture instead of GitHub, read-only, with both synthetic scopes
+ Test Files  1 failed | 73 passed (74)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
