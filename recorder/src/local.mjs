@@ -79,7 +79,7 @@ async function open({ hub, callId, extra = [], viewer = null, platform = process
       /** begins to watch the game: not before the start notice is out */
       watch: () => screen?.start(),
       /** for the start notice: on other systems it only says why it cannot see */
-      watching: Boolean(screen) && platform === "darwin",
+      watching: Boolean(screen) && (platform === "darwin" || platform === "win32"),
       close() {
         screen?.close();
         facts.stop();

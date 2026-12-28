@@ -40,7 +40,7 @@ What must stay true:
 - Discord allows the bot 1000 logins a day, for everyone together, and changes the token when they are used up. So a helper counts its
   logins on disk, waits 30 s to 10 min after failures, and does not log in when fewer than 300 are left.
 - On macOS the helper has its own Screen Recording permission, listed as `node`. Without it the call is recorded, but the bot cannot see
-  the game; `/record` answers that, and the bot says it in the call.
+  the game; `/record` answers that, and the bot says it in the call. Windows has no such permission (#711).
 
 ## Flow
 
@@ -114,18 +114,25 @@ itself, on the member's own Claude account:
   no settings, hooks, plugins or MCP servers, and keeps no session file. It is started before the question comes, because starting is most of a
   short answer's time. Each process answers one question, so nothing said is carried into a later answer (the opt-out rule).
 - The live game state comes from the hub (`GET /calls/live/:id/game`), at most 1.5 s; without it the answer goes on.
-- `src/screen.mjs` (macOS) watches the game: a picture of its window on the recording computer every 2.5 s, the last 12 in memory and none on
-  disk. Any question gets the newest, the one from when it began and one from 8 s before. Only a window that is a studio game's, or a
+- `src/screen.mjs` (macOS and, since #711, Windows) watches the game: a picture of its window on the recording computer every 2.5 s, the
+  last 12 in memory and none on disk (macOS writes each to a temp file and deletes it at once). Any question gets the newest, the one from when it began and one from 8 s before. Only a window that is a studio game's, or a
   stream popped out of Discord while somebody in the call shares one; never Discord's main window or the whole screen. When it cannot
   see the game, the bot is told why and says so, and the log says it when it happens. The start notice says all this. On by default
   (owner, 2026-12-24); `"screen": false` turns it off. The video testers record is not used: it reaches the hub a minute late.
+- The system gives `screen.mjs` two things, the window list and a picture of one window; the rest is shared. On Windows
+  (`src/screen-windows.mjs` and `.ps1`, #711) one hidden PowerShell process stays running and answers in JSON lines, and is ended and
+  started again when it does not answer. It pictures a window with `PrintWindow` (`PW_RENDERFULLCONTENT`), never a copy of the screen, so
+  a window over the game is not in the picture; it checks the window's process and title before and after, so a changed tab is dropped. A
+  minimized window is not pictured. A black picture, or one where the window's content is all one colour, is a failure: Chrome and Edge do
+  not draw a page while they think it is hidden, so a browser window that others wholly cover is not pictured and the bot says so. Edge writes the
+  profile's name into the window's title, so the recorder reads those names from Edge's own `Local State`; no other text there is taken.
 - `src/tickets.mjs`: when the spoken words ask for a ticket, the model words it and the hub files it (`POST /calls/tickets`). The bot then says
   the number the hub gave, never the model's own claim.
 - When it fails, the hub is asked and the log says that the answer had no code or live state. When it takes over 25 s the bot apologises.
 
 On macOS one speech synthesizer is kept running (`say` takes about 2 s to start), and every system plays an answer sentence by
 sentence, the first while the next is made. Two real checks without Discord, in `recorder/`: `node tools/local-answer-check.mjs` (code, tickets
-and voice, with an invented game state) and `node tools/game-view-check.mjs` (the pictures, of a dummy game).
+and voice, with an invented game state) and `node tools/game-view-check.mjs` (the pictures, of a dummy game; macOS or Windows).
 
 **What keeps it quiet and honest.** One question at a time; a question heard while the bot speaks, or within 2 seconds after,
 is ignored, but "Listen up, Claude, shut up" (or "stop", "never mind") from anyone ends the answer at once, also while it is being made; a question read more than 20 seconds late is dropped. What a microphone hears back of the bot is dropped from

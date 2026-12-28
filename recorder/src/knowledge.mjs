@@ -57,6 +57,9 @@ const mainOf = async (checkout, run) => {
   return (await at("origin/HEAD").catch(() => at("origin/main"))).trim();
 };
 
+/** on Windows the system's own tar: the one Git brings takes "C:\\..." for a file on another computer */
+export const tarCommand = (platform = process.platform, env = process.env) => (platform === "win32" ? join(env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar");
+
 /** `copy.dir` becomes the files of `ref`; made beside it first, so that it is never half there */
 export async function copyCode(copy, ref, run = makeRun()) {
   const next = `${copy.dir}.next`;
@@ -64,7 +67,7 @@ export async function copyCode(copy, ref, run = makeRun()) {
   await rm(next, { recursive: true, force: true });
   await mkdir(next, { recursive: true });
   await run("git", ["-C", copy.checkout, "archive", "--format=tar", "-o", tar, ref]);
-  await run("tar", ["-xf", tar, "-C", next]);
+  await run(tarCommand(), ["-xf", tar, "-C", next]);
   await rm(tar, { force: true });
   await rm(copy.dir, { recursive: true, force: true });
   await rename(next, copy.dir);
