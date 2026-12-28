@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { DECISION_MARK, parseDecisionBlock } from "../src/server/decision-block.js";
 import type { GhComment, GhIssue, GhMergedPull } from "../src/server/github.js";
 import { decisionItems } from "../src/server/state.js";
-import { CLOSE_EVERY_SEC, ClosureWatcher, ESCALATE_SEC, REASK_SEC, VERIFYING_QUESTION } from "../src/server/verifying.js";
+import { CHECK_OPTIONS, CHECK_RECOMMENDED, CLOSE_EVERY_SEC, ClosureWatcher, ESCALATE_SEC, REASK_SEC, VERIFYING_QUESTION } from "../src/server/verifying.js";
+import { recommendedOption } from "../src/shared/core/decisions.js";
 import { HUB_RAISED_MARK, isHubRaised } from "../src/shared/core/settled.js";
 import { type CheckResult, HUB_DEPLOY_SEC, WATCH_SEC, isMachineCode } from "../src/server/verify.js";
 
@@ -183,6 +184,7 @@ describe("ClosureWatcher: verifying tickets", () => {
     expect(body).toContain("close the ticket, naming the evidence");
     expect(body).toContain("take off `needs-triage` only");
     expect(body).toContain("names that check in plain words");
+    expect(body).toContain(`with the options "It works", "It does not", "Not tried yet" and the recommendation "${CHECK_RECOMMENDED}"`);
     expect(body).toContain("take off `verifying` and `needs-triage`, and keep or add `ready-for-agent`");
     // no member is asked: no decision block, nobody is notified, no ticket number
     expect(body).not.toContain(DECISION_MARK);
@@ -433,10 +435,16 @@ describe("ClosureWatcher: verifying tickets of the other projects", () => {
     expect(r.calls).toEqual(asked);
   });
 
+  // the panel adds a "Yes" button when the recommendation names no option, and that click says nothing about what was seen
+  it("a check question's recommendation names the option that is no result, so no one-click answer passes unseen", () => {
+    const block = parseDecisionBlock([DECISION_MARK, "**Question:** Does it open?", "**Options:**", ...CHECK_OPTIONS.map((o) => `- ${o}`), `**Recommended:** ${CHECK_RECOMMENDED}`].join("\n"))!;
+    expect(CHECK_OPTIONS[recommendedOption(block.options, block.recommended)!]).toBe("Not tried yet");
+  });
+
   // Done when 2: the triagemaster's own question, about a check a person can make now, is what reaches a member
   it("adds nothing to a ticket carrying the triagemaster's block, and the panel shows that question", async () => {
     const question = "Does the door in the new build open when you walk up to it?";
-    const block = [DECISION_MARK, `**Question:** ${question}`, "**Context:**", "The new build is out.", "**Options:**", "**Recommended:** Try it, and write what you saw."].join("\n");
+    const block = [DECISION_MARK, `**Question:** ${question}`, "**Context:**", "The new build is out.", "**Options:**", "**Options:**", ...CHECK_OPTIONS.map((o) => `- ${o}`), `**Recommended:** ${CHECK_RECOMMENDED}`].join("\n");
     const issue = gh(12, ["ready-for-human", "verifying"], { title: "Keep the loot" });
     const r = rig({ games: { [GAME]: [issue] }, comments: [said(block, "OWNER")] });
     await r.run();

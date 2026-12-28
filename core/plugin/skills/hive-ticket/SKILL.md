@@ -73,7 +73,7 @@ For one `ready-for-agent` ticket assigned to your account, in project `<owner>/<
 7. **Waiting on live verification.** If every PR for the ticket has merged and the ticket stays open only until the
    fix is seen working live (its PRs said `Refs #<n>`, or it says "closes once …"), label it `verifying`:
    `gh issue edit <n> -R <owner>/<repo> --add-label verifying`, and write on the ticket what it waits for (the check, or
-   an event such as the next dev call). The wake gate then gives you no pass for it. The hub closes it once the
+   an event such as the next dev call). The wake gate then gives you no pass to work it. The hub closes it once the
    fix runs everywhere and the `Live check: <check id>` named in the ticket (add that line to the ticket body) has passed
    for 24 hours, or at once when it runs everywhere if no check is named. That closing is for the hive's own repo: in any
    other project the hub cannot check the fix live (no `Live check:` line is read). A ticket the hub cannot judge for 24

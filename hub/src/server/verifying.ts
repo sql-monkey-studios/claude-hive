@@ -83,6 +83,13 @@ function askedBefore(c: GhComment): boolean {
   return question.startsWith(head) && question.endsWith(tail);
 }
 
+/**
+ * The options and recommendation of a check question. Every one-click answer must name a result: the panel adds its own
+ * "Yes" button to a block whose recommendation names no option, and that click would say nothing about what was seen
+ */
+export const CHECK_OPTIONS = ["It works", "It does not", "Not tried yet"] as const;
+export const CHECK_RECOMMENDED = "Not tried yet. Try it first, then answer with what happened.";
+
 /** the comment that hands a ticket to the triagemaster. Complete by itself: a machine on an older release has the old skill */
 function triageComment(mark: string, why: string): string {
   return [
@@ -93,7 +100,7 @@ function triageComment(mark: string, why: string): string {
     "",
     "- **There is evidence that it works:** close the ticket, naming the evidence.",
     `- **It waits on an event that has not happened yet** (the next dev call, say): take off \`needs-triage\` only and ask nothing. The hub asks you again after ${REASK_SEC / 86400} days.`,
-    "- **A person can do or see something now:** comment a decision block (hive rules section 2, item 9) whose question names that check in plain words; add `ready-for-human`; take off `verifying`, `needs-triage`, `ready-for-agent` and the assignee (a `claimed-by-human` ticket keeps its assignee). When the answer comes back and says it works, close the ticket; do not assign it.",
+    `- **A person can do or see something now:** comment a decision block (hive rules section 2, item 9) whose question names that check in plain words, with the options ${CHECK_OPTIONS.map((o) => `"${o}"`).join(", ")} and the recommendation "${CHECK_RECOMMENDED}"; add \`ready-for-human\`; take off \`verifying\`, \`needs-triage\`, \`ready-for-agent\` and the assignee (a \`claimed-by-human\` ticket keeps its assignee). When the answer comes back, never assign a ticket that works: close it. "Not tried yet" is no result: add \`verifying\` back.`,
     "- **Code work is left:** take off `verifying` and `needs-triage`, and keep or add `ready-for-agent`.",
   ].join("\n");
 }

@@ -30,12 +30,13 @@ npm --prefix hub run build: exit 0
  ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a ticket labelled verifying again starts a fresh clock, in the hive's repo too
  ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a failed label write is retried without a second comment
  ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a comment that landed although its call failed gets the label, not a second comment or a week's silence
+ ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a check question's recommendation names the option that is no result, so no one-click answer passes unseen
  ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > adds nothing to a ticket carrying the triagemaster's block, and the panel shows that question
  ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > one repo failing does not stop another, and equal ticket numbers stay apart
  ✓ test/verifying.test.ts > ClosureWatcher: verifying tickets of the other projects > a hub with no hive project still watches the other projects
  ✓ test/verifying.test.ts > ClosureWatcher: epics > closes an epic once every sub-issue is closed, with a comment; leaves one with an open child, none, or already closed
  Test Files  2 passed (2)
-      Tests  53 passed (53)
+      Tests  54 passed (54)
 
 ## V7-V8: core wake.test + guard.test
  ✓ test/wake.test.ts > wake gate (#373) > #415: no hourly pass for work that only waits on live verification > #710: a verifying ticket the hub sent back with needs-triage is the triagemaster's to judge, and no developer's work
@@ -46,17 +47,6 @@ npm --prefix hub run build: exit 0
 ## V9: full suites
 core:
       Tests  11 failed | 1707 passed | 11 skipped (1729)
-   × hive decisions > lists the panel's items with options numbered from 1, says a blockless question is being rewritten, and saves a snapshot under the login 26ms
-   × hive settled backfill > a forged comment from the decider's own login or a member's is forged too: only the hub's login counts 2ms
-   × hive settled backfill > a project GitHub will not read is named, the others still count, and the exit is 1 2ms
-   × hive settled backfill > clips a long question at a word and a long answer with a pointer to the issue, never failing 8ms
-   × hive settled backfill > ignores a forged `Decision (via site, …)` comment by any login but the hub's own, and counts it (W6) 3ms
-   × hive settled backfill > lists the answers `import` will skip as sameAnswer: the log already holds that answer from that issue 3ms
-   × hive settled backfill > looks back --days days (90 by default) and writes nothing but --out: no hub write, no other file 8ms
-   × hive settled backfill > skips what the recorder skips: an Approve? ticket, a block the hub raised itself, an answer with no block before it, and a pull request 6ms
-   × hive settled backfill > writes the hub's recorded answers as import entries: the block's question, the answer, the decider, via backfill, the issue and the comment as sources 15ms
-   × registering the member plugin > copies the release's plugin into a local marketplace with the release's version, and registers it for the account 22ms
-   × registering the member plugin > registers once per Claude config dir, with that account's CLAUDE_CONFIG_DIR 7ms
  FAIL  test/decide.test.ts > hive decisions > lists the panel's items with options numbered from 1, says a blockless question is being rewritten, and saves a snapshot under the login
  FAIL  test/memberplugin.test.ts > registering the member plugin > copies the release's plugin into a local marketplace with the release's version, and registers it for the account
  FAIL  test/memberplugin.test.ts > registering the member plugin > registers once per Claude config dir, with that account's CLAUDE_CONFIG_DIR
@@ -71,8 +61,7 @@ core:
  Test Files  3 failed | 46 passed | 2 skipped (51)
 ⎯⎯⎯⎯⎯⎯ Failed Tests 11 ⎯⎯⎯⎯⎯⎯⎯
 hub:
-      Tests  1 failed | 1323 passed (1324)
-   × the dev fixture (HUB_SETTLED_FIXTURE) > serves the fixture instead of GitHub, read-only, with both synthetic scopes 32ms
+      Tests  1 failed | 1324 passed (1325)
  FAIL  test/settled.test.ts > the dev fixture (HUB_SETTLED_FIXTURE) > serves the fixture instead of GitHub, read-only, with both synthetic scopes
  Test Files  1 failed | 73 passed (74)
 ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯

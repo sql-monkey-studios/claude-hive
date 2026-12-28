@@ -189,8 +189,8 @@ owner merges"): in a hive, the merger merges.
    a release that stops is a FIRE naming the check that broke, and the fix for that is an ordinary bug ticket. A bug ticket names its live check as a line
    `Live check: <check id>` (e.g. `Live check: H02`, a check the health light shows).
 6. **Waiting on live verification:** a ticket whose code has all merged but that stays open until the fix works live
-   is labelled `verifying` by its developer. It is not work to start: no pass wakes for it (but the triagemaster's, once the
-   hub adds `needs-triage`, below), and the TM does not chase it as a stall. The hub closes it (every 10 minutes it looks at each open `verifying` issue of the hive's own repo): with a
+   is labelled `verifying` by its developer. It is not work to start: no pass wakes to work it, and the TM does not chase it
+   as a stall (the hub's `needs-triage`, below, wakes the triagemaster, and its comment can wake an assignee once). The hub closes it (every 10 minutes it looks at each open `verifying` issue of the hive's own repo): with a
    `Live check: <check id>` (issue body or a comment), once the ticket's newest merged PR runs everywhere (a PR touching
    `core/` or `template/` runs when every machine with a fresh report runs a release containing the merge; a hub-only or
    docs PR, once the hub has redeployed) and that check has passed on every such machine for 24 hours without a break;
