@@ -94,13 +94,16 @@ only when asked this way.
   recorder's log says so.
 - **To cut it off:** "Listen up, Claude, shut up" (or "stop", "be quiet", "that's enough", "never mind"). Anyone can say it, while the
   bot speaks or is still thinking. It goes quiet a second or two after you finish saying it.
-- **It watches the game** (macOS): a picture of the game's window on the computer that records, every 2.5 seconds, half a minute of them
+- **It watches the game** (macOS and Windows): a picture of the game's window on the computer that records, every 2.5 seconds, half a minute of them
   kept in memory. Whoever asks something, the bot gets the newest, the one from when the question began and one from 8 seconds
   before that; no other picture leaves the computer. When it cannot see the game it says so, and why; the recorder's log says it too. Only a studio game's own window: its app, a run from Godot, or its page in a
   browser (then with the tab bar). A game someone shares in Discord
   counts when you **pop the stream out into its own window**; Discord's main window is never taken, since it shows your messages, and no stream is while somebody who opted out (🚫) shares. Never the
-  whole screen or another app. macOS asks once to let your terminal
-  record the screen. `"screen": false` in the config turns it off.
+  whole screen or another app, also when another window covers the game. A minimized game is not seen. macOS asks once to let your terminal
+  record the screen; Windows asks for nothing. `"screen": false` in the config turns it off.
+  - **On Windows, a game in Chrome or Edge:** the browser stops drawing a page that another window covers completely, so the bot sees it as
+    it was last drawn, or says it cannot see it when it never was. Keep a part of it uncovered. In Edge, a profile you named yourself
+    puts its name in the window's title and the page is not found: use one called Personal, Work or Profile 1, InPrivate, or Chrome.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
 - **It files a ticket when you ask**: "Listen up, Claude, file a ticket that the shop music is too loud." It goes on GitHub at once as
   `needs-triage`, and the bot says its number. Only words said in the call can ask for one. The call notes list it and do not propose it
@@ -120,7 +123,7 @@ Every write the recorder makes on Discord is in `src/notices.mjs`, and all audio
 `node tools/local-answer-check.mjs` asks the bot real questions about the real code, tickets and an invented game state, and times them.
 Pass your own questions as arguments.
 
-`node tools/game-view-check.mjs` opens a small dummy game (macOS, Godot 4) and checks that the bot sees it.
+`node tools/game-view-check.mjs` opens a small dummy game (macOS or Windows, Godot 4) and checks that the bot sees it.
 
 `node tools/answer-smoke.mjs` checks the answering through the hub end to end on a real computer, without Discord: a synthetic question through
 Whisper, a hub on 127.0.0.1, a real `claude -p` and the computer's voice, with timings. It needs `whisper-cli`, a model

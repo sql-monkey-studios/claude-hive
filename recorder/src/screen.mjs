@@ -1,12 +1,14 @@
 // The bot watches the game (#635): while a call is recorded, a picture of the studio game's own window on the recording computer
-// every few seconds, for any question asked in the call. On unless `"screen": false` in that member's config (owner, 2026-12-24); only
-// macOS; only a game's window, or a stream popped out of Discord while somebody in the call shares one: never the whole screen or
-// another app. The pictures stay in memory, half a minute's worth, and leave this computer only with a question. When it cannot see
-// the game it knows why, so that the bot can say so.
+// every few seconds, for any question asked in the call. On unless `"screen": false` in that member's config (owner, 2026-12-24); on
+// macOS and Windows (#711); only a game's window, or a stream popped out of Discord while somebody in the call shares one: never the
+// whole screen or another app. The pictures stay in memory, half a minute's worth, and leave this computer only with a question.
+// When it cannot see the game it knows why, so that the bot can say so. The system gives two things, the list of windows and a
+// picture of one of them (here for macOS, screen-windows.mjs for Windows); everything else is the same on both.
 import { execFile as nodeExecFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeWindowsScreen } from "./screen-windows.mjs";
 
 /** enough to read a game's text, small enough to be quick */
 const WIDTH = 1280;
@@ -75,7 +77,7 @@ export function gameWindow(windows, games) {
 export function discordStream(windows) {
   const all = windows.filter((w) => w.app === "Discord");
   if (!all.some((w) => /[-–—|] Discord$/.test(w.title.trim()))) return null;
-  return all.find(({ title, width, height }) => width >= 200 && height >= 150 && title.trim() !== "" && !/discord|\|/i.test(title)) ?? null;
+  return all.find(({ title, width, height, minimized }) => !minimized && width >= 200 && height >= 150 && title.trim() !== "" && !/discord|\|/i.test(title)) ?? null;
 }
 
 /** the names of the games among the checkouts: the folder's and the one in project.godot, which its window has */
@@ -91,6 +93,27 @@ export async function gameNames(repos, read = readFile) {
   return names;
 }
 
+/** macOS' list of windows and its picture of one, through the system's own tools */
+function macScreen({ exec, fs, dir }) {
+  const run = (bin, args) =>
+    new Promise((resolve, reject) => exec(bin, args, { timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (e, out) => (e ? reject(e) : resolve(String(out)))));
+  return {
+    list: async () => JSON.parse(await run("osascript", ["-l", "JavaScript", "-e", LIST])),
+    async shoot(w) {
+      const work = await fs.mkdtemp(join(dir, "hive-look-"));
+      try {
+        const file = join(work, "game.jpg");
+        await run("screencapture", ["-x", "-o", "-t", "jpg", `-l${w.id}`, file]);
+        await run("sips", ["--resampleWidth", String(WIDTH), "-s", "formatOptions", "70", file]);
+        return await fs.readFile(file);
+      } finally {
+        await fs.rm(work, { recursive: true, force: true }).catch(() => {});
+      }
+    },
+    close() {},
+  };
+}
+
 /**
  * @param o.games      gameNames
  * @param o.who        the member whose computer this is
@@ -99,49 +122,40 @@ export async function gameNames(repos, read = readFile) {
  * @returns start() to watch, look(since) for a question that began at `since`, close(). look gives {who, shots: [{at, jpeg, what}],
  *          problem, unseen}: the pictures, oldest first, why the game cannot be seen right now, and why a shared stream cannot, or null
  */
-export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep = () => true, platform = process.platform, exec = nodeExecFile, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, timers = { setTimeout, clearTimeout }, log = () => {} }) {
+export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep = () => true, platform = process.platform, exec = nodeExecFile, spawn, fs = { mkdtemp, readFile, rm }, dir = tmpdir(), now = Date.now, timers = { setTimeout, clearTimeout }, log = () => {} }) {
   let kept = []; // [{at, shots}]
   let timer = null;
   let closed = false;
   let said = null;
-  const run = (bin, args) =>
-    new Promise((resolve, reject) => exec(bin, args, { timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (e, out) => (e ? reject(e) : resolve(String(out)))));
-
-  async function shoot(w) {
-    const work = await fs.mkdtemp(join(dir, "hive-look-"));
-    try {
-      const file = join(work, "game.jpg");
-      await run("screencapture", ["-x", "-o", "-t", "jpg", `-l${w.id}`, file]);
-      await run("sips", ["--resampleWidth", String(WIDTH), "-s", "formatOptions", "70", file]);
-      return await fs.readFile(file);
-    } finally {
-      await fs.rm(work, { recursive: true, force: true }).catch(() => {});
-    }
-  }
+  const system = platform === "darwin" ? macScreen({ exec, fs, dir }) : platform === "win32" ? makeWindowsScreen({ width: WIDTH, spawn }) : null;
 
   /** {shots, problem}; never throws */
   async function see() {
-    if (platform !== "darwin") return { shots: [], problem: "seeing the game works only when a Mac records the call" };
+    if (!system) return { shots: [], problem: "seeing the game works only when a Mac or a Windows PC records the call" };
     const at = now();
     try {
-      const { allowed, locked, windows } = JSON.parse(await run("osascript", ["-l", "JavaScript", "-e", LIST]));
+      // only macOS asks the member whether windows may be pictured
+      const { allowed = true, locked, windows } = await system.list();
       if (!allowed) return { shots: [], problem: "macOS does not let the recorder take pictures of windows: allow it in System Settings, Privacy and Security, Screen Recording" };
       if (locked) return { shots: [], problem: "that computer's screen is locked" };
       const sharers = streaming();
       const shared = sharers.length > 0;
       const barred = !sharers.every(mayKeep);
+      // a minimized window has nothing to picture
+      const open = windows.filter((w) => !w.minimized);
       const found = [
-        { w: gameWindow(windows, games), what: "the game's own window" },
+        { w: gameWindow(open, games), what: "the game's own window" },
         { w: shared && !barred ? discordStream(windows) : null, what: STREAM, sharers },
       ].filter((f) => f.w);
-      const unseen = shared && !found.some((f) => f.what === STREAM) ? (barred ? BARRED : "it is not popped out into its own window beside Discord's main one") : null;
+      const poppedDown = () => discordStream(windows.map((w) => ({ ...w, minimized: false })));
+      const unseen = shared && !found.some((f) => f.what === STREAM) ? (barred ? BARRED : poppedDown() ? "the window it is popped out into is minimized" : "it is not popped out into its own window beside Discord's main one") : null;
       if (!found.length) {
         const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
-        return { shots: [], problem: missing, unseen };
+        return { shots: [], problem: gameWindow(windows, games) ? "the game's window is minimized there" : missing, unseen };
       }
-      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await shoot(f.w), what: f.what, sharers: f.sharers ?? [] }))), problem: null, unseen };
+      return { shots: await Promise.all(found.map(async (f) => ({ at, jpeg: await system.shoot(f.w), what: f.what, sharers: f.sharers ?? [] }))), problem: null, unseen };
     } catch (e) {
-      log(`taking a picture of the game failed: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
+      if (!closed) log(`taking a picture of the game failed: ${e instanceof Error ? e.message.trim().split("\n").at(-1) : e}`);
       return { shots: [], problem: "taking a picture of the game failed" };
     }
   }
@@ -179,6 +193,7 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
     close() {
       closed = true;
       timers.clearTimeout(timer);
+      system?.close();
       kept = [];
     },
   };
