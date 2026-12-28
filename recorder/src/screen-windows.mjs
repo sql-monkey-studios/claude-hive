@@ -100,9 +100,9 @@ export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpaw
       return {
         locked,
         windows: windows.map((w) => {
-          const process = w.app.toLowerCase();
+          const exe = w.app.toLowerCase();
           // `own` is the window as Windows names it: the helper pictures it only while it is still that
-          return { ...w, app: APPS[process] ?? w.app, title: process === "msedge" ? w.title.replace(edge, " - Microsoft Edge") : w.title, own: { app: w.app, title: w.title } };
+          return { ...w, app: APPS[exe] ?? w.app, title: exe === "msedge" ? w.title.replace(edge, " - Microsoft Edge") : w.title, own: { app: w.app, title: w.title } };
         }),
       };
     },

@@ -61,3 +61,31 @@ uncovered-again: covered=false pictures=1 problem=null
 
 The last picture showed only the test page. The Match 3 pictures above were taken before this change; a Godot game is pictured when
 covered as before (the rule is for browsers only).
+
+## After the triagemaster's review
+
+Real Chrome, a probe page in a throwaway profile (window occlusion detection off, so that it draws while covered), the
+helper before the review fixes against the helper after them, on the same window:
+
+```
+black page, 686x313    before: picture taken    after: refused, the picture came out black
+black page, 506x193    before: picture taken    after: refused, the window is too small to tell
+black page, 886x693    before: refused          after: refused
+drawn page, 886x693    before: picture taken    after: picture taken
+drawn page, 686x413    before: picture taken    after: picture taken
+```
+
+The helper's own covered-window function, called with made-up rectangles and this PC's one monitor (Chrome moves itself
+back when put off the screen, so a real window could not be used):
+
+```
+on screen, nothing in front                      covered=False
+wholly off every screen                          covered=True
+partly off screen, the rest in the open          covered=False
+partly off screen, the part on screen covered    covered=True
+wholly behind another window                     covered=True
+a strip left in view                             covered=False
+```
+
+The shared stream failing while the game's window is minimized, covered or absent: unit test (`screen.test.mjs`).
+`npm test` in `recorder/`: 195 pass, 1 skipped, the same 2 `brain.test.mjs` failures as on `main` on Windows.

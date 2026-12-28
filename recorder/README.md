@@ -103,6 +103,8 @@ only when asked this way.
   record the screen; Windows asks for nothing. `"screen": false` in the config turns it off.
   - **On Windows, a game in Chrome or Edge:** the browser stops drawing a page that another window covers completely, so while it is
     wholly covered the bot says it cannot see the game. Keep a part of it uncovered.
+    A very small browser window is not looked at: there is no telling whether its page is drawn.
+    Edge is recognised by its English window titles only.
     The picture is of the whole browser window: a sidebar or a second page split beside the game is in it too.
 - A pause of 0.8 seconds ends what you are saying, so ask in one breath. One question at a time.
 - **It files a ticket when you ask**: "Listen up, Claude, file a ticket that the shop music is too loud." It goes on GitHub at once as

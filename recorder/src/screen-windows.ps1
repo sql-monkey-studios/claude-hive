@@ -21,8 +21,10 @@ public static class HiveScreen
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct PLACEMENT { public int Length, Flags, ShowCmd; public POINT Min, Max; public RECT Normal; }
     delegate bool EnumProc(IntPtr h, IntPtr l);
+    delegate bool MonitorProc(IntPtr monitor, IntPtr dc, ref RECT r, IntPtr l);
 
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc proc, IntPtr l);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
@@ -100,10 +102,26 @@ public static class HiveScreen
         return r;
     }
 
-    // whether the windows in front leave nothing of this one to be seen
-    static bool Covered(RECT r, List<Rectangle> front)
+    static List<Rectangle> Monitors()
     {
-        var left = new List<Rectangle> { Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) };
+        var all = new List<Rectangle>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr monitor, IntPtr dc, ref RECT r, IntPtr l)
+        {
+            all.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+            return true;
+        }, IntPtr.Zero);
+        return all;
+    }
+
+    // whether nothing of this window is to be seen: what hangs off every monitor is not, nor what the windows in front cover
+    static bool Covered(RECT r, List<Rectangle> monitors, List<Rectangle> front)
+    {
+        var left = new List<Rectangle>();
+        foreach (Rectangle monitor in monitors)
+        {
+            Rectangle on = Rectangle.Intersect(monitor, Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+            if (on.Width > 0 && on.Height > 0) left.Add(on);
+        }
         foreach (Rectangle over in front)
         {
             var rest = new List<Rectangle>();
@@ -117,9 +135,8 @@ public static class HiveScreen
                 if (i.Right < a.Right) rest.Add(Rectangle.FromLTRB(i.Right, i.Top, a.Right, i.Bottom));
             }
             left = rest;
-            if (left.Count == 0) return true;
         }
-        return false;
+        return left.Count == 0;
     }
 
     static bool Browser(string app)
@@ -133,6 +150,7 @@ public static class HiveScreen
         Aware();
         var windows = new List<object>();
         var front = new List<Rectangle>(); // the solid windows listed so far, which are the ones in front
+        var monitors = Monitors();
         EnumWindows(delegate(IntPtr h, IntPtr l)
         {
             if (!IsWindowVisible(h) || Cloaked(h)) return true;
@@ -147,7 +165,7 @@ public static class HiveScreen
             }
             else r = Frame(h);
             string app = App(h);
-            bool covered = !minimized && Covered(r, front);
+            bool covered = !minimized && Covered(r, monitors, front);
             // not the see-through ones (layered or click-through, such as a graphics card's overlay): those hide nothing
             if (!minimized && (GetWindowLong(h, -20) & 0x80020) == 0) front.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
             windows.Add(new { id = h.ToInt64(), app = app, title = Title(h), width = r.Right - r.Left, height = r.Bottom - r.Top, minimized = minimized, covered = covered && Browser(app) });
@@ -166,7 +184,7 @@ public static class HiveScreen
     }
 
     // the part of the window that must show something: all that is inside it, but a browser and Discord draw their tabs and bars
-    // there even when they have not drawn the page, so for them it is what is below and beside those
+    // there even when they have not drawn the page, so for them it is what is below and beside those, however small the window is
     static Rectangle Content(IntPtr h, string app)
     {
         RECT client;
@@ -182,14 +200,16 @@ public static class HiveScreen
         }
         float scale = GetDpiForWindow(h) / 96f;
         int t = (int)(top * scale), s = (int)(side * scale);
-        if (top == 0 || inside.Width < 2 * s + 100 || inside.Height < t + s + 100) return inside;
+        if (top == 0) return inside;
+        // nothing left of a window this small: it cannot be told whether the page is drawn
+        if (inside.Width - 2 * s < 8 || inside.Height - t - s < 8) return Rectangle.Empty;
         return Rectangle.FromLTRB(inside.Left + s, inside.Top + t, inside.Right - s, inside.Bottom - s);
     }
 
     // null when something is drawn there; else why the picture is none: all black, or all one colour
     static string Nothing(Bitmap picture, Rectangle area)
     {
-        if (area.Width <= 0 || area.Height <= 0) return "the picture came out empty";
+        if (area.Width <= 0 || area.Height <= 0) return "the window is too small to tell whether anything is drawn in it";
         BitmapData data = picture.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
         try
         {

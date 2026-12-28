@@ -331,3 +331,20 @@ test("a helper that never answered is not started again for half a minute", asyn
   assert.equal(helper.spawned.length, 2);
   windows.close();
 });
+
+test("when only the shared stream was found and its picture fails, the game's own reason is still the one given", async () => {
+  const main = listed("Discord", "#general | Studio - Discord", 41);
+  const stream = listed("Discord", "ann's stream", 43);
+  for (const [game, why] of [
+    [[listed("Lantern 3", "", 42, { minimized: true })], /minimized/],
+    [[{ ...listed("chrome", "Lantern 3 - Google Chrome", 42), covered: true }], /completely covered/],
+    [[], /no window of a studio game/],
+  ]) {
+    const s = pc({ windows: [...game, main, stream], streaming: () => ["2"], shot: () => ({ ok: false, error: "the picture came out black" }) });
+    const seen = await s.screen.look(0);
+    assert.deepEqual(seen.shots, []);
+    assert.match(seen.problem, why);
+    assert.equal(seen.unseen, "taking a picture of it failed");
+    s.screen.close();
+  }
+});

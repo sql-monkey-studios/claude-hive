@@ -21,7 +21,7 @@ const BEFORE_MS = 8_000;
 const BARRED = "streams are not looked at when somebody who opted out shares";
 const STREAM = "the stream somebody shares in Discord";
 const FAILED = "taking a picture of the game failed";
-const COVERED = "the game's page in the browser is completely covered by another window there, so the browser is not drawing it";
+const COVERED = "the game's page in the browser is completely covered there, by another window or by being off the screen, so the browser is not drawing it";
 /** a picture taken this far from the moment asked for is not of that moment */
 const NEAR_MS = 3_000;
 
@@ -162,7 +162,7 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
       if (!found.some((f) => f.what !== STREAM) && !shots.length) {
         const missing = "no window of a studio game is open and visible there; it may be closed, minimized or on another desktop";
         const drawn = windows.filter((w) => !w.minimized);
-        problem = found.length ? FAILED : gameWindow(drawn, games) ? COVERED : gameWindow(windows, games) ? "the game's window is minimized there" : missing;
+        problem = gameWindow(drawn, games) ? COVERED : gameWindow(windows, games) ? "the game's window is minimized there" : missing;
       } else if (failed.some((f) => f.what !== STREAM)) problem = FAILED;
       return { shots, problem, unseen: streamFailed ? "taking a picture of it failed" : unseen };
     } catch (e) {
@@ -172,9 +172,9 @@ export function makeScreen({ games, who, streaming = () => [], allowed: mayKeep 
   }
 
   const reason = (e) => (e instanceof Error ? e.message.trim().split("\n").at(-1) : String(e));
-  function say(now) {
-    for (const line of now) if (!failures.has(line) && !closed) log(line);
-    failures = new Set(now);
+  function say(lines) {
+    for (const line of lines) if (!failures.has(line) && !closed) log(line);
+    failures = new Set(lines);
   }
 
   /** see(), said in the log whenever it changes: a bot that went blind is not found out by asking it */
