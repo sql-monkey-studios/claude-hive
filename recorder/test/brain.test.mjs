@@ -7,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_SAY, TooSlow, claudeArgs, gameText, makeBrain, spoken } from "../src/brain.mjs";
-import { committedCopies, copyCode, makeProjectFacts, publicRepos } from "../src/knowledge.mjs";
+import { committedCopies, copyCode, makeProjectFacts, publicRepos, tarCommand } from "../src/knowledge.mjs";
 import { gameReader, withFallback } from "../src/local.mjs";
 import { readTickets, wantsTicket } from "../src/tickets.mjs";
 
@@ -326,4 +326,10 @@ test("the bot gets what is on GitHub's main and nothing else of a checkout", asy
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+});
+
+test("on Windows the system's tar opens the copy, not one that takes C: for another computer", () => {
+  assert.match(tarCommand("win32", { SystemRoot: "D:\\Win" }), /^D:.*System32.*tar\.exe$/);
+  assert.match(tarCommand("win32", {}), /Windows.*System32.*tar\.exe$/);
+  assert.equal(tarCommand("linux"), "tar");
 });

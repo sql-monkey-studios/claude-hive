@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { checkConfig } from "../src/config.mjs";
 import { startText } from "../src/notices.mjs";
 import { discordStream, gameWindow, makeScreen } from "../src/screen.mjs";
-import { makeWindowsScreen } from "../src/screen-windows.mjs";
+import { edgeProfiles, makeWindowsScreen } from "../src/screen-windows.mjs";
 
 const win = (app, title = "", id = 1) => ({ id, app, title, width: 800, height: 600 });
 const GAMES = ["lantern", "Lantern 3"];
@@ -271,4 +271,24 @@ test("a helper that does not answer in time is ended and another started; the fi
   assert.deepEqual((await windows.list()).windows, []);
   assert.equal(helper.spawned.length, 2);
   windows.close();
+});
+
+test("Edge writes the profile's name into the title: a name the member gave is read from Edge, nothing else is taken", async () => {
+  const state = JSON.stringify({ profile: { info_cache: { Default: { name: "Ann (work+home)" }, "Profile 1": { name: "" } } } });
+  assert.deepEqual(edgeProfiles({ env: { LOCALAPPDATA: "/l" }, read: () => state }), ["Ann (work+home)"]);
+  assert.deepEqual(edgeProfiles({ env: {}, read: () => state }), []);
+  assert.deepEqual(edgeProfiles({ env: { LOCALAPPDATA: "/l" }, read: () => "not json" }), []);
+  const titles = ["Lantern 3 - Ann (work+home) - Microsoft\u200b Edge", "Lantern 3 and 2 more pages - Ann (work+home) - Microsoft\u200b Edge", "Lantern 3 - Wikipedia - Microsoft\u200b Edge"];
+  const spawn = () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill() {} });
+    child.stdin.on("data", (d) => {
+      const { n } = JSON.parse(String(d));
+      child.stdout.write(`${JSON.stringify({ n, ok: true, locked: false, windows: titles.map((title, id) => ({ id, app: "msedge", title, width: 800, height: 600 })) })}\n`);
+    });
+    return child;
+  };
+  const screen = makeWindowsScreen({ spawn, profiles: () => ["Ann (work+home)"] });
+  const { windows } = await screen.list();
+  screen.close();
+  assert.deepEqual(windows.map((w) => Boolean(gameWindow([w], GAMES))), [true, true, false]);
 });

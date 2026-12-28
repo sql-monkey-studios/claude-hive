@@ -2,6 +2,8 @@
 // stays running (screen-windows.ps1) and is spoken to in JSON lines, since starting one for every picture is too slow. No window
 // of its own shows and no file is written: the picture comes back in the answer.
 import { spawn as nodeSpawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -13,14 +15,27 @@ const START_MS = 20_000;
 // Windows names a window's program by its process; these become the names the shared matching knows. Any other keeps its own
 const APPS = { chrome: "Google Chrome", msedge: "Microsoft Edge", firefox: "Firefox", brave: "Brave Browser", discord: "Discord", discordptb: "Discord", discordcanary: "Discord" };
 // Edge puts how many other tabs there are, and its profile, between the page's title and its own name (which has a zero-width
-// space in it). Only the names Edge gives a profile itself: taking anything there would take "Match 3 - Wikipedia" for the game
-const EDGE_END = /(?: and \d+ more pages?)?(?: - (?:Personal|Work|School|Guest|Profile \d+|\[InPrivate\]|\[Guest\]))? - Microsoft\W*Edge$/;
+// space in it). Only the names of profiles are taken there: taking anything would take "Match 3 - Wikipedia" for the game
+const OWN_PROFILES = ["Personal", "Work", "School", "Guest", "Profile \\d+", "\\[InPrivate\\]", "\\[Guest\\]"];
+const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const edgeEnd = (profiles) => new RegExp(`(?: and \\d+ more pages?)?(?: - (?:${[...OWN_PROFILES, ...profiles.map(literal)].join("|")}))? - Microsoft\\W*Edge$`);
+
+/** the names the member's Edge profiles have, which Edge writes into a window's title; none when Edge cannot say */
+export function edgeProfiles({ env = process.env, read = readFileSync } = {}) {
+  try {
+    const state = JSON.parse(read(join(env.LOCALAPPDATA, "Microsoft", "Edge", "User Data", "Local State"), "utf8"));
+    return Object.values(state.profile.info_cache).map((p) => p.name).filter((n) => typeof n === "string" && n !== "");
+  } catch {
+    return [];
+  }
+}
 
 /** {list(), shoot(window), close()}: list gives {locked, windows}, front to back; shoot a JPEG of a listed window, `width` wide */
-export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpawn, timeoutMs = TIMEOUT_MS, startMs = START_MS } = {}) {
+export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpawn, timeoutMs = TIMEOUT_MS, startMs = START_MS, profiles = edgeProfiles } = {}) {
   let helper = null; // {child, waiting: Map(request number to {resolve, reject}), ready, noise, stop(why)}
   let closed = false;
   let asked = 0;
+  let edge = null; // read once, with the first list
 
   function start() {
     const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCRIPT], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -74,12 +89,13 @@ export function makeWindowsScreen({ width = 1280, quality = 70, spawn = nodeSpaw
   return {
     async list() {
       const { locked, windows } = await ask({ op: "list" });
+      edge ??= edgeEnd(profiles());
       return {
         locked,
         windows: windows.map((w) => {
           const process = w.app.toLowerCase();
           // `own` is the window as Windows names it: the helper pictures it only while it is still that
-          return { ...w, app: APPS[process] ?? w.app, title: process === "msedge" ? w.title.replace(EDGE_END, " - Microsoft Edge") : w.title, own: { app: w.app, title: w.title } };
+          return { ...w, app: APPS[process] ?? w.app, title: process === "msedge" ? w.title.replace(edge, " - Microsoft Edge") : w.title, own: { app: w.app, title: w.title } };
         }),
       };
     },
